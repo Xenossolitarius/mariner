@@ -12,16 +12,12 @@ import vue from '@vitejs/plugin-vue'
 export default defineMarinerConfig({
   mariner: 'app1',
   plugins: [vue()],
-  build: {
-    rolldownOptions: {
-      external: ['vue'],
-    },
-  },
+  shared: ['vue'],
 })
 ```
 
 ::: info
-`external: ['vue']` ensures Vue is loaded from the importmap at runtime, not bundled into the navigator. This allows multiple Vue apps to share the same Vue instance.
+`shared: ['vue']` loads Vue from `/_shared/vue@3/index.js` instead of bundling it into the navigator. Every app that shares `vue` uses that one copy, so multiple Vue apps share the same Vue instance. See [Shared Dependencies](../guide/shared-dependencies).
 :::
 
 ## Navigator
@@ -76,9 +72,6 @@ const cargo = useCargo<{ greeting: string; features: { darkMode: boolean } }>()
 ## Mounting in HTML
 
 ```html
-<script type="importmap">
-  { "imports": { "vue": "https://unpkg.com/vue@3/dist/vue.esm-browser.js" } }
-</script>
 <div id="app1"></div>
 <script type="module">
   const { navigator } = await import('http://localhost:3000/app1/navigator.js')

@@ -15,7 +15,7 @@ Example microfrontend apps for testing and demonstrating Mariner.
 
 ## Testing Client
 
-`client/` contains static HTML files that load all built microfrontends via importmap script tags. Used for local integration testing:
+`client/` contains static HTML files that load the microfrontends by URL (`/{app}/navigator.js`); no import map is needed, since shared dependencies come from `/_shared/`. Used for local integration testing:
 
 ```bash
 # From root
@@ -30,6 +30,10 @@ pnpm client:build    # Serve built output
 - `package.json` — App dependencies (includes `mariner-fe: workspace:*`, `vite: ^8`) and a `typecheck` script (run for every app by the root `pnpm typecheck`)
 - `vite.config.ts` — leftover standalone Vite config; Mariner never reads it (it runs Vite with `configFile: false` and the `mariner.config` settings), so apps are built with the Mariner CLI, not `vite build`
 - `cargo.ts` (optional) — Server-side data loader, exports `cargo = async () => ({ ... })`
+
+## Shared Dependencies
+
+`app1`, `app2` and `tailwind-vue` set `shared: ['vue']`, `shared` sets `shared: ['vue', 'pinia']`, and `app3` sets `shared: ['react', 'react-dom']`, so a build has `dist/_shared/{vue@3,pinia@4,react@19,react-dom@19}`. Other apps bundle their dependencies.
 
 ## Cross-App Imports
 

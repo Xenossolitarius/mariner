@@ -1,10 +1,14 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { readAppManifest, readNavigatorCode } from './navigator-code'
+import type { SharedManifest } from '../server/shared/types'
 
 // Calls buildNavigator directly (bypasses WorkerPool which needs built .mjs workers).
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -31,13 +35,15 @@ beforeAll(async () => {
   allProjects = setup.projects.filter((p) => p.isValid)
 
   // Only build if dist doesn't exist yet
-  const distExists = await fs.stat(path.join(distDir, 'shared', 'navigator.js')).catch(() => null)
+  // _shared/mariner-shared.json is written last: it marks a complete build
+  const distExists = await fs.stat(path.join(distDir, '_shared', 'mariner-shared.json')).catch(() => null)
   if (!distExists) {
     await fs.rm(distDir, { recursive: true, force: true }).catch(() => {})
     const opts = makeServerOptions(allProjects)
     for (const project of allProjects) {
       await buildNavigator(opts, project)
     }
+    await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
   }
 }, 120000)
 
@@ -73,49 +79,94 @@ describe('build integration', () => {
 
   describe('Vue app (app1) — cross-app imports', () => {
     it('externalizes navigator:shared to /shared/navigator.js', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       expect(code).toContain('/shared/navigator.js')
       expect(code).not.toContain('navigator:shared')
     })
 
-    it('externalizes vue framework', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
-      expect(code).toContain('"vue"')
+    it('loads vue from the shared dir instead of bundling it', async () => {
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
+      expect(code).toContain('"/_shared/vue@3/index.js"')
+      expect(code).not.toContain('createRenderer')
     })
 
     it('produces valid ESM output', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       expect(code).toMatch(/import|export/)
     })
   })
 
   describe('React app (app3)', () => {
     it('produces non-empty navigator.js', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app3', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app3'))
       expect(code.length).toBeGreaterThan(100)
     })
   })
 
   describe('shared (pure TS)', () => {
     it('produces valid ESM navigator.js', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
       expect(code).toMatch(/export/)
     })
   })
 
   describe('js-test (plain JS)', () => {
     it('produces valid ESM navigator.js', async () => {
-      const code = await fs.readFile(path.join(distDir, 'js-test', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'js-test'))
       expect(code).toMatch(/export/)
     })
   })
 
+  describe('shared dependencies', () => {
+    const sharedDir = path.join(distDir, '_shared')
+    const readShared = (file: string) => fs.readFile(path.join(sharedDir, file), 'utf-8')
+    const sharedManifest = async (): Promise<SharedManifest> => JSON.parse(await readShared('mariner-shared.json'))
+
+    it('builds each shared package once, for every app that shares it', async () => {
+      const packages = Object.fromEntries(
+        (await sharedManifest()).packages.map((pkg) => [`${pkg.name}@${pkg.line}`, pkg]),
+      )
+      expect(Object.keys(packages).sort()).toEqual(['pinia@4', 'react-dom@19', 'react@19', 'vue@3'])
+      expect(packages['vue@3'].apps).toEqual(['app1', 'app2', 'shared', 'tailwind-vue'])
+      expect(packages['react@19'].apps).toEqual(['app3'])
+    })
+
+    it('app manifests record what each app loads from the shared dir', async () => {
+      const app3 = await readAppManifest(path.join(distDir, 'app3'))
+      expect(Object.keys(app3.shared).sort()).toEqual(['react-dom@19', 'react@19'])
+      expect(app3.shared['react@19'].specifiers).toEqual(['react', 'react/jsx-runtime'])
+    })
+
+    it('shared packages load each other by URL: pinia → vue, react-dom → react', async () => {
+      const { packages } = await sharedManifest()
+      const entry = (name: string, specifier: string) => packages.find((pkg) => pkg.name === name)!.entries[specifier]
+      expect(await readShared(entry('pinia', 'pinia'))).toContain('"/_shared/vue@3/index.js"')
+      expect(await readShared(entry('react-dom', 'react-dom/client'))).toContain('"/_shared/react@19/index.js"')
+    })
+
+    it('react (CommonJS) is shared with its named exports', async () => {
+      const pointer = await readShared('react@19/index.js')
+      const { packages } = await sharedManifest()
+      const code = await readShared(packages.find((pkg) => pkg.name === 'react')!.entries.react)
+      expect(pointer).toContain('export { default }')
+      expect(code).toMatch(/export\s*\{[^}]*\buseState\b/)
+    })
+
+    it('app3 no longer bundles react', async () => {
+      const code = await readNavigatorCode(path.join(distDir, 'app3'))
+      expect(code).toContain('"/_shared/react-dom@19/client.js"')
+      expect(code).toContain('"/_shared/react@19/jsx-runtime.js"')
+      expect(code.length).toBeLessThan(20 * 1024)
+    })
+  })
+
   describe('naming conventions', () => {
-    it('entry files are [name].js, chunks are [name]-[hash].js', async () => {
+    it('entry pointer is navigator.js, the module and chunks are [name]-[hash].js', async () => {
       for (const app of ['app1', 'shared']) {
         const files = await fs.readdir(path.join(distDir, app))
         const jsFiles = files.filter((f) => f.endsWith('.js'))
         expect(jsFiles).toContain('navigator.js')
+        expect(jsFiles.some((f) => /^navigator-[\w-]{8}\.js$/.test(f))).toBe(true)
         const chunks = jsFiles.filter((f) => f !== 'navigator.js')
         for (const chunk of chunks) {
           expect(chunk).toMatch(/-[a-zA-Z0-9]+\.js$/)

@@ -183,7 +183,7 @@ In dev and non-SSR build modes, the cargo function runs in the Vite build proces
 If the cargo function throws an error:
 
 - **Dev/Build**: The build plugin catches the error and `useCargo()` returns `null`
-- **Serve**: The serve server still responds with the navigator code, but without cargo data prepended. `useCargo()` returns `undefined` in the browser.
+- **Serve**: `cargo-data.js` answers `export default null`, the navigator still loads, and `useCargo()` returns `null` in the browser.
 
 Design your app to handle missing cargo gracefully:
 
@@ -277,18 +277,25 @@ The build entry is always `navigator.ts` or `navigator.js`. You cannot change th
 
 ### Output Structure
 
-Builds always output to `dist/{appname}/`:
+Builds always output to `dist/{rootBase}/{appname}/`:
 
 ```
 dist/
+  _shared/                  # Dependencies apps share by URL (only with `shared`)
   app1/
-    navigator.js            # Main bundle
-    .vite/manifest.json     # Asset manifest
+    navigator.js            # Stable pointer: re-exports the hashed module
+    navigator-[hash].js     # Main bundle (immutable)
+    mariner-manifest.json   # Entry, files, integrity, navigators, shared deps
+    .vite/manifest.json     # Vite asset manifest
     cargo.js                # Only with --ssr
-    assets/                 # Hashed static assets
+    logo.[hash].png         # Hashed static assets
   app2/
     ...
+  importmap.json            # Optional import map
+  importmap.js
 ```
+
+Import navigators by their pointer (`/app1/navigator.js`), never by the hashed name: the hash changes with every build.
 
 ### CSS Handling
 
@@ -296,7 +303,18 @@ In production builds, CSS is injected into the DOM by `vite-plugin-css-injected-
 
 ### Asset Hashing
 
-Static assets (images, fonts, etc.) are renamed with content hashes using SHA1 (8-character, base64url). The format is `[name]-[hash].[ext]`. References in code are rewritten automatically.
+Static assets (images, fonts, etc.) are renamed with content hashes using SHA1 (8-character, base64url). The format is `[name].[hash].[ext]`. References in code are rewritten automatically.
+
+## Shared Dependency Constraints
+
+- Only packages listed in an app's `shared` are shared, and only for that app; everything else stays bundled
+- Only JavaScript entry points are shared: CSS, JSON and asset subpaths of a shared package stay bundled
+- The URL is chosen by the installed version's compatibility line (`vue@3`, `lib@0.4`), not by the range in `shared` or `package.json`; a range that does not accept the shared version is a warning, not an error
+- A package can be shared and external at once only by mistake: the build warns, and the external setting wins
+- `_shared/` must be served from the same origin and `--rootBase` as the apps, since apps import it by root-relative URL
+- A build needs each shared package installed for at least one app in the workspace
+
+See [Shared Dependencies](./shared-dependencies).
 
 ## Dev Server Constraints
 

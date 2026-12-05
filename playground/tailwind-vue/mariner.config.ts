@@ -5,9 +5,5 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineMarinerConfig({
   mariner: 'tailwind-vue',
   plugins: [vue(), tailwindcss()],
-  build: {
-    rolldownOptions: {
-      external: ['vue'],
-    },
-  },
+  shared: ['vue'],
 })

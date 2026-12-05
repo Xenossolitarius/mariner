@@ -146,6 +146,26 @@ describe('resolveVirtualNavigators', () => {
         expect(result).toEqual({ id: '/my-base/app1/navigator.js', external: true })
       })
 
+      it('resolves navigators of apps outside the build (sail build --navigator app1)', () => {
+        const shared = {
+          mariner: 'shared',
+          root: '/shared',
+          configFile: null,
+          packageJson: null,
+          isJs: false,
+          isValid: true,
+        }
+        const options = createOptions({
+          setup: { projects: [shared], global: { fleet: null } } as ServerOptions['setup'],
+          projects: [{ ...shared, mariner: 'app1', root: '/app1' }],
+          commands: { command: 'build', mode: 'production', rootBase: '' } as ServerOptions['commands'],
+        })
+        const plugin = getPlugin('/', options)
+        callConfig(plugin, {}, 'build')
+
+        expect(callResolveId(plugin, 'navigator:shared')).toEqual({ id: '/shared/navigator.js', external: true })
+      })
+
       it('handles empty rootBase', () => {
         const options = createOptions({
           commands: { command: 'build', mode: 'production', rootBase: '' } as ServerOptions['commands'],

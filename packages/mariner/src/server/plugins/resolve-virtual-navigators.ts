@@ -5,7 +5,11 @@ import { NAVIGATOR_MODULE_PREFIX } from '../../constants'
 import type { MarinerProject } from '../../setup/setup'
 
 export function resolveVirtualNavigators(base: string, options: ServerOptions): Plugin {
-  const navigators = options.projects.map((proj) => proj.mariner)
+  // Every app discovered, not just the ones selected: `sail build --navigator app1` must still
+  // resolve app1's `navigator:shared` to /shared/navigator.js, built and deployed on its own
+  const navigators = [
+    ...new Set([...(options.setup?.projects ?? []), ...options.projects].map((proj) => proj.mariner)),
+  ].filter((name): name is string => !!name)
   const navigatorTags = navigators.map((nav) => `${NAVIGATOR_MODULE_PREFIX}${nav}`)
 
   const rootBasePath = options.commands.rootBase ? `/${options.commands.rootBase}` : ''

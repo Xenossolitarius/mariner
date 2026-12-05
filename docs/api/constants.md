@@ -1,6 +1,6 @@
 # Constants
 
-Exported from `mariner-fe`.
+Internal constants, listed for reference: they are not exported from `mariner-fe`.
 
 ## FILES
 
@@ -14,6 +14,11 @@ const FILES = {
   typeDir: '.mariner', // Generated types directory
   typeFile: 'mariner.d.ts', // Generated type definitions file
   cargo: 'cargo', // Cargo data file name (without extension)
+  cargoData: 'cargo-data', // Per-request cargo module served by `sail serve` (SSR builds)
+  manifest: 'mariner-manifest.json', // Per-app build manifest
+  importMap: 'importmap', // Import map, written as importmap.json and importmap.js
+  sharedDir: '_shared', // Directory of dependencies shared by URL
+  sharedManifest: 'mariner-shared.json', // Manifest of the shared dependency builds
 }
 ```
 
@@ -37,14 +42,6 @@ The prefix for framework-level environment variables.
 
 ```ts
 const MARINER_ENV_PREFIX = 'MARINER_'
-```
-
-## CARGO_GLOBAL
-
-The variable name used for cargo data injection in SSR mode.
-
-```ts
-const CARGO_GLOBAL = '__MARINER_CARGO__'
 ```
 
 ## CARGO_VIRTUAL_MODULE

@@ -478,7 +478,12 @@ describe('createDevServer', () => {
     await createDevServer(opts)
 
     expect(createSharedNavServers).toHaveBeenCalledTimes(1)
-    expect(createSharedNavServers).toHaveBeenCalledWith(opts, opts.fleetGroups[0], 10001)
+    expect(createSharedNavServers).toHaveBeenCalledWith(
+      opts,
+      opts.fleetGroups[0],
+      10001,
+      expect.objectContaining({ enabled: false }),
+    )
   })
 
   it('handles fleet groups with isolated mode', async () => {

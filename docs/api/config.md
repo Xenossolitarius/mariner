@@ -42,13 +42,29 @@ type MarinerUserConfig = {
   mariner: string
   /** Override the default mount target ID */
   mountId?: string
+  /** Dependencies loaded from one URL (/_shared/vue@3/index.js) instead of bundled */
+  shared?: SharedConfig
 } & UserConfig
+
+type SharedConfig = string[] | Record<string, string>
 ```
 
-| Field     | Type     | Required | Description                                        |
-| --------- | -------- | -------- | -------------------------------------------------- |
-| `mariner` | `string` | Yes      | App name, used for URL routing. Will be slugified. |
-| `mountId` | `string` | No       | Force a specific mount element ID.                 |
+| Field     | Type           | Required | Description                                                               |
+| --------- | -------------- | -------- | ------------------------------------------------------------------------- |
+| `mariner` | `string`       | Yes      | App name, used for URL routing. Will be slugified.                        |
+| `mountId` | `string`       | No       | Force a specific mount element ID.                                        |
+| `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none. |
+
+### shared
+
+```ts
+shared: ['vue', 'pinia'] // ranges from the app's package.json
+shared: {
+  vue: '^3.5.0'
+} // ranges given here
+```
+
+Every listed package is loaded from `/{rootBase}/_shared/{name}@{line}/…`, built once for all apps that share it. Packages not listed stay bundled. `build.rolldownOptions.external` still works for dependencies the host page provides. `SharedConfig` is exported from `mariner-fe` as a type. See [Shared Dependencies](../guide/shared-dependencies).
 
 All standard Vite config fields (`plugins`, `build`, `css`, `resolve`, etc.) are also accepted.
 

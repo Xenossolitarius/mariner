@@ -1,0 +1,239 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { MarinerProject } from '../../setup/setup'
+import type { SharedUsage } from '../shared/types'
+import {
+  navigatorOutput,
+  createPointerSource,
+  contentHash,
+  subresourceIntegrity,
+  type AppManifest,
+  type NavigatorOutputOptions,
+} from './navigator-output'
+
+let tmp: string
+let outDir: string
+
+const write = (file: string, content: string) => {
+  fs.mkdirSync(path.dirname(path.join(outDir, file)), { recursive: true })
+  fs.writeFileSync(path.join(outDir, file), content)
+}
+const read = (file: string) => fs.readFileSync(path.join(outDir, file), 'utf-8')
+const manifestOf = (dir: string) => JSON.parse(read(path.join(dir, 'mariner-manifest.json'))) as AppManifest
+
+/** A real app directory with a navigator.ts (and optionally a cargo.ts) */
+const project = (name: string, { cargo = false } = {}): MarinerProject => {
+  const root = path.join(tmp, 'apps', name)
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'navigator.ts'), 'export const navigator = {}')
+  if (cargo) fs.writeFileSync(path.join(root, 'cargo.ts'), 'export const cargo = () => ({})')
+  return { mariner: name, root, navigator: 'navigator.ts', isValid: true } as MarinerProject
+}
+
+type FakeChunk = {
+  type: 'chunk'
+  fileName: string
+  isEntry: boolean
+  facadeModuleId: string | null
+  exports: string[]
+  imports: string[]
+  dynamicImports: string[]
+}
+const chunk = (fileName: string, extra: Partial<FakeChunk> = {}): FakeChunk => ({
+  type: 'chunk',
+  fileName,
+  isEntry: false,
+  facadeModuleId: null,
+  exports: [],
+  imports: [],
+  dynamicImports: [],
+  ...extra,
+})
+/** The entry chunk Rolldown emits for a project's navigator (its id is the real path, as Vite resolves it) */
+const entry = (fileName: string, of: MarinerProject, extra: Partial<FakeChunk> = {}) =>
+  chunk(fileName, { isEntry: true, facadeModuleId: fs.realpathSync(path.join(of.root, of.navigator!)), ...extra })
+const asset = (fileName: string) => ({ type: 'asset' as const, fileName })
+
+const runWriteBundle = async (options: NavigatorOutputOptions, bundle: Record<string, unknown>) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const plugin = navigatorOutput(options) as any
+  await plugin.writeBundle({ dir: outDir }, bundle)
+}
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(tmpdir(), 'mariner-output-'))
+  outDir = path.join(tmp, 'dist')
+  fs.mkdirSync(outDir)
+})
+
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+describe('createPointerSource', () => {
+  it('re-exports everything from the hashed module', () => {
+    expect(createPointerSource('navigator-abc.js', ['navigator'])).toBe('export * from "./navigator-abc.js"\n')
+  })
+
+  it('also re-exports default, which export * leaves out', () => {
+    expect(createPointerSource('navigator-abc.js', ['default', 'x'])).toContain(
+      'export { default } from "./navigator-abc.js"',
+    )
+  })
+})
+
+describe('hashes', () => {
+  it('contentHash is short, stable and filename-safe', () => {
+    expect(contentHash('a')).toBe(contentHash('a'))
+    expect(contentHash('a')).not.toBe(contentHash('b'))
+    expect(contentHash('a')).toMatch(/^[\w-]{8}$/)
+  })
+
+  it('subresourceIntegrity is a sha384 SRI string', () => {
+    expect(subresourceIntegrity('a')).toMatch(/^sha384-[A-Za-z0-9+/]+=*$/)
+  })
+})
+
+describe('navigatorOutput (isolated app)', () => {
+  const code = 'import "./chunk-Aa.js"; import { pinia } from "/shared/navigator.js"; export const navigator = {}'
+
+  beforeEach(async () => {
+    write('navigator.js', code)
+    write('chunk-Aa.js', 'export const a = 1')
+    write('lazy-Bb.js', 'export const b = 1')
+    write('logo.Cc.svg', '<svg/>')
+    const app1 = project('app1', { cargo: true })
+    await runWriteBundle(
+      { projects: [app1] },
+      {
+        'navigator.js': entry('navigator.js', app1, {
+          exports: ['navigator', 'cargo'],
+          imports: ['chunk-Aa.js', '/shared/navigator.js', '/app1/navigator.js'],
+          dynamicImports: ['lazy-Bb.js', '/lazy/navigator.js'],
+        }),
+        'chunk-Aa.js': chunk('chunk-Aa.js'),
+        'lazy-Bb.js': chunk('lazy-Bb.js'),
+        'logo.Cc.svg': asset('logo.Cc.svg'),
+        '.vite/manifest.json': asset('.vite/manifest.json'),
+      },
+    )
+  })
+
+  it('moves the code to a file named after the hash of its final bytes', () => {
+    const hashed = `navigator-${contentHash(code)}.js`
+    expect(read(hashed)).toBe(code)
+  })
+
+  it('turns navigator.js into a pointer to the hashed module', () => {
+    expect(read('navigator.js')).toBe(createPointerSource(`navigator-${contentHash(code)}.js`, ['navigator', 'cargo']))
+  })
+
+  it('writes the app manifest', () => {
+    const hashed = `navigator-${contentHash(code)}.js`
+    const manifest = manifestOf('.')
+    expect(manifest).toMatchObject({
+      version: 1,
+      name: 'app1',
+      entry: hashed,
+      pointer: 'navigator.js',
+      exports: ['cargo', 'navigator'],
+      navigators: ['lazy', 'shared'], // its own URL and non-navigator externals are left out
+      shared: {},
+      cargo: 'baked',
+    })
+    expect(manifest.files).toEqual([hashed, 'chunk-Aa.js', 'lazy-Bb.js', 'logo.Cc.svg'])
+  })
+
+  it('records the integrity of every JavaScript module, not of assets', () => {
+    const manifest = manifestOf('.')
+    expect(Object.keys(manifest.integrity).sort()).toEqual(
+      [`navigator-${contentHash(code)}.js`, 'chunk-Aa.js', 'lazy-Bb.js'].sort(),
+    )
+    expect(manifest.integrity['chunk-Aa.js']).toBe(subresourceIntegrity('export const a = 1'))
+  })
+})
+
+describe('navigatorOutput (details)', () => {
+  it('renames the sourcemap with the module and points the comment at it', async () => {
+    write('navigator.js', 'export const navigator = {}\n//# sourceMappingURL=navigator.js.map\n')
+    write('navigator.js.map', '{}')
+    const app1 = project('app1')
+    await runWriteBundle(
+      { projects: [app1] },
+      { 'navigator.js': entry('navigator.js', app1, { exports: ['navigator'] }) },
+    )
+    const hashed = `navigator-${contentHash('export const navigator = {}')}.js`
+    expect(read(hashed)).toContain(`//# sourceMappingURL=${hashed}.map`)
+    expect(fs.existsSync(path.join(outDir, `${hashed}.map`))).toBe(true)
+    expect(fs.existsSync(path.join(outDir, 'navigator.js.map'))).toBe(false)
+  })
+
+  it('recognises navigator imports under the rootBase', async () => {
+    write('navigator.js', 'x')
+    const app1 = project('app1')
+    await runWriteBundle(
+      { projects: [app1], rootBase: 'cdn' },
+      { 'navigator.js': entry('navigator.js', app1, { imports: ['/cdn/shared/navigator.js', '/other/navigator.js'] }) },
+    )
+    expect(manifestOf('.').navigators).toEqual(['shared'])
+  })
+
+  it('handles shared-fleet output: one entry per app dir, chunks in ../chunks', async () => {
+    write('app1/navigator.js', 'import "../chunks/common-Zz.js"; export const navigator = 1')
+    write('shared/navigator.js', 'export const pinia = 1')
+    write('chunks/common-Zz.js', 'export {}')
+    const app1 = project('app1')
+    const shared = project('shared')
+    await runWriteBundle(
+      {
+        projects: [app1, shared],
+        sharedUsage: (name): Record<string, SharedUsage> =>
+          name === 'app1'
+            ? { 'vue@3': { name: 'vue', range: '^3.5.0', version: '3.5.47', line: '3', specifiers: ['vue'] } }
+            : {},
+      },
+      {
+        'app1/navigator.js': entry('app1/navigator.js', app1, {
+          exports: ['navigator'],
+          imports: ['chunks/common-Zz.js'],
+        }),
+        'shared/navigator.js': entry('shared/navigator.js', shared, { exports: ['pinia'] }),
+        'chunks/common-Zz.js': chunk('chunks/common-Zz.js'),
+      },
+    )
+    const manifest = manifestOf('app1')
+    expect(manifest.files).toContain('../chunks/common-Zz.js')
+    expect(manifest.integrity['../chunks/common-Zz.js']).toBe(subresourceIntegrity('export {}'))
+    expect(manifest.shared['vue@3'].version).toBe('3.5.47')
+    expect(read('app1/navigator.js')).toContain(manifest.entry)
+    expect(manifestOf('shared').exports).toEqual(['pinia'])
+  })
+
+  it('skips projects whose entry is not in the bundle, and entries of other modules', async () => {
+    write('worker.js', 'x')
+    await runWriteBundle(
+      { projects: [project('gone')] },
+      { 'worker.js': chunk('worker.js', { isEntry: true, facadeModuleId: path.join(tmp, 'worker.ts') }) },
+    )
+    expect(fs.readdirSync(outDir)).toEqual(['worker.js'])
+  })
+
+  it('records how cargo is delivered: baked, per request (SSR), or not at all', async () => {
+    const withCargo = project('with', { cargo: true })
+    const without = project('without')
+    const bundle = {
+      'with/navigator.js': entry('with/navigator.js', withCargo),
+      'without/navigator.js': entry('without/navigator.js', without),
+    }
+    const run = async (ssr: boolean) => {
+      write('with/navigator.js', 'a')
+      write('without/navigator.js', 'b')
+      await runWriteBundle({ projects: [withCargo, without], ssr }, bundle)
+      return [manifestOf('with').cargo, manifestOf('without').cargo]
+    }
+    expect(await run(false)).toEqual(['baked', null])
+    expect(await run(true)).toEqual(['runtime', null])
+  })
+})

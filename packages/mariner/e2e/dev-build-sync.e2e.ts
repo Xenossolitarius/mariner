@@ -1,4 +1,5 @@
 import { test, expect } from './setup'
+import { fetchNavigatorCode } from './helpers'
 
 // Sync tests: verify dev server and built output produce consistent results.
 // Both servers must be running (dev on :3000, built on :4173).
@@ -115,11 +116,8 @@ test.describe('dev vs build — navigator shape', () => {
 
 test.describe('dev vs build — cross-app import targets', () => {
   test('app1: shared dependency present in both dev and build', async ({ request }) => {
-    const devResp = await request.fetch(`${DEV}/app1/navigator.js`)
-    const buildResp = await request.fetch(`${BUILD}/app1/navigator.js`)
-
-    const devCode = await devResp.text()
-    const buildCode = await buildResp.text()
+    const devCode = await (await request.fetch(`${DEV}/app1/navigator.js`)).text()
+    const buildCode = await fetchNavigatorCode(request, `${BUILD}/app1/navigator.js`)
 
     // Both should reference /shared/navigator.js (static import in navigator.ts)
     expect(devCode).toContain('/shared/navigator.js')
@@ -131,11 +129,8 @@ test.describe('dev vs build — cross-app import targets', () => {
   })
 
   test('app2: same navigator dependencies in dev and build', async ({ request }) => {
-    const devResp = await request.fetch(`${DEV}/app2/navigator.js`)
-    const buildResp = await request.fetch(`${BUILD}/app2/navigator.js`)
-
-    const devCode = await devResp.text()
-    const buildCode = await buildResp.text()
+    const devCode = await (await request.fetch(`${DEV}/app2/navigator.js`)).text()
+    const buildCode = await fetchNavigatorCode(request, `${BUILD}/app2/navigator.js`)
 
     expect(devCode).toContain('/shared/navigator.js')
     expect(buildCode).toContain('/shared/navigator.js')
@@ -146,11 +141,8 @@ test.describe('dev vs build — cross-app import targets', () => {
 
   test('leaf apps: no navigator imports in both dev and build', async ({ request }) => {
     for (const app of LEAF_APPS) {
-      const devResp = await request.fetch(`${DEV}/${app}/navigator.js`)
-      const buildResp = await request.fetch(`${BUILD}/${app}/navigator.js`)
-
-      const devCode = await devResp.text()
-      const buildCode = await buildResp.text()
+      const devCode = await (await request.fetch(`${DEV}/${app}/navigator.js`)).text()
+      const buildCode = await fetchNavigatorCode(request, `${BUILD}/${app}/navigator.js`)
 
       const devImports = devCode.match(/\/[\w-]+\/navigator\.js/g) || []
       const buildImports = buildCode.match(/\/[\w-]+\/navigator\.js/g) || []
@@ -177,7 +169,7 @@ test.describe('dev vs build — all navigators serve successfully', () => {
   test('every navigator response contains export keyword in both modes', async ({ request }) => {
     for (const app of ALL_APPS) {
       const devCode = await (await request.fetch(`${DEV}/${app}/navigator.js`)).text()
-      const buildCode = await (await request.fetch(`${BUILD}/${app}/navigator.js`)).text()
+      const buildCode = await fetchNavigatorCode(request, `${BUILD}/${app}/navigator.js`)
 
       expect(devCode, `dev ${app} should have exports`).toContain('export')
       expect(buildCode, `build ${app} should have exports`).toContain('export')

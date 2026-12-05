@@ -12,13 +12,11 @@ import react from '@vitejs/plugin-react'
 export default defineMarinerConfig({
   mariner: 'app3',
   plugins: [react()],
-  build: {
-    rolldownOptions: {
-      external: ['react', 'react-dom'],
-    },
-  },
+  shared: ['react', 'react-dom'],
 })
 ```
+
+`react`, `react/jsx-runtime` and `react-dom/client` are loaded from `/_shared/`, so every React app on the page uses one React. See [Shared Dependencies](../guide/shared-dependencies).
 
 ## Navigator
 

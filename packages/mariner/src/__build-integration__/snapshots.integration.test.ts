@@ -1,5 +1,7 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { buildSharedDeps } from '../server/shared/build-shared'
 import { generateTypes } from '../server/generate-types/generate-types'
 import { generateMarinerTypeFile } from '../server/generate-types/combine'
 import { getMarinerSetup } from '../setup'
@@ -7,6 +9,7 @@ import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { readNavigatorCode } from './navigator-code'
 
 // Snapshot tests for generated files.
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -34,7 +37,7 @@ function normalizeHashes(str: string): string {
 
 /** Strip chunk hashes: `navigator-A1b2C3d4.js` → `navigator-[hash].js` */
 function normalizeChunkHashes(str: string): string {
-  return str.replace(/-[A-Za-z0-9_]{8}\.js/g, '-[hash].js')
+  return str.replace(/-[A-Za-z0-9_-]{8}\.js(?!\w)/g, '-[hash].js')
 }
 
 /** Normalize a manifest.json: replace hash values in filenames */
@@ -51,12 +54,23 @@ function normalizeManifest(manifest: Record<string, unknown>): Record<string, un
   return normalized
 }
 
-/** Extract import/export lines from bundled JS */
-function extractImportExportLines(code: string): string[] {
-  return code
-    .split('\n')
-    .filter((line) => /^(import|export)\s/.test(line.trim()))
-    .map((line) => normalizeHashes(normalizeChunkHashes(line.trim())))
+/**
+ * The module's interface, independent of minification: the specifiers it imports (statically or
+ * dynamically) and the names it exports
+ */
+function extractModuleInterface(code: string): { imports: string[]; exports: string[] } {
+  const imports = [...code.matchAll(/\b(?:from|import)\s*\(?\s*["'`]([^"'`]+)["'`]/g)].map((match) =>
+    normalizeHashes(normalizeChunkHashes(match[1])),
+  )
+  const exports = [...code.matchAll(/\bexport\s*\{([^}]*)\}/g)].flatMap((match) =>
+    match[1].split(',').map((part) =>
+      part
+        .trim()
+        .split(/\s+as\s+/)
+        .pop()!,
+    ),
+  )
+  return { imports: [...new Set(imports)].sort(), exports: [...new Set(exports)].filter(Boolean).sort() }
 }
 
 beforeAll(async () => {
@@ -64,7 +78,8 @@ beforeAll(async () => {
   process.chdir(monorepoRoot)
 
   // Build if needed
-  const distExists = await fs.stat(path.join(distDir, 'shared', 'navigator.js')).catch(() => null)
+  // _shared/mariner-shared.json is written last: it marks a complete build
+  const distExists = await fs.stat(path.join(distDir, '_shared', 'mariner-shared.json')).catch(() => null)
   if (!distExists) {
     await fs.rm(distDir, { recursive: true, force: true }).catch(() => {})
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
@@ -73,6 +88,7 @@ beforeAll(async () => {
     for (const project of allProjects) {
       await buildNavigator(opts, project)
     }
+    await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
   } else {
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
     allProjects = setup.projects.filter((p) => p.isValid)
@@ -142,38 +158,38 @@ describe('snapshot tests', () => {
 
   describe('navigator.js import/export structure', () => {
     it('app1 imports match snapshot (vue + shared + lazy)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('app2 imports match snapshot (vue + shared + js-test)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app2', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'app2'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('app3 imports match snapshot (React)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app3', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'app3'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('shared imports match snapshot (leaf — no navigators)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('lazy imports match snapshot (leaf — no navigators)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'lazy', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'lazy'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('js-test imports match snapshot (leaf — no navigators)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'js-test', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'js-test'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
 
     it('envs imports match snapshot (leaf — no navigators)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'envs', 'navigator.js'), 'utf-8')
-      expect(extractImportExportLines(code)).toMatchSnapshot()
+      const code = await readNavigatorCode(path.join(distDir, 'envs'))
+      expect(extractModuleInterface(code)).toMatchSnapshot()
     })
   })
 

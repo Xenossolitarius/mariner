@@ -38,18 +38,20 @@ function resolveCargo(options: ResolveCargoOptions): Plugin
 type ResolveCargoOptions = {
   projects: MarinerProject[]
   ssr?: boolean
+  rootBase?: string
 }
 ```
 
-| Field      | Type               | Description                                                                                 |
-| ---------- | ------------------ | ------------------------------------------------------------------------------------------- |
-| `projects` | `MarinerProject[]` | Projects to scan for `cargo.ts` files                                                       |
-| `ssr`      | `boolean`          | When `true`, replaces `useCargo()` with `__MARINER_CARGO__` reference instead of baked data |
+| Field      | Type               | Description                                                                                   |
+| ---------- | ------------------ | --------------------------------------------------------------------------------------------- |
+| `projects` | `MarinerProject[]` | Projects to scan for `cargo.ts` files                                                         |
+| `ssr`      | `boolean`          | When `true`, cargo is imported from `/{rootBase}/{appname}/cargo-data.js` instead of baked in |
+| `rootBase` | `string`           | Base path the navigators are served from, for the `cargo-data.js` URL                         |
 
 ### Plugin hooks
 
 - **`resolveId`**: Resolves `virtual:mariner-cargo?root=...` to internal ID
-- **`load`**: Runs the cargo function and returns `export default {...data}` (or `__MARINER_CARGO__` in SSR)
+- **`load`**: Runs the cargo function and returns `export default {...data}` (in SSR, re-exports the default of the app's `cargo-data.js`)
 - **`transform`**: Replaces `useCargo()` / `useCargo<T>()` calls with an import from the virtual module
 
 ::: info

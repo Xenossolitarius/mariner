@@ -114,7 +114,9 @@ describe('package build — bundle sizes', () => {
   it('CLI bundle is self-contained but reasonable', () => {
     const size = fileSize('cli/index.mjs')
     console.log(`    📄 cli/index.mjs: ${formatKB(size)}`)
-    expect(size).toBeLessThan(50 * 1024)
+    // First-party code only: bundled libraries go to _chunks/libs/. ~82 KB with the dev, build and
+    // serve servers, shared dependencies and the import map
+    expect(size).toBeLessThan(100 * 1024)
     expect(size).toBeGreaterThan(10 * 1024) // should have real code
   })
 
@@ -125,7 +127,9 @@ describe('package build — bundle sizes', () => {
     console.log(`    📄 build/worker.mjs: ${formatKB(buildWorker)}`)
     console.log(`    📄 generate-types/worker.mjs: ${formatKB(typesWorker)}`)
 
-    expect(buildWorker).toBeLessThan(10 * 1024)
+    // The build worker holds the build plugins: navigators, cargo, assets, output hashing and shared
+    // dependency resolution (~22 KB)
+    expect(buildWorker).toBeLessThan(30 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
   })
 })

@@ -19,6 +19,8 @@ export type DevCommandOptions = {
 
 export type BuildCommandOptions = {
   ssr?: true
+  /** Origin the built files are served from, for absolute URLs in the import map */
+  publicUrl?: string
 }
 
 export const createServer = (options: ServerOptions) => {

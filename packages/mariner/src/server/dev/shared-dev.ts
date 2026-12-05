@@ -1,4 +1,6 @@
 import { createServer as createViteServer, type Plugin } from 'vite'
+import type { SharedDev } from '../shared/dev-shared'
+import { mergeShared } from '../shared/packages'
 import path from 'node:path'
 import fs from 'node:fs'
 import { ServerOptions } from '../server'
@@ -78,6 +80,7 @@ export const createSharedNavServers = async (
   serverOps: ServerOptions,
   group: ResolvedFleetGroup,
   hmrPortBase: number,
+  sharedDev?: SharedDev,
 ): Promise<AppRoute[]> => {
   const { port, hostname, secure } = getServerUrl(serverOps)
   const rootBasePath = serverOps.commands.rootBase ? `/${serverOps.commands.rootBase}` : ''
@@ -110,6 +113,8 @@ export const createSharedNavServers = async (
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
       ...mergedPlugins,
+      // One module graph for the whole fleet: what any app shares, every app shares
+      ...(sharedDev?.enabled ? [sharedDev.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))] : []),
       resolveVirtualNavigatorsShared(group.projects, serverOps),
       resolveSharedPublicAssets(group.projects, commonRoot),
       resolveCargo({ projects: group.projects }),

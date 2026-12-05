@@ -3,6 +3,8 @@
 exports[`snapshot tests > dist file listing per app > app1 file listing matches snapshot 1`] = `
 [
   ".vite",
+  "mariner-manifest.json",
+  "navigator-[hash].js",
   "navigator.js",
   "vite.[hash].svg",
   "vite.svg",
@@ -13,6 +15,8 @@ exports[`snapshot tests > dist file listing per app > app1 file listing matches 
 exports[`snapshot tests > dist file listing per app > app3 file listing matches snapshot 1`] = `
 [
   ".vite",
+  "mariner-manifest.json",
+  "navigator-[hash].js",
   "navigator.js",
   "react.[hash].svg",
   "vite.[hash].svg",
@@ -23,6 +27,8 @@ exports[`snapshot tests > dist file listing per app > app3 file listing matches 
 exports[`snapshot tests > dist file listing per app > lazy file listing matches snapshot 1`] = `
 [
   ".vite",
+  "mariner-manifest.json",
+  "navigator-[hash].js",
   "navigator.js",
   "vite.svg",
 ]
@@ -31,6 +37,8 @@ exports[`snapshot tests > dist file listing per app > lazy file listing matches 
 exports[`snapshot tests > dist file listing per app > shared file listing matches snapshot 1`] = `
 [
   ".vite",
+  "mariner-manifest.json",
+  "navigator-[hash].js",
   "navigator.js",
   "vite.svg",
 ]
@@ -145,16 +153,82 @@ declare module 'navigator:tailwind-vue' {
 }"
 `;
 
-exports[`snapshot tests > navigator.js import/export structure > app1 imports match snapshot (vue + shared + lazy) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > app1 imports match snapshot (vue + shared + lazy) 1`] = `
+{
+  "exports": [
+    "cargo",
+    "navigator",
+  ],
+  "imports": [
+    "/_shared/vue@3/index.js",
+    "/lazy/navigator.js",
+    "/shared/navigator.js",
+  ],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > app2 imports match snapshot (vue + shared + js-test) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > app2 imports match snapshot (vue + shared + js-test) 1`] = `
+{
+  "exports": [
+    "navigator",
+  ],
+  "imports": [
+    "/_shared/vue@3/index.js",
+    "/envs/navigator.js",
+    "/js-test/navigator.js",
+    "/shared/navigator.js",
+  ],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > app3 imports match snapshot (React) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > app3 imports match snapshot (React) 1`] = `
+{
+  "exports": [
+    "navigator",
+  ],
+  "imports": [
+    "/_shared/react-dom@19/client.js",
+    "/_shared/react@19/index.js",
+    "/_shared/react@19/jsx-runtime.js",
+  ],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > envs imports match snapshot (leaf — no navigators) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > envs imports match snapshot (leaf — no navigators) 1`] = `
+{
+  "exports": [
+    "MARINER_GLOBAL_VARIABLE",
+  ],
+  "imports": [],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > js-test imports match snapshot (leaf — no navigators) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > js-test imports match snapshot (leaf — no navigators) 1`] = `
+{
+  "exports": [
+    "shout",
+  ],
+  "imports": [],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > lazy imports match snapshot (leaf — no navigators) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > lazy imports match snapshot (leaf — no navigators) 1`] = `
+{
+  "exports": [
+    "lazy",
+  ],
+  "imports": [],
+}
+`;
 
-exports[`snapshot tests > navigator.js import/export structure > shared imports match snapshot (leaf — no navigators) 1`] = `[]`;
+exports[`snapshot tests > navigator.js import/export structure > shared imports match snapshot (leaf — no navigators) 1`] = `
+{
+  "exports": [
+    "pinia",
+    "useCounter",
+  ],
+  "imports": [
+    "/_shared/pinia@4/index.js",
+  ],
+}
+`;

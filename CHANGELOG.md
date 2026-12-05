@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Requires Node.js `^22.18.0 || ^24.11.0 || >=26.0.0` (was `>=20.19`). Node 20 is end-of-life, and the bundled CLI libraries and `rolldown-plugin-dts` need Node 22.18+
 - `vite` peer dependency narrowed to `^8.0.0` (was `^5 || ^6 || ^7 || ^8`): Mariner configures builds through Vite 8's `rolldownOptions`
 - The CLI is `sail` (alias `sail-cli`), the name its `--help` always used; the `mariner` and `mariner-cli` executables are removed. Replace `mariner dev` with `sail dev`, and so on, in scripts
+- A built navigator is two files: `navigator.js`, a stable pointer (`export * from "./navigator-[hash].js"`), and `navigator-[hash].js`, the code. Importing `/{app}/navigator.js` by URL works as before; tools that read `dist/{app}/navigator.js` as the code (to inline it into a template, say) must read the file named by `entry` in `mariner-manifest.json` instead
+- SSR builds (`--ssr`) load cargo from `/{app}/cargo-data.js`, which `sail serve` answers per request, instead of `sail serve` prepending `const __MARINER_CARGO__=…` to the navigator. Build and serve with the same major version. When cargo fails, `useCargo()` returns `null`
+- `sail serve --rootBase <base>` reads the build from `{dist}/{base}`, where `sail build --rootBase <base>` writes it. If you passed the base in `--dist` too (`--dist dist/<base>`), drop it
+
+### Added
+
+- `shared` config option: dependencies loaded from one URL (`/_shared/vue@3/index.js`) instead of bundled into every app, so all apps on a page use one copy. Each package is built once per compatibility line (major, `0.minor` below 1.0) from the highest version installed, with every entry point the apps import; shared packages import each other (`pinia` → `vue`) from `/_shared/` too. CommonJS packages such as React keep their named exports. The build warns when an app's declared range does not accept the version built for its line. Bundling stays the default, and `build.rolldownOptions.external` still works for dependencies the host page provides
+- Shared dependencies in `sail dev`: the dev server serves development builds from the same `/_shared/` URLs, rebuilding a package (and reloading pages) when an app imports a new entry point of it
+- `mariner-manifest.json` next to each navigator: entry, exports, immutable files, sha384 integrity, imported navigators, shared dependencies and cargo mode
+- Optional import map: `sail build` writes `importmap.json` and `importmap.js`, mapping every stable URL to its hashed module, with `navigator:<name>` names and integrity. `--public-url <origin>` makes its URLs absolute for pages on another origin; `sail map` writes it again for a dist directory merged from separate builds, re-indexing `_shared/` from each package's `mariner-package.json`
+- `sail serve` cache headers: `immutable` for content-hashed files, `no-cache` for pointers, the import map and manifests, `no-store` for `cargo-data.js`. It serves `_shared/` and the import map, answers `HEAD`, and rejects other methods with `405`
 
 ### Changed
 
@@ -20,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rolldown` and `rolldown-plugin-dts` are dependencies; `typescript` (`>=5`) is an optional peer dependency
 - Updated dependencies: `glob` 15, `vite-plugin-css-injected-by-js` 5, and in the bundled CLI `chalk` 6, `ora` 10, `boxen` 9, `commander` 15, `inquirer` 14
 - Bundled with obuild (Rolldown) instead of unbuild; licenses of bundled dependencies ship in `dist/THIRD-PARTY-LICENSES.md`
+- `sail serve` reads files from disk per request: a redeployed navigator or cargo is served without a restart
 
 ### Fixed
 
@@ -28,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--version` always printed `1.0.0`; it now reports the installed mariner-fe version
 - The interactive project picker pre-selected invalid projects, which were then returned even though they were shown as disabled
 - Docs named the type generation command `generate-types`; it is `generate`
+- `--rootBase` with slashes (`/mfe`, `mfe/`) produced `//mfe/…` URLs; the slashes are now ignored
+- `sail build --navigator <app>` failed when the app imports another app (`navigator:shared`) that is not part of the same build: "failed to resolve import". Apps outside the build now resolve to their URL, so each app can be built and deployed on its own
+- `sail serve` sent static files without a `Content-Type`, missed `navigator.js` requests that had a query string, and let a path with `..` read files outside the dist directory
 
 ## [2.1.0] - 2026-03-24
 

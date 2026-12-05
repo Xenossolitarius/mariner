@@ -20,6 +20,18 @@ vi.mock('../worker-pool', () => ({
   }),
 }))
 vi.mock('../plugins/transform-build-assets', () => ({ transformBuildAssets: vi.fn(() => ({ name: 'assets' })) }))
+vi.mock('../shared/build-shared', () => ({ buildSharedDeps: vi.fn().mockResolvedValue(null) }))
+vi.mock('../import-map/import-map', () => ({
+  composeImportMap: vi.fn(() => ({
+    map: { imports: {}, integrity: {} },
+    apps: [],
+    missingNavigators: {},
+    missingShared: {},
+  })),
+  writeImportMap: vi.fn(),
+  importMapProblems: vi.fn(() => []),
+  importMapWarnings: vi.fn(() => []),
+}))
 
 import { build } from 'vite'
 import { loadMarinerConfigFile } from '../../setup'
@@ -138,5 +150,33 @@ describe('createBuildServer', () => {
     const pool = vi.mocked(WorkerPool).mock.results[0].value
     expect(pool.run).toHaveBeenCalledTimes(2)
     expect(pool.close).toHaveBeenCalled()
+  })
+
+  it('then builds the dependencies the apps share into dist/{rootBase}/_shared', async () => {
+    const projects = [makeProject('app1'), { ...makeProject('broken'), isValid: false }]
+    await createBuildServer({ ...makeOpts(projects), commands: { ...makeOpts().commands, rootBase: 'cdn' } })
+
+    const { buildSharedDeps } = await import('../shared/build-shared')
+    expect(buildSharedDeps).toHaveBeenCalledWith({
+      distRoot: expect.stringMatching(/dist[\\/]cdn$/),
+      rootBase: 'cdn',
+      mode: 'production',
+      projects: [projects[0]],
+    })
+  })
+
+  it('and writes the import map next to the apps', async () => {
+    await createBuildServer({
+      ...makeOpts([makeProject('app1')]),
+      commands: { ...makeOpts().commands, rootBase: 'cdn', publicUrl: 'https://cdn.example.com' },
+    })
+
+    const { composeImportMap, writeImportMap } = await import('../import-map/import-map')
+    expect(composeImportMap).toHaveBeenCalledWith({
+      distRoot: expect.stringMatching(/dist[\\/]cdn$/),
+      rootBase: 'cdn',
+      publicUrl: 'https://cdn.example.com',
+    })
+    expect(writeImportMap).toHaveBeenCalledWith(expect.stringMatching(/dist[\\/]cdn$/), { imports: {}, integrity: {} })
   })
 })

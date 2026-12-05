@@ -1,8 +1,23 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices, type Project } from '@playwright/test'
 import path from 'node:path'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../..')
 const cli = path.join(monorepoRoot, 'packages/mariner/src/cli/main.ts')
+
+// Every project runs in Chromium. Firefox and WebKit (Safari) run the shared dependency and import
+// map tests only on request: `pnpm test:e2e:browsers` sets E2E_BROWSERS=1
+const otherBrowsers: Project[] =
+  process.env.E2E_BROWSERS === '1'
+    ? [
+        { name: 'built-client-firefox', device: devices['Desktop Firefox'] },
+        { name: 'built-client-webkit', device: devices['Desktop Safari'] },
+      ].map(({ name, device }) => ({
+        name,
+        testMatch: 'built-client.e2e.ts',
+        grep: /shared dependencies|import map/,
+        use: { ...device, baseURL: 'http://localhost:4173' },
+      }))
+    : []
 
 export default defineConfig({
   testDir: './e2e',
@@ -66,6 +81,7 @@ export default defineConfig({
         baseURL: 'http://localhost:3001',
       },
     },
+    ...otherBrowsers,
   ],
   webServer: [
     {
@@ -76,7 +92,8 @@ export default defineConfig({
       timeout: 30000,
     },
     {
-      command: `npx sirv ${path.join(monorepoRoot, 'dist')} --port 4173 --cors`,
+      // --dev: read files per request (tests add index.html after start); --dotfiles: serve .vite/manifest.json
+      command: `npx sirv ${path.join(monorepoRoot, 'dist')} --port 4173 --cors --dev --dotfiles`,
       port: 4173,
       reuseExistingServer: true,
       timeout: 10000,

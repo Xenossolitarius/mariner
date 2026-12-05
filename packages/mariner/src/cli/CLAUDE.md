@@ -9,9 +9,12 @@ Command-line interface for Mariner, built with Commander.js 15.
 ## Commands (`commands/`)
 
 - `dev` — Start dev server for all discovered microfrontends (default command)
-- `build` — Build all microfrontends in parallel via worker pool
+- `build` — Build all microfrontends in parallel via worker pool; `--ssr`, and `--public-url <origin>` (validated by `normalizePublicUrl` before the build starts)
 - `generate` (in `generate-types.ts`) — Generate `.mariner/mariner.d.ts` from navigator exports
-- `serve` — Serve built navigators with per-request cargo injection (`--port`, `--hostname`, `--rootBase`, `--dist`)
+- `serve` — Serve built navigators with cache headers and per-request `cargo-data.js` (`--port`, `--hostname`, `--rootBase`, `--dist`; reads `{dist}/{rootBase}`)
+- `map` — Write `importmap.json`/`importmap.js` for `{dist}/{rootBase}` (`--rootBase`, `--public-url`, `--dist`); exit code 1 on missing navigators/shared packages, no apps, or a bad URL
+
+`--rootBase` is parsed by `normalizeRootBase` (`commands/shared/server.ts`) in every command: surrounding slashes are dropped, since URLs are built as `/${rootBase}/…`.
 
 All commands follow the pattern: `configure()` first (discovery + selection), then action message, then server creation.
 

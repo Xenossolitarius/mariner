@@ -3,7 +3,7 @@ import { resolveCargo } from './resolve-cargo'
 import fs from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
-import { CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID } from '../../constants'
+import { CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID, CARGO_DATA_PREFIX } from '../../constants'
 import type { MarinerProject } from '../../setup'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -115,19 +115,30 @@ describe('resolveCargo', () => {
       expect(await plugin.load(id)).toBe('export default null')
     })
 
-    it('returns __MARINER_CARGO__ reference in SSR mode', async () => {
+    it('re-exports the per-request cargo data module in SSR mode', async () => {
       const plugin = getPlugin(resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true }))
       const id = `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(dirs.ssr)}`
       const result = await plugin.load(id)
-      expect(result).toBe('export default __MARINER_CARGO__')
+      expect(result).toBe(`export { default } from "${CARGO_DATA_PREFIX}ssr"`)
     })
 
     it('does not run cargo function in SSR mode', async () => {
       // dirs.ssr has a cargo that throws — should succeed because SSR mode doesn't import it
       const plugin = getPlugin(resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true }))
       const id = `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(dirs.ssr)}`
-      const result = await plugin.load(id)
-      expect(result).toContain('__MARINER_CARGO__')
+      await expect(plugin.load(id)).resolves.toContain(CARGO_DATA_PREFIX)
+    })
+  })
+
+  describe('resolveId — SSR cargo data', () => {
+    it('keeps the cargo data module external at /{app}/cargo-data.js', () => {
+      const plugin = getPlugin(resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true }))
+      expect(plugin.resolveId(`${CARGO_DATA_PREFIX}ssr`)).toEqual({ id: '/ssr/cargo-data.js', external: true })
+    })
+
+    it('prefixes the rootBase', () => {
+      const plugin = getPlugin(resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true, rootBase: 'cdn' }))
+      expect(plugin.resolveId(`${CARGO_DATA_PREFIX}ssr`)).toEqual({ id: '/cdn/ssr/cargo-data.js', external: true })
     })
   })
 

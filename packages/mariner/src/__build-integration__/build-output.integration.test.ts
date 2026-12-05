@@ -1,10 +1,13 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { readNavigatorCode } from './navigator-code'
 
 // Deep validation of build output: manifest content, CSS injection, assets, cross-app imports.
 // Requires mariner-fe to be built first.
@@ -27,7 +30,8 @@ beforeAll(async () => {
   process.chdir(monorepoRoot)
 
   // Only build if dist doesn't exist yet (may be built by another test file)
-  const distExists = await fs.stat(path.join(distDir, 'shared', 'navigator.js')).catch(() => null)
+  // _shared/mariner-shared.json is written last: it marks a complete build
+  const distExists = await fs.stat(path.join(distDir, '_shared', 'mariner-shared.json')).catch(() => null)
   if (!distExists) {
     await fs.rm(distDir, { recursive: true, force: true }).catch(() => {})
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
@@ -36,6 +40,7 @@ beforeAll(async () => {
     for (const project of allProjects) {
       await buildNavigator(opts, project)
     }
+    await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
   } else {
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
     allProjects = setup.projects.filter((p) => p.isValid)
@@ -79,19 +84,19 @@ describe('build output deep validation', () => {
 
   describe('CSS injection', () => {
     it('app1 navigator.js contains injected CSS (no separate CSS files)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       // cssInjectedByJs inlines CSS via document.head.appendChild
       expect(code).toContain('document.head')
       expect(code).toContain('appendChild')
     })
 
     it('app2 navigator.js contains injected CSS', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app2', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app2'))
       expect(code).toContain('document.head')
     })
 
     it('shared navigator.js contains injected CSS (shared has style.css)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
       // shared/src/index.ts imports ./style.css
       expect(code).toContain('document.head')
     })
@@ -116,7 +121,7 @@ describe('build output deep validation', () => {
     })
 
     it('asset references in navigator.js use import.meta.resolve', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app2', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app2'))
       // transformBuildAssets rewrites asset imports to import.meta.resolve(...)
       expect(code).toContain('import.meta.resolve')
     })
@@ -124,25 +129,25 @@ describe('build output deep validation', () => {
 
   describe('cross-app import externalization', () => {
     it('app1 externalizes navigator:shared and navigator:lazy', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       expect(code).toContain('/shared/navigator.js')
       // app1's HelloWorld.vue has dynamic import('navigator:lazy')
       expect(code).toContain('/lazy/navigator.js')
     })
 
     it('app2 externalizes navigator:shared and navigator:js-test', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app2', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app2'))
       expect(code).toContain('/shared/navigator.js')
       expect(code).toContain('/js-test/navigator.js')
     })
 
     it('shared has no navigator imports (leaf node)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
       expect(code).not.toContain('/navigator.js')
     })
 
     it('js-test has no navigator imports (leaf node)', async () => {
-      const code = await fs.readFile(path.join(distDir, 'js-test', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'js-test'))
       expect(code).not.toContain('/navigator.js')
     })
   })
@@ -162,12 +167,12 @@ describe('build output deep validation', () => {
     })
 
     it('navigator imports include rootBase prefix', async () => {
-      const code = await fs.readFile(path.join(distDir, rootBase, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, rootBase, 'app1'))
       expect(code).toContain(`/${rootBase}/shared/navigator.js`)
     })
 
     it('asset URLs include rootBase prefix', async () => {
-      const code = await fs.readFile(path.join(distDir, rootBase, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, rootBase, 'app1'))
       expect(code).toContain(`/${rootBase}/app1/`)
     })
   })

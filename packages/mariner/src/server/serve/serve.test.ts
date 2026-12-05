@@ -1,18 +1,16 @@
-import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { loadAppBundles, createServeHandler, createServeServer, type ServeOptions, type AppBundle } from './serve'
+import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-
-const realFs = await vi.importActual<typeof import('node:fs')>('node:fs')
-
-vi.mock('node:fs', () => ({
-  default: {
-    readdirSync: vi.fn(),
-    existsSync: vi.fn(),
-    readFileSync: vi.fn(),
-  },
-}))
+import {
+  loadAppBundles,
+  createServeHandler,
+  createServeServer,
+  CACHE_IMMUTABLE,
+  CACHE_REVALIDATE,
+  type ServeOptions,
+} from './serve'
 
 vi.mock('node:http', () => ({
   default: {
@@ -20,220 +18,205 @@ vi.mock('node:http', () => ({
   },
 }))
 
-import fs from 'node:fs'
 import http from 'node:http'
 
-// Create real temp cargo file for integration-style tests
-const tempDir = path.join(tmpdir(), `mariner-serve-test-${Date.now()}`)
-const tempCargoPath = path.join(tempDir, 'cargo.js')
+// A real dist directory: app1 (with cargo, manifest, chunk, asset), app2 (no cargo, no manifest),
+// a shared dir, an import map, and a secret file next to dist that must never be served.
+const root = path.join(tmpdir(), `mariner-serve-test-${process.pid}-${Date.now()}`)
+const dist = path.join(root, 'dist')
+
+const write = (file: string, content: string) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, content)
+}
 
 beforeAll(() => {
-  realFs.mkdirSync(tempDir, { recursive: true })
-  realFs.writeFileSync(tempCargoPath, 'export const cargo = async () => ({ server: true, count: 42 })')
+  write(path.join(root, 'secret.txt'), 'top secret')
+  write(path.join(dist, 'app1/navigator.js'), "export * from './navigator-AbCd1234.js'\n")
+  write(path.join(dist, 'app1/navigator-AbCd1234.js'), 'export const navigator = {}')
+  write(path.join(dist, 'app1/chunk-x1.js'), 'export const x = 1')
+  write(path.join(dist, 'app1/logo.Zz9.svg'), '<svg/>')
+  write(path.join(dist, 'app1/cargo.js'), 'export const cargo = async () => ({ server: true, count: 42 })')
+  write(
+    path.join(dist, 'app1/mariner-manifest.json'),
+    JSON.stringify({ files: ['navigator-AbCd1234.js', 'chunk-x1.js', 'logo.Zz9.svg'] }),
+  )
+  write(path.join(dist, 'app2/navigator.js'), 'export const navigator = {}')
+  write(path.join(dist, 'broken/navigator.js'), 'export {}')
+  write(path.join(dist, 'broken/cargo.js'), 'export const cargo = async () => { throw new Error("db down") }')
+  write(path.join(dist, 'chunks/shared-chunk.js'), 'export {}')
+  write(path.join(dist, '_shared/vue@3/index.js'), "export * from './index-Qw12.js'\n")
+  write(path.join(dist, '_shared/vue@3/index-Qw12.js'), 'export const createApp = () => {}')
+  write(path.join(dist, '_shared/mariner-shared.json'), JSON.stringify({ files: ['vue@3/index-Qw12.js'] }))
+  write(path.join(dist, 'importmap.json'), '{"imports":{}}')
 })
 
 afterAll(() => {
-  realFs.rmSync(tempDir, { recursive: true, force: true } as never)
+  fs.rmSync(root, { recursive: true, force: true })
 })
 
-beforeEach(() => vi.clearAllMocks())
+const options = (overrides: Partial<ServeOptions> = {}): ServeOptions => ({
+  distDir: dist,
+  rootBase: '',
+  port: 3000,
+  hostname: 'localhost',
+  ...overrides,
+})
 
-function makeOptions(overrides: Partial<ServeOptions> = {}): ServeOptions {
-  return { distDir: '/dist', rootBase: '', port: 3000, hostname: 'localhost', ...overrides }
-}
-
-function mockReq(url: string, method = 'GET'): IncomingMessage {
-  return { url, method } as IncomingMessage
-}
-
-function mockRes() {
-  return {
-    setHeader: vi.fn().mockReturnThis(),
-    writeHead: vi.fn().mockReturnValue({ end: vi.fn() }),
-  } as unknown as ServerResponse & { setHeader: ReturnType<typeof vi.fn>; writeHead: ReturnType<typeof vi.fn> }
+const request = async (url: string, method = 'GET', serveOptions = options()) => {
+  const headers: Record<string, string> = {}
+  let status = 0
+  let body: string | undefined
+  const res = {
+    setHeader: (name: string, value: string) => {
+      headers[name] = value
+    },
+    writeHead: (code: number) => {
+      status = code
+      return {
+        end: (content?: string | Buffer) => {
+          body = content === undefined ? undefined : String(content)
+        },
+      }
+    },
+  } as unknown as ServerResponse
+  const handler = createServeHandler(loadAppBundles(serveOptions.distDir), serveOptions)
+  await handler({ url, method } as IncomingMessage, res)
+  return { status, headers, body }
 }
 
 describe('loadAppBundles', () => {
-  it('loads navigator bundles from dist directories', () => {
-    vi.mocked(fs.readdirSync).mockReturnValue([
-      { name: 'app1', isDirectory: () => true },
-      { name: 'app2', isDirectory: () => true },
-    ] as never)
-    vi.mocked(fs.existsSync).mockReturnValue(true)
-    vi.mocked(fs.readFileSync).mockReturnValue('export const navigator = {}')
+  it('finds every directory with a navigator.js, with its cargo and manifest', () => {
+    const bundles = loadAppBundles(dist).sort((a, b) => a.name.localeCompare(b.name))
 
-    const bundles = loadAppBundles('/dist')
-
-    expect(bundles).toHaveLength(2)
-    expect(bundles[0].name).toBe('app1')
-  })
-
-  it('detects cargo.js when present', () => {
-    vi.mocked(fs.readdirSync).mockReturnValue([{ name: 'app1', isDirectory: () => true }] as never)
-    vi.mocked(fs.existsSync).mockReturnValue(true)
-    vi.mocked(fs.readFileSync).mockReturnValue('code')
-
-    const bundles = loadAppBundles('/dist')
-    expect(bundles[0].cargoPath).toBe('/dist/app1/cargo.js')
-  })
-
-  it('sets cargoPath to null when no cargo.js', () => {
-    vi.mocked(fs.readdirSync).mockReturnValue([{ name: 'app1', isDirectory: () => true }] as never)
-    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('navigator.js'))
-    vi.mocked(fs.readFileSync).mockReturnValue('code')
-
-    const bundles = loadAppBundles('/dist')
-    expect(bundles[0].cargoPath).toBeNull()
-  })
-
-  it('skips directories without navigator.js', () => {
-    vi.mocked(fs.readdirSync).mockReturnValue([{ name: 'chunks', isDirectory: () => true }] as never)
-    vi.mocked(fs.existsSync).mockReturnValue(false)
-
-    expect(loadAppBundles('/dist')).toHaveLength(0)
+    expect(bundles.map((b) => b.name)).toEqual(['app1', 'app2', 'broken'])
+    expect(bundles[0].cargoPath).toBe(path.join(dist, 'app1/cargo.js'))
+    expect(bundles[0].manifest?.files).toContain('navigator-AbCd1234.js')
+    expect(bundles[1].cargoPath).toBeNull()
+    expect(bundles[1].manifest).toBeNull()
   })
 })
 
 describe('createServeHandler', () => {
-  const bundle: AppBundle = { name: 'app1', code: 'export const navigator = {}', cargoPath: null }
-
-  it('sets CORS headers', async () => {
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    expect(res.setHeader).toHaveBeenCalledWith('Access-Control-Allow-Origin', '*')
+  it('sets CORS headers and answers OPTIONS with 204', async () => {
+    const res = await request('/app1/navigator.js', 'OPTIONS')
+    expect(res.status).toBe(204)
+    expect(res.headers['Access-Control-Allow-Origin']).toBe('*')
   })
 
-  it('responds 204 to OPTIONS', async () => {
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/navigator.js', 'OPTIONS'), res)
-
-    expect(res.writeHead).toHaveBeenCalledWith(204)
+  it('rejects methods other than GET and HEAD', async () => {
+    expect((await request('/app1/navigator.js', 'POST')).status).toBe(405)
   })
 
-  it('serves navigator.js with correct content type', async () => {
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/javascript; charset=utf-8')
-    expect(res.writeHead).toHaveBeenCalledWith(200)
-    expect(res.writeHead.mock.results[0].value.end).toHaveBeenCalledWith('export const navigator = {}')
+  it('serves the navigator.js pointer as JavaScript that is always revalidated', async () => {
+    const res = await request('/app1/navigator.js')
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('navigator-AbCd1234.js')
+    expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+    expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
   })
 
-  it('serves navigator without cargo injection when no cargo file', async () => {
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    const body = res.writeHead.mock.results[0].value.end.mock.calls[0][0] as string
-    expect(body).not.toContain('__MARINER_CARGO__')
+  it('marks files listed in the app manifest as immutable', async () => {
+    for (const file of ['navigator-AbCd1234.js', 'chunk-x1.js', 'logo.Zz9.svg']) {
+      expect((await request(`/app1/${file}`)).headers['Cache-Control']).toBe(CACHE_IMMUTABLE)
+    }
+    expect((await request('/app1/logo.Zz9.svg')).headers['Content-Type']).toBe('image/svg+xml')
   })
 
-  it('returns 404 for unknown app', async () => {
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/unknown/navigator.js'), res)
-
-    expect(res.writeHead).toHaveBeenCalledWith(404)
+  it('serves JavaScript chunks with a JavaScript MIME type (module scripts require it)', async () => {
+    const res = await request('/chunks/shared-chunk.js')
+    expect(res.status).toBe(200)
+    expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+    expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE) // not in any manifest
   })
 
-  it('serves under rootBase prefix', async () => {
-    const handler = createServeHandler([bundle], makeOptions({ rootBase: 'cdn' }))
-    const res = mockRes()
-    await handler(mockReq('/cdn/app1/navigator.js'), res)
-
-    expect(res.writeHead).toHaveBeenCalledWith(200)
+  it('serves the shared dir, with its hashed modules immutable and pointers revalidated', async () => {
+    expect((await request('/_shared/vue@3/index-Qw12.js')).headers['Cache-Control']).toBe(CACHE_IMMUTABLE)
+    expect((await request('/_shared/vue@3/index.js')).headers['Cache-Control']).toBe(CACHE_REVALIDATE)
   })
 
-  it('serves static files from dist', async () => {
-    vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('<svg/>'))
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/vite.svg'), res)
-
-    expect(res.writeHead).toHaveBeenCalledWith(200)
+  it('serves the import map, always revalidated', async () => {
+    const res = await request('/importmap.json')
+    expect(res.status).toBe(200)
+    expect(res.headers['Content-Type']).toBe('application/json; charset=utf-8')
+    expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
   })
 
-  it('returns 404 for non-existent static files', async () => {
-    vi.mocked(fs.readFileSync).mockImplementation(() => {
-      throw new Error('ENOENT')
-    })
-    const handler = createServeHandler([bundle], makeOptions())
-    const res = mockRes()
-    await handler(mockReq('/app1/missing.js'), res)
-
-    expect(res.writeHead).toHaveBeenCalledWith(404)
+  it('returns 404 for missing files and directories', async () => {
+    expect((await request('/app1/nope.js')).status).toBe(404)
+    expect((await request('/app1')).status).toBe(404)
+    expect((await request('/app1/')).status).toBe(404)
   })
 
-  describe('cargo injection', () => {
-    it('prepends cargo data to navigator response when cargo file exists', async () => {
-      const bundleWithCargo: AppBundle = { name: 'app1', code: 'const nav = {}', cargoPath: tempCargoPath }
-      const handler = createServeHandler([bundleWithCargo], makeOptions())
-      const res = mockRes()
+  it('never serves files outside dist (path traversal)', async () => {
+    const urls = [
+      '/app1/../../secret.txt',
+      '/../secret.txt',
+      '/app1/%2e%2e/%2e%2e/secret.txt',
+      '/app1/..%2f..%2fsecret.txt',
+    ]
+    for (const url of urls) {
+      const res = await request(url)
+      expect(res.status, url).toBe(404)
+      expect(res.body ?? '', url).not.toContain('top secret')
+    }
+  })
 
-      await handler(mockReq('/app1/navigator.js'), res)
+  it('answers HEAD without a body', async () => {
+    const res = await request('/app1/navigator.js', 'HEAD')
+    expect(res.status).toBe(200)
+    expect(res.body).toBeUndefined()
+  })
 
-      const body = res.writeHead.mock.results[0].value.end.mock.calls[0][0] as string
-      expect(body).toContain('__MARINER_CARGO__')
-      expect(body).toContain('"server":true')
-      expect(body).toContain('"count":42')
-      expect(body).toContain('const nav = {}')
+  it('ignores query strings when resolving files', async () => {
+    expect((await request('/app1/navigator.js?v=2')).status).toBe(200)
+  })
+
+  describe('cargo data (SSR builds)', () => {
+    it('runs cargo per request and returns it as a module that is never cached', async () => {
+      const res = await request('/app1/cargo-data.js')
+      expect(res.status).toBe(200)
+      expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+      expect(res.headers['Cache-Control']).toBe('no-store')
+      expect(res.body).toBe('export default {"server":true,"count":42};\n')
     })
 
-    it('serves navigator without prefix when cargo function returns null', async () => {
-      const nullCargoDir = path.join(tmpdir(), `mariner-null-cargo-${Date.now()}`)
-      const nullCargoPath = path.join(nullCargoDir, 'cargo.js')
-      realFs.mkdirSync(nullCargoDir, { recursive: true })
-      realFs.writeFileSync(nullCargoPath, 'export const cargo = async () => null')
-
-      const bundleWithCargo: AppBundle = { name: 'app1', code: 'const nav = {}', cargoPath: nullCargoPath }
-      const handler = createServeHandler([bundleWithCargo], makeOptions())
-      const res = mockRes()
-
-      await handler(mockReq('/app1/navigator.js'), res)
-
-      const body = res.writeHead.mock.results[0].value.end.mock.calls[0][0] as string
-      expect(body).not.toContain('__MARINER_CARGO__')
-      expect(body).toBe('const nav = {}')
-
-      realFs.rmSync(nullCargoDir, { recursive: true, force: true })
+    it('returns null data when the cargo function throws', async () => {
+      const res = await request('/broken/cargo-data.js')
+      expect(res.status).toBe(200)
+      expect(res.body).toBe('export default null;\n')
     })
 
-    it('serves navigator without prefix when cargo function throws', async () => {
-      const errCargoDir = path.join(tmpdir(), `mariner-err-cargo-${Date.now()}`)
-      const errCargoPath = path.join(errCargoDir, 'cargo.js')
-      realFs.mkdirSync(errCargoDir, { recursive: true })
-      realFs.writeFileSync(errCargoPath, 'export const cargo = async () => { throw new Error("fail") }')
+    it('returns 404 for apps without cargo', async () => {
+      expect((await request('/app2/cargo-data.js')).status).toBe(404)
+    })
 
-      const bundleWithCargo: AppBundle = { name: 'app1', code: 'const nav = {}', cargoPath: errCargoPath }
-      const handler = createServeHandler([bundleWithCargo], makeOptions())
-      const res = mockRes()
+    it('never puts cargo into the navigator itself', async () => {
+      expect((await request('/app1/navigator.js')).body).not.toContain('server')
+    })
+  })
 
-      await handler(mockReq('/app1/navigator.js'), res)
+  describe('rootBase', () => {
+    const withBase = options({ rootBase: 'cdn' })
 
-      const body = res.writeHead.mock.results[0].value.end.mock.calls[0][0] as string
-      expect(body).not.toContain('__MARINER_CARGO__')
-      expect(body).toBe('const nav = {}')
+    it('serves files and cargo under the base path', async () => {
+      expect((await request('/cdn/app1/navigator.js', 'GET', withBase)).status).toBe(200)
+      expect((await request('/cdn/app1/cargo-data.js', 'GET', withBase)).body).toContain('"count":42')
+    })
 
-      realFs.rmSync(errCargoDir, { recursive: true, force: true })
+    it('returns 404 outside the base path', async () => {
+      expect((await request('/app1/navigator.js', 'GET', withBase)).status).toBe(404)
     })
   })
 })
 
 describe('createServeServer', () => {
-  it('creates HTTP server and listens on specified port', () => {
-    vi.mocked(fs.readdirSync).mockReturnValue([{ name: 'app1', isDirectory: () => true }] as never)
-    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('navigator.js'))
-    vi.mocked(fs.readFileSync).mockReturnValue('code')
+  it('creates an HTTP server and listens on the given port and hostname', () => {
+    const { bundles } = createServeServer(options({ port: 4200, hostname: '0.0.0.0' }))
 
-    const result = createServeServer(makeOptions({ port: 4000, hostname: '0.0.0.0' }))
-
-    expect(http.createServer).toHaveBeenCalled()
-    expect(result.server.listen).toHaveBeenCalledWith(4000, '0.0.0.0')
-    expect(result.bundles).toHaveLength(1)
-    expect(result.bundles[0].name).toBe('app1')
+    expect(http.createServer).toHaveBeenCalledWith(expect.any(Function))
+    const server = vi.mocked(http.createServer).mock.results[0].value as { listen: ReturnType<typeof vi.fn> }
+    expect(server.listen).toHaveBeenCalledWith(4200, '0.0.0.0')
+    expect(bundles).toHaveLength(3)
   })
 })

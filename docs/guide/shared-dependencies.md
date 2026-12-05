@@ -1,0 +1,141 @@
+# Shared Dependencies
+
+By default every microfrontend bundles its own dependencies. Two Vue apps on one page each ship a copy of Vue and each run their own instance. That keeps apps fully independent, but the page downloads Vue twice, and anything tied to one instance (a Pinia store, a plugin, `provide`/`inject`) does not work across apps.
+
+The `shared` option lets apps load a dependency from one URL instead, so every app on the page uses the same copy.
+
+## Three Ways to Load a Dependency
+
+| How          | Config                           | Who provides it                              | Use when                                               |
+| ------------ | -------------------------------- | -------------------------------------------- | ------------------------------------------------------ |
+| **Bundled**  | nothing (the default)            | each app, inside its own navigator           | apps must stay independent, or the dependency is small |
+| **Shared**   | `shared: ['vue']`                | Mariner builds it once into `/_shared/`      | several apps use it, or they need one instance         |
+| **External** | `build.rolldownOptions.external` | the host page (its own import map or script) | the host page already loads the dependency itself      |
+
+All three can be mixed: one app can share `vue`, bundle `lodash-es` and leave `analytics` to the host page.
+
+## Configuration
+
+List the packages in the app's `mariner.config`:
+
+```ts
+// mariner.config.ts
+import { defineMarinerConfig } from 'mariner-fe'
+import vue from '@vitejs/plugin-vue'
+
+export default defineMarinerConfig({
+  mariner: 'app1',
+  plugins: [vue()],
+  shared: ['vue', 'pinia'],
+})
+```
+
+Or with the range the app accepts:
+
+```ts
+shared: { vue: '^3.5.0', pinia: '^4.0.0' },
+```
+
+With the array form the range comes from the app's `package.json` (`dependencies`, `devDependencies` or `peerDependencies`). The range is recorded in the app's [`mariner-manifest.json`](./building#app-manifest). The URL the app loads is chosen by the **installed** version, as described below. After the build, every app's range is checked against the version built into `_shared/`: see [Version Checks](#version-checks).
+
+Each app decides for itself. An app that does not list `vue` keeps bundling it, even if every other app shares it.
+
+## What the Build Does
+
+### 1. App code imports a URL
+
+When an app that shares `vue` is built, its imports of `vue` become imports of the shared URL:
+
+```js
+// your code
+import { ref } from 'vue'
+
+// dist/app1/navigator-[hash].js
+import { ref } from '/_shared/vue@3/index.js'
+```
+
+Subpaths are shared too: `react/jsx-runtime` becomes `/_shared/react@19/jsx-runtime.js`. Only JavaScript is shared: CSS, JSON and asset subpaths of a package (`some-lib/style.css`) stay bundled.
+
+### 2. Each package is built once
+
+After the apps are built, `sail build` builds every shared package once into `dist/{rootBase}/_shared/`, with every entry point any app imported:
+
+```
+dist/
+  _shared/
+    mariner-shared.json         # index of every package: what was built, for which apps, with integrity
+    vue@3/
+      index.js                  # stable pointer: export * from "./index-[hash].js"
+      index-muxI2Ppv.js         # the code (immutable)
+      mariner-package.json      # this package's build: version, entries, files, integrity
+    react@19/
+      index.js
+      index-Cz47Malp.js
+      jsx-runtime.js
+      jsx-runtime-D4gxufzx.js
+  app1/
+    navigator.js
+    navigator-YLv4Hknz.js
+```
+
+Like navigators, every shared module is a stable **pointer** that re-exports an immutable, content-hashed module. Pages and apps import the pointer; the [import map](./import-maps) can skip it.
+
+### 3. Shared packages share each other
+
+When a shared package imports another shared package (Pinia imports Vue, `react-dom` imports React), it imports it from `/_shared/` too, so there is still one Vue on the page. If a shared package needs a peer dependency that an app bundles instead (sharing `pinia` but bundling `vue`), the build warns: share both.
+
+## Compatibility Lines
+
+The URL names a **compatibility line**, not an exact version:
+
+| Installed version | Line    | URL                         |
+| ----------------- | ------- | --------------------------- |
+| `3.5.47`          | `3`     | `/_shared/vue@3/index.js`   |
+| `0.4.2`           | `0.4`   | `/_shared/lib@0.4/index.js` |
+| `0.0.3`           | `0.0.3` | `/_shared/lib@0.0.3/...`    |
+
+This matches how semver carets treat versions: from 1.0 on the major version decides, below 1.0 the minor version, below 0.1 the patch.
+
+- Apps on Vue 3.4 and 3.5 both load `vue@3`. It is built from the highest version installed for those apps (3.5).
+- An app on Vue 2 and an app on Vue 3 load `vue@2` and `vue@3`, side by side.
+- Upgrading Vue from 3.5.1 to 3.5.2 keeps the URL. The next `sail build` moves the pointer to the new hashed module, and apps built earlier pick it up without being rebuilt.
+
+## Version Checks
+
+Apps on one compatibility line share one build: the highest version installed for any of them. When an app's declared range does not accept that version, `sail build` and `sail map` warn:
+
+```
+warning: app2 accepts vue "~3.4.0", but the shared vue@3 is 3.5.47: install a version the range accepts for every app sharing it, or widen the range
+```
+
+The page still works, but `app2` runs a version it was not built against. Align the versions installed for the apps that share the package, or widen the range. Ranges that name no versions (`workspace:*`, `catalog:`, git and file URLs, dist-tags) are not checked.
+
+## CommonJS Packages
+
+Packages published as CommonJS (React, for example) work too. Mariner builds an ES module for them that exposes the package's named exports as well as `default`, so both `import React from 'react'` and `import { useState } from 'react'` work in every app.
+
+## Dev Mode
+
+`sail dev` uses the same URLs. The dev server serves development builds of shared packages from `/{rootBase}/_shared/`, so apps on a page share one copy during development too.
+
+- A package is built when it is first requested and kept in `node_modules/.mariner/shared/`.
+- When an app imports a part of a package the build does not have yet (say `react/jsx-dev-runtime`), the package is rebuilt and open pages reload, as with Vite's own dependency optimizer.
+- The entry points apps imported are remembered for the next session, which builds them at startup, so first requests do not wait.
+
+Shared packages are kept out of Vite's dependency pre-bundling for the apps that share them.
+
+## Building Some Apps
+
+`sail build --navigator app1` rebuilds `_shared/` for every app in `dist/{rootBase}/`, not just `app1`: it reads which packages each app loads from their `mariner-manifest.json`. Each package is built from an app in your workspace that has it installed. If none has it (the apps that use it are not in the workspace), the build stops and names the apps to rebuild.
+
+### Merging Separate Builds
+
+When each app is built by its own job and the outputs are copied into one directory, each job's `_shared/mariner-shared.json` overwrites the previous one, but every package keeps its own `mariner-package.json`. Run [`sail map`](./import-maps#sail-map) on the merged directory: it rebuilds the index from the package manifests, then writes the import map.
+
+If two jobs build the same package line, the one copied last wins: its pointer and its `mariner-package.json` replace the other's together, so they stay consistent, and the [version check](#version-checks) names any app the winning version does not suit.
+
+## Deploying
+
+- Deploy `_shared/` next to the app directories: apps import it by root-relative URL (`/_shared/...`, or `/{rootBase}/_shared/...` with `--rootBase`).
+- Hashed files never change, so serve them with a long cache lifetime. Serve pointers (`navigator.js`, `_shared/*/index.js`) with `no-cache`. [`sail serve`](./serve-mode#caching) does both.
+- When deploying over an earlier version, keep the old hashed files for a while: a page that loaded an old pointer may still request them.

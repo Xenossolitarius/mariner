@@ -67,3 +67,15 @@ export const SERVER_READY = (url: string, navigators: string[]) => {
     titleAlignment: 'center',
   })
 }
+
+export const IMPORT_MAP_WRITTEN = (dir: string, result: { apps: string[]; map: { imports: Record<string, string> } }) =>
+  chalk.green.bold(`Import map written to ${dir}/importmap.json and importmap.js`) +
+  chalk.dim(` (${result.apps.length} apps, ${Object.keys(result.map.imports).length} entries)`)
+
+export const IMPORT_MAP_PROBLEMS = (problems: string[]) =>
+  chalk.red.bold('Import map not written:\n') + problems.map((problem) => chalk.red(`  ✗ ${problem}`)).join('\n')
+
+export const IMPORT_MAP_WARNINGS = (warnings: string[]) =>
+  chalk.yellow.bold('Warnings:\n') + warnings.map((warning) => chalk.yellow(`  ! ${warning}`)).join('\n')
+
+export const INVALID_OPTION = (message: string) => chalk.red.bold(message)

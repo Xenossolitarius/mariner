@@ -1,0 +1,142 @@
+import { describe, it, expect, beforeEach, afterAll } from 'vitest'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { MarinerProject } from '../../../setup/setup'
+import { createSharedDev, type SharedDev } from '../dev-shared'
+import { normalizeShared } from '../packages'
+
+// The dev shared dir against a fake ESM package (lib 1.4.0 with a `lib/extra` subpath) and real builds
+
+const root = path.join(tmpdir(), `mariner-dev-shared-${process.pid}-${Date.now()}`)
+const appRoot = path.join(root, 'app')
+
+const write = (file: string, content: unknown) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
+}
+
+write(path.join(appRoot, 'node_modules/lib/package.json'), {
+  name: 'lib',
+  version: '1.4.0',
+  type: 'module',
+  exports: { '.': './index.js', './extra': './extra.js' },
+})
+write(path.join(appRoot, 'node_modules/lib/index.js'), "export const lib = 'lib'\n")
+write(path.join(appRoot, 'node_modules/lib/extra.js'), "export const extra = 'extra'\n")
+
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
+
+const project = {
+  mariner: 'app',
+  root: appRoot,
+  navigator: 'navigator.js',
+  isJs: true,
+  isValid: true,
+  packageJson: null,
+  configFile: {
+    path: path.join(appRoot, 'mariner.config.js'),
+    config: { mariner: 'app', shared: ['lib'] },
+    dependencies: [],
+  },
+} as MarinerProject
+
+let cacheDir: string
+let dev: SharedDev
+let reloads: number
+
+const request = async (url: string) => {
+  let status = 0
+  let body = ''
+  const headers: Record<string, string> = {}
+  const res = {
+    headersSent: false,
+    setHeader: (name: string, value: string) => void (headers[name] = value),
+    writeHead: (code: number) => {
+      status = code
+      return { end: (content?: string | Buffer) => void (body = content === undefined ? '' : String(content)) }
+    },
+  } as unknown as ServerResponse
+  await dev.handle({ url } as IncomingMessage, res)
+  return { status, body, headers }
+}
+
+/** What an app's dev server does when its code imports a shared specifier */
+const resolveInApp = (specifier: string) => {
+  const plugin = dev.plugin([project], normalizeShared(['lib']))
+  // @ts-expect-error - calling the hook directly, without a plugin context
+  return plugin.resolveId(specifier, path.join(appRoot, 'navigator.js'), { kind: 'import-statement' })
+}
+
+beforeEach(() => {
+  cacheDir = fs.mkdtempSync(path.join(root, 'cache-'))
+  dev = createSharedDev({ projects: [project], mode: 'development', cacheDir })
+  reloads = 0
+  dev.setReload(() => reloads++)
+})
+
+describe('createSharedDev', () => {
+  it('is enabled when an app shares something, and claims the shared dir', () => {
+    expect(dev.enabled).toBe(true)
+    expect(dev.matches('/_shared/lib@1/index.js')).toBe(true)
+    expect(dev.matches('/app/navigator.js')).toBe(false)
+    expect(createSharedDev({ projects: [], mode: 'development', cacheDir }).enabled).toBe(false)
+  })
+
+  it('builds a package when first requested and serves its pointer and module', async () => {
+    expect(resolveInApp('lib')).toEqual({ id: '/_shared/lib@1/index.js', external: true })
+
+    const pointer = await request('/_shared/lib@1/index.js')
+    expect(pointer.status).toBe(200)
+    expect(pointer.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+    expect(pointer.headers['Cache-Control']).toBe('no-cache')
+    const hashed = /"\.\/(index-[\w-]+\.js)"/.exec(pointer.body)![1]
+
+    const module = await request(`/_shared/lib@1/${hashed}`)
+    expect(module.body).toMatch(/\blib = ["']lib["']/)
+  })
+
+  it('remembers the specifiers apps imported, for the next session', () => {
+    resolveInApp('lib')
+    resolveInApp('lib/extra')
+    expect(JSON.parse(fs.readFileSync(path.join(cacheDir, 'specifiers.json'), 'utf-8'))).toEqual({
+      'lib@1': ['lib', 'lib/extra'],
+    })
+  })
+
+  it('rebuilds with a new specifier and reloads pages that loaded the old build', async () => {
+    resolveInApp('lib')
+    await request('/_shared/lib@1/index.js')
+    expect(reloads).toBe(0)
+
+    resolveInApp('lib/extra') // an app imports a new part of the package
+    const extra = await request('/_shared/lib@1/extra.js')
+    expect(extra.status).toBe(200)
+    expect(reloads).toBe(1)
+  })
+
+  it('warms the packages an earlier session knew, so no request waits and nothing reloads', async () => {
+    write(path.join(cacheDir, 'specifiers.json'), { 'lib@1': ['lib', 'lib/extra'], 'unshared@2': ['unshared'] })
+    dev = createSharedDev({ projects: [project], mode: 'development', cacheDir })
+    dev.setReload(() => reloads++)
+    await dev.warm()
+
+    expect(fs.existsSync(path.join(cacheDir, 'build/lib@1/extra.js'))).toBe(true)
+    resolveInApp('lib/extra')
+    expect((await request('/_shared/lib@1/extra.js')).status).toBe(200)
+    expect(reloads).toBe(0)
+  })
+
+  it('serves a package a page asks for before any app resolved it (a page kept across a restart)', async () => {
+    expect((await request('/_shared/lib@1/extra.js')).status).toBe(200)
+  })
+
+  it('answers 404 for packages that are not shared, unknown files and paths outside the package', async () => {
+    expect((await request('/_shared/other@1/index.js')).status).toBe(404)
+    expect((await request('/_shared/no-version/index.js')).status).toBe(404)
+    resolveInApp('lib')
+    expect((await request('/_shared/lib@1/missing.js')).status).toBe(404)
+    expect((await request('/_shared/lib@1/..%2F..%2Fspecifiers.json')).status).toBe(404)
+  })
+})

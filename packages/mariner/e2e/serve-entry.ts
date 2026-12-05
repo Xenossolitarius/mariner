@@ -1,11 +1,12 @@
 /**
- * E2E helper: builds all navigators with --ssr (cargo as runtime ref),
- * builds cargo files, then starts the serve server on port 4200.
+ * E2E helper: builds all navigators with --ssr (cargo as runtime ref), the shared
+ * dependencies and the cargo files, then starts the serve server on port 4200.
  */
 import path from 'node:path'
 import { getMarinerSetup } from '../src/setup'
 import { buildNavigator } from '../src/server/build/build'
 import { buildCargo } from '../src/server/build/build-cargo'
+import { buildSharedDeps } from '../src/server/shared/build-shared'
 import { createServeServer } from '../src/server/serve'
 import type { ServerOptions } from '../src/server/server'
 
@@ -33,6 +34,9 @@ console.log('Building client bundles (SSR mode)...')
 for (const project of projects) {
   await buildNavigator(opts, project)
 }
+
+console.log('Building shared dependencies...')
+await buildSharedDeps({ distRoot: ssrDistDir, mode: 'production', projects })
 
 console.log('Building cargo files...')
 for (const project of projects) {

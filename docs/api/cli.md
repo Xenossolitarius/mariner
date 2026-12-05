@@ -16,6 +16,8 @@ These options are shared across most commands:
 | `-b, --rootBase <base>` | Base path prefix for URLs              | `''`    |
 | `-d, --debug`           | Enable debug logging                   | `false` |
 
+`--rootBase` is a path without surrounding slashes: `/mfe/` and `mfe` are the same. Pass the same value to `build`, `serve` and `map`.
+
 ### Navigator Selection
 
 When no selection flags (`--all`, `--navigator`, `--fleet`) are provided, the CLI shows an **interactive prompt** with checkboxes, letting you choose which navigators to run or build. Invalid apps (those missing a `navigator.ts/js`) appear in the list but are disabled.
@@ -132,32 +134,42 @@ Build microfrontends for production.
 sail build [options]
 ```
 
-| Option                  | Description                                     | Default      |
-| ----------------------- | ----------------------------------------------- | ------------ |
-| `-m, --mode <mode>`     | Vite mode                                       | `production` |
-| `--ssr`                 | Build for SSR mode (cargo as runtime reference) | `false`      |
-| `--all`                 | Build all navigators                            | `false`      |
-| `--navigator <name>`    | Build specific navigator(s)                     | —            |
-| `--fleet <name>`        | Build specific fleet group                      | —            |
-| `-t, --threads <n>`     | Number of worker threads                        | auto         |
-| `-b, --rootBase <base>` | Base path prefix for output                     | `''`         |
-| `-d, --debug`           | Enable debug logging                            | `false`      |
+| Option                  | Description                                          | Default      |
+| ----------------------- | ---------------------------------------------------- | ------------ |
+| `-m, --mode <mode>`     | Vite mode                                            | `production` |
+| `--ssr`                 | Build for SSR mode (cargo loaded per request)        | `false`      |
+| `--public-url <url>`    | Origin the files are served from, for the import map | —            |
+| `--all`                 | Build all navigators                                 | `false`      |
+| `--navigator <name>`    | Build specific navigator(s)                          | —            |
+| `--fleet <name>`        | Build specific fleet group                           | —            |
+| `-t, --threads <n>`     | Number of worker threads                             | auto         |
+| `-b, --rootBase <base>` | Base path prefix for output                          | `''`         |
+| `-d, --debug`           | Enable debug logging                                 | `false`      |
 
 ### Output
 
 ```
-dist/{appname}/navigator.js        # Main navigator bundle
-dist/{appname}/.vite/manifest.json  # Vite asset manifest
-dist/{appname}/cargo.js             # Only with --ssr (if cargo.ts exists)
+dist/{rootBase}/{appname}/navigator.js             # Stable pointer to the hashed module
+dist/{rootBase}/{appname}/navigator-[hash].js      # Navigator code (immutable)
+dist/{rootBase}/{appname}/mariner-manifest.json    # Entry, files, integrity, navigators, shared deps
+dist/{rootBase}/{appname}/.vite/manifest.json      # Vite asset manifest
+dist/{rootBase}/{appname}/cargo.js                 # Only with --ssr (if cargo.ts exists)
+dist/{rootBase}/_shared/                           # Shared dependencies (if any app has `shared`)
+dist/{rootBase}/importmap.json, importmap.js       # Optional import map
 ```
+
+See [Building for Production](../guide/building#build-output) for the files, [Shared Dependencies](../guide/shared-dependencies) and [Import Maps](../guide/import-maps).
 
 ### SSR Flag
 
 When `--ssr` is set:
 
-- `useCargo()` calls are replaced with `__MARINER_CARGO__` variable references (not baked data)
-- Cargo files are built separately to `dist/{appname}/cargo.js` for the serve server
-- The navigator bundle expects `__MARINER_CARGO__` to be defined as a module-scoped constant before it executes
+- `useCargo()` reads the default export of `/{appname}/cargo-data.js` instead of baked data
+- Cargo files are built separately to `dist/{appname}/cargo.js` for the serve server, which answers `cargo-data.js` per request
+
+### Public URL
+
+`--public-url https://cdn.example.com` makes the import map's URLs absolute, for pages on another origin. It must be an origin only (a path goes in `--rootBase`); anything else fails before the build starts. The built code is unchanged.
 
 ### Build Modes
 
@@ -170,9 +182,11 @@ When `--ssr` is set:
 **Shared fleet:**
 
 - Single Vite build with multiple entry points
-- Shared dependencies extracted into `chunks/` directory
+- Common code extracted into the `chunks/` directory
 - Intra-fleet imports bundled together
 - Cross-fleet imports remain external
+
+After the apps, shared dependencies are built into `_shared/` and the import map is written. Missing navigators or shared packages, and apps whose declared range does not accept the shared version, are reported as warnings.
 
 ### CSS Handling
 
@@ -180,45 +194,44 @@ All CSS is injected into the DOM at runtime via `vite-plugin-css-injected-by-js`
 
 ### Asset Hashing
 
-Static assets are renamed with SHA1 content hashes (8-character base64url): `[name]-[hash].[ext]`. References in code are rewritten automatically.
+Static assets are renamed with SHA1 content hashes (8-character base64url): `[name].[hash].[ext]`. References in code are rewritten automatically.
 
 ---
 
 ## sail serve
 
-Start a production server for built navigators with per-request cargo injection.
+Start a production server for built navigators, with cache headers and per-request cargo.
 
 ```bash
 sail serve [options]
 ```
 
-| Option                  | Description                  | Default     |
-| ----------------------- | ---------------------------- | ----------- |
-| `-p, --port <port>`     | Server port                  | `3000`      |
-| `-h, --hostname <host>` | Server hostname              | `localhost` |
-| `-b, --rootBase <base>` | Base path for serving        | `''`        |
-| `--dist <dir>`          | Dist directory to serve from | `dist`      |
+| Option                  | Description                                              | Default     |
+| ----------------------- | -------------------------------------------------------- | ----------- |
+| `-p, --port <port>`     | Server port                                              | `3000`      |
+| `-h, --hostname <host>` | Server hostname                                          | `localhost` |
+| `-b, --rootBase <base>` | Base path for serving                                    | `''`        |
+| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`) | `dist`      |
 
 ### Prerequisites
 
-Run `sail build --ssr` before `sail serve`. The serve server expects SSR-built navigators with separate cargo files.
+Run `sail build` (with `--ssr` for per-request cargo) before `sail serve`.
 
 ### How It Works
 
-1. Scans `dist/` for `navigator.js` files
-2. Loads each navigator bundle into memory
-3. Checks for corresponding `cargo.js` files
+At startup:
 
-On each request to `/{appname}/navigator.js`:
+1. Scans `{dist}/{rootBase}` for app directories with `navigator.js`
+2. Reads the app manifests and `_shared/mariner-shared.json` to learn which files are content-hashed
+3. Registers `/{appname}/cargo-data.js` for every app with a `cargo.js`
 
-1. Imports and runs the app's `cargo.js` with cache-busting timestamp
-2. If cargo succeeds: prepends `const __MARINER_CARGO__={...};` to the navigator code
-3. If cargo fails: serves navigator without cargo data (non-fatal)
-4. Returns the response with `Content-Type: application/javascript` and CORS headers
+On each request to `/{appname}/cargo-data.js`:
 
-### Static Assets
+1. Imports and runs the app's `cargo.js` with a cache-busting timestamp
+2. Answers `export default {...}` with `Cache-Control: no-store`
+3. If cargo fails: answers `export default null` (non-fatal)
 
-Requests to `/{appname}/{file}` that aren't `navigator.js` are served as static files from the corresponding `dist/{appname}/` directory.
+Every other request under `/{rootBase}/` is a file from the dist directory, read from disk per request: content-hashed files with `Cache-Control: public, max-age=31536000, immutable`, everything else (pointers, import map, manifests) with `no-cache`. CORS headers are set on every response.
 
 ### Independent Deployment
 
@@ -226,14 +239,40 @@ You can rebuild a single app without affecting others:
 
 ```bash
 sail build --ssr --navigator app1
-# Replace files in dist/app1/
-# Restart serve server for navigator changes
-# Cargo changes take effect immediately (dynamically imported per request)
+# Deploy dist/app1/, dist/_shared/ and the import map
+# Navigator and cargo changes are served on the next request, without a restart
 ```
 
 ::: tip
-Navigator code is read into memory at startup — restart the serve server for navigator changes. Cargo changes take effect immediately because cargo modules are dynamically imported per request with cache busting.
+Restart the serve server to add `cargo-data.js` for a new app, and to serve newly deployed hashed files as immutable (until then they get `no-cache`).
 :::
+
+See [Serve Mode](../guide/serve-mode) for the full guide.
+
+---
+
+## sail map
+
+Write the [import map](../guide/import-maps) for a dist directory.
+
+```bash
+sail map [options]
+```
+
+| Option                  | Description                                                        | Default |
+| ----------------------- | ------------------------------------------------------------------ | ------- |
+| `-b, --rootBase <base>` | Base path the navigators are served from                           | `''`    |
+| `--public-url <url>`    | Origin the files are served from (`https://cdn.example.com`)       | —       |
+| `--dist <dir>`          | Build output directory (the map is written to `{dist}/{rootBase}`) | `dist`  |
+
+`sail build` already writes the map. Use `sail map` when apps are built separately and their outputs merged into one directory afterwards.
+
+### Behavior
+
+- Indexes `_shared/` again: rewrites `_shared/mariner-shared.json` from each package's `mariner-package.json`, so a directory merged from separate builds lists every package
+- Reads every `{appname}/mariner-manifest.json` in `{dist}/{rootBase}` and writes `importmap.json` and `importmap.js` there
+- Exits with code 1, writing no map, when an app imports a navigator or shared package the directory does not have, when there are no built apps, or when `--public-url` is not an origin
+- Warns, and still writes the map, when an app's declared range does not accept the shared version
 
 ---
 

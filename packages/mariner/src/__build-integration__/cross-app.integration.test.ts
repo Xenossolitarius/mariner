@@ -1,10 +1,13 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { readNavigatorCode } from './navigator-code'
 
 // Tests cross-app import chains, lazy loading, and transitive dependencies.
 // Requires mariner-fe to be built first.
@@ -26,7 +29,8 @@ beforeAll(async () => {
   originalCwd = process.cwd()
   process.chdir(monorepoRoot)
 
-  const distExists = await fs.stat(path.join(distDir, 'shared', 'navigator.js')).catch(() => null)
+  // _shared/mariner-shared.json is written last: it marks a complete build
+  const distExists = await fs.stat(path.join(distDir, '_shared', 'mariner-shared.json')).catch(() => null)
   if (!distExists) {
     await fs.rm(distDir, { recursive: true, force: true }).catch(() => {})
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
@@ -35,6 +39,7 @@ beforeAll(async () => {
     for (const project of allProjects) {
       await buildNavigator(opts, project)
     }
+    await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
   } else {
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
     allProjects = setup.projects.filter((p) => p.isValid)
@@ -48,13 +53,13 @@ afterAll(() => {
 describe('cross-app import chains', () => {
   describe('app1 → shared (static import)', () => {
     it('app1 imports pinia store from shared', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       // import { pinia } from 'navigator:shared' → /shared/navigator.js
       expect(code).toMatch(/from\s*["']\/?shared\/navigator\.js["']/)
     })
 
     it('shared exports are available as named imports', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
       // shared exports pinia store and useCounter
       expect(code).toContain('pinia')
       expect(code).toContain('useCounter')
@@ -63,14 +68,14 @@ describe('cross-app import chains', () => {
 
   describe('app1 → lazy (dynamic import)', () => {
     it('app1 contains dynamic import for lazy navigator', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app1'))
       // HelloWorld.vue does: await import('navigator:lazy')
       // Should be rewritten to dynamic import of /lazy/navigator.js
       expect(code).toContain('/lazy/navigator.js')
     })
 
     it('lazy module is built and available', async () => {
-      const code = await fs.readFile(path.join(distDir, 'lazy', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'lazy'))
       expect(code).toContain('lazy')
       expect(code).toMatch(/export/)
     })
@@ -78,35 +83,35 @@ describe('cross-app import chains', () => {
 
   describe('app2 → shared + js-test (multiple imports)', () => {
     it('app2 imports from both shared and js-test', async () => {
-      const code = await fs.readFile(path.join(distDir, 'app2', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'app2'))
       expect(code).toContain('/shared/navigator.js')
       expect(code).toContain('/js-test/navigator.js')
     })
 
     it('js-test module is built independently', async () => {
-      const code = await fs.readFile(path.join(distDir, 'js-test', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'js-test'))
       expect(code).toMatch(/export/)
     })
   })
 
   describe('leaf nodes have no navigator dependencies', () => {
     it('shared has zero navigator imports', async () => {
-      const code = await fs.readFile(path.join(distDir, 'shared', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'shared'))
       expect(code).not.toMatch(/\/\w+\/navigator\.js/)
     })
 
     it('lazy has zero navigator imports', async () => {
-      const code = await fs.readFile(path.join(distDir, 'lazy', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'lazy'))
       expect(code).not.toMatch(/\/\w+\/navigator\.js/)
     })
 
     it('js-test has zero navigator imports', async () => {
-      const code = await fs.readFile(path.join(distDir, 'js-test', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'js-test'))
       expect(code).not.toMatch(/\/\w+\/navigator\.js/)
     })
 
     it('envs has zero navigator imports', async () => {
-      const code = await fs.readFile(path.join(distDir, 'envs', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'envs'))
       expect(code).not.toMatch(/\/\w+\/navigator\.js/)
     })
   })
@@ -126,7 +131,7 @@ describe('cross-app import chains', () => {
 
     it('no app bundles another apps code inline', async () => {
       // app1 should not contain pinia store code — it's externalized
-      const app1Code = await fs.readFile(path.join(distDir, 'app1', 'navigator.js'), 'utf-8')
+      const app1Code = await readNavigatorCode(path.join(distDir, 'app1'))
       expect(app1Code).not.toContain('createPinia')
       expect(app1Code).not.toContain('defineStore')
     })

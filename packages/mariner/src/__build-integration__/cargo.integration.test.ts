@@ -1,3 +1,4 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
 import { buildCargo } from '../server/build/build-cargo'
@@ -6,14 +7,15 @@ import { createServeHandler, loadAppBundles, type ServeOptions } from '../server
 import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readNavigatorCode } from './navigator-code'
 import fs from 'node:fs/promises'
 import realFs from 'node:fs'
 import path from 'node:path'
 
 // Integration tests for the cargo system:
 // 1. Normal build: useCargo() replaced with baked JSON
-// 2. SSR build: useCargo() replaced with __MARINER_CARGO__, cargo.js built separately
-// 3. Serve handler: cargo data injected per-request
+// 2. SSR build: useCargo() imports /<rootBase>/<app>/cargo-data.js, cargo.js built separately
+// 3. Serve handler: answers cargo-data.js per request by running cargo.js
 //
 // Uses rootBase 'cargo-test' to isolate from shared dist.
 
@@ -120,8 +122,32 @@ describe('cargo — serve handler', () => {
     await fs.rm(serveDistDir, { recursive: true, force: true }).catch(() => {})
   })
 
-  function mockReq(url: string): IncomingMessage {
-    return { url, method: 'GET' } as IncomingMessage
+  const serveOptions: ServeOptions = {
+    distDir: serveDistDir,
+    rootBase: 'cargo-test-serve',
+    port: 3000,
+    hostname: 'localhost',
+  }
+
+  async function request(url: string, bundles = loadAppBundles(serveDistDir)) {
+    let status = 0
+    let body = ''
+    const headers: Record<string, string> = {}
+    const res = {
+      setHeader: (name: string, value: string) => {
+        headers[name] = value
+      },
+      writeHead: (code: number) => {
+        status = code
+        return {
+          end: (content?: string | Buffer) => {
+            body = content === undefined ? '' : String(content)
+          },
+        }
+      },
+    } as unknown as ServerResponse
+    await createServeHandler(bundles, serveOptions)({ url, method: 'GET' } as IncomingMessage, res)
+    return { status, body, headers }
   }
 
   it('loads bundles from dist with cargo detection', () => {
@@ -130,51 +156,28 @@ describe('cargo — serve handler', () => {
 
     expect(app1Bundle).toBeDefined()
     expect(app1Bundle!.cargoPath).toContain('cargo.js')
+    expect(app1Bundle!.manifest?.cargo).toBe('runtime')
   })
 
-  it('injects cargo data into navigator.js response', async () => {
-    const bundles = loadAppBundles(serveDistDir)
-    const opts: ServeOptions = { distDir: serveDistDir, rootBase: '', port: 3000, hostname: 'localhost' }
+  it('the navigator imports its cargo from the per-request cargo-data module', async () => {
+    const code = await readNavigatorCode(path.join(serveDistDir, 'app1'))
+    expect(code).toContain('/cargo-test-serve/app1/cargo-data.js')
+    expect(code).not.toContain('Hello from server')
+  })
 
-    // Capture the response
-    let responseBody = ''
-    let responseStatus = 0
-    const handler = createServeHandler(bundles, opts)
-    const res = {
-      setHeader: () => {},
-      writeHead: (status: number) => {
-        responseStatus = status
-        return {
-          end: (body: string) => {
-            responseBody = body
-          },
-        }
-      },
-    } as unknown as ServerResponse
+  it('serves cargo data as a module, run per request and never cached', async () => {
+    const res = await request('/cargo-test-serve/app1/cargo-data.js')
 
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    expect(responseStatus).toBe(200)
-    expect(responseBody).toContain('__MARINER_CARGO__')
-    expect(responseBody).toContain('"greeting"')
-    expect(responseBody).toContain('Hello from server')
+    expect(res.status).toBe(200)
+    expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+    expect(res.headers['Cache-Control']).toBe('no-store')
+    expect(res.body).toContain('Hello from server')
   })
 
   it('cargo data is valid JSON', async () => {
-    const bundles = loadAppBundles(serveDistDir)
-    const opts: ServeOptions = { distDir: serveDistDir, rootBase: '', port: 3000, hostname: 'localhost' }
+    const res = await request('/cargo-test-serve/app1/cargo-data.js')
 
-    let responseBody = ''
-    const handler = createServeHandler(bundles, opts)
-    const res = {
-      setHeader: () => {},
-      writeHead: () => ({ end: (body: string) => (responseBody = body) }),
-    } as unknown as ServerResponse
-
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    // Extract the JSON from the injection line
-    const match = responseBody.match(/const __MARINER_CARGO__=(.+);/)
+    const match = res.body.match(/^export default (.+);\n$/)
     expect(match).not.toBeNull()
 
     const data = JSON.parse(match![1])
@@ -182,23 +185,19 @@ describe('cargo — serve handler', () => {
     expect(data.features).toEqual({ darkMode: true, beta: false })
   })
 
-  it('navigators without cargo are served without injection', async () => {
-    const bundles = loadAppBundles(serveDistDir)
-    // Find a bundle without cargo (if any non-app1 was built), or test with modified bundle
-    const noCargoBundles = bundles.map((b) => (b.name === 'app1' ? { ...b, cargoPath: null } : b))
-    const opts: ServeOptions = { distDir: serveDistDir, rootBase: '', port: 3000, hostname: 'localhost' }
+  it('serves the navigator pointer and hashed module without cargo in them', async () => {
+    const pointer = await request('/cargo-test-serve/app1/navigator.js')
+    expect(pointer.status).toBe(200)
+    expect(pointer.body).not.toContain('Hello from server')
 
-    let responseBody = ''
-    const handler = createServeHandler(noCargoBundles, opts)
-    const res = {
-      setHeader: () => {},
-      writeHead: () => ({ end: (body: string) => (responseBody = body) }),
-    } as unknown as ServerResponse
+    const manifest = loadAppBundles(serveDistDir).find((b) => b.name === 'app1')!.manifest!
+    const hashed = await request(`/cargo-test-serve/app1/${manifest.entry}`)
+    expect(hashed.status).toBe(200)
+    expect(hashed.headers['Cache-Control']).toContain('immutable')
+  })
 
-    await handler(mockReq('/app1/navigator.js'), res)
-
-    // The built code may reference __MARINER_CARGO__ as a variable,
-    // but no injection line should be prepended when cargoPath is null
-    expect(responseBody).not.toContain('const __MARINER_CARGO__=')
+  it('apps without cargo have no cargo-data route', async () => {
+    const noCargoBundles = loadAppBundles(serveDistDir).map((b) => ({ ...b, cargoPath: null }))
+    expect((await request('/cargo-test-serve/app1/cargo-data.js', noCargoBundles)).status).toBe(404)
   })
 })

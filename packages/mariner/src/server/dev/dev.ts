@@ -11,6 +11,8 @@ import { startHTTPSServer } from './https'
 import { SERVER_READY } from '../../cli/messages'
 import { createSharedNavServers } from './shared-dev'
 import { setupCrossAppHmr } from './hmr-bridge'
+import { createSharedDev, type SharedDev } from '../shared/dev-shared'
+import { normalizeShared } from '../shared/packages'
 
 export const getServerUrl = (serverOps: ServerOptions) => ({
   hostname: serverOps.commands.hostname || DEV_SERVER_DEFAULTS.hostname,
@@ -44,6 +46,7 @@ export const createNavServer = async (
   serverOps: ServerOptions,
   project: MarinerProject,
   index = 0,
+  sharedDev?: SharedDev,
 ): Promise<AppRoute> => {
   const config = project.configFile!.config
 
@@ -65,6 +68,7 @@ export const createNavServer = async (
     root: project.root,
     plugins: [
       ...(config.plugins || []),
+      ...(sharedDev?.enabled && config.shared ? [sharedDev.plugin([project], normalizeShared(config.shared))] : []),
       resolveVirtualNavigators(base, serverOps),
       resolveCargo({ projects: [project] }),
     ],
@@ -79,7 +83,7 @@ export const createNavServer = async (
   return { base: fullBase, navigator: project.navigator!, vite }
 }
 
-export const createHandler = (routes: AppRoute[], debug?: boolean): http.RequestListener => {
+export const createHandler = (routes: AppRoute[], debug?: boolean, sharedDev?: SharedDev): http.RequestListener => {
   // Collect shared Vite instances for fleet-level routing (/@vite/, /node_modules/, etc.)
   const fleetVites = new Map<string, ViteDevServer>()
   for (const route of routes) {
@@ -101,6 +105,12 @@ export const createHandler = (routes: AppRoute[], debug?: boolean): http.Request
     }
 
     const url = req.url || '/'
+
+    // Shared dependencies: one URL for every app
+    if (sharedDev?.enabled && sharedDev.matches(url)) {
+      sharedDev.handle(req, res).catch(() => res.headersSent || res.writeHead(500).end())
+      return
+    }
 
     // Match request to an app route
     const route = routes.find((r) => url.startsWith(r.base))
@@ -144,22 +154,30 @@ export const createDevServer = async (options: ServerOptions) => {
   const routes: AppRoute[] = []
   let hmrPortCounter = getHmrPortBase(getServerUrl(options).port)
 
+  // Dependencies apps share by URL: development builds served from /{rootBase}/_shared/
+  const sharedDev = createSharedDev({
+    projects: options.projects,
+    rootBase: options.commands.rootBase,
+    mode: options.commands.mode,
+    cacheDir: path.join(process.cwd(), 'node_modules', '.mariner', 'shared'),
+  })
+
   if (options.fleetGroups) {
     for (const group of options.fleetGroups) {
       if (group.mode === 'shared') {
-        const sharedRoutes = await createSharedNavServers(options, group, hmrPortCounter)
+        const sharedRoutes = await createSharedNavServers(options, group, hmrPortCounter, sharedDev)
         routes.push(...sharedRoutes)
         hmrPortCounter++ // one HMR port for the shared Vite instance
       } else {
         for (const project of group.projects) {
-          routes.push(await createNavServer(options, project, hmrPortCounter++))
+          routes.push(await createNavServer(options, project, hmrPortCounter++, sharedDev))
         }
       }
     }
   } else {
     // Backward compat: no fleet groups, all isolated
     const isolatedRoutes = await Promise.all(
-      options.projects.map((project, index) => createNavServer(options, project, hmrPortCounter + index)),
+      options.projects.map((project, index) => createNavServer(options, project, hmrPortCounter + index, sharedDev)),
     )
     routes.push(...isolatedRoutes)
   }
@@ -167,8 +185,14 @@ export const createDevServer = async (options: ServerOptions) => {
   // Cross-app HMR: when a navigator changes in one Vite server, reload all other apps
   setupCrossAppHmr(routes, options.projects)
 
+  // A shared package a page loaded was rebuilt (an app imported a new part of it): reload pages
+  sharedDev.setReload(() => {
+    for (const vite of new Set(routes.map((route) => route.vite))) vite.ws.send({ type: 'full-reload' })
+  })
+  if (sharedDev.enabled) void sharedDev.warm()
+
   const { port, hostname, secure } = getServerUrl(options)
-  const handler = createHandler(routes, options.commands.debug)
+  const handler = createHandler(routes, options.commands.debug, sharedDev)
 
   const printReady = (protocol: string) => {
     console.log(

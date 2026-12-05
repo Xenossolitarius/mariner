@@ -132,11 +132,11 @@ Each app has its own cargo data. The plugin scopes cargo by project root, so the
 
 ## Behavior Across Modes
 
-| Mode                  | When cargo runs                                                                                   | Data delivery                                  | Use case                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------- |
-| **Dev**               | Per request — cargo function is re-executed on each page load with cache busting (`?t=timestamp`) | Virtual module import (Vite transform)         | Development with live data                              |
-| **Build**             | Once at build time — data is baked into the bundle as JSON                                        | Inlined in `navigator.js`                      | Static builds, data known at deploy time                |
-| **SSR Build + Serve** | Per request in production — the serve server runs `cargo.ts` on each request                      | Prepended as `const __MARINER_CARGO__ = {...}` | Dynamic production data (user-specific, time-sensitive) |
+| Mode                  | When cargo runs                                                                                   | Data delivery                            | Use case                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------- |
+| **Dev**               | Per request — cargo function is re-executed on each page load with cache busting (`?t=timestamp`) | Virtual module import (Vite transform)   | Development with live data                              |
+| **Build**             | Once at build time — data is baked into the bundle as JSON                                        | Inlined in `navigator.js`                | Static builds, data known at deploy time                |
+| **SSR Build + Serve** | Per request in production — the serve server runs `cargo.ts` on each request                      | Imported from `/{appname}/cargo-data.js` | Dynamic production data (user-specific, time-sensitive) |
 
 ### Dev Mode Details
 
@@ -165,20 +165,20 @@ The data is **frozen at build time**. Changing the cargo function requires a reb
 
 With `--ssr`:
 
-1. The `useCargo()` call is replaced with a reference to the `__MARINER_CARGO__` constant
+1. The cargo virtual module becomes an import of `/{appname}/cargo-data.js`
 2. The cargo function is **not** executed during the build
 3. Instead, `cargo.ts` is built separately to `dist/{appname}/cargo.js`
-4. The serve server imports and runs `cargo.js` on each request
-5. The result is prepended to the navigator response:
+4. The serve server answers `/{appname}/cargo-data.js` by running `cargo.js` for that request:
 
 ```js
-// What the browser receives:
-const __MARINER_CARGO__ = { greeting: 'Hello', timestamp: 1711234567890 }
-// ... rest of navigator.js bundle
+// What the browser receives for /app1/cargo-data.js
+export default { greeting: 'Hello', timestamp: 1711234567890 }
 ```
 
+The navigator code never contains the data, so it stays one immutable, cacheable file. Only `cargo-data.js` is fetched fresh (`Cache-Control: no-store`).
+
 ::: tip
-The cargo constant is **module-scoped**, not placed on `globalThis`. This prevents data from leaking between navigators loaded on the same page.
+Each app imports its own `cargo-data.js`, and nothing is placed on `globalThis`. This prevents data from leaking between navigators loaded on the same page.
 :::
 
 ## Error Handling
@@ -187,11 +187,11 @@ The cargo constant is **module-scoped**, not placed on `globalThis`. This preven
 
 If the cargo function throws an error, the behavior depends on the mode:
 
-| Mode  | Behavior                                                                                      |
-| ----- | --------------------------------------------------------------------------------------------- |
-| Dev   | `useCargo()` returns `null`. Error is logged to the terminal.                                 |
-| Build | `useCargo()` returns `null`. Build continues without cargo data.                              |
-| Serve | Navigator is served without `__MARINER_CARGO__` prepended. `useCargo()` receives `undefined`. |
+| Mode  | Behavior                                                                    |
+| ----- | --------------------------------------------------------------------------- |
+| Dev   | `useCargo()` returns `null`. Error is logged to the terminal.               |
+| Build | `useCargo()` returns `null`. Build continues without cargo data.            |
+| Serve | `cargo-data.js` answers `export default null`. `useCargo()` returns `null`. |
 
 In all cases, the app continues to function — cargo failures are non-fatal.
 

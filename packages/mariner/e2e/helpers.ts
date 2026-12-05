@@ -5,6 +5,19 @@
  * and app mount boilerplate across test files.
  */
 
+import type { APIRequestContext } from '@playwright/test'
+
+/**
+ * Code of a built navigator. A built navigator.js is a stable pointer
+ * (`export * from "./navigator-<hash>.js"`), so follow it to the module with the real code.
+ * Dev-server navigators are returned as they are.
+ */
+export const fetchNavigatorCode = async (request: APIRequestContext, url: string) => {
+  const code = await (await request.get(url)).text()
+  const target = /^export \* from "\.\/(navigator-[\w-]+\.js)"/.exec(code)?.[1]
+  return target ? (await request.get(url.replace(/navigator\.js$/, target))).text() : code
+}
+
 export const VUE_IMPORTMAP = `
   <script type="importmap">
     { "imports": { "vue": "https://unpkg.com/vue@3/dist/vue.esm-browser.js" } }

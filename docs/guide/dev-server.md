@@ -113,6 +113,7 @@ Vite resolves app1/navigator.ts from multi-entry config
 | `/{appname}/node_modules/...` | Pre-bundled dependencies         |
 | `/{appname}/@react-refresh`   | React refresh runtime (if React) |
 | `/{appname}/src/...`          | Source files (HMR, source maps)  |
+| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)  |
 
 ## HMR (Hot Module Replacement)
 
@@ -245,6 +246,18 @@ Access-Control-Allow-Headers: *
 Mariner configures Vite's `optimizeDeps.entries` to point at each app's navigator file. This tells Vite which entry points to scan for dependency discovery during pre-bundling.
 
 Virtual module imports (`navigator:*`) are added to `optimizeDeps.exclude` to prevent Vite from trying to pre-bundle cross-app imports (they're resolved at runtime, not at the file system level).
+
+Packages an app lists in [`shared`](./shared-dependencies) are excluded from pre-bundling too: they are served from `/_shared/` instead.
+
+## Shared Dependencies
+
+Apps that list a package in `shared` import it from the same URL in dev as in a build (`/_shared/vue@3/index.js`, under `--rootBase` if one is given). The dev server answers those URLs itself, with development builds of the packages, so every app on the page uses one copy whatever Vite server serves it.
+
+- A package is built when it is first requested, with the entry points the apps have imported so far, and kept in `node_modules/.mariner/shared/`
+- When an app imports a new entry point (`react/jsx-dev-runtime`), the package is rebuilt and every open page reloads, as with Vite's own dependency optimizer
+- The known entry points are saved in `node_modules/.mariner/shared/specifiers.json`; the next session builds them at startup, so first requests do not wait
+- Shared modules are served with `Cache-Control: no-cache`
+- Every session builds the packages afresh, so upgrading a package needs only a restart
 
 ## Debug Mode
 

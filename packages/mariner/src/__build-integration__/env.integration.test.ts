@@ -1,3 +1,4 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
 import { getMarinerSetup } from '../setup'
@@ -6,6 +7,7 @@ import type { ServerOptions } from '../server/server'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { readNavigatorCode } from './navigator-code'
 
 // Tests environment variable loading and substitution.
 // Requires mariner-fe to be built first.
@@ -74,7 +76,7 @@ describe('environment variable integration', () => {
     }, 30000)
 
     it('envs navigator.js has import.meta.env.MARINER_GLOBAL_MODE replaced', async () => {
-      const code = await fs.readFile(path.join(distDir, 'envs', 'navigator.js'), 'utf-8')
+      const code = await readNavigatorCode(path.join(distDir, 'envs'))
       // In production build, import.meta.env.MARINER_GLOBAL_MODE should be statically replaced
       // If the env var is not set, it becomes undefined or empty string
       expect(code).not.toContain('import.meta.env.MARINER_GLOBAL_MODE')

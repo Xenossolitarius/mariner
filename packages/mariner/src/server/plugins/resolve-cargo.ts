@@ -1,7 +1,7 @@
 import type { Plugin } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { FILES, CARGO_GLOBAL, CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID } from '../../constants'
+import { FILES, CARGO_DATA_PREFIX, CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID } from '../../constants'
 import type { MarinerProject } from '../../setup'
 
 const CARGO_EXTENSIONS = ['.ts', '.js']
@@ -14,9 +14,13 @@ const findCargoFile = (root: string): string | null => {
   return null
 }
 
+export const hasCargo = (root: string) => findCargoFile(root) !== null
+
 export type ResolveCargoOptions = {
   projects: MarinerProject[]
   ssr?: boolean
+  /** Base path the navigators are served from; SSR builds import cargo data from `/{rootBase}/{app}/cargo-data.js` */
+  rootBase?: string
 }
 
 export function resolveCargo(options: ResolveCargoOptions): Plugin {
@@ -26,6 +30,9 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
     const cargoPath = findCargoFile(project.root)
     if (cargoPath) cargoMap.set(project.root, cargoPath)
   }
+
+  const appByRoot = new Map(options.projects.map((project) => [project.root, project.mariner]))
+  const rootBasePath = options.rootBase ? `/${options.rootBase}` : ''
 
   // Reverse map: normalized cargo file path → project root (for handleHotUpdate lookup)
   const cargoFileToRoot = new Map<string, string>()
@@ -40,6 +47,11 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
       if (id === CARGO_VIRTUAL_MODULE || id.startsWith(`${CARGO_VIRTUAL_MODULE}?`)) {
         return `${CARGO_RESOLVED_ID}${id.slice(CARGO_VIRTUAL_MODULE.length)}`
       }
+      // SSR: the data is a separate module the serve server produces per request, so the
+      // navigator itself stays an immutable, cacheable file
+      if (id.startsWith(CARGO_DATA_PREFIX)) {
+        return { id: `${rootBasePath}/${id.slice(CARGO_DATA_PREFIX.length)}/${FILES.cargoData}.js`, external: true }
+      }
     },
 
     async load(id) {
@@ -53,7 +65,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
       if (!cargoPath) return 'export default null'
 
       if (options.ssr) {
-        return `export default ${CARGO_GLOBAL}`
+        return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${appByRoot.get(root)}`)}`
       }
 
       const timestamp = Date.now()

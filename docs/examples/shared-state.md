@@ -29,13 +29,11 @@ import { defineMarinerConfig } from 'mariner-fe'
 
 export default defineMarinerConfig({
   mariner: 'shared',
-  build: {
-    rolldownOptions: {
-      external: ['vue'],
-    },
-  },
+  shared: ['vue', 'pinia'],
 })
 ```
+
+The store only works across apps if they all use the same Vue and Pinia. A Vue app that uses the store only through `navigator:shared` needs `shared: ['vue']`; one that also imports `pinia` itself (`storeToRefs`, its own stores) should share `pinia` too.
 
 ::: info
 The shared navigator has no `mount`/`unmount` — it only exports data and stores for other apps to import.

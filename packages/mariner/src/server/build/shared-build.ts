@@ -5,6 +5,9 @@ import { ServerOptions } from '../server'
 import { MARINER_ENV_PREFIX } from '../../constants'
 import { resolveVirtualNavigatorsShared } from '../plugins/resolve-virtual-navigators'
 import { resolveCargo } from '../plugins/resolve-cargo'
+import { navigatorOutput } from './navigator-output'
+import { resolveShared } from '../shared/resolve-shared'
+import { mergeShared } from '../shared/packages'
 import { transformBuildAssetsShared } from '../plugins/transform-build-assets'
 import { findCommonRoot } from '../utils/common-root'
 import { loadMarinerConfigFile } from '../../setup/utils'
@@ -87,6 +90,14 @@ export const buildSharedFleet = async (serverOps: ServerOptions, group: Resolved
 
   const outDir = path.join(process.cwd(), 'dist', serverOps.commands.rootBase || '')
 
+  const appsInBuild = { projects: group.projects, ssr: !!serverOps.commands.ssr, rootBase: serverOps.commands.rootBase }
+  // One module graph for the whole fleet: what any app shares, every app shares
+  const shared = resolveShared({
+    projects: group.projects,
+    shared: mergeShared(configs.map((config) => config.shared)),
+    rootBase: appsInBuild.rootBase,
+  })
+
   await build({
     appType: 'custom',
     mode: serverOps.commands.mode,
@@ -97,9 +108,11 @@ export const buildSharedFleet = async (serverOps: ServerOptions, group: Resolved
     plugins: [
       ...mergedPlugins,
       cssInjectedByJs(),
+      shared,
       resolveVirtualNavigatorsShared(group.projects, serverOps),
-      resolveCargo({ projects: group.projects }),
+      resolveCargo(appsInBuild),
       transformBuildAssetsShared(group.projects, serverOps),
+      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage }),
     ],
     build: {
       manifest: true,

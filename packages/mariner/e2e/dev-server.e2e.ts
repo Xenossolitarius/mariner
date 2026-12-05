@@ -212,3 +212,40 @@ test.describe('dev server — app mounts in DOM', () => {
     await expect(button).toContainText('count is 2')
   })
 })
+
+test.describe('dev server — shared dependencies', () => {
+  test('apps import shared packages from one URL', async ({ request }) => {
+    const app1 = await (await request.get('/app1/navigator.js')).text()
+    expect(app1).toContain('from "/_shared/vue@3/index.js"')
+    expect(app1).not.toContain('/app1/_shared/')
+
+    const vue = await request.get('/_shared/vue@3/index.js')
+    expect(vue.ok()).toBe(true)
+    expect(vue.headers()['content-type']).toContain('javascript')
+  })
+
+  test('two vue apps on a page without an import map share one store', async ({ page }) => {
+    await page.setContent(`
+      <div id="app1"></div>
+      <div id="app2"></div>
+      <script type="module">
+        const [{ navigator: app1 }, { navigator: app2 }] = await Promise.all([
+          import('${DEV}/app1/navigator.js'),
+          import('${DEV}/app2/navigator.js'),
+        ])
+        app1.mount('#app1')
+        app2.mount('#app2')
+      </script>
+    `)
+
+    const app1Store = page.locator('#app1 button', { hasText: 'Shared store count is' })
+    const app2Store = page.locator('#app2 button', { hasText: 'Shared store count is' })
+    await expect(app1Store).toContainText('Shared store count is 0', { timeout: 20000 })
+    await app1Store.click()
+    await expect(app2Store).toContainText('Shared store count is 1')
+  })
+
+  test('unknown shared packages are 404', async ({ request }) => {
+    expect((await request.get('/_shared/not-shared@1/index.js')).status()).toBe(404)
+  })
+})

@@ -5,10 +5,10 @@ import { test, expect } from './setup'
 // Dev mode (port 3000): cargo plugin runs per-request via Vite transform,
 // replaces useCargo() with baked JSON in the navigator response.
 //
-// Serve mode (port 4200): serve server runs cargo per-request,
-// injects __MARINER_CARGO__ const into the navigator response.
+// Serve mode (port 4200): the SSR-built navigator imports /<app>/cargo-data.js, which the
+// serve server answers per request by running the app's cargo function.
 
-import { VUE_IMPORTMAP } from './helpers'
+import { VUE_IMPORTMAP, fetchNavigatorCode } from './helpers'
 
 const DEV = 'http://localhost:3000'
 const SERVE = 'http://localhost:4200'
@@ -68,50 +68,45 @@ test.describe('cargo — dev mode (virtual module)', () => {
   })
 })
 
-test.describe('cargo — serve mode (per-request injection)', () => {
-  test('app1 navigator.js response contains cargo injection', async ({ request }) => {
-    const response = await request.get(`${SERVE}/app1/navigator.js`)
+test.describe('cargo — serve mode (per-request cargo-data module)', () => {
+  test('app1 navigator imports its cargo from /app1/cargo-data.js', async ({ request }) => {
+    const code = await fetchNavigatorCode(request, `${SERVE}/app1/navigator.js`)
+    expect(code).toContain('/app1/cargo-data.js')
+    // The data is never baked into the (immutable) navigator module
+    expect(code).not.toContain('Hello from server')
+  })
+
+  test('cargo-data.js contains the expected fields', async ({ request }) => {
+    const response = await request.get(`${SERVE}/app1/cargo-data.js`)
     expect(response.ok()).toBe(true)
 
     const body = await response.text()
-    expect(body).toContain('__MARINER_CARGO__')
-  })
-
-  test('injected cargo data contains expected fields', async ({ request }) => {
-    const response = await request.get(`${SERVE}/app1/navigator.js`)
-    const body = await response.text()
-
     expect(body).toContain('"greeting":"Hello from server"')
     expect(body).toContain('"darkMode":true')
   })
 
-  test('cargo data is injected as module-scoped const, not on globalThis', async ({ request }) => {
-    const response = await request.get(`${SERVE}/app1/navigator.js`)
-    const body = await response.text()
-
-    expect(body).toContain('const __MARINER_CARGO__=')
-    expect(body).not.toContain('globalThis.__MARINER_CARGO__=')
+  test('cargo-data.js is a JavaScript module that is never cached', async ({ request }) => {
+    const response = await request.get(`${SERVE}/app1/cargo-data.js`)
+    expect(response.headers()['content-type']).toBe('application/javascript; charset=utf-8')
+    expect(response.headers()['cache-control']).toBe('no-store')
   })
 
-  test('cargo injection is valid JSON', async ({ request }) => {
-    const response = await request.get(`${SERVE}/app1/navigator.js`)
-    const body = await response.text()
+  test('cargo-data.js default-exports valid JSON', async ({ request }) => {
+    const body = await (await request.get(`${SERVE}/app1/cargo-data.js`)).text()
 
-    const match = body.match(/const __MARINER_CARGO__=(.+);/)
+    const match = body.match(/^export default (.+);\n$/)
     expect(match).not.toBeNull()
     expect(() => JSON.parse(match![1])).not.toThrow()
   })
 
   test('cargo timestamp is fresh per request', async ({ request }) => {
-    const res1 = await request.get(`${SERVE}/app1/navigator.js`)
-    const body1 = await res1.text()
+    const body1 = await (await request.get(`${SERVE}/app1/cargo-data.js`)).text()
     const match1 = body1.match(/"timestamp":(\d+)/)
 
     // Small delay to ensure different timestamp
     await new Promise((r) => setTimeout(r, 50))
 
-    const res2 = await request.get(`${SERVE}/app1/navigator.js`)
-    const body2 = await res2.text()
+    const body2 = await (await request.get(`${SERVE}/app1/cargo-data.js`)).text()
     const match2 = body2.match(/"timestamp":(\d+)/)
 
     expect(match1).not.toBeNull()
@@ -120,22 +115,18 @@ test.describe('cargo — serve mode (per-request injection)', () => {
     expect(match1![1]).not.toBe(match2![1])
   })
 
-  test('navigators without cargo served without injection', async ({ request }) => {
-    const response = await request.get(`${SERVE}/shared/navigator.js`)
-    expect(response.ok()).toBe(true)
-
-    const body = await response.text()
-    expect(body).not.toContain('__MARINER_CARGO__')
+  test('navigators without cargo have no cargo-data module', async ({ request }) => {
+    expect((await request.get(`${SERVE}/shared/navigator.js`)).ok()).toBe(true)
+    expect((await request.get(`${SERVE}/shared/cargo-data.js`)).status()).toBe(404)
   })
 
-  test('navigator.js code follows the cargo injection', async ({ request }) => {
-    const response = await request.get(`${SERVE}/app1/navigator.js`)
-    const body = await response.text()
+  test('the pointer is revalidated, the hashed module is cached forever', async ({ request }) => {
+    const pointer = await request.get(`${SERVE}/app1/navigator.js`)
+    expect(pointer.headers()['cache-control']).toBe('no-cache')
 
-    // Injection is first, then the navigator code
-    const cargoIndex = body.indexOf('__MARINER_CARGO__')
-    const exportIndex = body.indexOf('export')
-    expect(cargoIndex).toBeLessThan(exportIndex)
+    const target = /"\.\/(navigator-[\w-]+\.js)"/.exec(await pointer.text())![1]
+    const hashed = await request.get(`${SERVE}/app1/${target}`)
+    expect(hashed.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
   })
 
   test('static assets are served', async ({ request }) => {

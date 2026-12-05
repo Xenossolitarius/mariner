@@ -74,11 +74,11 @@ function useCargo<T = any>(): T
 
 `useCargo()` is a compile-time function. It throws at runtime if not transformed by the cargo plugin. The `resolveCargo` Vite plugin replaces `useCargo()` calls with data from the `virtual:mariner-cargo` virtual module.
 
-| Mode      | Replacement                                                                                |
-| --------- | ------------------------------------------------------------------------------------------ |
-| Dev       | `import __mariner_cargo__ from "virtual:mariner-cargo?root=..."` — data loaded per-request |
-| Build     | Same virtual module import — data baked at build time                                      |
-| SSR Build | `__MARINER_CARGO__` variable reference — injected by serve server per-request              |
+| Mode      | Replacement                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| Dev       | `import __mariner_cargo__ from "virtual:mariner-cargo?root=..."` — data loaded per-request      |
+| Build     | Same virtual module import — data baked at build time                                           |
+| SSR Build | Virtual module re-exports `/{appname}/cargo-data.js` — answered by the serve server per-request |
 
 ### Usage in Vue components
 

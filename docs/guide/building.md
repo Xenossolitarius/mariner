@@ -1,6 +1,6 @@
 # Building for Production
 
-Mariner builds each microfrontend into a standalone navigator bundle that can be deployed independently. The build system supports isolated builds, shared fleet builds, and SSR builds with per-request cargo.
+Mariner builds each microfrontend into a standalone navigator that can be deployed independently. The build system supports isolated builds, shared fleet builds, and SSR builds with per-request cargo.
 
 ## Basic Build
 
@@ -8,7 +8,7 @@ Mariner builds each microfrontend into a standalone navigator bundle that can be
 sail build --all
 ```
 
-This builds every discovered app. Each app produces a self-contained output in `dist/{appname}/`.
+This builds every discovered app into `dist/{appname}/`, then builds the [shared dependencies](./shared-dependencies) into `dist/_shared/` and writes the optional [import map](./import-maps).
 
 ## Build Modes
 
@@ -22,12 +22,16 @@ sail build --fleet test
 
 ```
 dist/
+  _shared/                    # dependencies apps share by URL
   app1/
-    navigator.js
+    navigator.js              # stable pointer
+    navigator-YLv4Hknz.js     # the code, content-hashed
+    mariner-manifest.json
     .vite/manifest.json
   app2/
-    navigator.js
-    .vite/manifest.json
+    ...
+  importmap.json
+  importmap.js
 ```
 
 **How it works:**
@@ -37,14 +41,17 @@ dist/
 3. Send each app to a worker thread
 4. Each worker loads the app's `mariner.config.ts` and runs a Vite build
 5. Output lands in `dist/{appname}/`
+6. Shared dependencies are built into `dist/_shared/` and the import map is written
 
 **Plugins applied per app:**
 
 1. User plugins from `mariner.config.ts`
-2. `cssInjectedByJs` — inlines CSS into the JS bundle
-3. `resolveVirtualNavigators` — rewrites `navigator:*` imports to external URLs
-4. `resolveCargo` — resolves `useCargo()` to baked JSON data
-5. `transformBuildAssets` — hashes asset filenames and rewrites references
+2. `cssInjectedByJs`: inlines CSS into the JS bundle
+3. Shared dependencies: rewrites imports of the packages in `shared` to `/_shared/` URLs
+4. `resolveVirtualNavigators`: rewrites `navigator:*` imports to external URLs
+5. `resolveCargo`: resolves `useCargo()` to baked JSON data
+6. `transformBuildAssets`: hashes asset filenames and rewrites references
+7. Navigator output: splits the entry into pointer + hashed module and writes `mariner-manifest.json`
 
 ### Shared Fleet Build
 
@@ -57,7 +64,7 @@ sail build --fleet shared-vue
 **How it works:**
 
 1. Find the common root directory of all fleet apps
-2. Merge all app configs (plugins deduped by name, externals combined)
+2. Merge all app configs (plugins deduped by name, externals and `shared` combined)
 3. Build with multiple entries: `{ 'app1/navigator': '...', 'app2/navigator': '...' }`
 4. Rolldown automatically deduplicates shared code into chunks
 
@@ -65,32 +72,39 @@ sail build --fleet shared-vue
 dist/
   app1/
     navigator.js
+    navigator-[hash].js
   shared/
     navigator.js
+    navigator-[hash].js
   tailwind-vue/
     navigator.js
+    navigator-[hash].js
   chunks/
-    vue-DkE3x9f2.js     # shared Vue chunk
-    pinia-Bx7mK1a3.js   # shared Pinia chunk
+    vue-DkE3x9f2.js     # code the fleet's apps have in common
+    pinia-Bx7mK1a3.js
 ```
 
 **Benefits of shared builds:**
 
-- Common dependencies are extracted into shared chunks
-- Smaller total bundle size across all apps
+- Common code is extracted into shared chunks
+- Smaller total bundle size across the fleet's apps
 - Browser caches shared chunks across apps
+
+Shared chunks only serve the apps of one fleet. To share a dependency across fleets and independently built apps, use [`shared`](./shared-dependencies).
 
 **Plugins applied:**
 
 1. Merged user plugins (deduped)
 2. `cssInjectedByJs`
-3. `resolveVirtualNavigatorsShared` — same-fleet navigators resolved to files (bundled together), cross-fleet navigators remain external
-4. `resolveCargo`
-5. `transformBuildAssetsShared` — per-app base paths for assets
+3. Shared dependencies (merged `shared` of the fleet's apps)
+4. `resolveVirtualNavigatorsShared`: same-fleet navigators resolved to files (bundled together), cross-fleet navigators remain external
+5. `resolveCargo`
+6. `transformBuildAssetsShared`: per-app base paths for assets
+7. Navigator output (one pointer, hashed module and manifest per app)
 
 ### SSR Build
 
-Build with the `--ssr` flag to keep cargo as a runtime reference instead of baking data at build time:
+Build with the `--ssr` flag to load cargo per request instead of baking data in at build time:
 
 ```bash
 sail build --all --ssr
@@ -98,19 +112,19 @@ sail build --all --ssr
 
 **What changes with `--ssr`:**
 
-1. `useCargo()` is replaced with a `__MARINER_CARGO__` variable reference (not static JSON)
-2. After navigator builds complete, `buildCargo()` runs for each app that has a `cargo.ts`
-3. Cargo files are built as separate ESM modules to `dist/{appname}/cargo.js`
+1. `useCargo()` reads the default export of `/{appname}/cargo-data.js`, a module the navigator imports instead of holding the data
+2. After the navigator builds, `cargo.ts` is built for each app that has one, as `dist/{appname}/cargo.js`
 
 ```
 dist/
   app1/
-    navigator.js     # references __MARINER_CARGO__
-    cargo.js         # exportable cargo function
-    .vite/manifest.json
+    navigator.js
+    navigator-[hash].js   # imports /app1/cargo-data.js
+    cargo.js              # the cargo function, for the serve server
+    mariner-manifest.json
 ```
 
-The SSR build output is designed to be served by `sail serve`, which runs `cargo.js` per-request and prepends the data to the navigator response.
+`cargo-data.js` is not a file in `dist/`. [`sail serve`](./serve-mode) answers it by running `cargo.js` for each request. Because the data lives in its own module, the navigator itself stays immutable and cacheable.
 
 ::: tip
 Use `--ssr` when your cargo data is dynamic (user-specific, time-sensitive, feature flags). Use a regular build when cargo data is static and known at deploy time.
@@ -130,7 +144,7 @@ Builds (and type generation) use a worker pool for parallelism.
 
 - Workers are `node:worker_threads` running bundled build scripts
 - Each worker receives a task (app config + build options) via JSON message
-- Tasks are queued FIFO — workers pull the next task when idle
+- Tasks are queued FIFO: workers pull the next task when idle
 - Task data is JSON-serialized (circular references removed)
 
 ```bash
@@ -140,32 +154,60 @@ sail build --all --threads 8
 
 ## Build Output
 
-### Navigator Bundle
+### Pointer and Hashed Module
 
-The main output is `navigator.js` — an ESM module that exports the app's navigator and any additional exports.
+Each navigator is written as two files:
 
 ```js
-// dist/app1/navigator.js (simplified)
-import { createApp } from '/shared/navigator.js'  // external cross-app import
-const app = createApp(App)
-export const navigator = { mount(id) { ... }, unmount() { ... } }
-export const cargo = { greeting: 'Hello' }  // baked cargo data (non-SSR)
+// dist/app1/navigator.js: the stable URL everyone imports
+export * from './navigator-YLv4Hknz.js'
 ```
 
-### Asset Manifest
+```js
+// dist/app1/navigator-YLv4Hknz.js: the code (simplified)
+import { ref } from '/_shared/vue@3/index.js' // shared dependency
+import { pinia } from '/shared/navigator.js' // another app
+export const navigator = { mount(id) { ... }, unmount() { ... } }
+export const cargo = { greeting: 'Hello' } // baked cargo data (non-SSR)
+```
 
-Every build produces `.vite/manifest.json` — a standard Vite manifest mapping source files to output files:
+The hashed module is named after its content, so it never changes and can be cached forever. The pointer is the only file that changes between deployments: serve it with `no-cache`. Host pages and other apps import the pointer, so a new deployment reaches them on their next load. The [import map](./import-maps) can point pages straight at the hashed module instead.
+
+### App Manifest
+
+`dist/{appname}/mariner-manifest.json` describes the build for tools and for `sail serve` / `sail map`:
 
 ```json
 {
-  "navigator.ts": {
-    "file": "navigator.js",
-    "isEntry": true
-  }
+  "version": 1,
+  "name": "app1",
+  "entry": "navigator-YLv4Hknz.js",
+  "pointer": "navigator.js",
+  "exports": ["cargo", "navigator"],
+  "files": ["navigator-YLv4Hknz.js", "vite.9_Odcje3.svg", "vue.oVO2mBjE.svg"],
+  "integrity": { "navigator-YLv4Hknz.js": "sha384-…" },
+  "navigators": ["lazy", "shared"],
+  "shared": {
+    "vue@3": { "name": "vue", "range": "^3.5.47", "version": "3.5.47", "line": "3", "specifiers": ["vue"] }
+  },
+  "cargo": "baked"
 }
 ```
 
-Use the manifest for server-side rendering or programmatic asset loading.
+| Field        | Meaning                                                                         |
+| ------------ | ------------------------------------------------------------------------------- |
+| `entry`      | The hashed navigator module                                                     |
+| `pointer`    | The stable file that re-exports it                                              |
+| `exports`    | Names the navigator exports                                                     |
+| `files`      | Every immutable file of the app: entry, chunks and assets                       |
+| `integrity`  | sha384 of every JavaScript module in `files`                                    |
+| `navigators` | Other apps this one imports, statically or lazily                               |
+| `shared`     | Dependencies loaded from `/_shared/`, with the range declared and version built |
+| `cargo`      | `baked` (regular build), `runtime` (`--ssr`) or `null` (no `cargo.ts`)          |
+
+Paths are relative to the app's directory; chunks of a shared fleet start with `../chunks/`.
+
+Every build also produces Vite's standard `.vite/manifest.json`.
 
 ### CSS Injection
 
@@ -173,8 +215,8 @@ Mariner uses `vite-plugin-css-injected-by-js` to inline all CSS into the navigat
 
 This design ensures:
 
-- Single-file deployment (one `navigator.js` per app)
-- No FOUC (flash of unstyled content) — styles load with the code
+- One module per app to load
+- No FOUC (flash of unstyled content): styles load with the code
 - No need to configure CSS loading in the host page
 
 ### Asset Hashing
@@ -183,11 +225,11 @@ Static assets referenced in your code (images, fonts, audio, video) are processe
 
 1. File content is hashed using SHA1
 2. First 8 characters of the base64url hash are used
-3. Files are renamed to `[name]-[hash].[ext]`
+3. Files are renamed to `[name].[hash].[ext]`
 4. Import references are rewritten to use the hashed paths
 
 ```
-src/logo.png  →  dist/app1/logo-x8Kj2mN1.png
+src/logo.png  →  dist/app1/logo.x8Kj2mN1.png
 ```
 
 ## Building Individual Apps
@@ -204,21 +246,34 @@ This is useful for:
 - CI pipelines that build apps in separate jobs
 - Faster iteration when working on a single app
 
+The shared dependencies and the import map are rebuilt for every app in `dist/`, not just the one built: see [Building Some Apps](./shared-dependencies#building-some-apps). When apps are built in separate jobs and merged afterwards, run [`sail map`](./import-maps#sail-map) on the merged directory.
+
 ## Root Base Path
 
-Use `--rootBase` to prefix all output paths:
+Use `--rootBase` to serve everything under a path:
 
 ```bash
-sail build --all --rootBase /microfrontends
+sail build --all --rootBase microfrontends
 ```
 
 This affects:
 
+- Output directory: `dist/microfrontends/{appname}/`
 - Cross-app import URLs: `/microfrontends/shared/navigator.js`
+- Shared dependency URLs: `/microfrontends/_shared/vue@3/index.js`
 - Asset paths in the built output
-- Serve server routing expectations
 
-Use this when deploying under a subpath on your server.
+Slashes around the value are ignored: `/microfrontends/` is the same as `microfrontends`. Pass the same `--rootBase` to `sail serve` and `sail map`.
+
+## Public URL
+
+`--public-url` sets the origin the files are served from, for the [import map](./import-maps#serving-from-another-origin):
+
+```bash
+sail build --all --public-url https://cdn.example.com
+```
+
+It only changes the import map. The built code keeps root-relative URLs.
 
 ## Build + Serve Workflow
 

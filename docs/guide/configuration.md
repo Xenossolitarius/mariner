@@ -23,9 +23,10 @@ export default defineMarinerConfig({
 
 ### Optional Fields
 
-| Field     | Type     | Description                                                   |
-| --------- | -------- | ------------------------------------------------------------- |
-| `mountId` | `string` | Override the default DOM element ID used as the mount target. |
+| Field     | Type                                 | Description                                                                                                      |
+| --------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `mountId` | `string`                             | Override the default DOM element ID used as the mount target.                                                    |
+| `shared`  | `string[] \| Record<string, string>` | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies). |
 
 ## App Name Slugification
 
@@ -97,12 +98,14 @@ For example, if Mariner has default plugins `[A, B]` and you specify `plugins: [
 
 Mariner adds these plugins automatically during dev and build. You don't need to include them:
 
-| Plugin                     | Purpose                                         |
-| -------------------------- | ----------------------------------------------- |
-| `cssInjectedByJs`          | Inlines CSS into the JS bundle (build only)     |
-| `resolveVirtualNavigators` | Resolves `navigator:*` imports                  |
-| `resolveCargo`             | Transforms `useCargo()` calls                   |
-| `transformBuildAssets`     | Hashes static assets in production (build only) |
+| Plugin                     | Purpose                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `cssInjectedByJs`          | Inlines CSS into the JS bundle (build only)                                           |
+| Shared dependencies        | Resolves imports of the packages in `shared` to `/_shared/` URLs (only with `shared`) |
+| `resolveVirtualNavigators` | Resolves `navigator:*` imports                                                        |
+| `resolveCargo`             | Transforms `useCargo()` calls                                                         |
+| `transformBuildAssets`     | Hashes static assets in production (build only)                                       |
+| Navigator output           | Writes the pointer, hashed module and `mariner-manifest.json` (build only)            |
 
 These run alongside your user plugins. The cargo plugin runs without `enforce`, meaning it executes after framework plugins like `@vitejs/plugin-vue` — this ensures `<script setup>` is already compiled when the `useCargo()` transform runs.
 
@@ -122,7 +125,7 @@ export default defineMarinerConfig({
 
 ## Examples
 
-### Vue with Tailwind and External Vue
+### Vue with Tailwind and Shared Vue
 
 ```ts
 // mariner.config.ts
@@ -133,19 +136,15 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineMarinerConfig({
   mariner: 'my-app',
   plugins: [vue(), tailwindcss()],
-  build: {
-    rolldownOptions: {
-      external: ['vue'],
-    },
-  },
+  shared: ['vue'],
 })
 ```
 
 ::: tip
-Marking `vue` as external is useful when a shared app already provides Vue. This avoids bundling Vue into every microfrontend, reducing total bundle size and ensuring all apps share the same Vue instance.
+Sharing `vue` loads it from `/_shared/vue@3/index.js`, built once for every app that shares it. This avoids bundling Vue into every microfrontend, reducing total download size and ensuring all apps share the same Vue instance. See [Shared Dependencies](./shared-dependencies).
 :::
 
-### React with External React
+### React with Shared React
 
 ```ts
 // mariner.config.ts
@@ -155,13 +154,11 @@ import react from '@vitejs/plugin-react'
 export default defineMarinerConfig({
   mariner: 'my-react-app',
   plugins: [react()],
-  build: {
-    rolldownOptions: {
-      external: ['react', 'react-dom'],
-    },
-  },
+  shared: ['react', 'react-dom'],
 })
 ```
+
+`react/jsx-runtime` and `react-dom/client` are shared as part of their packages.
 
 ### Shared Utility App (No Framework)
 
@@ -171,15 +168,29 @@ import { defineMarinerConfig } from 'mariner-fe'
 
 export default defineMarinerConfig({
   mariner: 'shared',
+  shared: ['vue', 'pinia'],
+})
+```
+
+A shared app typically doesn't need framework plugins since it just exports data, stores, or utilities. Sharing `vue` and `pinia` here means a store it exports works in every app that shares them too.
+
+### Dependency Provided by the Host Page
+
+```ts
+// mariner.config.ts
+import { defineMarinerConfig } from 'mariner-fe'
+
+export default defineMarinerConfig({
+  mariner: 'my-app',
   build: {
     rolldownOptions: {
-      external: ['vue'],
+      external: ['analytics'],
     },
   },
 })
 ```
 
-A shared app typically doesn't need framework plugins since it just exports data, stores, or utilities.
+An external import (`import { track } from 'analytics'`) stays as it is in the build, so the host page must resolve it, usually with its own import map. Use this for dependencies the host page loads itself; use `shared` for dependencies Mariner should build and serve.
 
 ### Custom Path Aliases
 

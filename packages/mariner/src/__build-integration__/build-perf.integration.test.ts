@@ -1,3 +1,4 @@
+import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
 import { getMarinerSetup } from '../setup'
@@ -6,6 +7,7 @@ import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import fss from 'node:fs'
 import path from 'node:path'
+import { navigatorEntryPath } from './navigator-code'
 
 // Build performance tests — measures build times and output sizes.
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -109,13 +111,13 @@ describe('build performance — individual app build times', () => {
 
 describe('build performance — output sizes', () => {
   const SIZE_LIMITS: Record<string, number> = {
-    shared: 50 * 1024, // 50 KB
+    shared: 10 * 1024, // 10 KB (pinia and vue shared)
     lazy: 10 * 1024, // 10 KB
     'js-test': 10 * 1024, // 10 KB
     envs: 10 * 1024, // 10 KB
-    app1: 100 * 1024, // 100 KB (Vue externalized)
-    app2: 100 * 1024, // 100 KB (Vue externalized + assets)
-    app3: 500 * 1024, // 500 KB (React bundled inline)
+    app1: 100 * 1024, // 100 KB (vue shared)
+    app2: 100 * 1024, // 100 KB (vue shared + assets)
+    app3: 50 * 1024, // 50 KB (react and react-dom shared; 500 KB when bundled)
   }
 
   for (const [appName, limit] of Object.entries(SIZE_LIMITS)) {
@@ -127,16 +129,17 @@ describe('build performance — output sizes', () => {
     })
   }
 
-  it('navigator.js entry sizes: leaf nodes < 1KB, framework apps > 1KB', () => {
+  it('navigator module sizes: leaf nodes < 1KB, apps that share their framework stay small', async () => {
     const sizes: Record<string, number> = {}
     for (const app of Object.keys(SIZE_LIMITS)) {
+      // navigator.js is a one-line pointer; measure the hashed module it re-exports
       const navPath = path.join(outputDir, app, 'navigator.js')
       if (fss.existsSync(navPath)) {
-        sizes[app] = fss.statSync(navPath).size
+        sizes[app] = (await fs.stat(await navigatorEntryPath(path.join(outputDir, app)))).size
       }
     }
 
-    console.log('    📄 navigator.js sizes:')
+    console.log('    📄 navigator module sizes:')
     for (const [app, size] of Object.entries(sizes)) {
       console.log(`       ${app}: ${formatBytes(size)}`)
     }
@@ -146,9 +149,10 @@ describe('build performance — output sizes', () => {
     expect(sizes['js-test']).toBeLessThan(1024)
     expect(sizes['envs']).toBeLessThan(1024)
 
-    // Framework apps should be bigger
-    expect(sizes['shared']).toBeGreaterThan(1024)
-    expect(sizes['app3']).toBeGreaterThan(10 * 1024)
+    // Frameworks are shared, so an app holds only its own code: app3 its components and CSS, shared its store
+    expect(sizes['shared']).toBeLessThan(1024)
+    expect(sizes['app3']).toBeGreaterThan(1024)
+    expect(sizes['app3']).toBeLessThan(20 * 1024)
   })
 })
 

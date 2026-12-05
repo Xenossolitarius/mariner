@@ -1,6 +1,6 @@
 # Serve Mode
 
-Serve mode is Mariner's production server for microfrontends that need **per-request server-side data**. It pairs with SSR builds to deliver dynamic cargo data without rebuilding navigators.
+Serve mode is Mariner's production server for built microfrontends. It serves the build with the right cache headers, and pairs with SSR builds to deliver **per-request server-side data** without rebuilding navigators.
 
 ## Workflow
 
@@ -10,12 +10,12 @@ Serve mode is Mariner's production server for microfrontends that need **per-req
 sail build --ssr
 ```
 
-This produces two files per app (in `dist/{appname}/`):
+For every app with a `cargo.ts`, this produces (in `dist/{appname}/`):
 
-- **`navigator.js`** — the bundled microfrontend, with `useCargo()` compiled to a `__MARINER_CARGO__` reference
-- **`cargo.js`** — the compiled cargo function, ready to execute on the server
+- **`navigator.js` + `navigator-[hash].js`**: the microfrontend. `useCargo()` reads the default export of `/{appname}/cargo-data.js`
+- **`cargo.js`**: the compiled cargo function, ready to execute on the server
 
-Apps without a `cargo.ts` file only produce `navigator.js`.
+Apps without a `cargo.ts` file build as usual.
 
 ### 2. Start the Serve Server
 
@@ -25,12 +25,12 @@ sail serve
 
 Options:
 
-| Flag                        | Default     | Description                        |
-| --------------------------- | ----------- | ---------------------------------- |
-| `-p, --port <port>`         | `3000`      | Port number                        |
-| `-h, --hostname <hostname>` | `localhost` | Hostname to bind                   |
-| `-b, --rootBase <base>`     | `""`        | Base path for serving              |
-| `--dist <dir>`              | `dist`      | Path to the build output directory |
+| Flag                        | Default     | Description                                                         |
+| --------------------------- | ----------- | ------------------------------------------------------------------- |
+| `-p, --port <port>`         | `3000`      | Port number                                                         |
+| `-h, --hostname <hostname>` | `localhost` | Hostname to bind                                                    |
+| `-b, --rootBase <base>`     | `""`        | Base path for serving (the `--rootBase` the apps were built with)   |
+| `--dist <dir>`              | `dist`      | The build output directory; files are read from `{dist}/{rootBase}` |
 
 Example with options:
 
@@ -40,30 +40,41 @@ sail serve --port 8080 --dist ./build-output
 
 ## How It Works
 
-When the serve server starts:
+When the serve server starts, it:
 
-1. **Scans** the `dist/` directory for subdirectories containing `navigator.js`
-2. **Loads** each navigator bundle into memory (read once at startup)
-3. **Checks** for corresponding `cargo.js` files in each app's directory
+1. **Scans** `{dist}/{rootBase}` for app directories containing `navigator.js`
+2. **Reads** each app's `mariner-manifest.json` and `_shared/mariner-shared.json` to learn which files are content-hashed
+3. **Registers** `/{appname}/cargo-data.js` for every app with a `cargo.js`
 
-When a request arrives for `/{appname}/navigator.js`, the serve server:
+When a request arrives for `/{appname}/cargo-data.js`, the serve server:
 
-1. **Runs cargo** — dynamically imports `cargo.js` and executes the exported function
-2. **Serializes the result** — converts the cargo data to JSON
-3. **Prepends to response** — injects the data as a module-scoped constant at the top of the navigator code
-4. **Serves the combined response** — sends the result with `Content-Type: application/javascript`
+1. **Runs cargo**: dynamically imports `cargo.js` and executes the exported function
+2. **Answers with a module**: the result as its default export, never cached (`Cache-Control: no-store`)
 
 ```
-Request: GET /app1/navigator.js
+Request: GET /app1/cargo-data.js
 
 Response:
-  const __MARINER_CARGO__={"greeting":"Hello","timestamp":1711234567890};
-  // ... rest of navigator.js bundle
+  export default {"greeting":"Hello","timestamp":1711234567890};
 ```
 
+The navigator imports this module, so every page load gets fresh data, while the navigator code itself stays the same file for everyone and is cached like any other build output.
+
 ::: info
-The `__MARINER_CARGO__` constant is declared at module scope, not on `globalThis`. When multiple navigators are loaded on the same page, each gets its own scoped data with no cross-contamination.
+Each app imports its own `cargo-data.js`. When multiple navigators are loaded on the same page, each gets its own data with no cross-contamination.
 :::
+
+Every other request is a file from the build, read from disk on each request.
+
+## Caching
+
+| Files                                                                                     | `Cache-Control`                       |
+| ----------------------------------------------------------------------------------------- | ------------------------------------- |
+| Content-hashed files: navigator modules, chunks, assets, shared dependency modules        | `public, max-age=31536000, immutable` |
+| Pointers (`navigator.js`, `_shared/*/index.js`), `importmap.json`/`.js`, manifests, other | `no-cache`                            |
+| `cargo-data.js`                                                                           | `no-store`                            |
+
+Hashed files are named after their content, so they can be cached forever. Pointers and the import map change with each deployment, so browsers revalidate them on every load. Hashed files are recognized from the manifests read at startup: files from a later deployment are served with `no-cache` until the server restarts, which is safe but caches less.
 
 ## Cache Busting
 
@@ -77,10 +88,10 @@ This ensures Node.js does not serve a cached version of the cargo module between
 
 ## Cargo Failure Handling
 
-If the cargo function throws an error, the serve server still responds with the navigator code — just without the cargo data prepended. This ensures the microfrontend remains available even when the data layer has a transient failure.
+If the cargo function throws an error, `cargo-data.js` answers `export default null`. The navigator still loads, so the microfrontend remains available even when the data layer has a transient failure.
 
 ::: warning
-When cargo fails silently, `useCargo()` in the browser will receive the `__MARINER_CARGO__` reference as `undefined`. Design your app to handle missing cargo data gracefully:
+When cargo fails, `useCargo()` in the browser returns `null`. Design your app to handle missing cargo data gracefully:
 
 ```ts
 const cargo = useCargo<MyData>()
@@ -91,72 +102,61 @@ const greeting = cargo?.greeting ?? 'Default greeting'
 
 ## Apps Without Cargo
 
-If an app was built with `--ssr` but doesn't have a `cargo.ts` file, the serve server serves `navigator.js` as-is, without any cargo injection. The app works normally — `useCargo()` simply returns `null`.
+If an app has no `cargo.ts`, its navigator never imports `cargo-data.js`, and `useCargo()` returns `null`.
 
 ## Independent Deployment
 
-Because the serve server loads `cargo.js` dynamically and reads `navigator.js` from disk at startup, you can update individual microfrontends independently:
-
-### Updating Cargo Only
-
-Cargo changes take effect immediately — no server restart needed:
-
-1. Rebuild only the changed app: `sail build --ssr --navigator app1`
-2. Replace `dist/app1/cargo.js`
-3. The next request automatically picks up the new cargo module (cache busting)
-
-### Updating Navigator Code
-
-Navigator changes require a server restart since bundles are read into memory at startup:
-
-1. Rebuild: `sail build --ssr --navigator app1`
-2. Replace `dist/app1/navigator.js`
-3. Restart the serve server
-
-::: tip
-For zero-downtime deployments, consider running multiple serve instances behind a load balancer and rolling restarts.
-:::
-
-### Updating a Single App
+Files are read from disk on each request, so you can update individual microfrontends without restarting:
 
 ```bash
 # Rebuild only app1
 sail build --ssr --navigator app1
 
-# Replace files in dist/app1/
+# Deploy dist/app1/ (and dist/_shared/, importmap.json and importmap.js, which the build rewrote)
 # Other apps (app2, shared, etc.) are untouched
-
-# Restart serve server
-sail serve --port 4200
 ```
+
+- **Navigator code**: the next request for `navigator.js` returns the new pointer, which names the new hashed module
+- **Cargo**: the next request for `cargo-data.js` runs the new `cargo.js` (cache busting)
+
+Restart the server to serve a **new app's** `cargo-data.js`, and to cache the new hashed files for good (until then they are served with `no-cache`).
+
+::: tip
+For zero-downtime restarts, run multiple serve instances behind a load balancer and restart them one by one.
+:::
 
 ## Static Assets
 
-The serve server also handles static asset requests:
+The serve server also handles every other request:
 
-- Any request matching `/{appname}/*` that is not `navigator.js` is served as a static file from `dist/{appname}/`
-- Asset files include images, fonts, and other hashed files produced by the build
-- CORS headers are set on all responses (`Access-Control-Allow-Origin: *`)
-- Non-matching paths return `404`
+- Any request under `/{rootBase}/` is served as a file from `{dist}/{rootBase}/`: navigators, shared dependencies, assets, manifests and the import map
+- Requests cannot leave the dist directory (`/app1/../../etc/passwd` is a `404`)
+- CORS headers are set on all responses (`Access-Control-Allow-Origin: *`); `OPTIONS` returns `204`
+- Only `GET` and `HEAD` are served (other methods: `405`)
+- Missing files return `404`
 
-### Example Asset Requests
+### Example Requests
 
 ```
-GET /app1/navigator.js         → cargo injection + navigator bundle
-GET /app1/logo-x8Kj2mN1.png   → static file from dist/app1/
-GET /app1/.vite/manifest.json  → manifest file
-GET /nonexistent/anything      → 404
+GET /app1/navigator.js              → pointer (no-cache)
+GET /app1/navigator-YLv4Hknz.js     → navigator code (immutable)
+GET /app1/cargo-data.js             → cargo run for this request (no-store)
+GET /_shared/vue@3/index-muxI2Ppv.js → shared dependency (immutable)
+GET /app1/logo.x8Kj2mN1.png         → static file from dist/app1/ (immutable)
+GET /importmap.js                   → import map (no-cache)
+GET /nonexistent/anything           → 404
 ```
 
 ## Root Base Path
 
-Use `--rootBase` when deploying under a subpath:
+Use `--rootBase` when the apps were built with one:
 
 ```bash
-sail serve --rootBase /microfrontends
+sail build --all --ssr --rootBase microfrontends
+sail serve --rootBase microfrontends
 ```
 
-This changes the expected URL pattern:
+The server reads files from `dist/microfrontends/`, where the build wrote them, and expects this URL pattern:
 
 ```
 GET /microfrontends/app1/navigator.js   → serves app1
@@ -166,30 +166,29 @@ GET /microfrontends/shared/navigator.js → serves shared
 ## Architecture Overview
 
 ```
-Browser                    Serve Server                   Disk
-  |                            |                            |
-  |  GET /app1/navigator.js   |                            |
-  |--------------------------->|                            |
-  |                            |  import cargo.js?t=...    |
-  |                            |--------------------------->|
-  |                            |  cargo data               |
-  |                            |<---------------------------|
-  |                            |                            |
-  |                            |  prepend __MARINER_CARGO__ |
-  |                            |  to navigator.js code      |
-  |                            |                            |
-  |  const __MARINER_CARGO__   |                            |
-  |  = {...};                  |                            |
-  |  // navigator.js bundle    |                            |
-  |<---------------------------|                            |
+Browser                         Serve Server                   Disk
+  |                                 |                            |
+  |  GET /app1/navigator.js         |                            |
+  |-------------------------------->|  read pointer              |
+  |  export * from "./navigator-…"  |<---------------------------|
+  |<--------------------------------|                            |
+  |  GET /app1/navigator-….js       |                            |
+  |-------------------------------->|  (cached by the browser    |
+  |<--------------------------------|   after the first load)    |
+  |  GET /app1/cargo-data.js        |                            |
+  |-------------------------------->|  import cargo.js?t=…       |
+  |                                 |--------------------------->|
+  |                                 |  run cargo()               |
+  |  export default {...}           |                            |
+  |<--------------------------------|                            |
 ```
 
 ## Production Deployment Checklist
 
 1. Build with SSR: `sail build --all --ssr`
-2. Verify `dist/` contains `navigator.js` (and `cargo.js` where applicable) for each app
+2. Verify `dist/` contains `navigator.js`, the hashed navigator and `mariner-manifest.json` (and `cargo.js` where applicable) for each app, and `_shared/` if apps share dependencies
 3. Deploy the `dist/` directory to your server
 4. Start the serve server: `sail serve --port 4200 --dist ./dist`
-5. Configure your reverse proxy (nginx, Caddy, etc.) to forward requests to the serve server
+5. Configure your reverse proxy (nginx, Caddy, etc.) to forward requests to the serve server, keeping its `Cache-Control` headers
 6. Set up health checks and monitoring for the serve process
-7. Test cargo data is being injected correctly in the browser
+7. Test that `/{appname}/cargo-data.js` returns fresh data in the browser

@@ -1,11 +1,12 @@
 import { test, expect } from './setup'
+import { fetchNavigatorCode } from './helpers'
 import fs from 'node:fs'
 import path from 'node:path'
 
 // E2E tests for the production-built microfrontends.
 // Requires: 1) mariner-fe built (pnpm --filter mariner-fe build)
 //           2) playground apps built (pnpm test:integration to populate dist/)
-// The static server is started automatically by playwright.config.ts webServer on port 5179.
+// The static server is started automatically by playwright.config.ts webServer on port 4173.
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
 const distDir = path.join(monorepoRoot, 'dist')
@@ -17,7 +18,8 @@ test.beforeAll(() => {
 })
 
 test.afterAll(() => {
-  fs.unlinkSync(path.join(distDir, 'index.html'))
+  // force: with `test:e2e:browsers` several browsers run this file at once, and one removes it first
+  fs.rmSync(path.join(distDir, 'index.html'), { force: true })
 })
 
 test.describe('built output — static file serving', () => {
@@ -87,8 +89,7 @@ test.describe('built output — module loading in browser', () => {
 
 test.describe('built output — cross-app imports', () => {
   test('app1 built output references shared navigator path', async ({ request }) => {
-    const response = await request.get('/app1/navigator.js')
-    const code = await response.text()
+    const code = await fetchNavigatorCode(request, '/app1/navigator.js')
 
     // Should import from /shared/navigator.js, not inline pinia
     expect(code).toContain('/shared/navigator.js')
@@ -96,8 +97,7 @@ test.describe('built output — cross-app imports', () => {
   })
 
   test('app2 built output references shared and js-test', async ({ request }) => {
-    const response = await request.get('/app2/navigator.js')
-    const code = await response.text()
+    const code = await fetchNavigatorCode(request, '/app2/navigator.js')
 
     expect(code).toContain('/shared/navigator.js')
     expect(code).toContain('/js-test/navigator.js')
@@ -105,8 +105,7 @@ test.describe('built output — cross-app imports', () => {
 
   test('leaf nodes have no cross-app imports', async ({ request }) => {
     for (const app of ['shared', 'lazy', 'js-test']) {
-      const response = await request.get(`/${app}/navigator.js`)
-      const code = await response.text()
+      const code = await fetchNavigatorCode(request, `/${app}/navigator.js`)
 
       // Leaf nodes should not import other navigators
       const navigatorImports = code.match(/\/\w+\/navigator\.js/g) || []
@@ -143,9 +142,6 @@ test.describe('built output — asset serving', () => {
 test.describe('built output — navigator mount/unmount lifecycle', () => {
   test('shared pinia store is functional from built output', async ({ page }) => {
     await page.setContent(`
-      <script type="importmap">
-        { "imports": { "vue": "https://unpkg.com/vue@3/dist/vue.esm-browser.js" } }
-      </script>
       <div id="result"></div>
       <script type="module">
         try {
@@ -187,17 +183,161 @@ test.describe('built output — navigator mount/unmount lifecycle', () => {
 
 test.describe('built output — CSS injection', () => {
   test('app1 has CSS injected in JS', async ({ request }) => {
-    const response = await request.get('/app1/navigator.js')
-    const code = await response.text()
+    const code = await fetchNavigatorCode(request, '/app1/navigator.js')
 
     expect(code).toContain('document.head')
     expect(code).toContain('appendChild')
   })
 
   test('shared has CSS injected in JS', async ({ request }) => {
-    const response = await request.get('/shared/navigator.js')
-    const code = await response.text()
+    const code = await fetchNavigatorCode(request, '/shared/navigator.js')
 
     expect(code).toContain('document.head')
+  })
+})
+
+test.describe('built output — shared dependencies, no import map', () => {
+  const BUILD = 'http://localhost:4173'
+
+  // Start from a document without scripts (the fixture page's own scripts would race the mounts),
+  // on the server's origin (pinia needs one for localStorage)
+  test.beforeEach(async ({ page }) => {
+    await page.goto(`${BUILD}/_shared/mariner-shared.json`)
+  })
+
+  /** A host page with no import map at all: vue and react come from /_shared/ by URL */
+  const page = (mounts: string) => `
+    <div id="app1"></div>
+    <div id="app2"></div>
+    <div id="app3"></div>
+    <script type="module">
+      ${mounts}
+    </script>
+  `
+
+  test('vue apps share one vue and one pinia store across navigators', async ({ page: browser }) => {
+    const sharedRequests: string[] = []
+    browser.on('request', (request) => {
+      if (request.url().includes('/_shared/')) sharedRequests.push(new URL(request.url()).pathname)
+    })
+
+    await browser.setContent(
+      page(`
+        const [{ navigator: app1 }, { navigator: app2 }] = await Promise.all([
+          import('${BUILD}/app1/navigator.js'),
+          import('${BUILD}/app2/navigator.js'),
+        ])
+        app1.mount('#app1')
+        app2.mount('#app2')
+      `),
+    )
+
+    const app1Store = browser.locator('#app1 button', { hasText: 'Shared store count is' })
+    const app2Store = browser.locator('#app2 button', { hasText: 'Shared store count is' })
+    await expect(app1Store).toContainText('Shared store count is 0', { timeout: 15000 })
+    await expect(app2Store).toContainText('Shared store count is 0')
+
+    // One store, one reactivity system: a change in app1 shows in app2
+    await app1Store.click()
+    await expect(app2Store).toContainText('Shared store count is 1')
+
+    // vue loaded once (pointer + its hashed module), even though four modules import it
+    const vueModules = new Set(sharedRequests.filter((url) => url.startsWith('/_shared/vue@3/')))
+    expect(vueModules.size).toBe(2)
+    expect(vueModules).toContain('/_shared/vue@3/index.js')
+    expect([...vueModules].some((url) => /^\/_shared\/vue@3\/index-[\w-]+\.js$/.test(url))).toBe(true)
+  })
+
+  test('the React app renders with react and react-dom from the shared dir', async ({ page: browser }) => {
+    const errors: string[] = []
+    browser.on('pageerror', (error) => errors.push(error.message))
+
+    await browser.setContent(
+      page(`
+        const { navigator } = await import('${BUILD}/app3/navigator.js')
+        navigator.mount('app3')
+      `),
+    )
+
+    await expect(browser.locator('#app3 h1')).toHaveText('Vite + React', { timeout: 15000 })
+    await browser.locator('#app3 button').click()
+    await expect(browser.locator('#app3 button')).toHaveText('count is 1')
+    expect(errors).toEqual([])
+  })
+
+  test('shared modules are served as JavaScript', async ({ request }) => {
+    const response = await request.get('/_shared/vue@3/index.js')
+    expect(response.ok()).toBe(true)
+    expect(response.headers()['content-type']).toContain('javascript')
+  })
+})
+
+test.describe('built output — with the import map', () => {
+  const BUILD = 'http://localhost:4173'
+
+  // A script-free document on the server's origin: the map's root-relative URLs resolve against it
+  test.beforeEach(async ({ page }) => {
+    await page.goto(`${BUILD}/_shared/mariner-shared.json`)
+  })
+
+  test('importmap.js maps the stable URLs straight to the hashed modules', async ({ page }) => {
+    const requested: string[] = []
+    page.on('request', (request) => requested.push(new URL(request.url()).pathname))
+
+    await page.setContent(`
+      <script src="${BUILD}/importmap.js"></script>
+      <div id="app1"></div>
+      <div id="app2"></div>
+      <script type="module">
+        const [{ navigator: app1 }, { navigator: app2 }] = await Promise.all([
+          import('navigator:app1'),
+          import('navigator:app2'),
+        ])
+        app1.mount('#app1')
+        app2.mount('#app2')
+      </script>
+    `)
+
+    const app1Store = page.locator('#app1 button', { hasText: 'Shared store count is' })
+    const app2Store = page.locator('#app2 button', { hasText: 'Shared store count is' })
+    await expect(app1Store).toContainText('Shared store count is 0', { timeout: 15000 })
+    await app1Store.click()
+    await expect(app2Store).toContainText('Shared store count is 1')
+
+    // Every module came straight from its hashed URL: no pointer was fetched
+    const pointers = requested.filter((url) => /\/navigator\.js$|\/_shared\/.+\/index\.js$/.test(url))
+    expect(pointers).toEqual([])
+    expect(requested.some((url) => /^\/app1\/navigator-[\w-]+\.js$/.test(url))).toBe(true)
+    expect(requested.some((url) => /^\/_shared\/vue@3\/index-[\w-]+\.js$/.test(url))).toBe(true)
+  })
+
+  test('a page can mix names and plain URLs: both give the same module', async ({ page }) => {
+    await page.setContent(`
+      <script src="${BUILD}/importmap.js"></script>
+      <div id="result"></div>
+      <script type="module">
+        const byName = await import('navigator:shared')
+        const byUrl = await import('${BUILD}/shared/navigator.js')
+        document.getElementById('result').textContent = String(byName === byUrl)
+      </script>
+    `)
+    await expect(page.locator('#result')).toHaveText('true', { timeout: 15000 })
+  })
+
+  test('modules that do not match their integrity are refused', async ({ page }) => {
+    await page.route(/\/js-test\/navigator-[\w-]+\.js$/, (route) =>
+      route.fulfill({ contentType: 'application/javascript', body: 'export const shout = () => "tampered"' }),
+    )
+    await page.setContent(`
+      <script src="${BUILD}/importmap.js"></script>
+      <div id="result"></div>
+      <script type="module">
+        const load = (name) => import(name).then(() => 'loaded', () => 'refused')
+        const [untouched, tampered] = await Promise.all([load('navigator:lazy'), load('navigator:js-test')])
+        document.getElementById('result').textContent = 'lazy:' + untouched + '|js-test:' + tampered
+      </script>
+    `)
+    // The map itself works (lazy loads); only the module whose bytes changed is refused
+    await expect(page.locator('#result')).toHaveText('lazy:loaded|js-test:refused', { timeout: 15000 })
   })
 })

@@ -18,7 +18,10 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 - **Virtual Modules**: Apps import from other apps using `navigator:<appname>` syntax (e.g., `import { pinia } from 'navigator:shared'`)
 - **Fleet**: Groups of apps configured together in `fleet.config.json`
 - **Dep Isolation**: Each app gets its own Vite dev server, isolating dependencies so different apps can use different versions of the same dep
-- **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Data is baked into navigator bundles at dev/build time or injected per-request by the serve server
+- **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Data is baked into navigator bundles at dev/build time, or (SSR builds) imported from `/{app}/cargo-data.js`, which the serve server answers per request
+- **Pointer + hashed module**: A built navigator is `navigator.js` (stable URL, `export * from "./navigator-[hash].js"`) plus the immutable hashed module, described by `mariner-manifest.json`
+- **Shared Dependencies**: `shared: ['vue']` in a `mariner.config` loads the package from `/_shared/vue@3/index.js` (one build per compatibility line, in dev and build) instead of bundling it. Bundling stays the default; `build.rolldownOptions.external` still means host-provided
+- **Import Map (optional)**: `sail build` writes `importmap.json`/`importmap.js` (pointer URL → hashed URL, `navigator:*` names, integrity). Nothing requires it; `sail map` rewrites it for a merged dist dir
 
 ## Commands
 
@@ -30,10 +33,11 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 364 tests)
+pnpm test                  # Unit tests (fast, 430 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
-pnpm test:e2e              # Playwright E2E tests (auto-starts servers)
+pnpm test:e2e              # Playwright E2E tests (auto-starts servers; Chromium only)
+pnpm test:e2e:browsers     # Shared deps + import map E2E in Firefox and WebKit (opt-in)
 pnpm test:all              # All vitest tests
 pnpm client:index          # Serve static test client
 pnpm client:build          # Serve built playground on port 3000
@@ -71,7 +75,7 @@ pnpm client:build          # Serve built playground on port 3000
 
 - Raw `node:http` server (no Koa/Express/connect — zero HTTP framework deps)
 - One Vite dev server per app in middleware mode (dep isolation)
-- URL routing: `/{appname}/navigator.js` → app's navigator entry
+- URL routing: `/{appname}/navigator.js` → app's navigator entry; `/_shared/…` → development builds of shared dependencies (one for all apps)
 - CORS headers set inline, HTTPS via `node:https` with auto-generated certs
 - `optimizeDeps.entries` pointed at navigator files for proper pre-bundling
 
@@ -91,6 +95,10 @@ Uses GitHub Actions (`.github/workflows/publish.yml`). Triggered by creating a G
 3. The workflow runs: lint → typecheck → unit tests → integration tests → build → publish
 4. Version in `package.json` is overwritten by the release tag (`v2.1.0` → `2.1.0`)
 5. Requires `NPM_TOKEN` secret configured in repo settings
+
+## Roadmap
+
+`ROADMAP.md` lists the planned work after 3.0 (A + B follow-ups, navigator contract v2 and islands, DX, production hardening, SSR/edge) and the open 3.0-or-4.0 question for the contract change.
 
 ## Documentation
 
