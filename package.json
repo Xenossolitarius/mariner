@@ -28,7 +28,6 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "defu": "^6.1.7",
-    "dotenv": "^17.3.1",
     "nodemon": "^3.1.14",
     "obuild": "^0.4.45",
     "oxfmt": "^0.81.0",

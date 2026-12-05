@@ -5,17 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc && vite build",
+    "build": "golar tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "vue": "^3.5.30"
+    "vue": "^3.5.47"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.5",
+    "@golar/vue": "^0.1.11",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "golar": "^0.1.11",
     "mariner-fe": "workspace:*",
-    "typescript": "^5.4.5",
-    "vite": "^8.0.1",
-    "vue-tsc": "^3.2.6"
+    "typescript": "~7.0.2",
+    "vite": "^8.4.1"
   }
 }

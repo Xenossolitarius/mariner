@@ -7,3 +7,8 @@ packages:
 # (strictDepBuilds is on by default since pnpm 11, so an unlisted one fails the install).
 allowBuilds:
   esbuild: true
+
+# Supply-chain "release age" cooldown off: dependencies are pinned to their latest
+# releases deliberately. (pnpm 11+ defaults to 1 day and checks it against the
+# lockfile on every install, CI's frozen one included.)
+minimumReleaseAge: 0
