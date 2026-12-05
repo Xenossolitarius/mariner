@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createHandler, createNavServer, createDevServer, getServerUrl, type AppRoute } from './dev'
+import { createHandler, createNavServer, createDevServer, getHmrPortBase, getServerUrl, type AppRoute } from './dev'
 import type { ServerOptions } from '../server'
 import type { MarinerProject } from '../../setup'
 
@@ -323,6 +323,28 @@ describe('getServerUrl', () => {
   })
 })
 
+describe('getHmrPortBase', () => {
+  it('gives each server port its own block of 100, starting at 10001 for the default port', () => {
+    expect(getHmrPortBase(3000)).toBe(10001)
+    expect(getHmrPortBase(3001)).toBe(10101)
+    expect(getHmrPortBase(3554)).toBe(65401) // last block that fits; ports up to here are unchanged
+    expect(getHmrPortBase(3555)).toBe(10001) // wraps around
+  })
+
+  it('keeps a whole block inside the valid port range for every server port', () => {
+    for (let port = 1; port <= 65535; port++) {
+      const base = getHmrPortBase(port)
+      expect(base).toBeGreaterThanOrEqual(10001)
+      expect(base + 99).toBeLessThanOrEqual(65535)
+    }
+  })
+
+  it('gives common ports above the old limit distinct blocks', () => {
+    const bases = [5173, 8000, 8080, 8443, 9000].map(getHmrPortBase)
+    expect(new Set(bases).size).toBe(bases.length)
+  })
+})
+
 function makeProject(mariner: string, navigator = 'navigator.ts'): MarinerProject {
   return {
     mariner,
@@ -511,5 +533,19 @@ describe('createDevServer', () => {
         server: expect.objectContaining({ hmr: expect.objectContaining({ port: 10003 }) }),
       }),
     )
+  })
+
+  it('uses valid HMR ports on a custom --port above 3555 (used to exceed 65535)', async () => {
+    const opts = makeOptions([makeProject('app1'), makeProject('app2')], { port: 8080 })
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await createDevServer(opts)
+
+    const hmrPorts = vi.mocked(createViteServer).mock.calls.map(([config]) => {
+      const hmr = config?.server?.hmr
+      return typeof hmr === 'object' ? hmr.port : undefined
+    })
+    expect(hmrPorts).toEqual([getHmrPortBase(8080), getHmrPortBase(8080) + 1])
+    for (const port of hmrPorts) expect(port).toBeLessThanOrEqual(65535)
   })
 })

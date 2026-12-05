@@ -25,11 +25,12 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 ```bash
 # Root scripts
 pnpm dev                   # Start Mariner dev server with all playground apps
-pnpm check                 # lint + typecheck + unit tests
+pnpm check                 # lint + format check + typecheck + unit tests
 pnpm check:full            # check + integration tests + E2E tests
-pnpm lint                  # ESLint across entire project
-pnpm typecheck             # tsc --noEmit on mariner-fe
-pnpm test                  # Unit tests (fast, 355 tests)
+pnpm lint                  # oxlint (type-aware) across entire project
+pnpm format                # oxfmt (format:check to verify only)
+pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
+pnpm test                  # Unit tests (fast, 363 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (auto-starts servers)
@@ -40,18 +41,19 @@ pnpm client:build          # Serve built playground on port 3000
 
 ## Code Style
 
-- Prettier: 120 char width, single quotes, no semicolons
-- ESLint: flat config (`eslint.config.ts`), `prettier/prettier` enforced, no unused vars (underscore-prefixed allowed), prefer `type` over `interface`
+- oxfmt (`.oxfmtrc.json`): 120 char width, single quotes, no semicolons
+- oxlint (`.oxlintrc.json`): type-aware rules via `oxlint-tsgolint` (e.g. no floating promises, no unbound methods), no unused vars (underscore-prefixed allowed), prefer `type` over `interface`, no explicit `any`
 - 2-space indentation (`.editorconfig`)
-- TypeScript 5.9+ with `ESNext` target, `Bundler` module resolution, strict mode
+- TypeScript 7 (`tsgo`) with `ESNext` target, `Bundler` module resolution, strict mode
 
 ## Tech Stack
 
 - **Vite 8** (Rolldown) — build tool and dev server
-- **Vitest 4** — unit + integration testing
+- **Vitest 5** — unit + integration testing
 - **Playwright** — E2E testing
-- **unbuild 3** — package bundling (3-stage: library, workers, CLI)
-- **Node.js >= 20.19** (specified in `engines` and `.nvmrc`)
+- **obuild** (Rolldown) — package bundling (3 entry groups: library, workers, CLI)
+- **TypeScript 7** everywhere; the Vue playground apps type-check `.vue` files with **Golar** (`golar tsc --noEmit`), since `vue-tsc` needs the JS compiler API that TS 7 removed
+- **pnpm 12** (`packageManager`), **Node.js 26** for development (`.nvmrc`); mariner-fe supports `^22.18.0 || ^24.11.0 || >=26.0.0` (`engines`)
 
 ## Environment
 

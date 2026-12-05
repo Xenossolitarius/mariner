@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite -d",
-    "build": "vite build",
+    "typecheck": "golar tsc --noEmit",
     "preview": "vite preview"
   },
   "dependencies": {

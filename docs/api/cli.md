@@ -29,7 +29,7 @@ The selection priority is:
 
 ### Worker Threads
 
-Commands that use a worker pool (`build`, `generate-types`) default to:
+Commands that use a worker pool (`build`, `generate`) default to:
 
 ```
 threads = Math.min(Math.floor(os.cpus().length / 2), 4)
@@ -237,12 +237,12 @@ Navigator code is read into memory at startup — restart the serve server for n
 
 ---
 
-## mariner generate-types
+## mariner generate
 
 Generate TypeScript type definitions for all navigators.
 
 ```bash
-mariner generate-types [options]
+mariner generate [options]
 ```
 
 | Option               | Description                        | Default       |

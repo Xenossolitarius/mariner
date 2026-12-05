@@ -13,7 +13,7 @@ Traditional microfrontend setups require complex build tooling, shared dependenc
 
 ## Prerequisites
 
-- **Node.js >= 20.19** (see `.nvmrc` in any Mariner project)
+- **Node.js 22.18+, 24.11+ or 26+** (`^22.18.0 || ^24.11.0 || >=26.0.0`)
 - **pnpm** is the recommended package manager, especially for monorepo setups
 
 ## Installation

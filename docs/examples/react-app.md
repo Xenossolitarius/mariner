@@ -1,6 +1,6 @@
 # React App Example
 
-A React 18 microfrontend with `createReactNavigator`.
+A React 19 microfrontend with `createReactNavigator`.
 
 ## Config
 

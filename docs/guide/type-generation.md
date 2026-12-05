@@ -5,7 +5,7 @@ Mariner can generate TypeScript declarations for cross-app imports, providing fu
 ## Running Type Generation
 
 ```bash
-mariner generate-types
+mariner generate
 ```
 
 This scans all apps and generates type definitions based on each app's `navigator.ts` exports.
@@ -13,7 +13,7 @@ This scans all apps and generates type definitions based on each app's `navigato
 ### Options
 
 ```bash
-mariner generate-types [options]
+mariner generate [options]
 ```
 
 | Option               | Description                        | Default       |
@@ -43,7 +43,7 @@ declare module 'navigator:app1' {
 ```
 
 ::: warning
-Do not edit `.mariner/mariner.d.ts` manually. It is regenerated each time you run `mariner generate-types` and your changes will be overwritten.
+Do not edit `.mariner/mariner.d.ts` manually. It is regenerated each time you run `mariner generate` and your changes will be overwritten.
 :::
 
 ## How It Works
@@ -124,7 +124,7 @@ If you need type safety for a JavaScript navigator, convert it to TypeScript or 
 
 ## When to Re-run
 
-Re-run `mariner generate-types` when:
+Re-run `mariner generate` when:
 
 - Adding a new app to the workspace
 - Changing a navigator's exports (adding, removing, or renaming exports)
@@ -144,7 +144,7 @@ Include type generation in your CI pipeline to keep declarations in sync:
 ```yaml
 # GitHub Actions example
 - name: Generate types
-  run: pnpm mariner generate-types --all
+  run: pnpm mariner generate --all
 
 - name: Type check
   run: pnpm tsc --noEmit
@@ -154,12 +154,12 @@ Or use it as a pre-commit hook:
 
 ```bash
 # .husky/pre-commit
-pnpm mariner generate-types --all
+pnpm mariner generate --all
 git add .mariner/
 ```
 
 ::: tip
-Include `mariner generate-types` in your CI pipeline or as a pre-commit hook to keep type definitions in sync with your code. Stale type definitions can mask breaking changes in navigator exports.
+Include `mariner generate` in your CI pipeline or as a pre-commit hook to keep type definitions in sync with your code. Stale type definitions can mask breaking changes in navigator exports.
 :::
 
 ## Troubleshooting
@@ -172,7 +172,7 @@ Include `mariner generate-types` in your CI pipeline or as a pre-commit hook to 
 
 ### Types are outdated
 
-- Re-run `mariner generate-types --all`
+- Re-run `mariner generate --all`
 - Check that `.mariner/mariner.d.ts` is included in your `tsconfig.json`
 
 ### Import errors in editor

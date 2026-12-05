@@ -11,7 +11,7 @@
     "lint": "oxlint .",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "typecheck": "pnpm --filter mariner-fe typecheck",
+    "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter mariner-fe test",
     "test:coverage": "pnpm --filter mariner-fe test:coverage",
     "test:integration": "pnpm --filter mariner-fe test:integration",

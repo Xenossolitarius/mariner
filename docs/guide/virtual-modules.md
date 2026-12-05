@@ -110,7 +110,7 @@ Virtual modules enable **loose coupling**. Apps only depend on an app name, not 
 Mariner generates type definitions for virtual modules in the workspace's `.mariner/mariner.d.ts` file. Run the type generation command to keep them up to date:
 
 ```bash
-mariner generate-types
+mariner generate
 ```
 
 This produces `declare module 'navigator:appname'` blocks so your editor provides autocompletion and type checking across app boundaries.
@@ -118,7 +118,7 @@ This produces `declare module 'navigator:appname'` blocks so your editor provide
 See [Type Generation](./type-generation) for the full details.
 
 ::: warning
-The `.mariner/` directory is generated code. Do not edit it manually — it will be overwritten on the next `generate-types` run.
+The `.mariner/` directory is generated code. Do not edit it manually — it will be overwritten on the next `generate` run.
 :::
 
 ## Lazy Imports

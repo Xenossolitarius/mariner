@@ -1,6 +1,6 @@
 # CLI
 
-Command-line interface for Mariner, built with Commander.js 14.
+Command-line interface for Mariner, built with Commander.js 15.
 
 ## Entry Point
 
@@ -10,7 +10,8 @@ Command-line interface for Mariner, built with Commander.js 14.
 
 - `dev` — Start dev server for all discovered microfrontends (default command)
 - `build` — Build all microfrontends in parallel via worker pool
-- `generate-types` — Generate `.mariner/mariner.d.ts` from navigator exports
+- `generate` (in `generate-types.ts`) — Generate `.mariner/mariner.d.ts` from navigator exports
+- `serve` — Serve built navigators with per-request cargo injection (`--port`, `--hostname`, `--rootBase`, `--dist`)
 
 All commands follow the pattern: `configure()` first (discovery + selection), then action message, then server creation.
 
@@ -18,7 +19,7 @@ All commands follow the pattern: `configure()` first (discovery + selection), th
 
 - `configure.ts` — Orchestrates: mode → setup → select
 - `setup.ts` — Calls `getMarinerSetup()` with ora spinner
-- `select.ts` — Fleet/navigator filtering + inquirer prompts. Supports `--all`, `--navigator`, `--fleet` flags
+- `select.ts` — Fleet/navigator filtering + inquirer prompts. Supports `--all`, `--navigator`, `--fleet` flags. inquirer 14 rejects unknown prompt types (the fleet picker is `select`, not the removed `list`), and returns checked choices even when disabled, so only valid projects are pre-checked
 - `mode.ts` — Prints selected mode
 - `start.ts` — Prints ASCII logo
 - `exit.ts` — Logs exit message, calls `process.exit()`
@@ -30,4 +31,4 @@ Includes `SERVER_READY()` for the boxed dev server URL with navigator list.
 
 ## Console Output
 
-Uses `chalk` 5.x for colors, `ora` 9.x for spinners, `boxen` 8.x for terminal boxes, `inquirer` 13.x for prompts.
+Uses `chalk` 6.x for colors, `ora` 10.x for spinners, `boxen` 9.x for terminal boxes, `inquirer` 14.x for prompts. All are devDependencies bundled into `dist/cli/index.mjs`.

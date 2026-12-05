@@ -255,7 +255,7 @@ In shared mode, all apps in the fleet share a single Vite dev server. This means
 - Only TypeScript navigators (`navigator.ts`) get type definitions generated
 - JavaScript navigators (`navigator.js`) are skipped — they appear in the workspace but produce no `declare module` block
 - The `.mariner/` directory is auto-generated and must not be edited manually
-- Re-run `mariner generate-types` after adding apps or changing navigator exports
+- Re-run `mariner generate` after adding apps or changing navigator exports
 
 ### tsconfig.json
 
@@ -320,4 +320,4 @@ The dev server sets CORS headers to allow all origins (`*`), all methods, and al
 
 ## Node.js Version
 
-Mariner requires **Node.js >= 20.19**. This is enforced in `package.json` via the `engines` field and specified in `.nvmrc`. Using an older Node.js version may cause unexpected behavior.
+Mariner requires **Node.js 22.18+, 24.11+ or 26+** (`^22.18.0 || ^24.11.0 || >=26.0.0`). This is enforced in `package.json` via the `engines` field; the repository itself develops on the version in `.nvmrc`. Older Node.js versions are not supported.

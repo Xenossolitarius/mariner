@@ -18,6 +18,7 @@ Dev server, build system, serve server, and type generation — the runtime core
 - Each app gets its own isolated Vite dev server in middleware mode
 - Mounted at `/{appname}/` base path
 - `createHandler()` — extracted, testable request handler (CORS, routing, URL rewriting)
+- HMR WebSocket ports: `getHmrPortBase(port)` gives each server port a block of 100 ports (one per app) inside 10001–65535, wrapping around so any `--port` is valid; port 3000 → 10001
 - `optimizeDeps.entries` pointed at navigator files for proper Vite 8 pre-bundling
 - Supports HTTPS via auto-generated certs (`node:https`)
 - `SERVER_READY` message from CLI messages layer (boxed URL + navigator list)
@@ -45,6 +46,7 @@ Dev server, build system, serve server, and type generation — the runtime core
 
 - Scans all navigator exports across apps
 - Worker pool processes TS apps in parallel (JS apps skipped)
+- Each worker calls `rolldown()` directly with `rolldown-plugin-dts` (`dtsOnly`), using the app's own TypeScript and tsconfig (tsc on TS 5/6, tsgo on TS 7). Bare imports (`vue`, `pinia`, `mariner-fe/navigator`, `navigator:*`) stay external so package types are referenced, not inlined
 - Outputs combined `mariner.d.ts` in `.mariner/` directory
 - `combine.ts` — merges individual type files into `declare module 'navigator:appname'` blocks
 

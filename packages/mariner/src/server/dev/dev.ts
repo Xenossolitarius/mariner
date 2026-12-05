@@ -18,6 +18,20 @@ export const getServerUrl = (serverOps: ServerOptions) => ({
   secure: serverOps.commands.https,
 })
 
+// HMR WebSocket ports: each dev server port gets its own block of 100 (one port per app), so
+// servers started on different ports never collide. The blocks wrap around inside 10001–65535:
+// a plain 10001 + (port - 3000) * 100 went past 65535 for any --port above 3555 (5173, 8080…)
+// and below 1 under 2901, and Vite then failed to start.
+const HMR_PORT_START = 10001
+const HMR_PORTS_PER_SERVER = 100
+const HMR_PORT_BLOCKS = Math.floor((65535 - HMR_PORT_START + 1) / HMR_PORTS_PER_SERVER)
+
+export const getHmrPortBase = (serverPort: number) => {
+  const offset = serverPort - DEV_SERVER_DEFAULTS.port
+  const block = ((offset % HMR_PORT_BLOCKS) + HMR_PORT_BLOCKS) % HMR_PORT_BLOCKS
+  return HMR_PORT_START + block * HMR_PORTS_PER_SERVER
+}
+
 export type AppRoute = {
   base: string
   navigator: string
@@ -128,10 +142,7 @@ export const createHandler = (routes: AppRoute[], debug?: boolean): http.Request
 
 export const createDevServer = async (options: ServerOptions) => {
   const routes: AppRoute[] = []
-  // Derive HMR base port from server port to avoid conflicts when multiple servers run.
-  // Each server gets a block of 100 ports so parallel servers on different ports never collide.
-  const serverPort = getServerUrl(options).port || DEV_SERVER_DEFAULTS.port
-  let hmrPortCounter = 10001 + (serverPort - DEV_SERVER_DEFAULTS.port) * 100
+  let hmrPortCounter = getHmrPortBase(getServerUrl(options).port)
 
   if (options.fleetGroups) {
     for (const group of options.fleetGroups) {
