@@ -14,12 +14,15 @@ import {
   SELECTED_MODE_MESSAGE,
   FOUND_FLEET_CONFIG,
   MARINER_LOADED,
-  DISPATCH_ENTIRE_FLEET,
   USING_ALL_IGNORING_SELECTION,
   IGNORING_FLEET_NO_CONFIG,
   SELECT_FLEET,
   RUN_SINGLE_NAVIGATOR,
   WORKING_IN,
+  SERVER_READY,
+  SERVE_READY,
+  SKIPPING_INVALID_NAVIGATORS,
+  UNKNOWN_FLEET,
 } from './index'
 import type { MarinerProject } from '../../setup'
 
@@ -70,10 +73,6 @@ describe('CLI messages', () => {
       expect(MARINER_LOADED).toContain('loaded')
     })
 
-    it('has DISPATCH_ENTIRE_FLEET', () => {
-      expect(DISPATCH_ENTIRE_FLEET).toContain('fleet')
-    })
-
     it('has USING_ALL_IGNORING_SELECTION', () => {
       expect(USING_ALL_IGNORING_SELECTION).toContain('all')
     })
@@ -106,41 +105,51 @@ describe('CLI messages', () => {
   })
 
   describe('INVALID_NAVIGATOR_REASON', () => {
-    it('returns missing navigator when navigator is absent', () => {
-      const project = { navigator: undefined, packageJson: {} } as MarinerProject
-      expect(INVALID_NAVIGATOR_REASON(project)).toBe('Missing navigator')
+    it('names the missing navigator, the only reason an app is invalid', () => {
+      expect(INVALID_NAVIGATOR_REASON).toBe('Missing navigator')
     })
+  })
 
-    it('returns missing package.json when packageJson is null', () => {
-      const project = { navigator: 'navigator.ts', packageJson: null } as MarinerProject
-      expect(INVALID_NAVIGATOR_REASON(project)).toBe('Missing package.json')
+  describe('SKIPPING_INVALID_NAVIGATORS', () => {
+    it('names the skipped apps and why', () => {
+      const projects = [{ mariner: 'app1' }, { mariner: 'app2' }] as MarinerProject[]
+      expect(SKIPPING_INVALID_NAVIGATORS(projects)).toContain('Skipping app1, app2: Missing navigator')
     })
+  })
 
-    it('returns Unknown when both are present', () => {
-      const project = { navigator: 'navigator.ts', packageJson: {} } as MarinerProject
-      expect(INVALID_NAVIGATOR_REASON(project)).toBe('Unknown')
+  describe('UNKNOWN_FLEET', () => {
+    it('names the fleet and the ones that exist', () => {
+      expect(UNKNOWN_FLEET('vue', ['react', 'all'])).toContain(
+        'No fleet named "vue" in the fleet config (fleets: react, all)',
+      )
+      expect(UNKNOWN_FLEET('vue', [])).toContain('(fleets: none)')
     })
   })
 
   describe('SELECTED_MODE_MESSAGE', () => {
-    it('returns a message with the mode when provided', () => {
-      const result = SELECTED_MODE_MESSAGE('staging')
-      expect(result).toContain('staging')
-    })
-
-    it('returns undefined when mode is not provided', () => {
-      expect(SELECTED_MODE_MESSAGE(undefined)).toBeUndefined()
+    it('returns a message with the mode', () => {
+      expect(SELECTED_MODE_MESSAGE('staging')).toContain('Selected mode: staging')
     })
   })
 
   describe('WORKING_IN', () => {
-    it('returns a message with the path when provided', () => {
-      const result = WORKING_IN('/my/project')
-      expect(result).toContain('/my/project')
+    it('returns a message with the path', () => {
+      expect(WORKING_IN('/my/project')).toContain('Working in: /my/project')
     })
+  })
 
-    it('returns undefined when path is not provided', () => {
-      expect(WORKING_IN(undefined)).toBeUndefined()
+  describe('ready boxes', () => {
+    it('list the URL and the navigators, titled by server', () => {
+      for (const [box, title] of [
+        [SERVER_READY, 'Mariner Dev'],
+        [SERVE_READY, 'Mariner Serve'],
+      ] as const) {
+        const text = box('http://localhost:3000', ['/app1', '/app2'])
+        expect(text).toContain(title)
+        expect(text).toContain('http://localhost:3000')
+        expect(text).toContain('/app1')
+        expect(text).toContain('/app2')
+      }
     })
   })
 })

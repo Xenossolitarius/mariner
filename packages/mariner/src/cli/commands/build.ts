@@ -1,15 +1,20 @@
 import { program } from 'commander'
-import { options as serverOptions } from './shared/server'
+import { selectionOptions, threadsOption, type SelectionOptions } from './options'
 import { STARTING_BUILD, INVALID_OPTION } from '../messages'
 import { normalizePublicUrl } from '../../server/import-map/import-map'
 import { configure } from '../steps/configure'
-import { createServer } from '../../server'
+import { createBuildServer } from '../../server/build'
 
-serverOptions(program.command('build'))
+type BuildCommandOptions = SelectionOptions & { ssr?: true; publicUrl?: string; threads?: number }
+
+threadsOption(selectionOptions(program.command('build')))
   .description('Build Micro Frontends')
   .option('--ssr', 'Build for SSR mode (cargo runs per-request on the serve server)')
-  .option('--public-url <url>', 'Origin the files are served from (https://cdn.example.com), for the import map')
-  .action(async (options) => {
+  .option(
+    '--public-url <url>',
+    'Origin the files are served from (https://cdn.example.com), for the import map and CSS asset URLs',
+  )
+  .action(async (options: BuildCommandOptions) => {
     try {
       normalizePublicUrl(options.publicUrl) // a bad URL fails now, not after the build
     } catch (error) {
@@ -18,12 +23,16 @@ serverOptions(program.command('build'))
       return
     }
 
-    const serverOptions = await configure({
-      command: 'build',
-      mode: options.mode || 'production',
-      ...options,
-    })
+    const env = { command: 'build', mode: options.mode ?? 'production' } as const
+    const apps = await configure(env, options)
 
     console.log(STARTING_BUILD)
-    await createServer(serverOptions)
+    await createBuildServer({
+      ...apps,
+      env,
+      rootBase: options.rootBase,
+      ssr: options.ssr,
+      publicUrl: options.publicUrl,
+      threads: options.threads,
+    })
   })

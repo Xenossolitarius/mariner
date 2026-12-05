@@ -1,17 +1,12 @@
 import type { MarinerGlobal, MarinerProject } from './setup'
 import type { FleetMode } from './fleet'
 
-export type MarinerMode = {
-  // implement global modes (global envs, configs)
-}
-
 export type MarinerOptions = {
   projects: MarinerProject[]
   global: MarinerGlobal
 }
 
-export type MarinerEnvs = Record<string, string> | null
-
+/** Apps that run (dev) or build together: one Vite instance for a shared fleet, one per app otherwise */
 export type ResolvedFleetGroup = {
   name: string
   mode: FleetMode

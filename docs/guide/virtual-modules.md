@@ -17,27 +17,28 @@ The `resolve-virtual-navigators` Vite plugin intercepts any import that starts w
 
 ### Dev Mode (Isolated)
 
-In development with isolated apps, virtual navigator imports are marked as **external**. The browser fetches them at runtime from:
+In development with isolated apps, virtual navigator imports are marked as **external**. The browser fetches them at runtime from the dev server:
 
 ```
-/{appname}/navigator.js
+http://localhost:3000/{appname}/navigator.js
 ```
 
 Each app has its own Vite dev server mounted at that path, so the import resolves to a live, HMR-capable module.
 
 The plugin hooks involved:
 
-1. **`config` hook** — Adds `navigator:*` tags to `optimizeDeps.exclude` so Vite doesn't try to pre-bundle cross-app imports
-2. **`configResolved` hook** — Injects a secondary plugin that rewrites `/@id/navigator:*` prefixes added by Vite's import analysis back to clean paths
-3. **`resolveId` hook** — Marks the import as external, returning `{ id: '/{appname}/navigator.js', external: true }`
-4. **`load` hook** — Returns stub module code for external references to suppress Vite's HMR warnings about missing modules
+1. **`config` hook**: adds `navigator:*` to `optimizeDeps.exclude`, so Vite doesn't try to pre-bundle cross-app imports.
+2. **`resolveId` hook**: resolves the import to an external full URL, `{server.origin}/{rootBase}/<name>/navigator.js`.
+   - Vite's import analysis keeps a full URL as it is. A root-relative one would get the importing app's own base in front.
+   - Mariner's dev server sets `server.origin` for every app.
+   - A Rolldown hook filter means only `navigator:*` imports reach the hook.
 
 ### Dev Mode (Shared Fleet)
 
-In shared mode, apps in the same fleet share a single Vite server. The `resolveVirtualNavigatorsShared` plugin variant handles this:
+In shared mode, apps in the same fleet share a single Vite server. The `resolveVirtualNavigatorsFleet` plugin variant handles this:
 
 - **Same-fleet navigators**: Resolved to the actual file path of the other app's `navigator.ts`. Since they share a Vite server, the import is bundled together — no network request needed.
-- **Cross-fleet navigators**: Still marked as external at `/{appname}/navigator.js` — loaded from the other fleet's server at runtime.
+- **Cross-fleet navigators**: Still marked as external at `/{appname}/navigator.js` — loaded from the other app's server at runtime. A fleet app has that URL too, so an isolated app can import from a fleet and the other way round.
 
 ```ts
 // In app1 (shared-vue fleet), importing shared (same fleet):
@@ -69,7 +70,7 @@ If a `rootBase` is configured, it is prepended:
 
 ### Build Mode (Shared Fleet)
 
-In shared builds, the `resolveVirtualNavigatorsShared` plugin applies the same logic as in dev:
+In shared builds, the `resolveVirtualNavigatorsFleet` plugin applies the same logic as in dev:
 
 - **Same-fleet navigators**: Resolved to actual file paths → Rolldown bundles them together, extracting shared code into chunks
 - **Cross-fleet navigators**: Rewritten to external `/appname/navigator.js` URLs

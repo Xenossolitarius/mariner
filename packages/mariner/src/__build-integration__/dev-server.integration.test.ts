@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
 import { getMarinerSetup } from '../setup'
 import { resolveVirtualNavigators } from '../server/plugins/resolve-virtual-navigators'
-import type { ServerOptions } from '../server/server'
+import { navigatorNames, type ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import path from 'node:path'
 
@@ -18,7 +18,7 @@ function makeServerOptions(projects: MarinerProject[]): ServerOptions {
   return {
     setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'serve', mode: 'development' } as ServerOptions['commands'],
+    env: { command: 'serve', mode: 'development' },
   } as ServerOptions
 }
 
@@ -36,8 +36,9 @@ async function createTestServer(project: MarinerProject): Promise<ViteDevServer>
     configFile: false,
     logLevel: 'silent',
     root: project.root,
-    plugins: [...(config.plugins || []), resolveVirtualNavigators(base, serverOptions)],
-    server: { middlewareMode: true },
+    plugins: [...(config.plugins || []), resolveVirtualNavigators({ navigators: navigatorNames(serverOptions) })],
+    // As Mariner's dev server: the origin every app is served from
+    server: { middlewareMode: true, origin: 'http://localhost:3000' },
     optimizeDeps: { noDiscovery: true },
   })
 }
@@ -92,8 +93,19 @@ describe('dev server integration', () => {
       const server = await createTestServer(project)
 
       const resolved = await server.pluginContainer.resolveId('navigator:shared')
-      expect(resolved).toBeDefined()
-      expect(resolved!.external).toBe(true)
+      expect(resolved).toMatchObject({ id: 'http://localhost:3000/shared/navigator.js', external: true })
+
+      await server.close()
+    }, 30000)
+
+    it("serves app1 with its navigator imports as full URLs, which Vite's import analysis leaves alone", async () => {
+      const project = allProjects.find((p) => p.mariner === 'app1')!
+      const server = await createTestServer(project)
+
+      // app1's navigator.ts imports { pinia } from 'navigator:shared'
+      const result = await server.transformRequest('/navigator.ts')
+      expect(result!.code).toContain('"http://localhost:3000/shared/navigator.js"')
+      expect(result!.code).not.toContain('@id/navigator:')
 
       await server.close()
     }, 30000)

@@ -5,7 +5,7 @@ import { buildSharedDeps } from '../server/shared/build-shared'
 import { generateTypes } from '../server/generate-types/generate-types'
 import { generateMarinerTypeFile } from '../server/generate-types/combine'
 import { getMarinerSetup } from '../setup'
-import type { ServerOptions } from '../server/server'
+import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -26,13 +26,14 @@ function makeServerOptions(projects: MarinerProject[], rootBase = ''): ServerOpt
   return {
     setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'build', mode: 'production', rootBase } as ServerOptions['commands'],
+    env: { command: 'build', mode: 'production' },
+    rootBase,
   } as ServerOptions
 }
 
-/** Strip content hashes from filenames: `logo.A1b2C3d4.png` → `logo.[hash].png` */
+/** Strip content hashes from asset filenames: `logo-A1b2C3d4.png` → `logo-[hash].png` */
 function normalizeHashes(str: string): string {
-  return str.replace(/\.[A-Za-z0-9_-]{8}\.(png|jpg|jpeg|svg|gif|webp|ico|woff2?|ttf|eot|mp3|mp4)/g, '.[hash].$1')
+  return str.replace(/-[A-Za-z0-9_-]{8}\.(png|jpg|jpeg|svg|gif|webp|ico|woff2?|ttf|eot|mp3|mp4)/g, '-[hash].$1')
 }
 
 /** Strip chunk hashes: `navigator-A1b2C3d4.js` → `navigator-[hash].js` */
@@ -49,6 +50,7 @@ function normalizeManifest(manifest: Record<string, unknown>): Record<string, un
       ...entry,
       file: typeof entry.file === 'string' ? normalizeChunkHashes(normalizeHashes(entry.file)) : entry.file,
       css: Array.isArray(entry.css) ? entry.css.map((c: string) => normalizeHashes(c)) : entry.css,
+      ...(Array.isArray(entry.assets) ? { assets: entry.assets.map((a: string) => normalizeHashes(a)) } : {}),
     }
   }
   return normalized

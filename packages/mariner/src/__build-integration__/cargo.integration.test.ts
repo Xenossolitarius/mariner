@@ -4,7 +4,7 @@ import { buildNavigator } from '../server/build/build'
 import { buildCargo } from '../server/build/build-cargo'
 import { getMarinerSetup } from '../setup'
 import { createServeHandler, loadAppBundles, type ServeOptions } from '../server/serve'
-import type { ServerOptions } from '../server/server'
+import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { readNavigatorCode } from './navigator-code'
@@ -30,7 +30,9 @@ function makeOptions(overrides = {}): ServerOptions {
   return {
     setup: { projects: allProjects, global: { fleet: null } },
     projects: allProjects,
-    commands: { command: 'build', mode: 'production', rootBase, ...overrides } as ServerOptions['commands'],
+    env: { command: 'build', mode: 'production' },
+    rootBase,
+    ...overrides,
   } as ServerOptions
 }
 

@@ -2,8 +2,12 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { FILES } from '../../constants'
+import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/navigator-output'
+import { runCargo } from '../cargo'
 import type { SharedManifest } from '../shared/types'
+import { handleCors } from '../utils/http'
+import { urlBase } from '../utils/paths'
 
 export type AppBundle = {
   name: string
@@ -16,14 +20,6 @@ export type ServeOptions = {
   rootBase: string
   port: number
   hostname: string
-}
-
-const readJson = <T>(file: string): T | null => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as T
-  } catch {
-    return null
-  }
 }
 
 export const loadAppBundles = (distDir: string): AppBundle[] => {
@@ -39,18 +35,11 @@ export const loadAppBundles = (distDir: string): AppBundle[] => {
     bundles.push({
       name: entry.name,
       cargoPath: fs.existsSync(cargoPath) ? cargoPath : null,
-      manifest: readJson<AppManifest>(path.join(distDir, entry.name, FILES.manifest)),
+      manifest: readJsonSync<AppManifest>(path.join(distDir, entry.name, FILES.manifest)),
     })
   }
 
   return bundles
-}
-
-const runCargo = async (cargoPath: string): Promise<unknown> => {
-  const mod = await import(`${cargoPath}?t=${Date.now()}`)
-  const cargoFn = mod.cargo ?? mod.default
-  if (typeof cargoFn !== 'function') return null
-  return cargoFn()
 }
 
 const JS = 'application/javascript; charset=utf-8'
@@ -100,13 +89,13 @@ const collectImmutableFiles = (distRoot: string, bundles: AppBundle[]) => {
     for (const file of bundle.manifest?.files ?? []) immutable.add(path.resolve(distRoot, bundle.name, file))
   }
   const sharedDir = path.join(distRoot, FILES.sharedDir)
-  const shared = readJson<SharedManifest>(path.join(sharedDir, FILES.sharedManifest))
+  const shared = readJsonSync<SharedManifest>(path.join(sharedDir, FILES.sharedManifest))
   for (const file of shared?.files ?? []) immutable.add(path.resolve(sharedDir, file))
   return immutable
 }
 
 export const createServeHandler = (bundles: AppBundle[], options: ServeOptions): ServeHandler => {
-  const rootBasePath = options.rootBase ? `/${options.rootBase}` : ''
+  const rootBasePath = urlBase(options.rootBase)
   const distRoot = path.resolve(options.distDir)
   const immutable = collectImmutableFiles(distRoot, bundles)
 
@@ -116,13 +105,7 @@ export const createServeHandler = (bundles: AppBundle[], options: ServeOptions):
   }
 
   return async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', '*')
-    res.setHeader('Access-Control-Allow-Headers', '*')
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204).end()
-      return
-    }
+    if (handleCors(req, res)) return
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405).end()
       return

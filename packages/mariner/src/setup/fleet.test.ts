@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
-import { validateFleetSchema, getFleetConfig, normalizeFleetConfig } from './fleet'
+import { validateFleetSchema, getFleetConfig, normalizeFleetConfig, resolveFleetGroups } from './fleet'
+import type { MarinerProject } from './setup'
 
 vi.mock('../utils/json', () => ({
   getJSON: vi.fn(),
@@ -110,11 +111,60 @@ describe('getFleetConfig', () => {
     expect(result).toBeNull()
   })
 
-  it('returns false when fleet config is invalid schema', async () => {
+  it('warns and returns null when fleet config is invalid schema', async () => {
     vi.mocked(getJSON).mockResolvedValue({ main: 'not-array' })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     const result = await getFleetConfig()
 
-    expect(result).toBe(false)
+    expect(result).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring fleet.config.json: /main'))
+    warn.mockRestore()
+  })
+})
+
+describe('resolveFleetGroups', () => {
+  const project = (name: string) => ({ mariner: name, root: `/projects/${name}` }) as MarinerProject
+  const fleets = {
+    vue: { apps: ['app1', 'app2'], mode: 'shared' as const },
+    react: { apps: ['app3'], mode: 'isolated' as const },
+  }
+
+  it('puts every app in an isolated group of its own without a fleet config', () => {
+    const groups = resolveFleetGroups(null, [project('app1'), project('app2')])
+
+    expect(groups).toEqual([
+      { name: 'app1', mode: 'isolated', projects: [project('app1')] },
+      { name: 'app2', mode: 'isolated', projects: [project('app2')] },
+    ])
+  })
+
+  it("groups the named fleet's apps with its mode, and isolates the rest", () => {
+    const groups = resolveFleetGroups(fleets, [project('app1'), project('app2'), project('app3')], 'vue')
+
+    expect(groups).toEqual([
+      { name: 'vue', mode: 'shared', projects: [project('app1'), project('app2')] },
+      { name: 'app3', mode: 'isolated', projects: [project('app3')] },
+    ])
+  })
+
+  it('groups by every fleet when none is named, each app once', () => {
+    const groups = resolveFleetGroups({ ...fleets, again: { apps: ['app1'], mode: 'shared' } }, [
+      project('app1'),
+      project('app3'),
+      project('app4'),
+    ])
+
+    expect(groups.map((group) => [group.name, group.projects.map((p) => p.mariner)])).toEqual([
+      ['vue', ['app1']],
+      ['react', ['app3']],
+      ['app4', ['app4']],
+    ])
+  })
+
+  it('skips fleets without a selected app', () => {
+    expect(resolveFleetGroups(fleets, [project('app3')], 'vue')).toEqual([
+      { name: 'app3', mode: 'isolated', projects: [project('app3')] },
+    ])
   })
 })

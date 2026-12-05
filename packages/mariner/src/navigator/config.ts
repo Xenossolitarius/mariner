@@ -1,4 +1,7 @@
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type NavigatorOptions = any
+import type { Navigator } from './adapters'
 
-export const defineNavigator = (options: NavigatorOptions) => options
+/** What `defineNavigator` takes: a navigator, with any other members it wants */
+export type NavigatorOptions = Navigator
+
+/** Types a hand-written navigator (`mount(id)` gets `id: string`); returns it unchanged */
+export const defineNavigator = <T extends NavigatorOptions>(navigator: T): T => navigator

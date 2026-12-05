@@ -1,5 +1,4 @@
 import type { InlineConfig } from 'vite'
-import type { ServerOptions } from '../..'
 import path from 'node:path'
 
 // Re-use Vite's bundled Rollup types via the build output shape
@@ -16,20 +15,6 @@ export function getChunk(result: BuildResult) {
 
 export function getAssets(result: BuildResult) {
   return result.output.filter((o) => o.type === 'asset')
-}
-
-export function createServerOptions(projects: Array<{ mariner: string; root: string }>, rootBase = ''): ServerOptions {
-  return {
-    setup: {} as ServerOptions['setup'],
-    projects: projects.map((p) => ({
-      ...p,
-      configFile: null,
-      packageJson: null,
-      isJs: false,
-      isValid: true,
-    })),
-    commands: { command: 'build', mode: 'production', rootBase } as ServerOptions['commands'],
-  } as ServerOptions
 }
 
 export function buildConfig(tmpDir: string, plugins: InlineConfig['plugins'] = []): InlineConfig {

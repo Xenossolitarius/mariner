@@ -65,17 +65,13 @@ describe('startHTTPSServer', () => {
     vi.mocked(fsp.readFile).mockResolvedValue('FAKE_PEM')
 
     const handler = vi.fn()
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
-    await startHTTPSServer(handler as never, { port: 443, hostname: 'localhost', secure: true })
+    await startHTTPSServer(handler as never, { port: 443, hostname: 'localhost' })
 
     expect(https.createServer).toHaveBeenCalledWith({ key: 'FAKE_PEM', cert: 'FAKE_PEM' }, handler)
 
     const mockServer = vi.mocked(https.createServer).mock.results[0].value
     expect(mockServer.listen).toHaveBeenCalledWith(443, 'localhost', expect.any(Function))
-    expect(logSpy).toHaveBeenCalledWith('Started dev (https) on: https://localhost:443')
-
-    logSpy.mockRestore()
   })
 
   it('generates a new certificate when cache is expired', async () => {
@@ -87,7 +83,7 @@ describe('startHTTPSServer', () => {
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
-    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost', secure: true })
+    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
 
     // Should have written a new cert
     expect(fsp.writeFile).toHaveBeenCalled()
@@ -103,7 +99,7 @@ describe('startHTTPSServer', () => {
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
-    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost', secure: true })
+    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
 
     expect(fsp.writeFile).toHaveBeenCalled()
 

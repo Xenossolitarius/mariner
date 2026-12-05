@@ -1,20 +1,13 @@
-import type { Plugin } from 'vite'
+import { normalizePath, type Plugin, type TransformResult } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
 import { FILES, CARGO_DATA_PREFIX, CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID } from '../../constants'
 import type { MarinerProject } from '../../setup'
+import { findCargoFile, loadCargo } from '../cargo'
+import { urlBase } from '../utils/paths'
+import { prefixFilter } from '../utils/vite'
 
-const CARGO_EXTENSIONS = ['.ts', '.js']
-
-const findCargoFile = (root: string): string | null => {
-  for (const ext of CARGO_EXTENSIONS) {
-    const cargoPath = path.join(root, `${FILES.cargo}${ext}`)
-    if (fs.existsSync(cargoPath)) return cargoPath
-  }
-  return null
-}
-
-export const hasCargo = (root: string) => findCargoFile(root) !== null
+export { hasCargo } from '../cargo'
 
 export type ResolveCargoOptions = {
   projects: MarinerProject[]
@@ -23,96 +16,141 @@ export type ResolveCargoOptions = {
   rootBase?: string
 }
 
+/** `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform) */
+const CARGO_CALL = /useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/g
+const CARGO_IMPORT_NAME = '__mariner_cargo__'
+
+/** A file's real path (Vite reports what cargo imports by it), or the path itself once it is deleted */
+const realFile = (file: string) => {
+  try {
+    return fs.realpathSync(file)
+  } catch {
+    return path.normalize(file)
+  }
+}
+
+/** The virtual module holding one app's cargo data */
+const cargoModuleId = (root: string) => `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(root)}`
+
 export function resolveCargo(options: ResolveCargoOptions): Plugin {
-  // Build a map of project root → cargo file path
-  const cargoMap = new Map<string, string>()
+  // Project root → its cargo file
+  const cargoByRoot = new Map<string, string>()
   for (const project of options.projects) {
     const cargoPath = findCargoFile(project.root)
-    if (cargoPath) cargoMap.set(project.root, cargoPath)
+    if (cargoPath) cargoByRoot.set(project.root, cargoPath)
   }
-
   const appByRoot = new Map(options.projects.map((project) => [project.root, project.mariner]))
-  const rootBasePath = options.rootBase ? `/${options.rootBase}` : ''
-
-  // Reverse map: normalized cargo file path → project root (for handleHotUpdate lookup)
-  const cargoFileToRoot = new Map<string, string>()
-  for (const [root, cargoPath] of cargoMap) {
-    cargoFileToRoot.set(path.normalize(cargoPath), root)
-  }
+  // Project root → the files its cargo ran last time (the cargo file and what it imports)
+  const filesByRoot = new Map<string, Set<string>>()
+  let mode = 'production'
 
   return {
     name: 'mariner-resolve-cargo',
 
-    resolveId(id) {
-      if (id === CARGO_VIRTUAL_MODULE || id.startsWith(`${CARGO_VIRTUAL_MODULE}?`)) {
-        return `${CARGO_RESOLVED_ID}${id.slice(CARGO_VIRTUAL_MODULE.length)}`
-      }
-      // SSR: the data is a separate module the serve server produces per request, so the
-      // navigator itself stays an immutable, cacheable file
-      if (id.startsWith(CARGO_DATA_PREFIX)) {
-        return { id: `${rootBasePath}/${id.slice(CARGO_DATA_PREFIX.length)}/${FILES.cargoData}.js`, external: true }
-      }
+    configResolved(config) {
+      mode = config.mode
     },
 
-    async load(id) {
-      if (!id.startsWith(CARGO_RESOLVED_ID)) return null
-
-      const params = new URLSearchParams(id.slice(CARGO_RESOLVED_ID.length))
-      const root = params.get('root')
-      if (!root) return 'export default null'
-
-      const cargoPath = cargoMap.get(root)
-      if (!cargoPath) return 'export default null'
-
-      if (options.ssr) {
-        return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${appByRoot.get(root)}`)}`
-      }
-
-      const timestamp = Date.now()
-      const mod = await import(`${cargoPath}?t=${timestamp}`)
-      const cargoFn = mod.cargo ?? mod.default
-      if (typeof cargoFn !== 'function') return 'export default null'
-
-      const data = await cargoFn()
-      return `export default ${JSON.stringify(data)}`
+    resolveId: {
+      filter: { id: prefixFilter(CARGO_VIRTUAL_MODULE, CARGO_DATA_PREFIX) },
+      handler(id) {
+        if (id === CARGO_VIRTUAL_MODULE || id.startsWith(`${CARGO_VIRTUAL_MODULE}?`)) {
+          return `${CARGO_RESOLVED_ID}${id.slice(CARGO_VIRTUAL_MODULE.length)}`
+        }
+        // SSR: the data is a separate module the serve server produces per request, so the
+        // navigator itself stays an immutable, cacheable file
+        if (id.startsWith(CARGO_DATA_PREFIX)) {
+          const app = id.slice(CARGO_DATA_PREFIX.length)
+          return { id: `${urlBase(options.rootBase)}/${app}/${FILES.cargoData}.js`, external: true }
+        }
+      },
     },
 
-    handleHotUpdate({ file, server }) {
-      const root = cargoFileToRoot.get(path.normalize(file))
-      if (!root) return
+    load: {
+      filter: { id: prefixFilter(CARGO_RESOLVED_ID) },
+      async handler(id) {
+        if (!id.startsWith(CARGO_RESOLVED_ID)) return null
 
-      // Invalidate the virtual cargo module so it re-executes the cargo function on next load
-      const virtualId = `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(root)}`
-      const mod = server.moduleGraph.getModuleById(virtualId)
-      if (mod) {
-        server.moduleGraph.invalidateModule(mod)
+        const root = new URLSearchParams(id.slice(CARGO_RESOLVED_ID.length)).get('root') ?? ''
+        const cargoPath = cargoByRoot.get(root)
+        if (!cargoPath) return 'export default null'
+
+        if (options.ssr) {
+          return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${appByRoot.get(root)}`)}`
+        }
+
+        const { data, files, error } = await loadCargo(cargoPath, root, mode)
+        filesByRoot.set(root, new Set(files.map(realFile)))
+        for (const file of files) this.addWatchFile(file)
+        // Not fatal: the app loads without its data, and in dev the next page load tries again
+        if (error) {
+          const reason = error instanceof Error ? error.message : JSON.stringify(error)
+          this.warn(`cargo of ${appByRoot.get(root)} failed, useCargo() returns null: ${reason}`)
+        }
+        return `export default ${JSON.stringify(data)}`
+      },
+    },
+
+    // Dev: every page load runs the cargo again. Vite keeps a module's code until something
+    // invalidates it, so a request for cargo data the browser already got drops the module first.
+    // Code no browser got yet is fresh: Vite loads a module's imports ahead of the browser
+    // (`preTransformRequests`), and dropping that would run the cargo twice for one page load
+    configureServer(server) {
+      if (options.ssr) return
+      const { moduleGraph } = server.environments.client
+      const served = new WeakSet<TransformResult>()
+
+      // Added here, not in a returned function: it runs before Vite's own middlewares, which would
+      // answer from the module's cached code
+      server.middlewares.use((req, res, next) => {
+        const at = req.url?.indexOf(CARGO_VIRTUAL_MODULE) ?? -1
+        const root =
+          at === -1 ? null : new URLSearchParams(req.url!.slice(at + CARGO_VIRTUAL_MODULE.length)).get('root')
+        if (root !== null && cargoByRoot.has(root)) {
+          const id = cargoModuleId(root)
+          const mod = moduleGraph.getModuleById(id)
+          if (mod?.transformResult && served.has(mod.transformResult)) moduleGraph.invalidateModule(mod)
+          res.on('finish', () => {
+            const result = moduleGraph.getModuleById(id)?.transformResult
+            if (result) served.add(result)
+          })
+        }
+        next()
+      })
+    },
+
+    // Dev: the cargo file, or a file it imports, changed
+    hotUpdate({ file }) {
+      if (this.environment.name !== 'client') return
+      const changed = realFile(file)
+      const roots = [...filesByRoot].filter(([, files]) => files.has(changed)).map(([root]) => root)
+      if (roots.length === 0) return
+
+      // Cargo data is baked into its module at load time: drop the module, so it runs the cargo
+      // again, and reload the page, which has the old data
+      const { moduleGraph } = this.environment
+      for (const root of roots) {
+        const mod = moduleGraph.getModuleById(cargoModuleId(root))
+        if (mod) moduleGraph.invalidateModule(mod)
       }
-
-      // Trigger full reload — cargo data is baked into the module at load time,
-      // so the page must fully reload to re-fetch the updated data.
-      server.ws.send({ type: 'full-reload' })
+      this.environment.hot.send({ type: 'full-reload' })
       return []
     },
 
-    transform(code, id) {
-      if (!code.includes('useCargo')) return null
+    transform: {
+      filter: { code: 'useCargo' },
+      handler(code, id) {
+        if (code.search(CARGO_CALL) === -1) return null
 
-      // Match useCargo() and useCargo<Type>() — type params are stripped later by TS transform
-      const cargoCallPattern = /useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/
-      if (!cargoCallPattern.test(code)) return null
+        // The project this file belongs to (.vue files carry query params)
+        const filePath = id.split('?')[0]
+        const projectRoot = [...cargoByRoot.keys()].find((root) => filePath.startsWith(`${normalizePath(root)}/`))
+        if (!projectRoot) return null
 
-      // Find which project this file belongs to (strip ?vue query params for .vue files)
-      const filePath = id.split('?')[0]
-      const projectRoot = [...cargoMap.keys()].find((root) => filePath.startsWith(root))
-      if (!projectRoot) return null
-
-      const importId = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(projectRoot)}`
-
-      const importName = '__mariner_cargo__'
-      const transformed = code.replace(/useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/g, importName)
-      const withImport = `import ${importName} from "${importId}";\n${transformed}`
-
-      return { code: withImport, map: null }
+        const importId = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(projectRoot)}`
+        const transformed = code.replace(CARGO_CALL, CARGO_IMPORT_NAME)
+        return { code: `import ${CARGO_IMPORT_NAME} from "${importId}";\n${transformed}`, map: null }
+      },
     },
   }
 }

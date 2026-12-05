@@ -14,7 +14,7 @@ function mockVite() {
 }
 
 function mockRoute(base: string, vite: ReturnType<typeof mockVite>, navigator = 'navigator.ts'): AppRoute {
-  return { base, navigator, vite: vite as unknown as AppRoute['vite'] }
+  return { base, navigator, vite: vite as unknown as AppRoute['vite'], viteBase: '' }
 }
 
 function makeProject(mariner: string, navigator = 'navigator.ts'): MarinerProject {

@@ -1,7 +1,8 @@
 import { test, expect } from './setup'
 import { mountPage } from './helpers'
 
-const DEV = 'http://localhost:3001/shared-vue'
+// tailwind-vue runs in the shared-vue fleet; fleet apps are served at /{app}/ like isolated ones
+const DEV = 'http://localhost:3001'
 
 const twMount = () => mountPage([{ id: 'tw-app', url: `${DEV}/tailwind-vue/navigator.js` }])
 

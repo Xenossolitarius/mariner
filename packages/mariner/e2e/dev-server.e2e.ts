@@ -216,7 +216,8 @@ test.describe('dev server — app mounts in DOM', () => {
 test.describe('dev server — shared dependencies', () => {
   test('apps import shared packages from one URL', async ({ request }) => {
     const app1 = await (await request.get('/app1/navigator.js')).text()
-    expect(app1).toContain('from "/_shared/vue@3/index.js"')
+    // A full URL: Vite's import analysis leaves it as it is, instead of putting the app's base in front
+    expect(app1).toContain(`from "${DEV}/_shared/vue@3/index.js"`)
     expect(app1).not.toContain('/app1/_shared/')
 
     const vue = await request.get('/_shared/vue@3/index.js')

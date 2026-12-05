@@ -25,7 +25,7 @@ export default defineMarinerConfig({
 
 | Field     | Type                                 | Description                                                                                                      |
 | --------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `mountId` | `string`                             | Override the default DOM element ID used as the mount target.                                                    |
+| `mountId` | `string`                             | Reserved for the mount target's element ID. Mariner does not read it yet.                                        |
 | `shared`  | `string[] \| Record<string, string>` | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies). |
 
 ## App Name Slugification
@@ -104,7 +104,7 @@ Mariner adds these plugins automatically during dev and build. You don't need to
 | Shared dependencies        | Resolves imports of the packages in `shared` to `/_shared/` URLs (only with `shared`) |
 | `resolveVirtualNavigators` | Resolves `navigator:*` imports                                                        |
 | `resolveCargo`             | Transforms `useCargo()` calls                                                         |
-| `transformBuildAssets`     | Hashes static assets in production (build only)                                       |
+| `buildAssetUrls`           | Sets the build's `base` and asset URLs (build only)                                   |
 | Navigator output           | Writes the pointer, hashed module and `mariner-manifest.json` (build only)            |
 
 These run alongside your user plugins. The cargo plugin runs without `enforce`, meaning it executes after framework plugins like `@vitejs/plugin-vue` — this ensures `<script setup>` is already compiled when the `useCargo()` transform runs.

@@ -1,56 +1,44 @@
 import { describe, it, expect } from 'vitest'
 import type { Plugin, UserConfig, ResolvedConfig } from 'vite'
-import { resolveVirtualNavigators } from './resolve-virtual-navigators'
-import type { ServerOptions } from '..'
+import type { MarinerProject } from '../../setup'
+import {
+  resolveVirtualNavigators,
+  resolveVirtualNavigatorsFleet,
+  type ResolveVirtualNavigatorsOptions,
+} from './resolve-virtual-navigators'
+import { callResolveId, filteredOut } from './__integration__/hooks'
 
-function createOptions(overrides: Partial<ServerOptions> = {}): ServerOptions {
-  return {
-    setup: {} as ServerOptions['setup'],
-    projects: [
-      { mariner: 'app1', root: '/app1', configFile: null, packageJson: null, isJs: false, isValid: true },
-      { mariner: 'app2', root: '/app2', configFile: null, packageJson: null, isJs: false, isValid: true },
-    ],
-    commands: { command: 'serve', mode: 'development', rootBase: '' } as ServerOptions['commands'],
-    ...overrides,
-  } as ServerOptions
+function getPlugin(options: Partial<ResolveVirtualNavigatorsOptions> = {}): Plugin {
+  return resolveVirtualNavigators({ navigators: ['app1', 'app2'], ...options })
 }
 
-function getPlugin(base = '/', options = createOptions()): Plugin {
-  return resolveVirtualNavigators(base, options)
-}
+const project = (mariner: string): MarinerProject => ({
+  mariner,
+  root: `/projects/${mariner}`,
+  navigator: 'navigator.ts',
+  configFile: null,
+  packageJson: null,
+  isJs: false,
+  isValid: true,
+})
 
-// Helper to invoke plugin hooks with proper typing
 function callConfig(plugin: Plugin, config: UserConfig, command: 'serve' | 'build') {
   const hook = plugin.config as (config: UserConfig, env: { command: string }) => void
   return hook(config, { command })
 }
 
-function callResolveId(plugin: Plugin, id: string) {
-  const hook = plugin.resolveId as (id: string) => { id: string; external: boolean } | null
-  return hook(id)
-}
-
-function callLoad(plugin: Plugin, id: string) {
-  const hook = plugin.load as (id: string) => { code: string } | null
-  return hook(id)
-}
-
-function callConfigResolved(plugin: Plugin, resolvedConfig: Partial<ResolvedConfig>) {
-  const hook = plugin.configResolved as (config: Partial<ResolvedConfig>) => void
-  return hook(resolvedConfig)
+/** The plugin as Vite runs it: dev (with Mariner's server.origin) or build */
+function configure(plugin: Plugin, command: 'serve' | 'build', origin = 'http://localhost:3000') {
+  callConfig(plugin, {}, command)
+  const hook = plugin.configResolved as (config: ResolvedConfig) => void
+  hook({ command, server: { origin: command === 'serve' ? origin : undefined } } as unknown as ResolvedConfig)
+  return plugin
 }
 
 describe('resolveVirtualNavigators', () => {
-  describe('plugin metadata', () => {
-    it('returns a plugin with the correct name', () => {
-      const plugin = getPlugin()
-      expect(plugin.name).toBe('vite-plugin-resolve-virtual-navigators')
-    })
-
-    it('enforces pre ordering', () => {
-      const plugin = getPlugin()
-      expect(plugin.enforce).toBe('pre')
-    })
+  it('is a pre plugin with its own name', () => {
+    expect(getPlugin().name).toBe('mariner-resolve-virtual-navigators')
+    expect(getPlugin().enforce).toBe('pre')
   })
 
   describe('config hook', () => {
@@ -104,246 +92,128 @@ describe('resolveVirtualNavigators', () => {
   })
 
   describe('resolveId hook', () => {
-    describe('dev mode', () => {
-      it('marks navigator imports as external', () => {
-        const plugin = getPlugin()
-        callConfig(plugin, {}, 'serve')
+    describe('dev', () => {
+      it("resolves to the navigator's full URL, which Vite's import analysis leaves as it is", () => {
+        const plugin = configure(getPlugin(), 'serve')
 
-        const result = callResolveId(plugin, 'navigator:app1')
-
-        expect(result).toEqual({ id: 'navigator:app1', external: true })
+        expect(callResolveId(plugin, 'navigator:app1')).toEqual({
+          id: 'http://localhost:3000/app1/navigator.js',
+          external: true,
+        })
       })
 
-      it('returns the original id without path rewriting', () => {
-        const plugin = getPlugin()
-        callConfig(plugin, {}, 'serve')
+      it('includes rootBase, whatever base the importing server has', () => {
+        const plugin = configure(getPlugin({ rootBase: 'cdn' }), 'serve', 'https://localhost:3443')
 
-        const result = callResolveId(plugin, 'navigator:app2')
+        expect(callResolveId(plugin, 'navigator:app2')).toEqual({
+          id: 'https://localhost:3443/cdn/app2/navigator.js',
+          external: true,
+        })
+      })
 
-        expect(result).toEqual({ id: 'navigator:app2', external: true })
+      it('fails clearly without server.origin, which Mariner sets', () => {
+        const plugin = configure(getPlugin(), 'serve', '')
+
+        expect(() => callResolveId(plugin, 'navigator:app1')).toThrow(/server\.origin/)
       })
     })
 
-    describe('build mode', () => {
+    describe('build', () => {
       it('rewrites navigator imports to navigator.js paths', () => {
-        const plugin = getPlugin()
-        callConfig(plugin, {}, 'build')
+        const plugin = configure(getPlugin(), 'build')
 
-        const result = callResolveId(plugin, 'navigator:app1')
-
-        expect(result).toEqual({ id: '/app1/navigator.js', external: true })
+        expect(callResolveId(plugin, 'navigator:app1')).toEqual({ id: '/app1/navigator.js', external: true })
       })
 
       it('includes rootBase in the rewritten path', () => {
-        const options = createOptions({
-          commands: { command: 'build', mode: 'production', rootBase: 'my-base' } as ServerOptions['commands'],
-        })
-        const plugin = getPlugin('/', options)
-        callConfig(plugin, {}, 'build')
+        const plugin = configure(getPlugin({ rootBase: 'my-base' }), 'build')
 
-        const result = callResolveId(plugin, 'navigator:app1')
-
-        expect(result).toEqual({ id: '/my-base/app1/navigator.js', external: true })
-      })
-
-      it('resolves navigators of apps outside the build (sail build --navigator app1)', () => {
-        const shared = {
-          mariner: 'shared',
-          root: '/shared',
-          configFile: null,
-          packageJson: null,
-          isJs: false,
-          isValid: true,
-        }
-        const options = createOptions({
-          setup: { projects: [shared], global: { fleet: null } } as ServerOptions['setup'],
-          projects: [{ ...shared, mariner: 'app1', root: '/app1' }],
-          commands: { command: 'build', mode: 'production', rootBase: '' } as ServerOptions['commands'],
-        })
-        const plugin = getPlugin('/', options)
-        callConfig(plugin, {}, 'build')
-
-        expect(callResolveId(plugin, 'navigator:shared')).toEqual({ id: '/shared/navigator.js', external: true })
+        expect(callResolveId(plugin, 'navigator:app1')).toEqual({ id: '/my-base/app1/navigator.js', external: true })
       })
 
       it('handles empty rootBase', () => {
-        const options = createOptions({
-          commands: { command: 'build', mode: 'production', rootBase: '' } as ServerOptions['commands'],
-        })
-        const plugin = getPlugin('/', options)
-        callConfig(plugin, {}, 'build')
+        const plugin = configure(getPlugin({ rootBase: '' }), 'build')
 
-        const result = callResolveId(plugin, 'navigator:app2')
+        expect(callResolveId(plugin, 'navigator:app2')).toEqual({ id: '/app2/navigator.js', external: true })
+      })
 
-        expect(result).toEqual({ id: '/app2/navigator.js', external: true })
+      it('handles navigator names with special characters', () => {
+        const plugin = configure(getPlugin({ navigators: ['my-app'] }), 'build')
+
+        expect(callResolveId(plugin, 'navigator:my-app')).toEqual({ id: '/my-app/navigator.js', external: true })
       })
     })
 
-    it('returns null for non-navigator imports', () => {
-      const plugin = getPlugin()
+    it('never sees other imports: its filter lets only navigator:* through', () => {
+      const plugin = configure(getPlugin(), 'build')
 
-      expect(callResolveId(plugin, 'some-other-module')).toBeNull()
+      expect(callResolveId(plugin, 'some-other-module')).toBe(filteredOut)
+      expect(callResolveId(plugin, '@scope/package')).toBe(filteredOut)
+      expect(callResolveId(plugin, './navigator:app1')).toBe(filteredOut)
+    })
+
+    it('returns null for a navigator: id of an unknown app', () => {
+      const plugin = configure(getPlugin(), 'build')
+
       expect(callResolveId(plugin, 'navigator:')).toBeNull()
-      expect(callResolveId(plugin, '@scope/package')).toBeNull()
-    })
-
-    it('returns null for navigator prefix with unknown app name', () => {
-      const plugin = getPlugin()
-
       expect(callResolveId(plugin, 'navigator:unknown-app')).toBeNull()
-    })
-  })
-
-  describe('load hook', () => {
-    it('returns empty export for known navigator tags', () => {
-      const plugin = getPlugin()
-
-      expect(callLoad(plugin, 'navigator:app1')).toEqual({ code: 'export default {}' })
-      expect(callLoad(plugin, 'navigator:app2')).toEqual({ code: 'export default {}' })
+      expect(callResolveId(plugin, 'navigator:app10')).toBeNull()
     })
 
-    it('returns null for non-navigator ids', () => {
-      const plugin = getPlugin()
-
-      expect(callLoad(plugin, 'some-module')).toBeNull()
-      expect(callLoad(plugin, '')).toBeNull()
-    })
-
-    it('returns null for unknown navigator apps', () => {
-      const plugin = getPlugin()
-
-      expect(callLoad(plugin, 'navigator:unknown')).toBeNull()
-    })
-  })
-
-  describe('configResolved hook', () => {
-    it('pushes a sub-plugin to the resolved config', () => {
-      const plugin = getPlugin()
-      const plugins: Plugin[] = []
-      const resolvedConfig = { plugins } as unknown as ResolvedConfig
-
-      callConfigResolved(plugin, resolvedConfig)
-
-      expect(plugins).toHaveLength(1)
-      expect(plugins[0].name).toBe('vite-plugin-resolve-virtual-navigators-replace-idprefix')
-    })
-
-    it('sub-plugin replaces /@id/ prefixed navigator imports with navigator.js paths', () => {
-      const plugin = getPlugin('/base')
-      const plugins: Plugin[] = []
-
-      callConfigResolved(plugin, { plugins } as unknown as ResolvedConfig)
-
-      const subPlugin = plugins[0]
-      const transform = subPlugin.transform as (code: string) => string
-
-      const code = `import app1 from "/base/@id/navigator:app1";`
-      const result = transform(code)
-
-      expect(result).toBe(`import app1 from "/app1/navigator.js";`)
-    })
-
-    it('sub-plugin replaces multiple navigator imports in the same code', () => {
-      const plugin = getPlugin('/base')
-      const plugins: Plugin[] = []
-
-      callConfigResolved(plugin, { plugins } as unknown as ResolvedConfig)
-
-      const transform = plugins[0].transform as (code: string) => string
-
-      const code = `import a from "/base/@id/navigator:app1";\nimport b from "/base/@id/navigator:app2";`
-
-      const result = transform(code)
-
-      expect(result).toContain('/app1/navigator.js')
-      expect(result).toContain('/app2/navigator.js')
-      expect(result).not.toContain('/@id/navigator:')
-    })
-
-    it('sub-plugin leaves non-navigator imports untouched', () => {
-      const plugin = getPlugin('/base')
-      const plugins: Plugin[] = []
-
-      callConfigResolved(plugin, { plugins } as unknown as ResolvedConfig)
-
-      const transform = plugins[0].transform as (code: string) => string
-
-      const code = `import foo from "/base/@id/some-module";`
-      const result = transform(code)
-
-      expect(result).toBe(code)
-    })
-
-    it('sub-plugin handles code with no navigator imports', () => {
-      const plugin = getPlugin('/base')
-      const plugins: Plugin[] = []
-
-      callConfigResolved(plugin, { plugins } as unknown as ResolvedConfig)
-
-      const transform = plugins[0].transform as (code: string) => string
-
-      const code = `const x = 1;`
-      expect(transform(code)).toBe(code)
-    })
-
-    it('sub-plugin handles root base path /', () => {
-      const plugin = getPlugin('/')
-      const plugins: Plugin[] = []
-
-      callConfigResolved(plugin, { plugins } as unknown as ResolvedConfig)
-
-      const transform = plugins[0].transform as (code: string) => string
-
-      const code = `import nav from "//@id/navigator:app1";`
-      const result = transform(code)
-
-      expect(result).toBe(`import nav from "/app1/navigator.js";`)
-    })
-  })
-
-  describe('edge cases', () => {
-    it('works with a single project', () => {
-      const options = createOptions({
-        projects: [{ mariner: 'solo', root: '/solo', configFile: null, packageJson: null, isJs: false, isValid: true }],
-      })
-      const plugin = getPlugin('/', options)
-
-      callConfig(plugin, {}, 'serve')
-
-      expect(callResolveId(plugin, 'navigator:solo')).toEqual({ id: 'navigator:solo', external: true })
-      expect(callLoad(plugin, 'navigator:solo')).toEqual({ code: 'export default {}' })
-      expect(callResolveId(plugin, 'navigator:app1')).toBeNull()
-    })
-
-    it('works with no projects', () => {
-      const options = createOptions({ projects: [] })
-      const plugin = getPlugin('/', options)
-
-      callConfig(plugin, {}, 'serve')
+    it('works with no navigators', () => {
+      const plugin = configure(getPlugin({ navigators: [] }), 'serve')
 
       expect(callResolveId(plugin, 'navigator:anything')).toBeNull()
-      expect(callLoad(plugin, 'navigator:anything')).toBeNull()
     })
+  })
 
-    it('handles project names with special characters', () => {
-      const options = createOptions({
-        projects: [
-          {
-            mariner: 'my-app',
-            root: '/my-app',
-            configFile: null,
-            packageJson: null,
-            isJs: false,
-            isValid: true,
-          },
-        ],
-      })
-      const plugin = getPlugin('/', options)
-      callConfig(plugin, {}, 'build')
+  it('has no load hook or sub-plugin: external URLs never reach either', () => {
+    const plugin = getPlugin()
+    expect(plugin.load).toBeUndefined()
+    expect(plugin.transform).toBeUndefined()
+  })
+})
 
-      const result = callResolveId(plugin, 'navigator:my-app')
+describe('resolveVirtualNavigatorsFleet', () => {
+  const fleetPlugin = (command: 'serve' | 'build', rootBase?: string) =>
+    configure(
+      resolveVirtualNavigatorsFleet({
+        navigators: ['app1', 'app2', 'shared'],
+        fleet: [project('app1'), project('app2')],
+        rootBase,
+      }),
+      command,
+    )
 
-      expect(result).toEqual({ id: '/my-app/navigator.js', external: true })
+  it('has its own name', () => {
+    expect(fleetPlugin('build').name).toBe('mariner-resolve-virtual-navigators-fleet')
+  })
+
+  it('resolves a navigator of the same fleet to its file, in dev and in a build, so it is bundled', () => {
+    for (const command of ['serve', 'build'] as const) {
+      expect(callResolveId(fleetPlugin(command), 'navigator:app2')).toBe('/projects/app2/navigator.ts')
+    }
+  })
+
+  it('keeps a navigator outside the fleet external: a full URL in dev, a path in a build', () => {
+    expect(callResolveId(fleetPlugin('serve', 'cdn'), 'navigator:shared')).toEqual({
+      id: 'http://localhost:3000/cdn/shared/navigator.js',
+      external: true,
     })
+    expect(callResolveId(fleetPlugin('build', 'cdn'), 'navigator:shared')).toEqual({
+      id: '/cdn/shared/navigator.js',
+      external: true,
+    })
+  })
+
+  it('never sees other imports', () => {
+    expect(callResolveId(fleetPlugin('serve'), 'vue')).toBe(filteredOut)
+  })
+
+  it('excludes every navigator tag from pre-bundling in dev', () => {
+    const plugin = resolveVirtualNavigatorsFleet({ navigators: ['app1', 'shared'], fleet: [project('app1')] })
+    const config: UserConfig = {}
+    callConfig(plugin, config, 'serve')
+    expect(config.optimizeDeps?.exclude).toEqual(['navigator:app1', 'navigator:shared'])
   })
 })

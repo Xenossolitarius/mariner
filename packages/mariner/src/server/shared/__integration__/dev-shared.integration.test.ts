@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { MarinerProject } from '../../../setup/setup'
 import { createSharedDev, type SharedDev } from '../dev-shared'
 import { normalizeShared } from '../packages'
+import { callResolveId } from '../../plugins/__integration__/hooks'
 
 // The dev shared dir against a fake ESM package (lib 1.4.0 with a `lib/extra` subpath) and real builds
 
@@ -65,8 +66,7 @@ const request = async (url: string) => {
 /** What an app's dev server does when its code imports a shared specifier */
 const resolveInApp = (specifier: string) => {
   const plugin = dev.plugin([project], normalizeShared(['lib']))
-  // @ts-expect-error - calling the hook directly, without a plugin context
-  return plugin.resolveId(specifier, path.join(appRoot, 'navigator.js'), { kind: 'import-statement' })
+  return callResolveId(plugin, specifier, path.join(appRoot, 'navigator.js'), { kind: 'import-statement' })
 }
 
 beforeEach(() => {

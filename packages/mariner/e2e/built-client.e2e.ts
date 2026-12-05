@@ -116,26 +116,48 @@ test.describe('built output — cross-app imports', () => {
 
 test.describe('built output — asset serving', () => {
   test('hashed SVG assets are served with correct content-type', async ({ request }) => {
-    // app3 has react.svg and vite.svg hashed assets
-    const files = fs.readdirSync(path.join(distDir, 'app3'))
-    const svgFile = files.find((f) => f.endsWith('.svg') && f.includes('.'))
+    // app3 imports react.svg (over Vite's inline limit): emitted as react-[hash].svg
+    const svgFile = fs.readdirSync(path.join(distDir, 'app3')).find((f) => /^react-[\w-]{8}\.svg$/.test(f))
+    expect(svgFile).toBeDefined()
 
-    if (svgFile) {
-      const response = await request.get(`/app3/${svgFile}`)
-      expect(response.ok()).toBe(true)
-      const contentType = response.headers()['content-type']
-      expect(contentType).toContain('svg')
-    }
+    const response = await request.get(`/app3/${svgFile}`)
+    expect(response.ok()).toBe(true)
+    expect(response.headers()['content-type']).toContain('svg')
   })
 
   test('hashed PNG assets are served', async ({ request }) => {
-    const files = fs.readdirSync(path.join(distDir, 'app2'))
-    const pngFile = files.find((f) => f.endsWith('.png'))
+    const pngFile = fs.readdirSync(path.join(distDir, 'app2')).find((f) => /^Mariner-[\w-]{8}\.png$/.test(f))
+    expect(pngFile).toBeDefined()
 
-    if (pngFile) {
-      const response = await request.get(`/app2/${pngFile}`)
-      expect(response.ok()).toBe(true)
-    }
+    expect((await request.get(`/app2/${pngFile}`)).ok()).toBe(true)
+  })
+
+  test('an app on a page of another origin loads its images from its own server', async ({ page, context }) => {
+    // The host page is on another port, where nothing is served: an image URL resolved against the
+    // page would point there. Chromium asks before a page it sees as public (a routed one) loads from
+    // localhost, so the test grants that
+    const host = 'http://localhost:4174/'
+    await context.grantPermissions(['local-network-access'])
+    await page.route(host, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<div id="app2"></div>
+          <script type="module">
+            const { navigator } = await import('http://localhost:4173/app2/navigator.js')
+            navigator.mount('#app2')
+          </script>`,
+      }),
+    )
+    await page.goto(host)
+
+    const image = page.locator('#app2 img[src*="Mariner-"]')
+    await expect(image).toHaveCount(1, { timeout: 15000 })
+    await expect
+      .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth), { timeout: 10000 })
+      .toBeGreaterThan(0)
+    expect(await image.evaluate((img: HTMLImageElement) => img.currentSrc)).toMatch(
+      /^http:\/\/localhost:4173\/app2\/Mariner-[\w-]{8}\.png$/,
+    )
   })
 })
 

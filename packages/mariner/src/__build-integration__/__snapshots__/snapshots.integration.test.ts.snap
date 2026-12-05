@@ -6,9 +6,7 @@ exports[`snapshot tests > dist file listing per app > app1 file listing matches 
   "mariner-manifest.json",
   "navigator-[hash].js",
   "navigator.js",
-  "vite.[hash].svg",
   "vite.svg",
-  "vue.[hash].svg",
 ]
 `;
 
@@ -18,8 +16,7 @@ exports[`snapshot tests > dist file listing per app > app3 file listing matches 
   "mariner-manifest.json",
   "navigator-[hash].js",
   "navigator.js",
-  "react.[hash].svg",
-  "vite.[hash].svg",
+  "react-[hash].svg",
   "vite.svg",
 ]
 `;
@@ -59,11 +56,19 @@ exports[`snapshot tests > manifest.json structure > app1 manifest matches snapsh
 exports[`snapshot tests > manifest.json structure > app2 manifest matches snapshot 1`] = `
 {
   "navigator.ts": {
+    "assets": [
+      "Mariner-[hash].png",
+    ],
     "css": undefined,
     "file": "navigator.js",
     "isEntry": true,
     "name": "navigator",
     "src": "navigator.ts",
+  },
+  "src/assets/Mariner.png": {
+    "css": undefined,
+    "file": "Mariner-[hash].png",
+    "src": "src/assets/Mariner.png",
   },
 }
 `;
@@ -71,11 +76,19 @@ exports[`snapshot tests > manifest.json structure > app2 manifest matches snapsh
 exports[`snapshot tests > manifest.json structure > app3 manifest matches snapshot 1`] = `
 {
   "navigator.ts": {
+    "assets": [
+      "react-[hash].svg",
+    ],
     "css": undefined,
     "file": "navigator.js",
     "isEntry": true,
     "name": "navigator",
     "src": "navigator.ts",
+  },
+  "src/assets/react.svg": {
+    "css": undefined,
+    "file": "react-[hash].svg",
+    "src": "src/assets/react.svg",
   },
 }
 `;

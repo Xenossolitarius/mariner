@@ -88,7 +88,8 @@ All apps in the fleet share a single Vite dev server. This trades isolation for 
 **Dev server behavior:**
 
 - Single Vite dev server for all fleet apps
-- Apps served under `/{fleet-name}/{appname}/navigator.js`
+- Apps served at `/{appname}/navigator.js`, the same URL as an isolated app and a build, so imports between fleets work in dev
+- The fleet's Vite server itself (`@vite/client`, pre-bundled dependencies, source files) is mounted at `/_fleet/{fleet-name}/`
 - Plugins from all apps are merged (deduped by plugin name)
 - Single HMR WebSocket connection
 - Shared `@vite/client` and pre-bundled dependencies

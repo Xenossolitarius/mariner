@@ -1,10 +1,11 @@
-import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
+import { readJsonSync } from '../../utils/json'
 import { findRangeMismatches, rangeMismatchMessage, type RangeMismatch } from '../shared/ranges'
 import { readAppManifests } from '../shared/shared-dir'
 import type { SharedManifest } from '../shared/types'
+import { urlBase } from '../utils/paths'
 
 /**
  * The optional import map. Built apps never need it: they import each other and shared
@@ -60,26 +61,18 @@ export const normalizePublicUrl = (publicUrl: string | undefined) => {
   return url.origin
 }
 
-const readJson = <T>(file: string): T | null => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as T
-  } catch {
-    return null
-  }
-}
-
 const sortKeys = (record: Record<string, string>) =>
   Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)))
 
 /** Composes the import map from the app manifests and the shared manifest in `distRoot` */
 export const composeImportMap = (options: ImportMapOptions): ImportMapResult => {
   const origin = normalizePublicUrl(options.publicUrl)
-  const rootBasePath = options.rootBase ? `/${options.rootBase}` : ''
+  const rootBasePath = urlBase(options.rootBase)
   /** URL of a file listed relative to a dir of distRoot (`../chunks/x.js` from an app dir included) */
   const url = (dir: string, file: string) => origin + path.posix.normalize(`${rootBasePath}/${dir}/${file}`)
 
   const manifests = readAppManifests(options.distRoot).filter((manifest) => manifest.entry)
-  const shared = readJson<SharedManifest>(path.join(options.distRoot, FILES.sharedDir, FILES.sharedManifest))
+  const shared = readJsonSync<SharedManifest>(path.join(options.distRoot, FILES.sharedDir, FILES.sharedManifest))
 
   const imports: Record<string, string> = {}
   const integrity: Record<string, string> = {}

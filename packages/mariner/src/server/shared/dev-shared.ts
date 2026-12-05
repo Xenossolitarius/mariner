@@ -7,6 +7,7 @@ import { MIME_TYPES } from '../serve/serve'
 import { buildSharedPackage, pickSource, type PackageSource } from './build-shared'
 import { compatibilityLine, findInstalledPackage, mergeShared, normalizeShared, parseSpecifier } from './packages'
 import { resolveShared, type ResolveSharedPlugin, type SharedResolution } from './resolve-shared'
+import { urlBase } from '../utils/paths'
 
 type DevPackage = {
   name: string
@@ -59,7 +60,7 @@ const parseKey = (key: string) => {
  */
 export const createSharedDev = (options: SharedDevOptions): SharedDev => {
   const shared = mergeShared(options.projects.map((project) => project.configFile?.config?.shared))
-  const sharedBase = `${options.rootBase ? `/${options.rootBase}` : ''}/${FILES.sharedDir}/`
+  const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
   const buildDir = path.join(options.cacheDir, 'build')
   const specifiersFile = path.join(options.cacheDir, 'specifiers.json')
   const packages = new Map<string, DevPackage>()

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import type { SharedConfig } from './types'
+import { urlBase } from '../utils/paths'
 
 export type PackageSpecifier = {
   /** `vue`, `@vue/shared` */
@@ -66,7 +67,7 @@ export const sharedPointerPath = (name: string, line: string, subpath: string) =
 
 /** URL apps import a shared specifier from: `/{rootBase}/_shared/react@19/jsx-runtime.js` */
 export const sharedUrl = (rootBase: string | undefined, name: string, line: string, subpath: string) =>
-  `${rootBase ? `/${rootBase}` : ''}/${FILES.sharedDir}/${sharedPointerPath(name, line, subpath)}`
+  `${urlBase(rootBase)}/${FILES.sharedDir}/${sharedPointerPath(name, line, subpath)}`
 
 export type InstalledPackage = { name: string; version: string; dir: string; packageJson: Record<string, unknown> }
 

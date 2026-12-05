@@ -7,22 +7,33 @@ Imported from `mariner-fe/plugins`. These are Vite plugins used internally by Ma
 Resolves `navigator:appname` virtual module imports.
 
 ```ts
-function resolveVirtualNavigators(base: string, options: ServerOptions): Plugin
+function resolveVirtualNavigators(options: ResolveVirtualNavigatorsOptions): Plugin
+
+type ResolveVirtualNavigatorsOptions = {
+  navigators: string[] // every app `navigator:<name>` may name
+  rootBase?: string // base path the navigators are served from
+}
 ```
 
-- **Dev**: Marks `navigator:*` imports as external. The browser fetches them from `/{appname}/navigator.js`.
-- **Build**: Rewrites imports to `/appname/navigator.js` and marks them external in the bundle.
+- **Dev**: Resolves `navigator:<name>` to the external full URL `{server.origin}/{rootBase}/<name>/navigator.js`. Vite's import analysis keeps a full URL as it is, whatever the importing server's own base. Throws when `server.origin` is not set (Mariner's dev server sets it).
+- **Build**: Resolves `navigator:<name>` to the external `/{rootBase}/<name>/navigator.js`.
 
-## resolveVirtualNavigatorsShared
+Its `resolveId` hook has a Rolldown hook filter, so other imports never reach it.
 
-Fleet variant for shared Vite server mode.
+## resolveVirtualNavigatorsFleet
+
+Variant for a shared fleet (one Vite server or build for several apps).
 
 ```ts
-function resolveVirtualNavigatorsShared(fleetProjects: MarinerProject[], options: ServerOptions): Plugin
+function resolveVirtualNavigatorsFleet(options: ResolveVirtualNavigatorsFleetOptions): Plugin
+
+type ResolveVirtualNavigatorsFleetOptions = ResolveVirtualNavigatorsOptions & {
+  fleet: MarinerProject[] // the fleet's apps
+}
 ```
 
 - Same-fleet navigators: resolved to actual file paths (bundled together)
-- Cross-fleet navigators: marked external (loaded at runtime)
+- Other navigators: external at `/{rootBase}/<name>/navigator.js`, as with `resolveVirtualNavigators`
 
 ## resolveCargo
 
@@ -50,30 +61,35 @@ type ResolveCargoOptions = {
 
 ### Plugin hooks
 
-- **`resolveId`**: Resolves `virtual:mariner-cargo?root=...` to internal ID
-- **`load`**: Runs the cargo function and returns `export default {...data}` (in SSR, re-exports the default of the app's `cargo-data.js`)
-- **`transform`**: Replaces `useCargo()` / `useCargo<T>()` calls with an import from the virtual module
+- **`resolveId`**: Resolves `virtual:mariner-cargo?root=...` to an internal ID.
+- **`load`**: Runs `cargo.ts`/`cargo.js` through Vite's module runner (`runnerImport`) and returns `export default {...data}`. In SSR it re-exports the default of the app's `cargo-data.js` instead.
+  - The module runner resolves imports the way Vite does: extensionless and TypeScript imports work, and `import.meta.env` is set.
+  - Every file the cargo ran is watched.
+- **`configureServer`** (dev): Adds a middleware that runs the cargo again on every page load.
+  - When the browser asks again for cargo data it already got, the middleware invalidates the module first.
+  - Data that Vite prepared ahead of the browser (`preTransformRequests`) is used as it is, so a page load runs the cargo once.
+- **`hotUpdate`** (dev): When the cargo file or any file it imports changes, invalidates the cargo module and reloads the page. The cargo then runs again with the new code.
+- **`transform`**: Replaces `useCargo()` / `useCargo<T>()` calls with an import from the virtual module. A hook filter skips modules without `useCargo`.
 
 ::: info
 This plugin runs without `enforce` (after framework plugins like `@vitejs/plugin-vue`) so that `<script setup>` is already compiled when the transform runs.
 :::
 
-## transformBuildAssets
+## buildAssetUrls
 
-Post-build asset path transformation with content hashing.
-
-```ts
-function transformBuildAssets(base: string, options: ServerOptions): Plugin
-```
-
-Rewrites asset paths in built output with SHA1 content hashes. Handles Vite 8's public directory fallback behavior.
-
-## transformBuildAssetsShared
-
-Fleet variant for shared build mode.
+The base and asset URLs of a build (build only).
 
 ```ts
-function transformBuildAssetsShared(projects: MarinerProject[], options: ServerOptions): Plugin
+function buildAssetUrls(options: BuildAssetUrlsOptions): Plugin
+
+type BuildAssetUrlsOptions = {
+  base: string // where the build's output directory is served from
+}
 ```
 
-Determines the correct app base per asset by matching file paths against project roots.
+`base` is `/{rootBase}/{app}/` for an app and `/{rootBase}/` for a shared fleet. With `--public-url`, it starts with that origin (`https://cdn.example.com/{rootBase}/{app}/`).
+
+Vite emits and names the assets (`[name]-[hash].[ext]`), inlines small ones as data URLs, and copies `public/` files as they are. This plugin sets `base` and Vite's `experimental.renderBuiltUrl`:
+
+- **From JavaScript**, asset URLs are relative to the importing module: `new URL('logo-[hash].png', import.meta.url)`. A navigator runs on pages of other origins and paths, and the URL still points at its own server.
+- **From CSS**, asset URLs are `base` + file. The CSS is injected into the page, where a relative URL would resolve against the page.

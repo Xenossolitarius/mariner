@@ -8,7 +8,7 @@ import { buildNavigator } from '../src/server/build/build'
 import { buildCargo } from '../src/server/build/build-cargo'
 import { buildSharedDeps } from '../src/server/shared/build-shared'
 import { createServeServer } from '../src/server/serve'
-import type { ServerOptions } from '../src/server/server'
+import type { ServerOptions } from '../src/server/options'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
 const ssrDistDir = path.join(monorepoRoot, '.mariner-serve-e2e', 'dist')
@@ -27,7 +27,9 @@ const projects = setup.projects.filter((p) => p.isValid)
 const opts: ServerOptions = {
   setup: { projects, global: { fleet: null } },
   projects,
-  commands: { command: 'build', mode: 'production', ssr: true, rootBase: '' } as ServerOptions['commands'],
+  env: { command: 'build', mode: 'production' },
+  ssr: true,
+  rootBase: '',
 } as ServerOptions
 
 console.log('Building client bundles (SSR mode)...')

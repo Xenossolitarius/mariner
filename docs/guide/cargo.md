@@ -132,23 +132,32 @@ Each app has its own cargo data. The plugin scopes cargo by project root, so the
 
 ## Behavior Across Modes
 
-| Mode                  | When cargo runs                                                                                   | Data delivery                            | Use case                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------- |
-| **Dev**               | Per request — cargo function is re-executed on each page load with cache busting (`?t=timestamp`) | Virtual module import (Vite transform)   | Development with live data                              |
-| **Build**             | Once at build time — data is baked into the bundle as JSON                                        | Inlined in `navigator.js`                | Static builds, data known at deploy time                |
-| **SSR Build + Serve** | Per request in production — the serve server runs `cargo.ts` on each request                      | Imported from `/{appname}/cargo-data.js` | Dynamic production data (user-specific, time-sensitive) |
+| Mode                  | When cargo runs                                                              | Data delivery                            | Use case                                                |
+| --------------------- | ---------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------- |
+| **Dev**               | On every page load                                                           | Virtual module import (Vite transform)   | Development with live data                              |
+| **Build**             | Once at build time — data is baked into the bundle as JSON                   | Inlined in `navigator.js`                | Static builds, data known at deploy time                |
+| **SSR Build + Serve** | Per request in production — the serve server runs `cargo.ts` on each request | Imported from `/{appname}/cargo-data.js` | Dynamic production data (user-specific, time-sensitive) |
 
 ### Dev Mode Details
 
 In dev mode, the cargo plugin:
 
 1. Finds the app's `cargo.ts` or `cargo.js` file
-2. Dynamically imports it with a cache-busting timestamp: `import(cargoPath + '?t=' + Date.now())`
+2. Runs it through Vite's module runner ([`runnerImport`](https://vite.dev/guide/api-javascript#runnerimport)), in a fresh module graph each time
 3. Calls the exported `cargo` function (or default export)
 4. Serializes the result as `export default { ... }`
-5. Returns this as the virtual module content
+5. Returns this as the virtual module content, and watches every file the cargo ran
 
-Every page reload triggers a fresh cargo execution, so you see updated data immediately when changing the cargo function.
+The module runner resolves imports the way Vite does: the cargo can import TypeScript files without an extension, and read `import.meta.env`.
+
+Every page load runs the cargo again, so live data stays live:
+
+- Vite would keep the module's code until something invalidated it.
+- Instead, when the browser asks again for cargo data it already got, the plugin drops the module first.
+
+Each load runs the cargo once. When Vite prepares the module ahead of the browser, that result is the one the page gets.
+
+When `cargo.ts` or any file it imports changes, the page reloads by itself, and the cargo runs with the new code.
 
 ### Build Mode Details (Non-SSR)
 
@@ -187,11 +196,11 @@ Each app imports its own `cargo-data.js`, and nothing is placed on `globalThis`.
 
 If the cargo function throws an error, the behavior depends on the mode:
 
-| Mode  | Behavior                                                                    |
-| ----- | --------------------------------------------------------------------------- |
-| Dev   | `useCargo()` returns `null`. Error is logged to the terminal.               |
-| Build | `useCargo()` returns `null`. Build continues without cargo data.            |
-| Serve | `cargo-data.js` answers `export default null`. `useCargo()` returns `null`. |
+| Mode  | Behavior                                                                                                                      |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Dev   | `useCargo()` returns `null`. A warning with the error is logged to the terminal, and the next page load runs the cargo again. |
+| Build | `useCargo()` returns `null`. The build warns and continues without cargo data.                                                |
+| Serve | `cargo-data.js` answers `export default null`. `useCargo()` returns `null`.                                                   |
 
 In all cases, the app continues to function — cargo failures are non-fatal.
 

@@ -116,7 +116,7 @@ Packages published as CommonJS (React, for example) work too. Mariner builds an 
 
 ## Dev Mode
 
-`sail dev` uses the same URLs. The dev server serves development builds of shared packages from `/{rootBase}/_shared/`, so apps on a page share one copy during development too.
+`sail dev` uses the same paths, as full URLs on the dev server (`http://localhost:3000/_shared/vue@3/index.js`). The dev server serves development builds of shared packages from `/{rootBase}/_shared/`, so apps on a page share one copy during development too.
 
 - A package is built when it is first requested and kept in `node_modules/.mariner/shared/`.
 - When an app imports a part of a package the build does not have yet (say `react/jsx-dev-runtime`), the package is rebuilt and open pages reload, as with Vite's own dependency optimizer.

@@ -4,7 +4,8 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { FILES } from '../../constants'
-import { hasCargo } from '../plugins/resolve-cargo'
+import { hasCargo } from '../cargo'
+import { escapeRegExp, urlBase } from '../utils/paths'
 import type { MarinerProject } from '../../setup/setup'
 import type { SharedUsage } from '../shared/types'
 
@@ -62,8 +63,9 @@ export const createPointerSource = (hashedFileName: string, exportNames: string[
   return lines.join('\n') + '\n'
 }
 
-const navigatorUrlPattern = (rootBase: string) =>
-  new RegExp(`^${rootBase ? `/${rootBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` : ''}/([^/]+)/navigator\\.js$`)
+/** Matches the URL other navigators are imported by (`/{rootBase}/app2/navigator.js`), capturing the name */
+const navigatorUrlPattern = (rootBase?: string) =>
+  new RegExp(`^${escapeRegExp(urlBase(rootBase))}/([^/]+)/navigator\\.js$`)
 
 /** Chunks reachable from an entry (static and dynamic imports), excluding the entry itself */
 const reachableChunks = (bundle: Rolldown.OutputBundle, entryFileName: string) => {
@@ -123,7 +125,7 @@ const exists = (file: string) =>
  * (vite-plugin-css-injected-by-js rewrites the entry after Rolldown has hashed it).
  */
 export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
-  const ownNavigator = navigatorUrlPattern(options.rootBase ?? '')
+  const ownNavigator = navigatorUrlPattern(options.rootBase)
 
   return {
     name: 'mariner-navigator-output',

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { buildNavigator, createBuildServer } from './build'
-import type { ServerOptions } from '../server'
+import type { BuildServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 
 vi.mock('vite', () => ({
@@ -15,11 +15,11 @@ vi.mock('../../setup', async () => {
 vi.mock('vite-plugin-css-injected-by-js', () => ({ default: vi.fn(() => ({ name: 'css-injected' })) }))
 vi.mock('../plugins/resolve-virtual-navigators', () => ({ resolveVirtualNavigators: vi.fn(() => ({ name: 'nav' })) }))
 vi.mock('../worker-pool', () => ({
-  default: vi.fn().mockImplementation(function () {
+  WorkerPool: vi.fn().mockImplementation(function () {
     return { run: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
   }),
 }))
-vi.mock('../plugins/transform-build-assets', () => ({ transformBuildAssets: vi.fn(() => ({ name: 'assets' })) }))
+vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
 vi.mock('../shared/build-shared', () => ({ buildSharedDeps: vi.fn().mockResolvedValue(null) }))
 vi.mock('../import-map/import-map', () => ({
   composeImportMap: vi.fn(() => ({
@@ -31,9 +31,11 @@ vi.mock('../import-map/import-map', () => ({
   writeImportMap: vi.fn(),
   importMapProblems: vi.fn(() => []),
   importMapWarnings: vi.fn(() => []),
+  normalizePublicUrl: (url?: string) => url ?? '',
 }))
 
 import { build } from 'vite'
+import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { loadMarinerConfigFile } from '../../setup'
 
 beforeEach(() => vi.clearAllMocks())
@@ -50,12 +52,13 @@ function makeProject(mariner = 'app1', navigator = 'navigator.ts'): MarinerProje
   }
 }
 
-function makeOpts(projects: MarinerProject[] = []): ServerOptions {
+function makeOpts(projects: MarinerProject[] = []): BuildServerOptions {
   return {
-    setup: {} as ServerOptions['setup'],
+    setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'build', mode: 'production', rootBase: '' } as ServerOptions['commands'],
-  } as ServerOptions
+    env: { command: 'build', mode: 'production' },
+    rootBase: '',
+  }
 }
 
 describe('buildNavigator', () => {
@@ -100,15 +103,29 @@ describe('buildNavigator', () => {
       dependencies: [],
     })
 
-    const opts = makeOpts()
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(opts.commands as any).rootBase = 'cdn'
+    const opts = { ...makeOpts(), rootBase: 'cdn' }
 
     await buildNavigator(opts, makeProject())
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
     expect(buildConfig.outDir).toContain('cdn')
+  })
+
+  it("serves the app's assets from /{rootBase}/{app}/, after the --public-url origin", async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', build: { rolldownOptions: {} } } as never,
+      dependencies: [],
+    })
+
+    await buildNavigator(makeOpts(), makeProject())
+    await buildNavigator({ ...makeOpts(), rootBase: 'cdn', publicUrl: 'https://cdn.example.com' }, makeProject())
+
+    expect(vi.mocked(buildAssetUrls).mock.calls).toEqual([
+      [{ base: '/app1/' }],
+      [{ base: 'https://cdn.example.com/cdn/app1/' }],
+    ])
   })
 
   it('returns early when config is not found', async () => {
@@ -144,7 +161,7 @@ describe('createBuildServer', () => {
 
     await createBuildServer(opts)
 
-    const WorkerPool = (await import('../worker-pool')).default
+    const { WorkerPool } = await import('../worker-pool')
     expect(WorkerPool).toHaveBeenCalledWith('server/build/worker.mjs', undefined)
 
     const pool = vi.mocked(WorkerPool).mock.results[0].value
@@ -154,7 +171,7 @@ describe('createBuildServer', () => {
 
   it('then builds the dependencies the apps share into dist/{rootBase}/_shared', async () => {
     const projects = [makeProject('app1'), { ...makeProject('broken'), isValid: false }]
-    await createBuildServer({ ...makeOpts(projects), commands: { ...makeOpts().commands, rootBase: 'cdn' } })
+    await createBuildServer({ ...makeOpts(projects), rootBase: 'cdn' })
 
     const { buildSharedDeps } = await import('../shared/build-shared')
     expect(buildSharedDeps).toHaveBeenCalledWith({
@@ -168,7 +185,8 @@ describe('createBuildServer', () => {
   it('and writes the import map next to the apps', async () => {
     await createBuildServer({
       ...makeOpts([makeProject('app1')]),
-      commands: { ...makeOpts().commands, rootBase: 'cdn', publicUrl: 'https://cdn.example.com' },
+      rootBase: 'cdn',
+      publicUrl: 'https://cdn.example.com',
     })
 
     const { composeImportMap, writeImportMap } = await import('../import-map/import-map')

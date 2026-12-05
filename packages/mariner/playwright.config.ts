@@ -101,7 +101,7 @@ export default defineConfig({
     {
       command: `npx tsx ${cli} dev --all --fleet shared-vue --port 3001`,
       cwd: monorepoRoot,
-      url: 'http://localhost:3001/shared-vue/shared/navigator.js',
+      url: 'http://localhost:3001/shared/navigator.js',
       reuseExistingServer: true,
       timeout: 30000,
     },

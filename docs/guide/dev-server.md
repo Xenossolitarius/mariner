@@ -51,17 +51,19 @@ In shared mode (configured via `fleet.config.json`), all apps in a fleet share a
 ```
 Browser
   │
-  ├─ GET /fleet-name/app1/navigator.js ─┐
-  ├─ GET /fleet-name/app2/navigator.js ──┼── Single Vite Server
-  └─ GET /fleet-name/shared/navigator.js ┘
+  ├─ GET /app1/navigator.js ───┐
+  ├─ GET /app2/navigator.js ────┼── Single Vite Server (mounted at /_fleet/fleet-name/)
+  └─ GET /shared/navigator.js ─┘
 ```
+
+Fleet apps keep the URL they have in isolated mode and in a build, `/{appname}/navigator.js`, so a page or another app imports them the same way whichever mode they run in.
 
 The shared server:
 
 - Merges plugins from all apps (deduped by plugin name)
 - Has a single `optimizeDeps` pass covering all apps
 - Uses one HMR WebSocket connection for all apps
-- Serves shared assets (like `@vite/client`) at the fleet base path
+- Is mounted at `/_fleet/{fleet-name}/`: its own requests (`@vite/client`, pre-bundled dependencies, the apps' source files) go there
 
 ### Benefits
 
@@ -95,14 +97,16 @@ Vite transforms and returns navigator.ts
 ### Shared Mode Routing
 
 ```
-Request: GET /fleet-name/app1/navigator.js
+Request: GET /app1/navigator.js
          ↓
-Match fleet base path → shared-vue fleet
+Match app base (/app1) → app1 is in the shared-vue fleet
          ↓
-Pass to fleet's Vite middleware
+Rewrite to the app's files on the fleet server → /_fleet/shared-vue/app1/navigator.ts
          ↓
-Vite resolves app1/navigator.ts from multi-entry config
+Pass to the fleet's Vite middleware
 ```
+
+The fleet server's own URLs (`/_fleet/shared-vue/@vite/client`, `/_fleet/shared-vue/node_modules/...`) go to its middleware unchanged. Routes match whole path segments: `/shared` never takes `/shared-vue/...`.
 
 ### Special Paths
 
@@ -114,6 +118,7 @@ Vite resolves app1/navigator.ts from multi-entry config
 | `/{appname}/@react-refresh`   | React refresh runtime (if React) |
 | `/{appname}/src/...`          | Source files (HMR, source maps)  |
 | `/_shared/{name}@{line}/...`  | Shared dependencies (see below)  |
+| `/_fleet/{fleet}/...`         | A shared fleet's Vite server     |
 
 ## HMR (Hot Module Replacement)
 
@@ -168,14 +173,14 @@ In shared fleet mode, cross-app HMR works natively through Vite's module graph �
 
 ### Cargo HMR
 
-When a `cargo.ts` or `cargo.js` file changes, the cargo plugin:
+When a `cargo.ts` or `cargo.js` file changes, or any file it imports, the cargo plugin's `hotUpdate` hook:
 
 1. Invalidates the `virtual:mariner-cargo` module in Vite's module graph
 2. Triggers a full page reload
-3. On reload, the cargo function re-executes with a cache-busting timestamp
+3. On reload, the cargo runs again through Vite's module runner, so the edited files count
 4. The page receives fresh cargo data
 
-This means you can edit your cargo function and see updated server-side data immediately — no manual refresh needed.
+This means you can edit your cargo function, or a helper it imports, and see updated server-side data immediately — no manual refresh needed. A manual reload runs the cargo again too, so data that changes on the server shows up on the next load.
 
 ### Port Allocation
 
@@ -283,4 +288,13 @@ Example:
 sail dev --port 8080 --hostname 0.0.0.0
 ```
 
-This makes the dev server accessible on all network interfaces at port 8080, useful for testing on other devices on your local network.
+This makes the dev server accessible on all network interfaces at port 8080.
+
+::: warning
+Imports of other apps and of shared dependencies are full URLs built from `--hostname` and `--port` (Vite's `server.origin`), as are Vite's own asset URLs in dev. With `0.0.0.0` those URLs point at `0.0.0.0`, which other devices cannot reach. To test on another device, bind to the machine's network address instead:
+
+```bash
+sail dev --hostname 192.168.1.20
+```
+
+:::

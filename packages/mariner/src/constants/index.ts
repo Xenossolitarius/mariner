@@ -33,4 +33,10 @@ export const MARINER_ENV_PREFIX = 'MARINER_'
 
 export const NAVIGATOR_MODULE_PREFIX = 'navigator:'
 
+/**
+ * Dev only: the URL segment a shared fleet's Vite server serves its modules under
+ * (`/{rootBase}/_fleet/{fleet}/…`); the fleet's apps keep their own `/{rootBase}/{app}/` URLs
+ */
+export const FLEET_DEV_DIR = '_fleet'
+
 export const MARINER_PROJ_DEFAULT_NAME = 'mariner-fe'

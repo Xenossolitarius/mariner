@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { getMarinerSetup, getMarineConfigPaths, getMarinerProjects } from '../setup/setup'
+import { getMarinerSetup, getMarinerConfigPaths, getMarinerProjects } from '../setup/setup'
 import { getFleetConfig, validateFleetSchema } from '../setup/fleet'
 import type { MarinerProject } from '../setup'
 import path from 'node:path'
@@ -18,9 +18,9 @@ afterAll(() => {
 })
 
 describe('project discovery integration', () => {
-  describe('getMarineConfigPaths', () => {
+  describe('getMarinerConfigPaths', () => {
     it('discovers mariner.config files in the playground', async () => {
-      const paths = await getMarineConfigPaths()
+      const paths = await getMarinerConfigPaths()
 
       expect(paths.length).toBeGreaterThan(0)
 
@@ -29,7 +29,7 @@ describe('project discovery integration', () => {
     })
 
     it('excludes node_modules and dist', async () => {
-      const paths = await getMarineConfigPaths()
+      const paths = await getMarinerConfigPaths()
 
       const fullPaths = paths.map((p) => p.fullpath())
       expect(fullPaths.every((p) => !p.includes('node_modules'))).toBe(true)
@@ -80,7 +80,7 @@ describe('project discovery integration', () => {
 
       const app1 = projects.find((p) => p.mariner === 'app1')!
       expect(app1.packageJson).toBeDefined()
-      expect(app1.packageJson.name).toBeDefined()
+      expect(app1.packageJson?.name).toBeDefined()
     })
 
     it('loads mariner config for each project', async () => {

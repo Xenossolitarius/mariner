@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { createSharedNavServers } from './shared-dev'
-import type { ServerOptions } from '../server'
+import { createFleetNavServers } from './fleet'
+import type { DevServerOptions } from '../options'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import type { MarinerProject } from '../../setup/setup'
 
@@ -12,7 +12,7 @@ vi.mock('vite', () => ({
 }))
 
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
-  resolveVirtualNavigatorsShared: vi.fn().mockReturnValue({ name: 'mock-shared-nav' }),
+  resolveVirtualNavigatorsFleet: vi.fn().mockReturnValue({ name: 'mock-fleet-nav' }),
 }))
 
 vi.mock('../../setup/utils', () => ({
@@ -48,20 +48,21 @@ function makeGroup(projects: MarinerProject[], name = 'shared-vue'): ResolvedFle
   return { name, mode: 'shared', projects }
 }
 
-function makeOptions(overrides = {}): ServerOptions {
+function makeOptions(overrides: Partial<DevServerOptions> = {}): DevServerOptions {
   return {
-    setup: {} as ServerOptions['setup'],
+    setup: { projects: [], global: { fleet: null } },
     projects: [],
-    commands: { command: 'serve', mode: 'development', ...overrides } as ServerOptions['commands'],
-  } as ServerOptions
+    env: { command: 'serve', mode: 'development' },
+    ...overrides,
+  }
 }
 
-describe('createSharedNavServers', () => {
+describe('createFleetNavServers', () => {
   it('creates a single Vite server for all projects in the group', async () => {
     const projects = [makeProject('app1'), makeProject('app2'), makeProject('shared')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10001)
+    await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(createViteServer).toHaveBeenCalledTimes(1)
   })
@@ -70,47 +71,48 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    const routes = await createSharedNavServers(makeOptions(), group, 10001)
+    const routes = await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(routes).toHaveLength(2)
     expect(routes[0].vite).toBe(routes[1].vite)
   })
 
-  it('sets base path as /{fleetName}/{appName}', async () => {
+  it('routes each app at /{app}, the URL it has when isolated and in a build', async () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects, 'my-fleet')
 
-    const routes = await createSharedNavServers(makeOptions(), group, 10001)
+    const routes = await createFleetNavServers(makeOptions(), group, 10001)
 
-    expect(routes[0].base).toBe('/my-fleet/app1')
-    expect(routes[1].base).toBe('/my-fleet/app2')
+    expect(routes.map((route) => route.base)).toEqual(['/app1', '/app2'])
   })
 
-  it('includes rootBase in base path', async () => {
+  it('includes rootBase in the app routes and the fleet mount', async () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    const routes = await createSharedNavServers(makeOptions({ rootBase: 'cdn' }), group, 10001)
+    const routes = await createFleetNavServers(makeOptions({ rootBase: 'cdn' }), group, 10001)
 
-    expect(routes[0].base).toBe('/cdn/shared-vue/app1')
+    expect(routes[0].base).toBe('/cdn/app1')
+    expect(routes[0].fleetBase).toBe('/cdn/_fleet/shared-vue')
+    expect(createViteServer).toHaveBeenCalledWith(expect.objectContaining({ base: '/cdn/_fleet/shared-vue' }))
   })
 
-  it('sets relativeRoot on each route', async () => {
+  it("points each route at the app's files on the fleet server", async () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    const routes = await createSharedNavServers(makeOptions(), group, 10001)
+    const routes = await createFleetNavServers(makeOptions(), group, 10001)
 
-    for (const route of routes) {
-      expect(route.relativeRoot).toBeDefined()
-    }
+    // The common root of /projects/app1 and /projects/app2 is /projects
+    expect(routes.map((route) => route.viteBase)).toEqual(['/_fleet/shared-vue/app1', '/_fleet/shared-vue/app2'])
+    expect(routes.every((route) => route.fleetBase === '/_fleet/shared-vue')).toBe(true)
   })
 
   it('sets navigator on each route', async () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    const routes = await createSharedNavServers(makeOptions(), group, 10001)
+    const routes = await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(routes[0].navigator).toBe('navigator.ts')
   })
@@ -119,12 +121,12 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10101)
+    await createFleetNavServers(makeOptions(), group, 10101)
 
     expect(createViteServer).toHaveBeenCalledWith(
       expect.objectContaining({
         appType: 'custom',
-        base: '/shared-vue',
+        base: '/_fleet/shared-vue',
         mode: 'development',
         configFile: false,
         publicDir: false,
@@ -141,7 +143,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions({ https: true }), group, 10001)
+    await createFleetNavServers(makeOptions({ https: true }), group, 10001)
 
     expect(createViteServer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -157,7 +159,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1'), makeProject('app2'), makeProject('shared')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10001)
+    await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(loadMarinerConfigFile).toHaveBeenCalledTimes(3)
   })
@@ -166,7 +168,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10001)
+    await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(createViteServer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -193,7 +195,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10001)
+    await createFleetNavServers(makeOptions(), group, 10001)
 
     const call = vi.mocked(createViteServer).mock.calls[0][0] as Record<string, unknown>
     const plugins = call.plugins as { name: string }[]
@@ -212,7 +214,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    const routes = await createSharedNavServers(makeOptions(), group, 10001)
+    const routes = await createFleetNavServers(makeOptions(), group, 10001)
 
     expect(routes).toHaveLength(1)
   })
@@ -227,7 +229,7 @@ describe('createSharedNavServers', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await createSharedNavServers(makeOptions(), group, 10001)
+    await createFleetNavServers(makeOptions(), group, 10001)
 
     const call = vi.mocked(createViteServer).mock.calls[0][0] as Record<string, unknown>
     const plugins = call.plugins as { name: string }[]

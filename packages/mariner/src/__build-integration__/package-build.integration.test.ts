@@ -151,7 +151,7 @@ describe('package build — library exports', () => {
   it('plugins/index.mjs exports Vite plugins', () => {
     const code = fileContent('server/plugins/index.mjs')
     expect(code).toContain('resolveVirtualNavigators')
-    expect(code).toContain('transformBuildAssets')
+    expect(code).toContain('buildAssetUrls')
   })
 
   it('CLI bundle exports run function', () => {
@@ -249,7 +249,7 @@ describe('package build — type declarations', () => {
   it('plugins types export plugin functions', () => {
     const dts = fileContent('server/plugins/index.d.mts')
     expect(dts).toContain('resolveVirtualNavigators')
-    expect(dts).toContain('transformBuildAssets')
+    expect(dts).toContain('buildAssetUrls')
   })
 
   it('.d.mts declaration files exist for all entries', () => {

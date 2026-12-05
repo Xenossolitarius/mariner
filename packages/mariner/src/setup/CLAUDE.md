@@ -9,7 +9,7 @@ Finds all microfrontend projects in the monorepo by scanning for `mariner.config
 ## Key Behavior
 
 - Scans directories via `glob` for `mariner.config.{ts,js}` (excludes `node_modules`, `dist`)
-- Filters projects by fleet config when in fleet mode
+- `resolveFleetGroups()` groups the selected apps by fleet (the named fleet's apps get its mode, every other app is isolated)
 - Resolves navigator file paths for each project (TS preferred over JS)
 - Identifies JS vs TS projects via `isJs` flag
 - Slugifies project names from mariner config, falls back to package.json name, then default `mariner-fe`
@@ -17,10 +17,10 @@ Finds all microfrontend projects in the monorepo by scanning for `mariner.config
 
 ## Files
 
-- `setup.ts` — `getMarinerSetup()`, `getMarinerProjects()`, `getMarineConfigPaths()`, `MarinerProject` type
-- `fleet.ts` — Fleet config loading and AJV schema validation
+- `setup.ts` — `getMarinerSetup()`, `getMarinerProjects()`, `getMarinerConfigPaths()`, `MarinerProject` type
+- `fleet.ts` — Fleet config loading and AJV schema validation (an invalid `fleet.config.json` is ignored with a warning), `resolveFleetGroups()`
 - `utils.ts` — `normalizeMode()`, `loadMarinerConfigFile()`, `loadMarinerEnv()`
-- `types.ts` — `MarinerOptions`, `MarinerEnvs` types
+- `types.ts` — `MarinerOptions`, `ResolvedFleetGroup` types
 
 ## Environment Variables
 

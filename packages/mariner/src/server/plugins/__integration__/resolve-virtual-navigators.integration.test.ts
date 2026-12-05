@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { build } from 'vite'
 import { resolveVirtualNavigators } from '../resolve-virtual-navigators'
-import { buildConfig, createServerOptions, getChunk, type BuildResult } from './helpers'
+import { buildConfig, getChunk, type BuildResult } from './helpers'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -28,7 +28,7 @@ describe('resolve-virtual-navigators integration', () => {
       `import shared from 'navigator:shared'\nimport dashboard from 'navigator:dashboard'\nconsole.log(shared, dashboard)`,
     )
 
-    const plugin = resolveVirtualNavigators('/', createServerOptions(projects))
+    const plugin = resolveVirtualNavigators({ navigators: projects.map((p) => p.mariner) })
     const result = (await build(buildConfig(tmpDir, [plugin]))) as BuildResult
     const chunk = getChunk(result)
 
@@ -41,7 +41,7 @@ describe('resolve-virtual-navigators integration', () => {
   it('includes rootBase in externalized navigator paths', async () => {
     await fs.writeFile(path.join(tmpDir, 'entry.js'), `import shared from 'navigator:shared'\nconsole.log(shared)`)
 
-    const plugin = resolveVirtualNavigators('/', createServerOptions(projects, 'my-base'))
+    const plugin = resolveVirtualNavigators({ navigators: projects.map((p) => p.mariner), rootBase: 'my-base' })
     const result = (await build(buildConfig(tmpDir, [plugin]))) as BuildResult
 
     expect(getChunk(result).code).toContain('/my-base/shared/navigator.js')
@@ -50,7 +50,7 @@ describe('resolve-virtual-navigators integration', () => {
   it('does not affect non-navigator imports', async () => {
     await fs.writeFile(path.join(tmpDir, 'entry.js'), `const x = 42\nconsole.log(x)`)
 
-    const plugin = resolveVirtualNavigators('/', createServerOptions(projects))
+    const plugin = resolveVirtualNavigators({ navigators: projects.map((p) => p.mariner) })
     const result = (await build(buildConfig(tmpDir, [plugin]))) as BuildResult
     const chunk = getChunk(result)
 
@@ -64,7 +64,7 @@ describe('resolve-virtual-navigators integration', () => {
       `import { store } from 'navigator:shared'\nimport { App } from 'navigator:dashboard'\nconsole.log(store, App)`,
     )
 
-    const plugin = resolveVirtualNavigators('/', createServerOptions(projects))
+    const plugin = resolveVirtualNavigators({ navigators: projects.map((p) => p.mariner) })
     const result = (await build(buildConfig(tmpDir, [plugin]))) as BuildResult
     const chunk = getChunk(result)
 
@@ -75,7 +75,7 @@ describe('resolve-virtual-navigators integration', () => {
   it('produces valid ESM output with import statements', async () => {
     await fs.writeFile(path.join(tmpDir, 'entry.js'), `import shared from 'navigator:shared'\nconsole.log(shared)`)
 
-    const plugin = resolveVirtualNavigators('/', createServerOptions(projects))
+    const plugin = resolveVirtualNavigators({ navigators: projects.map((p) => p.mariner) })
     const result = (await build(buildConfig(tmpDir, [plugin]))) as BuildResult
 
     expect(getChunk(result).code).toMatch(/import\s*.*\/shared\/navigator\.js/)

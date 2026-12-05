@@ -87,7 +87,7 @@ By default the map's URLs are root-relative (`/app1/...`), so the map only works
 sail build --all --public-url https://cdn.example.com
 ```
 
-Every URL in the map becomes absolute (`https://cdn.example.com/app1/navigator.js`). `--public-url` is an origin only: put a path in `--rootBase`:
+Every URL in the map becomes absolute (`https://cdn.example.com/app1/navigator.js`), and so do the asset URLs in the apps' CSS. `--public-url` is an origin only: put a path in `--rootBase`:
 
 ```bash
 # Files served from https://cdn.example.com/mfe/app1/navigator.js

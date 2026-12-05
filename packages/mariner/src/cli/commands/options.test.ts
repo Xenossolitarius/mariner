@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeRootBase } from './server'
+import { normalizeRootBase } from './options'
 
 describe('normalizeRootBase', () => {
   it('drops the slashes around the base path, which URLs and dist paths add themselves', () => {

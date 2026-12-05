@@ -10,7 +10,6 @@ Core framework package — provides the CLI, dev server, build system, and navig
 - `src/config/` — Configuration schema and defaults (merged with `defu`)
 - `src/setup/` — Project discovery, scanning for `mariner.config` files
 - `src/constants/` — File names, prefixes, and framework constants
-- `src/enums/` — Shared enumerations
 - `src/utils/` — Shared utility functions
 - `bin/index.mjs` — CLI executable entry point
 
@@ -35,7 +34,7 @@ Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` 
 
 ## Server
 
-- **Dev**: Raw `node:http` + Vite middleware per app, each mounted at `/appname/` base path. Virtual `navigator:*` imports resolved by plugin. `optimizeDeps.entries` used for pre-bundling. No framework deps (Koa/Express removed). Shared dependencies served as development builds from `/_shared/`.
+- **Dev**: Raw `node:http` + Vite middleware per app (or one per shared fleet, mounted at `/_fleet/{fleet}/`), each app at `/appname/` base path in every mode. Virtual `navigator:*` and shared-dependency imports resolve to full URLs on the dev server's origin (`server.origin`). `optimizeDeps.entries` used for pre-bundling. No framework deps (Koa/Express removed). Shared dependencies served as development builds from `/_shared/`.
 - **Build**: Worker pool for parallel builds. Each navigator becomes a stable `navigator.js` pointer + immutable `navigator-[hash].js`, with `mariner-manifest.json`. Then shared dependencies are built into `dist/{rootBase}/_shared/` and the optional import map is written. SSR mode (`--ssr`) imports cargo from `/{app}/cargo-data.js` for the serve server.
 - **Serve**: Production `node:http` server for the build: `immutable` cache headers for hashed files, `no-cache` for pointers and the import map, and per-request cargo as the `cargo-data.js` module.
 - **Type Generation**: Worker-based. Each TS navigator's declarations are bundled with `rolldown` + `rolldown-plugin-dts` using the app's own TypeScript (tsc on 5/6, tsgo on 7), then combined into a single `.mariner/mariner.d.ts`.
@@ -43,10 +42,10 @@ Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` 
 ## Testing
 
 ```bash
-pnpm test                  # Unit tests (430 tests, 45 files)
+pnpm test                  # Unit tests (434 tests, 46 files)
 pnpm test:coverage         # With V8 coverage
-pnpm test:integration      # Build integration tests (150 tests, 11 files)
-pnpm test:e2e              # Playwright E2E (115 tests, 8 projects, Chromium; CI runs 5 of them)
+pnpm test:integration      # Build integration tests (154 tests, 12 files)
+pnpm test:e2e              # Playwright E2E (119 tests, 8 projects, Chromium; CI runs 5 of them)
 pnpm test:e2e:browsers     # Opt-in: shared deps + import map E2E in Firefox and WebKit (E2E_BROWSERS=1)
 pnpm test:all              # All vitest tests combined
 ```
@@ -56,7 +55,7 @@ pnpm test:all              # All vitest tests combined
 - `src/**/*.test.ts` — Unit tests (co-located with source)
 - `src/server/plugins/__integration__/`, `src/server/shared/__integration__/` — Vite plugin and shared-dependency integration tests (temp dirs, fake packages + real vite.build); part of `pnpm test`
 - `src/__build-integration__/` — Build pipeline integration tests (real playground builds, snapshots, perf). They share the repo's `dist/` with `sail build` (rebuilt only when `_shared/mariner-shared.json` is missing), so every file that builds imports `./production-env` first: builds must match the CLI's whoever made them
-- `e2e/` — Playwright E2E tests (dev server, built output, screenshots, HTML snapshots, dev/build sync, shared fleet, cargo/serve, tailwind-vue, shared dependencies, import map)
+- `e2e/` — Playwright E2E tests (dev server, built output, screenshots, HTML snapshots, dev/build sync, shared fleet, cargo/serve, tailwind-vue, shared dependencies, import map). `built-client` reads `dist/` as `sail build --all` writes it: a `dist/` the integration tests rebuilt has no import map
 
 ### Coverage Exclusions
 
@@ -76,5 +75,5 @@ Excluded from coverage (untestable without subprocess): CLI commands, workers, w
 ```bash
 pnpm dev          # nodemon watches src/ and restarts CLI
 pnpm build        # obuild production build (3 bundle entries)
-pnpm start        # run CLI directly via tsx (dev only: build/generate load the built .mjs workers, so use `pnpm build` then `node bin/index.mjs <command>`)
+pnpm start        # run CLI directly via tsx (build/generate still run their workers from the built dist/, so `pnpm build` first)
 ```

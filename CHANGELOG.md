@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A built navigator is two files: `navigator.js`, a stable pointer (`export * from "./navigator-[hash].js"`), and `navigator-[hash].js`, the code. Importing `/{app}/navigator.js` by URL works as before; tools that read `dist/{app}/navigator.js` as the code (to inline it into a template, say) must read the file named by `entry` in `mariner-manifest.json` instead
 - SSR builds (`--ssr`) load cargo from `/{app}/cargo-data.js`, which `sail serve` answers per request, instead of `sail serve` prepending `const __MARINER_CARGO__=…` to the navigator. Build and serve with the same major version. When cargo fails, `useCargo()` returns `null`
 - `sail serve --rootBase <base>` reads the build from `{dist}/{base}`, where `sail build --rootBase <base>` writes it. If you passed the base in `--dist` too (`--dist dist/<base>`), drop it
+- Unused exports removed from `mariner-fe`: the `ServerCommands` enum and `ServerCommand` type, and the `MarinerMode`, `MarinerEnvs` and `MarinerInlineConfig` types. `getMarineConfigPaths` is renamed `getMarinerConfigPaths`, and `MarinerGlobal.fleet` is `FleetConfig | null` (an invalid fleet config was `false`)
+- `defineNavigator` takes a navigator (`mount` and `unmount`) and returns its own type, so `mount(id)` gets `id: string` as documented; it took and returned `any`
+- In `sail dev`, the apps of a shared fleet are at `/{app}/navigator.js`, as isolated apps and builds are, instead of `/{fleet}/{app}/navigator.js`. Pages that load a fleet app in dev drop the fleet segment. The fleet's own Vite server (`@vite/client`, pre-bundled dependencies) moves to `/_fleet/{fleet}/`
+- `mariner-fe/plugins`:
+  - `resolveVirtualNavigatorsShared` is renamed `resolveVirtualNavigatorsFleet` ("shared" now means shared dependencies only).
+  - Both navigator plugins take one options object instead of the internal server options: `resolveVirtualNavigators({ navigators, rootBase })`, `resolveVirtualNavigatorsFleet({ navigators, fleet, rootBase })`.
+  - `transformBuildAssets` and `transformBuildAssetsShared` are replaced by `buildAssetUrls({ base })`, which leaves assets to Vite.
+  - Their Vite plugin names start with `mariner-`.
+- Built assets are named, inlined and placed by Vite:
+  - Hashed files are `[name]-[hash].[ext]` (were `[name].[hash].[ext]`).
+  - Files under 4 KiB are inlined as data URLs.
+  - `public/` files are copied as they are, without a hashed copy.
+  - In JavaScript, asset URLs are relative to the module (`new URL('logo-[hash].png', import.meta.url)`). In CSS, they are `/{rootBase}/{app}/…`, after the `--public-url` origin when one is given.
+- In `sail dev`, `navigator:*` and shared-dependency imports are full URLs on the dev server (`http://localhost:3000/shared/navigator.js`), as Vite's own dev asset URLs already were. They come from `--hostname` and `--port`: to test from another device, bind to the machine's network address rather than `0.0.0.0`
+- Each command accepts only its own options: `--debug` belongs to `sail dev`, `--threads` to `sail build` and `sail generate`. Passing one elsewhere is an unknown option error; it was ignored
 
 ### Added
 
@@ -32,17 +47,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated dependencies: `glob` 15, `vite-plugin-css-injected-by-js` 5, and in the bundled CLI `chalk` 6, `ora` 10, `boxen` 9, `commander` 15, `inquirer` 14
 - Bundled with obuild (Rolldown) instead of unbuild; licenses of bundled dependencies ship in `dist/THIRD-PARTY-LICENSES.md`
 - `sail serve` reads files from disk per request: a redeployed navigator or cargo is served without a restart
+- Cargo runs through Vite's module runner (`runnerImport`) in dev and build: it can import TypeScript without extensions and read `import.meta.env`, and in dev an edit to any file it imports re-runs it and reloads the page
+- Mariner's Vite plugins use Rolldown hook filters, so modules they do not handle never reach their JavaScript hooks
+- `--public-url` also sets the origin of asset URLs in CSS, so styles work on pages of another origin
 
 ### Fixed
 
 - The CLI crashed on start with `ERR_PACKAGE_IMPORT_NOT_DEFINED` (`#ansi-styles`): the build left chalk's internal imports unresolved (affects 2.1.0)
 - `dev --port` with a port above 3555 (e.g. 5173, 8080) or below 2901 failed to start: HMR WebSocket ports were computed outside the valid range. Ports 3000–3554 keep the HMR ports they had
 - `--version` always printed `1.0.0`; it now reports the installed mariner-fe version
+- A workspace with a single app selected nothing unless `--navigator` named it
+- Picking a fleet interactively (`--fleet` without a name) ran a shared fleet's apps isolated; it now uses the fleet's mode, like `--fleet <name>`
+- An unknown `--fleet <name>` crashed; it now lists the fleets and exits
+- `--all`, `--navigator` and `--fleet` selected apps without a navigator, and the dev server or build then failed; they are skipped with a note
+- An invalid `fleet.config.json` was ignored silently; it is ignored with a warning naming the schema errors, as documented
+- `sail build` and `sail generate` hung on a machine with one CPU core: the worker pool started no workers
+- In dev, an import of `navigator:app10` became `/app1/navigator.js0` when an app named `app1` existed
+- In dev, an isolated app importing an app of a shared fleet (`sail dev --all --fleet shared-vue`) got a 404: the import pointed at `/{app}/navigator.js`, where the fleet app was not served
+- In dev, `navigator:*` imports ignored `--rootBase` (`/shared/navigator.js` instead of `/mfe/shared/navigator.js`)
+- In dev, a route matched the start of another app's name: an app `shared` took the requests of `/shared-vue/…`
 - The interactive project picker pre-selected invalid projects, which were then returned even though they were shown as disabled
 - Docs named the type generation command `generate-types`; it is `generate`
 - `--rootBase` with slashes (`/mfe`, `mfe/`) produced `//mfe/…` URLs; the slashes are now ignored
 - `sail build --navigator <app>` failed when the app imports another app (`navigator:shared`) that is not part of the same build: "failed to resolve import". Apps outside the build now resolve to their URL, so each app can be built and deployed on its own
 - `sail serve` sent static files without a `Content-Type`, missed `navigator.js` requests that had a query string, and let a path with `..` read files outside the dist directory
+- Assets referenced from CSS (`url(./bg.png)`) pointed at `/bg.png` instead of `/{app}/bg.png` in a build
+- A shared fleet build failed on a root-relative `public/` file (`/vite.svg`)
+- In a shared fleet, a `public/` file resolved to whichever app had one by that name; it is the importing app's own first
+- In dev, editing a file that `cargo.ts` imports had no effect until the server restarted
+- In dev, the cargo ran once and its data stayed until a cargo file changed. As documented, it now runs on every page load
+- In dev and build, a cargo that threw failed its module (and the build). As documented, it is now a warning and `useCargo()` returns `null`
+- In a shared fleet, `useCargo()` in an app named like the start of another (`app1`, `app10`) could get the other app's cargo
 
 ## [2.1.0] - 2026-03-24
 

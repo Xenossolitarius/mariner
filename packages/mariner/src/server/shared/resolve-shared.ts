@@ -1,4 +1,4 @@
-import type { Plugin } from 'vite'
+import type { Plugin, ResolvedConfig } from 'vite'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import type { MarinerProject } from '../../setup/setup'
@@ -13,6 +13,8 @@ import {
   sharedUrl,
 } from './packages'
 import type { SharedUsage } from './types'
+import { escapeRegExp, urlBase } from '../utils/paths'
+import { devExternalUrl, prefixFilter } from '../utils/vite'
 
 /** A `require()` of a shared package becomes an import of this ESM proxy, which re-exports the shared URL */
 export const SHARED_REQUIRE_PREFIX = '\0mariner-shared-require:'
@@ -61,15 +63,42 @@ const externalNames = (external: unknown): string[] => {
  * without an import map. Packages that are not listed stay bundled.
  */
 export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugin => {
-  const sharedBase = `${options.rootBase ? `/${options.rootBase}` : ''}/${FILES.sharedDir}/`
+  const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
   const projects = [...options.projects].sort((a, b) => b.root.length - a.root.length)
   const defaultDir = options.resolveFrom ?? options.projects[0]?.root ?? process.cwd()
   const resolutions = new Map<string, SharedResolution>()
   /** Required peers of shared packages that are not shared themselves → the shared packages that need them */
   const unsharedPeers = new Map<string, string[]>()
+  if (!options.self) {
+    for (const project of options.projects) {
+      for (const name of options.shared.keys()) {
+        const installed = findInstalledPackage(name, project.root)
+        for (const peer of installed ? requiredPeers(installed) : []) {
+          if (!options.shared.has(peer)) unsharedPeers.set(peer, [...(unsharedPeers.get(peer) ?? []), name])
+        }
+      }
+    }
+  }
   /** Those of them this build bundles */
   const bundledPeers = new Set<string>()
-  let isServe = false
+  /** Set in dev: shared URLs are full URLs there */
+  let serveConfig: ResolvedConfig | undefined
+
+  // Hook filter: imports of shared packages and of their unshared peers, the shared dir, the require proxy
+  const packageNames = [...options.shared.keys(), ...unsharedPeers.keys()].map(escapeRegExp)
+  const idFilter = new RegExp(
+    `^(?:${[
+      ...(packageNames.length ? [`(?:${packageNames.join('|')})(?:/|$)`] : []),
+      escapeRegExp(sharedBase),
+      escapeRegExp(SHARED_REQUIRE_PREFIX),
+    ].join('|')})`,
+  )
+
+  /** A shared URL as an external import: a full URL in dev, which Vite's import analysis leaves alone */
+  const externalUrl = (url: string) => ({
+    id: serveConfig ? devExternalUrl(serveConfig, url) : url,
+    external: true as const,
+  })
 
   /** The app whose files contain the importer (longest root wins, for nested apps) */
   const appOf = (importer: string | undefined) => {
@@ -113,7 +142,7 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     const url = sharedUrl(options.rootBase, specifier.name, line, specifier.subpath)
     // CommonJS code requires it: go through an ESM proxy, as require() of an external URL cannot work
     if (kind === 'require-call') return { id: `${SHARED_REQUIRE_PREFIX}${url}` }
-    return { id: url, external: true as const }
+    return externalUrl(url)
   }
 
   return {
@@ -147,17 +176,7 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     },
 
     configResolved(config) {
-      isServe = config.command === 'serve'
-      if (isServe && !options.self) {
-        // Dev: import analysis puts the app's base in front of every URL (/app1/_shared/vue@3/…);
-        // every app must load the one /_shared/vue@3/… instead
-        const prefixed = `${config.base}${sharedBase.slice(1)}`
-        // @ts-expect-error - push exists on the resolved plugin list
-        config.plugins.push({
-          name: 'mariner-resolve-shared-unprefix',
-          transform: (code: string) => (code.includes(prefixed) ? code.replaceAll(prefixed, sharedBase) : null),
-        })
-      }
+      if (config.command === 'serve' && !options.self) serveConfig = config
       if (options.self) return
       const external = externalNames(config.build.rolldownOptions?.external)
       for (const name of options.shared.keys()) {
@@ -170,17 +189,7 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     },
 
     buildStart() {
-      unsharedPeers.clear()
       bundledPeers.clear()
-      if (options.self) return
-      for (const project of options.projects) {
-        for (const name of options.shared.keys()) {
-          const installed = findInstalledPackage(name, project.root)
-          for (const peer of installed ? requiredPeers(installed) : []) {
-            if (!options.shared.has(peer)) unsharedPeers.set(peer, [...(unsharedPeers.get(peer) ?? []), name])
-          }
-        }
-      }
     },
 
     buildEnd() {
@@ -194,20 +203,21 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
       }
     },
 
-    resolveId(source, importer, extra) {
-      if (source.startsWith(sharedBase)) return { id: source, external: true }
-      if (source.startsWith(SHARED_REQUIRE_PREFIX)) return source
-      return resolveSharedId(source, importer, extra?.kind)
+    resolveId: {
+      filter: { id: idFilter },
+      handler(source, importer, extra) {
+        if (source.startsWith(sharedBase)) return externalUrl(source)
+        if (source.startsWith(SHARED_REQUIRE_PREFIX)) return source
+        return resolveSharedId(source, importer, extra?.kind)
+      },
     },
 
-    load(id) {
-      if (id.startsWith(SHARED_REQUIRE_PREFIX)) {
+    load: {
+      filter: { id: prefixFilter(SHARED_REQUIRE_PREFIX) },
+      handler(id) {
+        if (!id.startsWith(SHARED_REQUIRE_PREFIX)) return null
         return `export * from ${JSON.stringify(id.slice(SHARED_REQUIRE_PREFIX.length))}\n`
-      }
-      // Dev: Vite pre-transforms the shared URLs an app imports; browsers get them from the shared
-      // dir instead (Mariner's dev server), so a stub keeps Vite from reporting them missing
-      if (isServe && id.startsWith(sharedBase)) return 'export {}\n'
-      return null
+      },
     },
 
     usage(mariner) {

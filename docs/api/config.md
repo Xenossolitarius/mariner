@@ -52,7 +52,7 @@ type SharedConfig = string[] | Record<string, string>
 | Field     | Type           | Required | Description                                                               |
 | --------- | -------------- | -------- | ------------------------------------------------------------------------- |
 | `mariner` | `string`       | Yes      | App name, used for URL routing. Will be slugified.                        |
-| `mountId` | `string`       | No       | Force a specific mount element ID.                                        |
+| `mountId` | `string`       | No       | Reserved for the mount element ID; not read by Mariner yet.               |
 | `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none. |
 
 ### shared

@@ -1,19 +1,11 @@
 import { build } from 'vite'
-import fs from 'node:fs'
-import path from 'node:path'
 import { MARINER_ENV_PREFIX, FILES } from '../../constants'
 import type { MarinerProject } from '../../setup'
+import { findCargoFile } from '../cargo'
 
-const resolveCargoEntry = (project: MarinerProject): string | null => {
-  for (const ext of ['.ts', '.js']) {
-    const entry = path.join(project.root, `${FILES.cargo}${ext}`)
-    if (fs.existsSync(entry)) return entry
-  }
-  return null
-}
-
+/** SSR builds: bundles the app's cargo into `cargo.js` for `sail serve` to run per request */
 export const buildCargo = async (project: MarinerProject, outDir: string) => {
-  const entry = resolveCargoEntry(project)
+  const entry = findCargoFile(project.root)
   if (!entry) return
 
   await build({

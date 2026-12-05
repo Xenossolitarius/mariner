@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHandler, createNavServer, createDevServer, getHmrPortBase, getServerUrl, type AppRoute } from './dev'
-import type { ServerOptions } from '../server'
+import type { DevServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 
 vi.mock('vite', async () => {
@@ -32,15 +32,16 @@ vi.mock('../plugins/resolve-virtual-navigators', () => ({
   resolveVirtualNavigators: vi.fn().mockReturnValue({ name: 'mock-plugin' }),
 }))
 
-vi.mock('./shared-dev', async () => {
+vi.mock('./fleet', async () => {
   const { EventEmitter } = await import('node:events')
   return {
-    createSharedNavServers: vi.fn().mockResolvedValue([
+    createFleetNavServers: vi.fn().mockResolvedValue([
       {
-        base: '/fleet/app1',
+        base: '/app1',
         navigator: 'navigator.ts',
         vite: { middlewares: vi.fn(), watcher: new EventEmitter(), ws: { send: vi.fn() } },
-        relativeRoot: 'app1',
+        viteBase: '/_fleet/shared-vue/app1',
+        fleetBase: '/_fleet/shared-vue',
       },
     ]),
   }
@@ -49,7 +50,7 @@ vi.mock('./shared-dev', async () => {
 import { createServer as createViteServer } from 'vite'
 import http from 'node:http'
 import { startHTTPSServer } from './https'
-import { createSharedNavServers } from './shared-dev'
+import { createFleetNavServers } from './fleet'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -73,16 +74,18 @@ function mockRoute(base: string, navigator = 'navigator.ts'): AppRoute {
     base,
     navigator,
     vite: { middlewares: vi.fn() } as unknown as AppRoute['vite'],
+    viteBase: '',
   }
 }
 
-function mockSharedRoute(base: string, relativeRoot: string, navigator = 'navigator.ts'): AppRoute {
-  return {
-    base,
-    navigator,
-    relativeRoot,
-    vite: { middlewares: vi.fn() } as unknown as AppRoute['vite'],
-  }
+/** An app of a shared fleet: its own route, its files on the fleet's Vite under `viteBase` */
+function mockFleetRoute(
+  base: string,
+  viteBase: string,
+  fleetBase: string,
+  vite = { middlewares: vi.fn() } as unknown as AppRoute['vite'],
+): AppRoute {
+  return { base, navigator: 'navigator.ts', vite, viteBase, fleetBase }
 }
 
 describe('createHandler', () => {
@@ -250,55 +253,85 @@ describe('createHandler', () => {
   })
 
   describe('shared fleet URL rewriting', () => {
-    it('rewrites navigator.js to /{fleet}/{relativeRoot}/{navigator}', () => {
-      const route = mockSharedRoute('/shared-vue/app1', 'playground/app1')
-      const handler = createHandler([route])
-      const req = mockReq('/shared-vue/app1/navigator.js')
+    const fleetRoute = () => mockFleetRoute('/app1', '/_fleet/shared-vue/playground/app1', '/_fleet/shared-vue')
 
-      handler(req, mockRes())
+    it('serves a fleet app at /{app}/navigator.js, like an isolated app and a build', () => {
+      const route = fleetRoute()
+      const req = mockReq('/app1/navigator.js')
 
-      expect(req.url).toBe('/shared-vue/playground/app1/navigator.ts')
+      createHandler([route])(req, mockRes())
+
+      expect(req.url).toBe('/_fleet/shared-vue/playground/app1/navigator.ts')
       expect(route.vite.middlewares).toHaveBeenCalled()
     })
 
-    it('rewrites non-navigator paths to /{fleet}/{relativeRoot}/...', () => {
-      const route = mockSharedRoute('/shared-vue/app1', 'playground/app1')
-      const handler = createHandler([route])
-      const req = mockReq('/shared-vue/app1/src/App.vue')
+    it("maps the app's other paths onto its files on the fleet server", () => {
+      const req = mockReq('/app1/src/App.vue')
 
-      handler(req, mockRes())
+      createHandler([fleetRoute()])(req, mockRes())
 
-      expect(req.url).toBe('/shared-vue/playground/app1/src/App.vue')
+      expect(req.url).toBe('/_fleet/shared-vue/playground/app1/src/App.vue')
     })
 
-    it('rewrites to / when request matches shared fleet base exactly', () => {
-      const route = mockSharedRoute('/shared-vue/app1', 'playground/app1')
-      const handler = createHandler([route])
-      const req = mockReq('/shared-vue/app1')
+    it('maps the bare app base to its root', () => {
+      const req = mockReq('/app1')
 
-      handler(req, mockRes())
+      createHandler([fleetRoute()])(req, mockRes())
 
-      expect(req.url).toBe('/shared-vue/playground/app1/')
+      expect(req.url).toBe('/_fleet/shared-vue/playground/app1/')
+    })
+
+    it('keeps rootBase in front of both the app route and the fleet mount', () => {
+      const route = mockFleetRoute('/cdn/app1', '/cdn/_fleet/shared-vue/app1', '/cdn/_fleet/shared-vue')
+      const req = mockReq('/cdn/app1/navigator.js')
+
+      createHandler([route])(req, mockRes())
+
+      expect(req.url).toBe('/cdn/_fleet/shared-vue/app1/navigator.ts')
     })
   })
 
   describe('fleet-level routing', () => {
-    it('forwards fleet-level requests to the shared Vite instance', () => {
-      const route = mockSharedRoute('/shared-vue/app1', 'playground/app1')
-      const handler = createHandler([route])
-      const req = mockReq('/shared-vue/@vite/client')
+    it("forwards the fleet server's own requests (/@vite/client, deps, …) unchanged", () => {
+      const route = mockFleetRoute('/app1', '/_fleet/shared-vue/playground/app1', '/_fleet/shared-vue')
+      const req = mockReq('/_fleet/shared-vue/@vite/client')
 
-      handler(req, mockRes())
+      createHandler([route])(req, mockRes())
 
+      expect(req.url).toBe('/_fleet/shared-vue/@vite/client')
       expect(route.vite.middlewares).toHaveBeenCalled()
     })
 
+    it('routes isolated and fleet apps side by side', () => {
+      const isolated = mockRoute('/app2')
+      const fleet = mockFleetRoute('/shared', '/_fleet/shared-vue/playground/shared', '/_fleet/shared-vue')
+      const handler = createHandler([isolated, fleet])
+      const req = mockReq('/shared/navigator.js')
+
+      handler(req, mockRes())
+
+      expect(req.url).toBe('/_fleet/shared-vue/playground/shared/navigator.ts')
+      expect(fleet.vite.middlewares).toHaveBeenCalled()
+      expect(isolated.vite.middlewares).not.toHaveBeenCalled()
+    })
+
+    it('matches whole path segments: /shared does not take /shared-vue/...', () => {
+      const shared = mockRoute('/shared')
+      const other = mockRoute('/shared-vue')
+      const req = mockReq('/shared-vue/navigator.js')
+
+      createHandler([shared, other])(req, mockRes())
+
+      expect(shared.vite.middlewares).not.toHaveBeenCalled()
+      expect(other.vite.middlewares).toHaveBeenCalled()
+      expect(req.url).toBe('/navigator.ts')
+    })
+
     it('returns 404 when no fleet or app route matches', () => {
-      const route = mockSharedRoute('/shared-vue/app1', 'playground/app1')
-      const handler = createHandler([route])
+      const route = mockFleetRoute('/app1', '/_fleet/shared-vue/playground/app1', '/_fleet/shared-vue')
       const res = mockRes()
 
-      handler(mockReq('/unknown-fleet/something'), res)
+      createHandler([route])(mockReq('/unknown-fleet/something'), res)
 
       expect(res.writeHead).toHaveBeenCalledWith(404)
     })
@@ -307,18 +340,18 @@ describe('createHandler', () => {
 
 describe('getServerUrl', () => {
   it('returns defaults when no options specified', () => {
-    const result = getServerUrl({ commands: {} } as ServerOptions)
-    expect(result).toEqual({ hostname: 'localhost', port: 3000, secure: undefined })
+    const result = getServerUrl(makeOptions([]))
+    expect(result).toEqual({ hostname: 'localhost', port: 3000, secure: false })
   })
 
   it('uses custom port and hostname', () => {
-    const result = getServerUrl({ commands: { port: 8080, hostname: '0.0.0.0' } } as ServerOptions)
+    const result = getServerUrl(makeOptions([], { port: 8080, hostname: '0.0.0.0' }))
     expect(result.port).toBe(8080)
     expect(result.hostname).toBe('0.0.0.0')
   })
 
   it('passes through https flag', () => {
-    const result = getServerUrl({ commands: { https: true } } as ServerOptions)
+    const result = getServerUrl(makeOptions([], { https: true }))
     expect(result.secure).toBe(true)
   })
 })
@@ -361,12 +394,13 @@ function makeProject(mariner: string, navigator = 'navigator.ts'): MarinerProjec
   }
 }
 
-function makeOptions(projects: MarinerProject[], overrides = {}): ServerOptions {
+function makeOptions(projects: MarinerProject[], overrides: Partial<DevServerOptions> = {}): DevServerOptions {
   return {
-    setup: {} as ServerOptions['setup'],
+    setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'serve', mode: 'development', ...overrides } as ServerOptions['commands'],
-  } as ServerOptions
+    env: { command: 'serve', mode: 'development' },
+    ...overrides,
+  }
 }
 
 describe('createNavServer', () => {
@@ -435,30 +469,22 @@ describe('createDevServer', () => {
   it('creates HTTP server in non-secure mode', async () => {
     const project = makeProject('shared')
     const opts = makeOptions([project])
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
-    await createDevServer(opts)
+    const ready = await createDevServer(opts)
 
     expect(http.createServer).toHaveBeenCalled()
-    const loggedOutput = logSpy.mock.calls[0][0]
-    expect(loggedOutput).toContain('http://localhost:3000')
-    expect(loggedOutput).toContain('Mariner Dev')
-
-    logSpy.mockRestore()
+    expect(ready).toEqual({ url: 'http://localhost:3000', bases: ['/shared'] })
   })
 
   it('calls startHTTPSServer in secure mode', async () => {
     const project = makeProject('shared')
     const opts = makeOptions([project], { https: true })
 
-    await createDevServer(opts)
+    const ready = await createDevServer(opts)
 
-    expect(startHTTPSServer).toHaveBeenCalledWith(expect.any(Function), {
-      port: 3000,
-      hostname: 'localhost',
-      secure: true,
-    })
+    expect(startHTTPSServer).toHaveBeenCalledWith(expect.any(Function), { port: 3000, hostname: 'localhost' })
     expect(http.createServer).not.toHaveBeenCalled()
+    expect(ready.url).toBe('https://localhost:3000')
   })
 
   it('creates a route for each project', async () => {
@@ -471,14 +497,14 @@ describe('createDevServer', () => {
   })
 
   it('handles fleet groups with shared mode', async () => {
-    const opts = makeOptions([makeProject('app1')]) as ServerOptions
+    const opts = makeOptions([makeProject('app1')])
     opts.fleetGroups = [{ name: 'shared-vue', mode: 'shared', projects: [makeProject('app1'), makeProject('app2')] }]
     vi.spyOn(console, 'log').mockImplementation(() => {})
 
     await createDevServer(opts)
 
-    expect(createSharedNavServers).toHaveBeenCalledTimes(1)
-    expect(createSharedNavServers).toHaveBeenCalledWith(
+    expect(createFleetNavServers).toHaveBeenCalledTimes(1)
+    expect(createFleetNavServers).toHaveBeenCalledWith(
       opts,
       opts.fleetGroups[0],
       10001,
@@ -488,20 +514,20 @@ describe('createDevServer', () => {
 
   it('handles fleet groups with isolated mode', async () => {
     const projects = [makeProject('app1'), makeProject('app2')]
-    const opts = makeOptions(projects) as ServerOptions
+    const opts = makeOptions(projects)
     opts.fleetGroups = [{ name: 'test', mode: 'isolated', projects }]
     vi.spyOn(console, 'log').mockImplementation(() => {})
 
     await createDevServer(opts)
 
-    expect(createSharedNavServers).not.toHaveBeenCalled()
+    expect(createFleetNavServers).not.toHaveBeenCalled()
     expect(createViteServer).toHaveBeenCalledTimes(2)
   })
 
   it('handles mixed fleet groups (shared + isolated)', async () => {
     const sharedProjects = [makeProject('app1'), makeProject('app2')]
     const isolatedProjects = [makeProject('app3')]
-    const opts = makeOptions([...sharedProjects, ...isolatedProjects]) as ServerOptions
+    const opts = makeOptions([...sharedProjects, ...isolatedProjects])
     opts.fleetGroups = [
       { name: 'shared-vue', mode: 'shared', projects: sharedProjects },
       { name: 'standalone', mode: 'isolated', projects: isolatedProjects },
@@ -510,14 +536,14 @@ describe('createDevServer', () => {
 
     await createDevServer(opts)
 
-    expect(createSharedNavServers).toHaveBeenCalledTimes(1)
+    expect(createFleetNavServers).toHaveBeenCalledTimes(1)
     expect(createViteServer).toHaveBeenCalledTimes(1) // only the isolated app3
   })
 
   it('increments HMR port counter correctly across fleet groups', async () => {
     const sharedProjects = [makeProject('app1')]
     const isolatedProjects = [makeProject('app3'), makeProject('app4')]
-    const opts = makeOptions([], { port: 3000 }) as ServerOptions
+    const opts = makeOptions([], { port: 3000 })
     opts.fleetGroups = [
       { name: 'shared-vue', mode: 'shared', projects: sharedProjects },
       { name: 'standalone', mode: 'isolated', projects: isolatedProjects },

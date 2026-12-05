@@ -2,63 +2,51 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { FILES, NAVIGATOR_MODULE_PREFIX } from '../../constants'
 
-async function readIndexFileContent(folderPath: string) {
-  const indexPath = path.join(folderPath, 'index.d.ts')
-  return fs.readFile(indexPath, 'utf-8')
-}
+const INDEX_DTS = 'index.d.ts'
 
-async function findFoldersWithIndexDTS(rootDir: string) {
-  const foldersWithIndexDTS = []
-  const files = await fs.readdir(rootDir, { withFileTypes: true })
-  for (const file of files) {
-    if (file.isDirectory()) {
-      const indexPath = path.join(rootDir, file.name, 'index.d.ts')
-      try {
-        await fs.access(indexPath)
-        foldersWithIndexDTS.push(file.name)
-      } catch {
-        // No index.d.ts file in this folder
-      }
+/** The app dirs the type workers wrote an `index.d.ts` into */
+const findAppTypeDirs = async (typeDir: string) => {
+  const apps: string[] = []
+  for (const entry of await fs.readdir(typeDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    try {
+      await fs.access(path.join(typeDir, entry.name, INDEX_DTS))
+      apps.push(entry.name)
+    } catch {
+      // No declarations for this app
     }
   }
-  return foldersWithIndexDTS
+  return apps
 }
 
-async function combineIndexDTS(rootDir: string, folders: string[]) {
-  const combinedContent = []
-  for (const folder of folders) {
-    const folderPath = path.join(rootDir, folder)
-    const content = await readIndexFileContent(folderPath)
-    combinedContent.push(`declare module '${NAVIGATOR_MODULE_PREFIX}${folder}' {\n\n${transformContent(content)}\n}`)
-  }
-  return combinedContent.join('\n')
-}
-
-async function cleanFolders(rootDir: string, folders: string[]) {
-  for (const folder of folders) {
-    const folderPath = path.join(rootDir, folder)
-    await fs.rm(folderPath, { recursive: true })
-  }
-}
-
-const transformContent = (content: string) =>
-  content
-    .replaceAll('declare ', '') // remove declare
-    .split('\n') // indent
+/** An app's declarations as the body of `declare module 'navigator:<app>'`, indented */
+const moduleBlock = (app: string, declarations: string) => {
+  const body = declarations
+    .replaceAll('declare ', '') // already inside a declare module
+    .split('\n')
     .map((line) => '  ' + line)
     .join('\n')
+  return `declare module '${NAVIGATOR_MODULE_PREFIX}${app}' {\n\n${body}\n}`
+}
 
+/** Combines each app's `.mariner/<app>/index.d.ts` into `.mariner/mariner.d.ts`, then removes the app dirs */
 export const generateMarinerTypeFile = async () => {
-  const rootDir = path.join(process.cwd(), FILES.typeDir)
+  const typeDir = path.join(process.cwd(), FILES.typeDir)
 
-  const foldersWithIndexDTS = await findFoldersWithIndexDTS(rootDir)
-  if (foldersWithIndexDTS.length === 0) {
+  const apps = await findAppTypeDirs(typeDir)
+  if (apps.length === 0) {
     console.log('Error: No types generated')
     return
   }
-  const combinedContent = await combineIndexDTS(rootDir, foldersWithIndexDTS)
-  const outputPath = path.join(rootDir, FILES.typeFile)
-  await fs.writeFile(outputPath, combinedContent)
-  await cleanFolders(rootDir, foldersWithIndexDTS)
+
+  const blocks: string[] = []
+  for (const app of apps) {
+    blocks.push(moduleBlock(app, await fs.readFile(path.join(typeDir, app, INDEX_DTS), 'utf-8')))
+  }
+  await fs.writeFile(path.join(typeDir, FILES.typeFile), blocks.join('\n'))
+
+  for (const app of apps) {
+    await fs.rm(path.join(typeDir, app), { recursive: true })
+  }
   console.log('Mariner type file generated successfully.')
 }

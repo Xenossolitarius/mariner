@@ -5,13 +5,11 @@ import type { SharedConfig } from '../server/shared/types'
 
 export type MarinerUserConfig = {
   /**
-   * Mariner project actual name, most of the naming is permissive because will be slugified
+   * The app's name: its URL (`/{name}/navigator.js`) and import name (`navigator:{name}`), slugified
+   * (`My App` → `my-app`)
    */
   mariner: string
-  /**
-   * Force mount id
-   * @default 'some unusable template'
-   */
+  /** Reserved for the mount target's element id: Mariner does not read it yet */
   mountId?: string
   /**
    * Dependencies every app that lists them loads from one URL (`/_shared/vue@3/index.js`)
@@ -39,11 +37,6 @@ const getMarinerViteConfig = (): UserConfig => ({
   },
 })
 
-export const defineMarinerConfig = (marinerOptions: MarinerUserConfig) => {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  return defineConfig(({ command, mode }) => {
-    // console.log({ command, mode })
-    // Mariner default config goes first because we don't want to overwrite it
-    return defu(getMarinerViteConfig(), marinerOptions) as UserConfig
-  })
-}
+// Mariner's defaults go first: defu keeps the first value it finds, so the app cannot override them
+export const defineMarinerConfig = (marinerOptions: MarinerUserConfig) =>
+  defineConfig(() => defu(getMarinerViteConfig(), marinerOptions) as UserConfig)

@@ -2,16 +2,9 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
+import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/navigator-output'
 import type { SharedManifest, SharedPackageManifest } from './types'
-
-const readJson = <T>(file: string): T | null => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as T
-  } catch {
-    return null
-  }
-}
 
 /** The `mariner-manifest.json` of every app in `dist/{rootBase}`, sorted by name */
 export const readAppManifests = (distRoot: string): AppManifest[] => {
@@ -19,7 +12,7 @@ export const readAppManifests = (distRoot: string): AppManifest[] => {
   return fs
     .readdirSync(distRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name !== FILES.sharedDir)
-    .map((entry) => readJson<AppManifest>(path.join(distRoot, entry.name, FILES.manifest)))
+    .map((entry) => readJsonSync<AppManifest>(path.join(distRoot, entry.name, FILES.manifest)))
     .filter((manifest): manifest is AppManifest => !!manifest?.name) // others: not an app dir
     .sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -31,7 +24,7 @@ export const readSharedPackageManifests = (sharedDir: string): SharedPackageMani
   const visit = (dir: string, depth: number) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
-      const manifest = readJson<SharedPackageManifest>(path.join(dir, entry.name, FILES.sharedPackageManifest))
+      const manifest = readJsonSync<SharedPackageManifest>(path.join(dir, entry.name, FILES.sharedPackageManifest))
       if (manifest?.name) manifests.push(manifest)
       // A scope dir (`@vue/`) holds the package dirs one level down
       else if (depth === 0 && entry.name.startsWith('@')) visit(path.join(dir, entry.name), 1)

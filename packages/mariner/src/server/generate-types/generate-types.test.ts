@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import path from 'node:path'
 import { generateTypes, createTypeGeneratorServer, isExternalTypeImport } from './generate-types'
-import type { ServerOptions } from '../server'
+import type { ServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 
 const bundle = vi.hoisted(() => ({ write: vi.fn(), close: vi.fn() }))
@@ -17,7 +17,7 @@ vi.mock('../../setup', async () => {
 
 vi.mock('./combine', () => ({ generateMarinerTypeFile: vi.fn() }))
 vi.mock('../worker-pool', () => ({
-  default: vi.fn().mockImplementation(function () {
+  WorkerPool: vi.fn().mockImplementation(function () {
     return { run: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
   }),
 }))
@@ -43,10 +43,10 @@ function makeProject(mariner = 'shared', navigator = 'navigator.ts'): MarinerPro
 
 function makeOpts(): ServerOptions {
   return {
-    setup: {} as ServerOptions['setup'],
+    setup: { projects: [], global: { fleet: null } },
     projects: [],
-    commands: { command: 'build', mode: 'production' } as ServerOptions['commands'],
-  } as ServerOptions
+    env: { command: 'build', mode: 'production' },
+  }
 }
 
 describe('generateTypes', () => {
@@ -118,11 +118,11 @@ describe('createTypeGeneratorServer', () => {
       { ...makeProject('app1'), isJs: false },
       { ...makeProject('js-app', 'navigator.js'), isJs: true },
     ] as MarinerProject[]
-    const opts = { ...makeOpts(), projects } as ServerOptions
+    const opts = { ...makeOpts(), projects }
 
     await createTypeGeneratorServer(opts)
 
-    const WorkerPool = (await import('../worker-pool')).default
+    const { WorkerPool } = await import('../worker-pool')
     expect(WorkerPool).toHaveBeenCalledWith('server/generate-types/worker.mjs', undefined)
 
     const pool = vi.mocked(WorkerPool).mock.results[0].value

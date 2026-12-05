@@ -50,7 +50,7 @@ dist/
 3. Shared dependencies: rewrites imports of the packages in `shared` to `/_shared/` URLs
 4. `resolveVirtualNavigators`: rewrites `navigator:*` imports to external URLs
 5. `resolveCargo`: resolves `useCargo()` to baked JSON data
-6. `transformBuildAssets`: hashes asset filenames and rewrites references
+6. `buildAssetUrls`: sets `base` to `/{rootBase}/{app}/`; asset URLs from JavaScript are relative to the module
 7. Navigator output: splits the entry into pointer + hashed module and writes `mariner-manifest.json`
 
 ### Shared Fleet Build
@@ -97,10 +97,11 @@ Shared chunks only serve the apps of one fleet. To share a dependency across fle
 1. Merged user plugins (deduped)
 2. `cssInjectedByJs`
 3. Shared dependencies (merged `shared` of the fleet's apps)
-4. `resolveVirtualNavigatorsShared`: same-fleet navigators resolved to files (bundled together), cross-fleet navigators remain external
-5. `resolveCargo`
-6. `transformBuildAssetsShared`: per-app base paths for assets
-7. Navigator output (one pointer, hashed module and manifest per app)
+4. `resolveVirtualNavigatorsFleet`: same-fleet navigators resolved to files (bundled together), cross-fleet navigators remain external
+5. `public/` files: a root-relative URL (`/vite.svg`) resolves to the importing app's `public/` dir
+6. `resolveCargo`
+7. `buildAssetUrls`: sets `base` to `/{rootBase}/`
+8. Navigator output (one pointer, hashed module and manifest per app)
 
 ### SSR Build
 
@@ -219,18 +220,22 @@ This design ensures:
 - No FOUC (flash of unstyled content): styles load with the code
 - No need to configure CSS loading in the host page
 
-### Asset Hashing
+### Assets
 
-Static assets referenced in your code (images, fonts, audio, video) are processed during the build:
+Vite handles the assets your code references (images, fonts, audio, video):
 
-1. File content is hashed using SHA1
-2. First 8 characters of the base64url hash are used
-3. Files are renamed to `[name].[hash].[ext]`
-4. Import references are rewritten to use the hashed paths
+- Imported files are emitted as `[name]-[hash].[ext]`.
+- Files under 4 KiB are inlined as data URLs (Vite's `build.assetsInlineLimit`).
+- `public/` files are copied as they are, without a hash. Serve them `no-cache`, as [`sail serve`](./serve-mode#caching) does.
 
 ```
-src/logo.png  →  dist/app1/logo.x8Kj2mN1.png
+src/logo.png  →  dist/app1/logo-BxK2m9Qa.png
 ```
+
+A navigator runs on pages of other origins and paths, so its asset URLs cannot be relative to the page:
+
+- **From JavaScript**, an asset URL is relative to the module that uses it: `new URL('logo-BxK2m9Qa.png', import.meta.url)`. It points at the app's own server wherever the page is.
+- **From CSS**, the URL is `/{rootBase}/{app}/logo-BxK2m9Qa.png`. The CSS is injected into the page, so on a page of another origin these URLs need [`--public-url`](#public-url).
 
 ## Building Individual Apps
 
@@ -273,7 +278,9 @@ Slashes around the value are ignored: `/microfrontends/` is the same as `microfr
 sail build --all --public-url https://cdn.example.com
 ```
 
-It only changes the import map. The built code keeps root-relative URLs.
+It makes the import map's URLs absolute, and the asset URLs in CSS too, so styles work on pages of another origin. JavaScript and its imports keep their URLs: they resolve against the module, wherever the page is.
+
+`sail map --public-url` rewrites only the map. To change the CSS asset URLs, build again.
 
 ## Build + Serve Workflow
 

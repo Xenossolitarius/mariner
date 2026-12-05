@@ -1,15 +1,20 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, expectTypeOf } from 'vitest'
 import { defineNavigator } from './config'
 
 describe('defineNavigator', () => {
-  it('returns the same options passed in', () => {
-    const options = { mount: () => {}, unmount: () => {} }
-    expect(defineNavigator(options)).toBe(options)
+  it('returns the navigator passed in', () => {
+    const navigator = { mount: () => {}, unmount: () => {} }
+    expect(defineNavigator(navigator)).toBe(navigator)
   })
 
-  it('works with any value', () => {
-    expect(defineNavigator('hello')).toBe('hello')
-    expect(defineNavigator(42)).toBe(42)
-    expect(defineNavigator(null)).toBeNull()
+  it('types mount and keeps other members', () => {
+    const navigator = defineNavigator({
+      mount(id) {
+        expectTypeOf(id).toEqualTypeOf<string>()
+      },
+      unmount() {},
+      version: 2,
+    })
+    expectTypeOf(navigator.version).toEqualTypeOf<number>()
   })
 })

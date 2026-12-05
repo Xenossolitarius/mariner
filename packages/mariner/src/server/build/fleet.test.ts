@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { buildSharedFleet } from './shared-build'
-import type { ServerOptions } from '../server'
+import { buildFleet } from './fleet'
+import type { BuildServerOptions } from '../options'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import type { MarinerProject } from '../../setup/setup'
 
@@ -18,13 +18,12 @@ vi.mock('../../setup/utils', () => ({
 
 vi.mock('vite-plugin-css-injected-by-js', () => ({ default: vi.fn(() => ({ name: 'css-injected' })) }))
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
-  resolveVirtualNavigatorsShared: vi.fn(() => ({ name: 'shared-nav' })),
+  resolveVirtualNavigatorsFleet: vi.fn(() => ({ name: 'fleet-nav' })),
 }))
-vi.mock('../plugins/transform-build-assets', () => ({
-  transformBuildAssetsShared: vi.fn(() => ({ name: 'shared-assets' })),
-}))
+vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
 
 import { build } from 'vite'
+import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { loadMarinerConfigFile } from '../../setup/utils'
 
 beforeEach(() => vi.clearAllMocks())
@@ -45,20 +44,22 @@ function makeGroup(projects: MarinerProject[], name = 'shared-vue'): ResolvedFle
   return { name, mode: 'shared', projects }
 }
 
-function makeOpts(overrides = {}): ServerOptions {
+function makeOpts(overrides: Partial<BuildServerOptions> = {}): BuildServerOptions {
   return {
-    setup: {} as ServerOptions['setup'],
+    setup: { projects: [], global: { fleet: null } },
     projects: [],
-    commands: { command: 'build', mode: 'production', rootBase: '', ...overrides } as ServerOptions['commands'],
-  } as ServerOptions
+    env: { command: 'build', mode: 'production' },
+    rootBase: '',
+    ...overrides,
+  }
 }
 
-describe('buildSharedFleet', () => {
+describe('buildFleet', () => {
   it('calls vite build once for the entire fleet', async () => {
     const projects = [makeProject('app1'), makeProject('app2'), makeProject('shared')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     expect(build).toHaveBeenCalledTimes(1)
   })
@@ -67,7 +68,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     expect(loadMarinerConfigFile).toHaveBeenCalledTimes(2)
   })
@@ -76,7 +77,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1'), makeProject('shared')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -91,7 +92,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -102,18 +103,26 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts({ rootBase: 'cdn' }), group)
+    await buildFleet(makeOpts({ rootBase: 'cdn' }), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
     expect(buildConfig.outDir).toContain('cdn')
   })
 
+  it("serves the fleet's assets from /{rootBase}/ and finds each app's public files", async () => {
+    await buildFleet(makeOpts({ rootBase: 'cdn' }), makeGroup([makeProject('app1')]))
+
+    expect(buildAssetUrls).toHaveBeenCalledWith({ base: '/cdn/' })
+    const plugins = (vi.mocked(build).mock.calls[0][0] as { plugins: { name: string }[] }).plugins
+    expect(plugins.map((plugin) => plugin.name)).toContain('mariner-resolve-fleet-public-assets')
+  })
+
   it('configures vite build with correct options', async () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     expect(build).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -133,7 +142,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -148,7 +157,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -176,7 +185,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const plugins = callArgs.plugins as { name: string }[]
@@ -201,7 +210,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -222,7 +231,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -240,7 +249,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
@@ -262,7 +271,7 @@ describe('buildSharedFleet', () => {
     const projects = [makeProject('app1')]
     const group = makeGroup(projects)
 
-    await buildSharedFleet(makeOpts(), group)
+    await buildFleet(makeOpts(), group)
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const plugins = callArgs.plugins as { name: string }[]

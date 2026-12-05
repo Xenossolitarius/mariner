@@ -15,6 +15,7 @@ import {
   sharedEntryName,
   sharedPointerPath,
 } from './packages'
+import { prefixFilter } from '../utils/vite'
 import { resolveShared } from './resolve-shared'
 import { indexSharedDir, readAppManifests } from './shared-dir'
 import type { SharedManifest, SharedPackageBuild, SharedPackageManifest } from './types'
@@ -52,29 +53,34 @@ export const sharedEntries = (resolveFrom: string): Plugin => {
   return {
     name: 'mariner-shared-entries',
     enforce: 'pre',
-    resolveId(source) {
-      return source.startsWith(ENTRY_PREFIX) ? `\0${source}` : null
+    resolveId: {
+      filter: { id: prefixFilter(ENTRY_PREFIX) },
+      handler: (source) => (source.startsWith(ENTRY_PREFIX) ? `\0${source}` : null),
     },
-    async load(id) {
-      if (!id.startsWith(`\0${ENTRY_PREFIX}`)) return null
-      const specifier = id.slice(ENTRY_PREFIX.length + 1)
-      const resolved = await this.resolve(specifier, importer)
-      if (!resolved || resolved.external) return this.error(`Cannot resolve "${specifier}" from ${resolveFrom}`)
+    load: {
+      filter: { id: prefixFilter(`\0${ENTRY_PREFIX}`) },
+      async handler(id) {
+        if (!id.startsWith(`\0${ENTRY_PREFIX}`)) return null
+        const specifier = id.slice(ENTRY_PREFIX.length + 1)
+        const resolved = await this.resolve(specifier, importer)
+        if (!resolved || resolved.external) return this.error(`Cannot resolve "${specifier}" from ${resolveFrom}`)
 
-      const target = JSON.stringify(specifier)
-      const info = await this.load({ id: resolved.id })
-      if (info.inputFormat !== 'cjs') {
-        return (
-          `export * from ${target}\n` + (info.exports.includes('default') ? `export { default } from ${target}\n` : '')
-        )
-      }
+        const target = JSON.stringify(specifier)
+        const info = await this.load({ id: resolved.id })
+        if (info.inputFormat !== 'cjs') {
+          return (
+            `export * from ${target}\n` +
+            (info.exports.includes('default') ? `export { default } from ${target}\n` : '')
+          )
+        }
 
-      const names = commonjsExportNames(requireFrom, specifier)
-      if (names === null) {
-        this.warn(`Could not load "${specifier}" in Node to list its exports: only its default export is shared.`)
-      }
-      const named = names?.length ? `export { ${names.join(', ')} } from ${target}\n` : ''
-      return `${named}export { default } from ${target}\n`
+        const names = commonjsExportNames(requireFrom, specifier)
+        if (names === null) {
+          this.warn(`Could not load "${specifier}" in Node to list its exports: only its default export is shared.`)
+        }
+        const named = names?.length ? `export { ${names.join(', ')} } from ${target}\n` : ''
+        return `${named}export { default } from ${target}\n`
+      },
     },
   }
 }

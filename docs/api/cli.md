@@ -4,17 +4,17 @@ The Mariner CLI is available as `sail` (alias `sail-cli`) after installing `mari
 
 ## Common Options
 
-These options are shared across most commands:
+`dev`, `build` and `generate` share these options:
 
-| Option                  | Description                            | Default |
-| ----------------------- | -------------------------------------- | ------- |
-| `--all`                 | Select all discovered navigators       | `false` |
-| `--navigator <name>`    | Select a specific navigator by name    | —       |
-| `--fleet <name>`        | Select a specific fleet group          | —       |
-| `-m, --mode <mode>`     | Vite mode (loads `.env.{mode}`)        | varies  |
-| `-t, --threads <n>`     | Worker threads for parallel operations | auto    |
-| `-b, --rootBase <base>` | Base path prefix for URLs              | `''`    |
-| `-d, --debug`           | Enable debug logging                   | `false` |
+| Option                  | Description                         | Default |
+| ----------------------- | ----------------------------------- | ------- |
+| `--all`                 | Select all discovered navigators    | `false` |
+| `--navigator <name>`    | Select a specific navigator by name | —       |
+| `--fleet <name>`        | Select a specific fleet group       | —       |
+| `-m, --mode <mode>`     | Vite mode (loads `.env.{mode}`)     | varies  |
+| `-b, --rootBase <base>` | Base path prefix for URLs           | `''`    |
+
+`-t, --threads` belongs to `build` and `generate`, `-d, --debug` to `dev`.
 
 `--rootBase` is a path without surrounding slashes: `/mfe/` and `mfe` are the same. Pass the same value to `build`, `serve` and `map`.
 
@@ -45,7 +45,7 @@ sail build --all --threads 8
 
 ### Debug Mode
 
-The `-d` or `--debug` flag enables verbose logging:
+The `-d` or `--debug` flag of `sail dev` enables verbose logging:
 
 ```bash
 sail dev --all --debug
@@ -72,7 +72,6 @@ sail dev [options]
 | `--all`                 | Run all discovered navigators          | `false`       |
 | `--navigator <name>`    | Run specific navigator(s)              | —             |
 | `--fleet <name>`        | Run specific fleet group               | —             |
-| `-t, --threads <n>`     | Number of worker threads               | auto          |
 | `-b, --rootBase <base>` | Base path prefix for serving           | `''`          |
 | `-d, --debug`           | Enable debug logging                   | `false`       |
 
@@ -120,6 +119,8 @@ With `--rootBase`:
 http://localhost:3000/mybase/app1/navigator.js
 ```
 
+Apps of a shared fleet have the same URL. The fleet's Vite server itself is mounted at `/{rootBase}/_fleet/{fleet}/`.
+
 ### CORS
 
 The dev server allows all origins with permissive CORS headers. `OPTIONS` requests return `204 No Content`.
@@ -134,17 +135,16 @@ Build microfrontends for production.
 sail build [options]
 ```
 
-| Option                  | Description                                          | Default      |
-| ----------------------- | ---------------------------------------------------- | ------------ |
-| `-m, --mode <mode>`     | Vite mode                                            | `production` |
-| `--ssr`                 | Build for SSR mode (cargo loaded per request)        | `false`      |
-| `--public-url <url>`    | Origin the files are served from, for the import map | —            |
-| `--all`                 | Build all navigators                                 | `false`      |
-| `--navigator <name>`    | Build specific navigator(s)                          | —            |
-| `--fleet <name>`        | Build specific fleet group                           | —            |
-| `-t, --threads <n>`     | Number of worker threads                             | auto         |
-| `-b, --rootBase <base>` | Base path prefix for output                          | `''`         |
-| `-d, --debug`           | Enable debug logging                                 | `false`      |
+| Option                  | Description                                                             | Default      |
+| ----------------------- | ----------------------------------------------------------------------- | ------------ |
+| `-m, --mode <mode>`     | Vite mode                                                               | `production` |
+| `--ssr`                 | Build for SSR mode (cargo loaded per request)                           | `false`      |
+| `--public-url <url>`    | Origin the files are served from, for the import map and CSS asset URLs | —            |
+| `--all`                 | Build all navigators                                                    | `false`      |
+| `--navigator <name>`    | Build specific navigator(s)                                             | —            |
+| `--fleet <name>`        | Build specific fleet group                                              | —            |
+| `-t, --threads <n>`     | Number of worker threads                                                | auto         |
+| `-b, --rootBase <base>` | Base path prefix for output                                             | `''`         |
 
 ### Output
 
@@ -169,7 +169,7 @@ When `--ssr` is set:
 
 ### Public URL
 
-`--public-url https://cdn.example.com` makes the import map's URLs absolute, for pages on another origin. It must be an origin only (a path goes in `--rootBase`); anything else fails before the build starts. The built code is unchanged.
+`--public-url https://cdn.example.com` makes the import map's URLs and the asset URLs in CSS absolute, for pages on another origin. It must be an origin only (a path goes in `--rootBase`); anything else fails before the build starts. JavaScript keeps its URLs, which resolve against the module.
 
 ### Build Modes
 
@@ -192,9 +192,9 @@ After the apps, shared dependencies are built into `_shared/` and the import map
 
 All CSS is injected into the DOM at runtime via `vite-plugin-css-injected-by-js`. No separate CSS files are produced. This ensures a single-file deployment model.
 
-### Asset Hashing
+### Assets
 
-Static assets are renamed with SHA1 content hashes (8-character base64url): `[name].[hash].[ext]`. References in code are rewritten automatically.
+Vite emits static assets as `[name]-[hash].[ext]` and inlines files under 4 KiB; `public/` files are copied unhashed. See [Building: Assets](../guide/building#assets).
 
 ---
 

@@ -171,12 +171,12 @@ export default async () => ({ ... })
 
 | Mode             | When it runs       | Node.js APIs available? |
 | ---------------- | ------------------ | ----------------------- |
-| Dev              | Per page reload    | Yes                     |
+| Dev              | Per page load      | Yes                     |
 | Build (no --ssr) | Once at build time | Yes                     |
 | Build (--ssr)    | Not at build time  | N/A                     |
 | Serve            | Per HTTP request   | Yes                     |
 
-In dev and non-SSR build modes, the cargo function runs in the Vite build process. In SSR + serve mode, it runs in the serve server's Node.js process.
+In dev and non-SSR build modes, the cargo function runs in the Vite process, through Vite's module runner. In SSR + serve mode, it runs in the serve server's Node.js process.
 
 ### Failure Behavior
 
@@ -288,7 +288,8 @@ dist/
     mariner-manifest.json   # Entry, files, integrity, navigators, shared deps
     .vite/manifest.json     # Vite asset manifest
     cargo.js                # Only with --ssr
-    logo.[hash].png         # Hashed static assets
+    logo-[hash].png         # Hashed static assets
+    vite.svg                # public/ files, copied unhashed
   app2/
     ...
   importmap.json            # Optional import map
@@ -301,9 +302,9 @@ Import navigators by their pointer (`/app1/navigator.js`), never by the hashed n
 
 In production builds, CSS is injected into the DOM by `vite-plugin-css-injected-by-js`. There are no separate CSS files — styles are embedded in the navigator bundle. This ensures a single-file deployment model.
 
-### Asset Hashing
+### Assets
 
-Static assets (images, fonts, etc.) are renamed with content hashes using SHA1 (8-character, base64url). The format is `[name].[hash].[ext]`. References in code are rewritten automatically.
+Vite emits static assets (images, fonts, etc.) as `[name]-[hash].[ext]` and inlines files under 4 KiB. `public/` files are copied unhashed. Asset URLs in JavaScript are relative to the module. Asset URLs in CSS are `/{rootBase}/{app}/…`, prefixed with the `--public-url` origin when one is given. See [Assets](./building#assets).
 
 ## Shared Dependency Constraints
 

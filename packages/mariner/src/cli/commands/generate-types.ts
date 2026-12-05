@@ -1,18 +1,15 @@
 import { program } from 'commander'
-import { options as serverOptions } from './shared/server'
+import { selectionOptions, threadsOption, type SelectionOptions } from './options'
 import { GENERATING_TYPES } from '../messages'
 import { configure } from '../steps/configure'
-import { createTypeGeneratorServer } from '../../server'
+import { createTypeGeneratorServer } from '../../server/generate-types'
 
-serverOptions(program.command('generate'))
+threadsOption(selectionOptions(program.command('generate')))
   .description('Generates microfrontend types')
-  .action(async (options) => {
-    const serverOptions = await configure({
-      command: 'serve',
-      mode: options.mode || 'development',
-      ...options,
-    })
+  .action(async (options: SelectionOptions & { threads?: number }) => {
+    const env = { command: 'serve', mode: options.mode ?? 'development' } as const
+    const apps = await configure(env, options)
 
     console.log(GENERATING_TYPES)
-    await createTypeGeneratorServer(serverOptions)
+    await createTypeGeneratorServer({ ...apps, env, rootBase: options.rootBase, threads: options.threads })
   })

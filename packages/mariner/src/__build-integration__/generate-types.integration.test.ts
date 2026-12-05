@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { generateTypes } from '../server/generate-types/generate-types'
 import { generateMarinerTypeFile } from '../server/generate-types/combine'
 import { getMarinerSetup } from '../setup'
-import type { ServerOptions } from '../server/server'
+import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -23,7 +23,7 @@ function makeServerOptions(projects: MarinerProject[]): ServerOptions {
   return {
     setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'build', mode: 'production' } as ServerOptions['commands'],
+    env: { command: 'build', mode: 'production' },
   } as ServerOptions
 }
 

@@ -1,26 +1,17 @@
 #!/usr/bin/env node
 import { program } from 'commander'
+import './commands'
+import { WORKING_IN } from './messages'
+import { exit } from './steps/exit'
 import { start } from './steps/start'
 
-import './commands'
-import { exit } from './steps/exit'
-import { WORKING_IN } from './messages'
-
-import { fileURLToPath } from 'node:url'
-import { dirname, resolve } from 'node:path'
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-;(globalThis as any).marinerCliEntry ??= resolve(dirname(fileURLToPath(import.meta.url)), '..')
-
 export const run = async () => {
-  WORKING_IN(process.cwd())
-
+  console.log(WORKING_IN(process.cwd()))
   start()
-
-  program.parse()
+  await program.parseAsync()
 }
 
-// Force exit child processes like multiple servers
+// Ctrl+C: stop every server and worker this process started
 process.on('SIGINT', () => {
   exit()
 })

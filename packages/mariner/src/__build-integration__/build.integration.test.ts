@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
 import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
-import type { ServerOptions } from '../server/server'
+import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -23,7 +23,8 @@ function makeServerOptions(projects: MarinerProject[], rootBase = ''): ServerOpt
   return {
     setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'build', mode: 'production', rootBase } as ServerOptions['commands'],
+    env: { command: 'build', mode: 'production' },
+    rootBase,
   } as ServerOptions
 }
 

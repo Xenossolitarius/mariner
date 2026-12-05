@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
 import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
-import type { ServerOptions } from '../server/server'
+import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -21,7 +21,8 @@ function makeServerOptions(projects: MarinerProject[], rootBase = ''): ServerOpt
   return {
     setup: { projects, global: { fleet: null } },
     projects,
-    commands: { command: 'build', mode: 'production', rootBase } as ServerOptions['commands'],
+    env: { command: 'build', mode: 'production' },
+    rootBase,
   } as ServerOptions
 }
 
@@ -103,27 +104,25 @@ describe('build output deep validation', () => {
   })
 
   describe('asset hashing', () => {
-    it('app2 has hashed image assets in dist', async () => {
+    it('app2 has its imported image as a hashed file, and its public file as is', async () => {
       const files = await fs.readdir(path.join(distDir, 'app2'))
-      // app2 imports Mariner.png, vue.svg, vite.svg — transformBuildAssets hashes them as name.HASH.ext
-      const assetFiles = files.filter((f) => /\.(png|svg)$/.test(f))
-      expect(assetFiles.length).toBeGreaterThan(0)
-
-      // At least some assets should have content-hash (name.HASH.ext pattern)
-      const hashedAssets = assetFiles.filter((f) => /\.\w+\.(png|svg)$/.test(f))
-      expect(hashedAssets.length).toBeGreaterThan(0)
+      // Mariner.png (8 KB) is emitted as name-HASH.ext; vue.svg (under Vite's 4 KiB limit) is inlined;
+      // public/vite.svg is copied unchanged
+      expect(files.filter((f) => /^Mariner-[\w-]{8}\.png$/.test(f))).toHaveLength(1)
+      expect(files.some((f) => f.startsWith('vue'))).toBe(false)
+      expect(files).toContain('vite.svg')
     })
 
     it('app3 has hashed SVG assets', async () => {
       const files = await fs.readdir(path.join(distDir, 'app3'))
-      const svgFiles = files.filter((f) => f.endsWith('.svg'))
-      expect(svgFiles.length).toBeGreaterThan(0)
+      expect(files.filter((f) => /^react-[\w-]{8}\.svg$/.test(f))).toHaveLength(1)
     })
 
-    it('asset references in navigator.js use import.meta.resolve', async () => {
+    it('asset references in navigator.js are relative to the module', async () => {
       const code = await readNavigatorCode(path.join(distDir, 'app2'))
-      // transformBuildAssets rewrites asset imports to import.meta.resolve(...)
-      expect(code).toContain('import.meta.resolve')
+      // A navigator runs on pages of other origins: URLs resolve against the module, not the page
+      expect(code).toMatch(/new URL\(\s*[`"']Mariner-[\w-]{8}\.png[`"'],\s*import\.meta\.url\s*\)/)
+      expect(code).toContain('data:image/svg+xml')
     })
   })
 
@@ -171,9 +170,10 @@ describe('build output deep validation', () => {
       expect(code).toContain(`/${rootBase}/shared/navigator.js`)
     })
 
-    it('asset URLs include rootBase prefix', async () => {
+    it('asset URLs need no rootBase: they are relative to the module', async () => {
       const code = await readNavigatorCode(path.join(distDir, rootBase, 'app1'))
-      expect(code).toContain(`/${rootBase}/app1/`)
+      expect(code).toMatch(/new URL\(\s*[`"']vite\.svg[`"'],\s*import\.meta\.url\s*\)/)
+      expect(code).not.toContain(`/${rootBase}/app1/`)
     })
   })
 })

@@ -9,7 +9,7 @@ import {
 } from '../../server/import-map/import-map'
 import { indexSharedDir } from '../../server/shared/shared-dir'
 import { IMPORT_MAP_WRITTEN, IMPORT_MAP_PROBLEMS, IMPORT_MAP_WARNINGS, INVALID_OPTION } from '../messages'
-import { normalizeRootBase } from './shared/server'
+import { normalizeRootBase } from './options'
 
 program
   .command('map')

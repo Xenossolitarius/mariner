@@ -18,7 +18,7 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 - **Virtual Modules**: Apps import from other apps using `navigator:<appname>` syntax (e.g., `import { pinia } from 'navigator:shared'`)
 - **Fleet**: Groups of apps configured together in `fleet.config.json`
 - **Dep Isolation**: Each app gets its own Vite dev server, isolating dependencies so different apps can use different versions of the same dep
-- **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Data is baked into navigator bundles at dev/build time, or (SSR builds) imported from `/{app}/cargo-data.js`, which the serve server answers per request
+- **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Dev runs the cargo on every page load, a build bakes the data into navigator bundles, or (SSR builds) imported from `/{app}/cargo-data.js`, which the serve server answers per request
 - **Pointer + hashed module**: A built navigator is `navigator.js` (stable URL, `export * from "./navigator-[hash].js"`) plus the immutable hashed module, described by `mariner-manifest.json`
 - **Shared Dependencies**: `shared: ['vue']` in a `mariner.config` loads the package from `/_shared/vue@3/index.js` (one build per compatibility line, in dev and build) instead of bundling it. Bundling stays the default; `build.rolldownOptions.external` still means host-provided
 - **Import Map (optional)**: `sail build` writes `importmap.json`/`importmap.js` (pointer URL → hashed URL, `navigator:*` names, integrity). Nothing requires it; `sail map` rewrites it for a merged dist dir
@@ -33,7 +33,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 430 tests)
+pnpm test                  # Unit tests (fast, 434 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (auto-starts servers; Chromium only)
@@ -75,14 +75,14 @@ pnpm client:build          # Serve built playground on port 3000
 
 - Raw `node:http` server (no Koa/Express/connect — zero HTTP framework deps)
 - One Vite dev server per app in middleware mode (dep isolation)
-- URL routing: `/{appname}/navigator.js` → app's navigator entry; `/_shared/…` → development builds of shared dependencies (one for all apps)
+- URL routing: `/{appname}/navigator.js` → app's navigator entry, in every mode (a shared fleet's apps too, as in a build); `/_fleet/{fleet}/…` → a shared fleet's own Vite server; `/_shared/…` → development builds of shared dependencies (one for all apps)
 - CORS headers set inline, HTTPS via `node:https` with auto-generated certs
 - `optimizeDeps.entries` pointed at navigator files for proper pre-bundling
 
 ## HMR (Hot Module Replacement)
 
 - Works out of the box for Vue, React, and CSS — no manual setup required
-- **Cargo HMR**: `resolve-cargo` plugin has `handleHotUpdate` hook — when `cargo.ts/js` changes, invalidates the virtual module and triggers full page reload to re-execute the cargo function with fresh data
+- **Cargo HMR**: `resolve-cargo` runs cargo through Vite's module runner (`runnerImport`) and watches every file it ran; its `hotUpdate` hook invalidates the virtual module and triggers a full page reload when `cargo.ts/js` or a file it imports changes, so the cargo runs again with the new code
 - **Cross-App HMR Bridge** (`src/server/dev/hmr-bridge.ts`): In isolated mode, connects all Vite dev servers via file watchers. When a navigator file changes in one server, all other servers send `full-reload` to their browser clients so consuming apps pick up updated cross-app imports
 - Shared fleet mode: Vite's native module graph handles cross-app HMR automatically (navigators resolve to actual file paths within one Vite instance)
 

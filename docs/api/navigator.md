@@ -102,10 +102,10 @@ const data = useCargo<{ greeting: string }>()
 
 ## defineNavigator
 
-Simple passthrough helper for type-safe navigator options.
+Types a hand-written navigator and returns it unchanged: `mount(id)` gets `id: string`, and members beyond `mount` and `unmount` keep their own types.
 
 ```ts
-function defineNavigator(options: NavigatorOptions): NavigatorOptions
+function defineNavigator<T extends Navigator>(navigator: T): T
 ```
 
 This is a utility for custom navigator definitions outside of the Vue/React adapters.
