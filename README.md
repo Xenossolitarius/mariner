@@ -270,11 +270,11 @@ Every call to `useCargo()` in the same app returns the same data — it's a sing
 
 Cargo adapts to how you're running Mariner:
 
-| How you run it                          | What happens                                                     |
-| --------------------------------------- | ---------------------------------------------------------------- |
-| `mariner dev`                           | Cargo runs fresh on every page reload during development         |
-| `mariner build`                         | Cargo runs once at build time — data is baked into the bundle    |
-| `mariner build --ssr` + `mariner serve` | Cargo runs on every request — data is always fresh in production |
+| How you run it                    | What happens                                                     |
+| --------------------------------- | ---------------------------------------------------------------- |
+| `sail dev`                        | Cargo runs fresh on every page reload during development         |
+| `sail build`                      | Cargo runs once at build time — data is baked into the bundle    |
+| `sail build --ssr` + `sail serve` | Cargo runs on every request — data is always fresh in production |
 
 For most teams, the default dev and build modes are all you need. The SSR + serve mode is for when you need live data in production without rebuilding.
 
@@ -288,8 +288,8 @@ dependencies, runtime, build time as much as possible in dev and build. Although
 If you need your microfrontends to serve fresh data on every request in production (not frozen at build time), Mariner ships a lightweight Node.js server.
 
 ```bash
-mariner build --ssr    # Build navigators for server-side serving
-mariner serve          # Start the production server
+sail build --ssr    # Build navigators for server-side serving
+sail serve          # Start the production server
 ```
 
 The serve server does two things on each request:

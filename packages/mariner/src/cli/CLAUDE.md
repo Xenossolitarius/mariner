@@ -4,7 +4,7 @@ Command-line interface for Mariner, built with Commander.js 15.
 
 ## Entry Point
 
-`main.ts` → `index.ts` — Registers all commands, prints logo, parses args. Binary exposed as `mariner` and `mariner-cli` in package.json.
+`main.ts` → `index.ts` — Registers all commands, prints logo, parses args. Binaries exposed as `sail` and `sail-cli` in package.json (also the program name in `--help`).
 
 ## Commands (`commands/`)
 

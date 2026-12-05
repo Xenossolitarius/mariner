@@ -44,8 +44,8 @@ Files ending in `.local` are intended for machine-specific overrides and should 
 
 The mode determines which `.env.{mode}` file is loaded. Common modes:
 
-- `development` -- used during `mariner dev`
-- `production` -- used during `mariner build`
+- `development` -- used during `sail dev`
+- `production` -- used during `sail build`
 - `test` -- used when running tests
 
 ### Setting a Custom Mode
@@ -53,7 +53,7 @@ The mode determines which `.env.{mode}` file is loaded. Common modes:
 Use the `--mode` flag to set the mode explicitly:
 
 ```bash
-mariner dev --mode staging
+sail dev --mode staging
 ```
 
 This will load `.env.staging` and `.env.staging.local` in addition to the base `.env` files.

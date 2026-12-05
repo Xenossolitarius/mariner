@@ -57,7 +57,7 @@ A fleet configuration groups multiple apps together for coordinated development 
 }
 ```
 
-When you run `mariner dev` or `mariner build` in fleet mode, all listed apps are started or built together.
+When you run `sail dev` or `sail build` in fleet mode, all listed apps are started or built together.
 
 ## Generated Directories
 

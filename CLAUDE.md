@@ -4,7 +4,7 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 
 ## Monorepo Structure
 
-- `packages/mariner` — Core framework library & CLI (`mariner-fe` on npm)
+- `packages/mariner` — Core framework library & CLI (`mariner-fe` on npm; the CLI binary is `sail`, alias `sail-cli`)
 - `playground/` — Example apps and test environment
 - `fleet.config.json` — Fleet mode app grouping config
 
@@ -30,7 +30,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 363 tests)
+pnpm test                  # Unit tests (fast, 364 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (auto-starts servers)

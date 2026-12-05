@@ -7,7 +7,7 @@ Serve mode is Mariner's production server for microfrontends that need **per-req
 ### 1. Build with SSR
 
 ```bash
-mariner build --ssr
+sail build --ssr
 ```
 
 This produces two files per app (in `dist/{appname}/`):
@@ -20,7 +20,7 @@ Apps without a `cargo.ts` file only produce `navigator.js`.
 ### 2. Start the Serve Server
 
 ```bash
-mariner serve
+sail serve
 ```
 
 Options:
@@ -35,7 +35,7 @@ Options:
 Example with options:
 
 ```bash
-mariner serve --port 8080 --dist ./build-output
+sail serve --port 8080 --dist ./build-output
 ```
 
 ## How It Works
@@ -101,7 +101,7 @@ Because the serve server loads `cargo.js` dynamically and reads `navigator.js` f
 
 Cargo changes take effect immediately — no server restart needed:
 
-1. Rebuild only the changed app: `mariner build --ssr --navigator app1`
+1. Rebuild only the changed app: `sail build --ssr --navigator app1`
 2. Replace `dist/app1/cargo.js`
 3. The next request automatically picks up the new cargo module (cache busting)
 
@@ -109,7 +109,7 @@ Cargo changes take effect immediately — no server restart needed:
 
 Navigator changes require a server restart since bundles are read into memory at startup:
 
-1. Rebuild: `mariner build --ssr --navigator app1`
+1. Rebuild: `sail build --ssr --navigator app1`
 2. Replace `dist/app1/navigator.js`
 3. Restart the serve server
 
@@ -121,13 +121,13 @@ For zero-downtime deployments, consider running multiple serve instances behind 
 
 ```bash
 # Rebuild only app1
-mariner build --ssr --navigator app1
+sail build --ssr --navigator app1
 
 # Replace files in dist/app1/
 # Other apps (app2, shared, etc.) are untouched
 
 # Restart serve server
-mariner serve --port 4200
+sail serve --port 4200
 ```
 
 ## Static Assets
@@ -153,7 +153,7 @@ GET /nonexistent/anything      → 404
 Use `--rootBase` when deploying under a subpath:
 
 ```bash
-mariner serve --rootBase /microfrontends
+sail serve --rootBase /microfrontends
 ```
 
 This changes the expected URL pattern:
@@ -186,10 +186,10 @@ Browser                    Serve Server                   Disk
 
 ## Production Deployment Checklist
 
-1. Build with SSR: `mariner build --all --ssr`
+1. Build with SSR: `sail build --all --ssr`
 2. Verify `dist/` contains `navigator.js` (and `cargo.js` where applicable) for each app
 3. Deploy the `dist/` directory to your server
-4. Start the serve server: `mariner serve --port 4200 --dist ./dist`
+4. Start the serve server: `sail serve --port 4200 --dist ./dist`
 5. Configure your reverse proxy (nginx, Caddy, etc.) to forward requests to the serve server
 6. Set up health checks and monitoring for the serve process
 7. Test cargo data is being injected correctly in the browser

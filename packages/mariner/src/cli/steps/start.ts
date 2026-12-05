@@ -13,7 +13,7 @@ const boxStyle: Options = {
 
 const text = `${chalk.bold(fullLogo)}
 
-${chalk.cyan.bold('~~~ Safe voyage in raugh waters ~~~')}`
+${chalk.cyan.bold('~~~ Safe voyage in rough waters ~~~')}`
 
 export const startMessage = chalk.cyan(`
 ${boxen(text, boxStyle)}

@@ -65,7 +65,7 @@ const data = useCargo<{
 ## Step 3a: Development
 
 ```bash
-mariner dev --all
+sail dev --all
 ```
 
 In dev mode, cargo runs fresh on every page reload. Change the cargo function and refresh — new data immediately.
@@ -73,7 +73,7 @@ In dev mode, cargo runs fresh on every page reload. Change the cargo function an
 ## Step 3b: Static build
 
 ```bash
-mariner build --all
+sail build --all
 ```
 
 Cargo runs once at build time. The data is frozen into the navigator bundle. Good for config that doesn't change between deploys.
@@ -82,10 +82,10 @@ Cargo runs once at build time. The data is frozen into the navigator bundle. Goo
 
 ```bash
 # Build with SSR flag — keeps cargo as a runtime reference
-mariner build --all --ssr
+sail build --all --ssr
 
 # Start the production server
-mariner serve --port 4200
+sail serve --port 4200
 ```
 
 The serve server runs your `cargo.ts` on every request and injects fresh data. Your users get up-to-date data without client-side loading spinners.
@@ -96,10 +96,10 @@ The SSR + serve mode is ideal for data that changes between requests: feature fl
 
 ## How the data flows
 
-| Mode                                    | cargo.ts runs      | Data location                      |
-| --------------------------------------- | ------------------ | ---------------------------------- |
-| `mariner dev`                           | Per page reload    | Virtual module (Vite transform)    |
-| `mariner build`                         | Once at build time | Baked into navigator.js            |
-| `mariner build --ssr` + `mariner serve` | Per HTTP request   | Prepended to navigator.js response |
+| Mode                              | cargo.ts runs      | Data location                      |
+| --------------------------------- | ------------------ | ---------------------------------- |
+| `sail dev`                        | Per page reload    | Virtual module (Vite transform)    |
+| `sail build`                      | Once at build time | Baked into navigator.js            |
+| `sail build --ssr` + `sail serve` | Per HTTP request   | Prepended to navigator.js response |
 
 In all three modes, `useCargo()` returns the same shape of data. Your app code doesn't need to change.

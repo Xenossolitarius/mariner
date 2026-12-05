@@ -4,7 +4,7 @@ Mariner's dev server is built on raw `node:http` — no Express, Koa, or connect
 
 ## Overview
 
-When you run `mariner dev`, the framework:
+When you run `sail dev`, the framework:
 
 1. **Discovers** all apps by scanning for `mariner.config.{ts,js}` files
 2. **Selects** which apps to run (via CLI flags or interactive prompt)
@@ -214,7 +214,7 @@ The HMR client URL is configured automatically based on the server's hostname an
 Enable HTTPS with the `--https` flag:
 
 ```bash
-mariner dev --https
+sail dev --https
 ```
 
 Mariner auto-generates a self-signed certificate using `node-forge`:
@@ -251,7 +251,7 @@ Virtual module imports (`navigator:*`) are added to `optimizeDeps.exclude` to pr
 Use the `-d` or `--debug` flag to enable debug logging:
 
 ```bash
-mariner dev --debug
+sail dev --debug
 ```
 
 This logs request routing information to the console, showing which requests are handled by which Vite server. Useful for diagnosing routing issues in multi-app setups.
@@ -267,7 +267,7 @@ This logs request routing information to the console, showing which requests are
 Example:
 
 ```bash
-mariner dev --port 8080 --hostname 0.0.0.0
+sail dev --port 8080 --hostname 0.0.0.0
 ```
 
 This makes the dev server accessible on all network interfaces at port 8080, useful for testing on other devices on your local network.

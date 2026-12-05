@@ -61,7 +61,7 @@ Create a minimal Vue component to go with it:
 Run the Mariner dev server:
 
 ```bash
-npx mariner dev
+npx sail dev
 ```
 
 Your navigator module is now available at:
@@ -94,7 +94,7 @@ To consume the microfrontend, import the navigator module from any HTML page:
 ```
 
 ::: info
-In production, you would point to the built navigator asset rather than the dev server URL. Use `mariner build` to generate production-ready output.
+In production, you would point to the built navigator asset rather than the dev server URL. Use `sail build` to generate production-ready output.
 :::
 
 ## 6. Import from Other Apps

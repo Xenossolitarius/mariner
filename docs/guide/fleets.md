@@ -138,7 +138,7 @@ In shared mode, same-fleet imports become direct file imports — the browser do
 ### Run a specific fleet
 
 ```bash
-mariner dev --fleet shared-vue
+sail dev --fleet shared-vue
 ```
 
 This starts only the apps listed in the `shared-vue` fleet.
@@ -146,7 +146,7 @@ This starts only the apps listed in the `shared-vue` fleet.
 ### Run all fleets
 
 ```bash
-mariner dev --all
+sail dev --all
 ```
 
 The `--all` flag starts every app. Apps assigned to fleets are grouped by their fleet configuration. Apps not assigned to any fleet get their own isolated group.
@@ -154,7 +154,7 @@ The `--all` flag starts every app. Apps assigned to fleets are grouped by their 
 ### Run a single navigator
 
 ```bash
-mariner dev --navigator app1
+sail dev --navigator app1
 ```
 
 This bypasses fleet grouping and starts a single app in isolation.
@@ -168,9 +168,9 @@ When no flags are provided, the CLI presents an interactive prompt letting you c
 Fleet selection works the same way for builds:
 
 ```bash
-mariner build --fleet test
-mariner build --fleet shared-vue
-mariner build --all
+sail build --fleet test
+sail build --fleet shared-vue
+sail build --all
 ```
 
 The build system respects the fleet's mode:

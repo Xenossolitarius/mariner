@@ -14,4 +14,4 @@ Mariner exposes three package entry points:
 - [Navigator](/api/navigator) — `createVueNavigator`, `createReactNavigator`, `useCargo`
 - [Plugins](/api/plugins) — Vite plugins for virtual module resolution, cargo, and asset transforms
 - [Constants](/api/constants) — Framework constants (`FILES`, `NAVIGATOR_MODULE_PREFIX`, etc.)
-- [CLI](/api/cli) — `mariner dev`, `mariner build`, `mariner serve`, `mariner generate`
+- [CLI](/api/cli) — `sail dev`, `sail build`, `sail serve`, `sail generate`

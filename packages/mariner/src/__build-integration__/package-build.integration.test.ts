@@ -207,13 +207,24 @@ describe('package build — CLI runs from dist', () => {
     expect(offenders).toEqual([])
   })
 
-  it('bin/index.mjs starts and prints help', () => {
+  it('bin/index.mjs starts and prints help under the sail name', () => {
     const out = execFileSync(process.execPath, [path.join(pkgDir, 'bin/index.mjs'), '--help'], {
       encoding: 'utf-8',
       timeout: 20000,
     })
-    expect(out).toContain('Usage:')
+    expect(out).toContain('Usage: sail ')
     expect(out).toContain('generate')
+  })
+
+  it('bin/index.mjs --version prints the package.json version (read at runtime, the release stamps it after build)', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    const out = execFileSync(process.execPath, [path.join(pkgDir, 'bin/index.mjs'), '--version'], {
+      encoding: 'utf-8',
+      timeout: 20000,
+    })
+    expect(out.trim().split('\n').at(-1)).toBe(pkg.version)
+    const quotedVersion = new RegExp(`["']${pkg.version.replaceAll('.', '\\.')}["']`)
+    expect(fileContent('cli/index.mjs')).not.toMatch(quotedVersion)
   })
 })
 
@@ -257,6 +268,11 @@ describe('package build — package.json consistency', () => {
         expect(fs.existsSync(fullPath), `exports["${key}"].${condition} → ${filePath} should exist`).toBe(true)
       }
     }
+  })
+
+  it('installs the CLI as sail and sail-cli', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(Object.keys(pkg.bin).sort()).toEqual(['sail', 'sail-cli'])
   })
 
   it('bin entry points to existing file', () => {

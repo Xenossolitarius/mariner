@@ -1,6 +1,6 @@
 # CLI Reference
 
-The Mariner CLI is available as `mariner` after installing `mariner-fe`. All commands are powered by Commander.js.
+The Mariner CLI is available as `sail` (alias `sail-cli`) after installing `mariner-fe`. All commands are powered by Commander.js.
 
 ## Common Options
 
@@ -38,7 +38,7 @@ threads = Math.min(Math.floor(os.cpus().length / 2), 4)
 Half of your CPU cores, capped at 4. Override with `-t`:
 
 ```bash
-mariner build --all --threads 8
+sail build --all --threads 8
 ```
 
 ### Debug Mode
@@ -46,19 +46,19 @@ mariner build --all --threads 8
 The `-d` or `--debug` flag enables verbose logging:
 
 ```bash
-mariner dev --all --debug
+sail dev --all --debug
 ```
 
 In dev mode, this logs request routing information (which URL hit which Vite server). Useful for diagnosing routing issues in multi-app setups.
 
 ---
 
-## mariner dev
+## sail dev
 
 Start the development server.
 
 ```bash
-mariner dev [options]
+sail dev [options]
 ```
 
 | Option                  | Description                            | Default       |
@@ -89,7 +89,7 @@ mariner dev [options]
 The `--https` flag creates a self-signed certificate using `node-forge`:
 
 ```bash
-mariner dev --https
+sail dev --https
 ```
 
 - Certificate is cached at `node_modules/.mariner/_pem.key`
@@ -124,12 +124,12 @@ The dev server allows all origins with permissive CORS headers. `OPTIONS` reques
 
 ---
 
-## mariner build
+## sail build
 
 Build microfrontends for production.
 
 ```bash
-mariner build [options]
+sail build [options]
 ```
 
 | Option                  | Description                                     | Default      |
@@ -184,12 +184,12 @@ Static assets are renamed with SHA1 content hashes (8-character base64url): `[na
 
 ---
 
-## mariner serve
+## sail serve
 
 Start a production server for built navigators with per-request cargo injection.
 
 ```bash
-mariner serve [options]
+sail serve [options]
 ```
 
 | Option                  | Description                  | Default     |
@@ -201,7 +201,7 @@ mariner serve [options]
 
 ### Prerequisites
 
-Run `mariner build --ssr` before `mariner serve`. The serve server expects SSR-built navigators with separate cargo files.
+Run `sail build --ssr` before `sail serve`. The serve server expects SSR-built navigators with separate cargo files.
 
 ### How It Works
 
@@ -225,7 +225,7 @@ Requests to `/{appname}/{file}` that aren't `navigator.js` are served as static 
 You can rebuild a single app without affecting others:
 
 ```bash
-mariner build --ssr --navigator app1
+sail build --ssr --navigator app1
 # Replace files in dist/app1/
 # Restart serve server for navigator changes
 # Cargo changes take effect immediately (dynamically imported per request)
@@ -237,12 +237,12 @@ Navigator code is read into memory at startup — restart the serve server for n
 
 ---
 
-## mariner generate
+## sail generate
 
 Generate TypeScript type definitions for all navigators.
 
 ```bash
-mariner generate [options]
+sail generate [options]
 ```
 
 | Option               | Description                        | Default       |

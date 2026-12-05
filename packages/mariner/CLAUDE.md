@@ -43,9 +43,9 @@ Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` 
 ## Testing
 
 ```bash
-pnpm test                  # Unit tests (363 tests, 38 files)
+pnpm test                  # Unit tests (364 tests, 39 files)
 pnpm test:coverage         # With V8 coverage
-pnpm test:integration      # Build integration tests (141 tests, 11 files)
+pnpm test:integration      # Build integration tests (143 tests, 11 files)
 pnpm test:e2e              # Playwright E2E (106 tests, 8 projects; CI runs 5 of them)
 pnpm test:all              # All vitest tests combined
 ```

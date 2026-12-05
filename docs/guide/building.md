@@ -5,7 +5,7 @@ Mariner builds each microfrontend into a standalone navigator bundle that can be
 ## Basic Build
 
 ```bash
-mariner build --all
+sail build --all
 ```
 
 This builds every discovered app. Each app produces a self-contained output in `dist/{appname}/`.
@@ -17,7 +17,7 @@ This builds every discovered app. Each app produces a self-contained output in `
 Each app is built independently using its own `mariner.config.ts`. Apps are built in parallel using a worker pool.
 
 ```bash
-mariner build --fleet test
+sail build --fleet test
 ```
 
 ```
@@ -51,7 +51,7 @@ dist/
 When a fleet uses `"mode": "shared"`, all apps in the fleet are built together in a single Vite build with multiple entry points.
 
 ```bash
-mariner build --fleet shared-vue
+sail build --fleet shared-vue
 ```
 
 **How it works:**
@@ -93,7 +93,7 @@ dist/
 Build with the `--ssr` flag to keep cargo as a runtime reference instead of baking data at build time:
 
 ```bash
-mariner build --all --ssr
+sail build --all --ssr
 ```
 
 **What changes with `--ssr`:**
@@ -110,7 +110,7 @@ dist/
     .vite/manifest.json
 ```
 
-The SSR build output is designed to be served by `mariner serve`, which runs `cargo.js` per-request and prepends the data to the navigator response.
+The SSR build output is designed to be served by `sail serve`, which runs `cargo.js` per-request and prepends the data to the navigator response.
 
 ::: tip
 Use `--ssr` when your cargo data is dynamic (user-specific, time-sensitive, feature flags). Use a regular build when cargo data is static and known at deploy time.
@@ -135,7 +135,7 @@ Builds (and type generation) use a worker pool for parallelism.
 
 ```bash
 # Use 8 threads for a large workspace
-mariner build --all --threads 8
+sail build --all --threads 8
 ```
 
 ## Build Output
@@ -195,7 +195,7 @@ src/logo.png  →  dist/app1/logo-x8Kj2mN1.png
 Build a single app without touching others:
 
 ```bash
-mariner build --navigator app1
+sail build --navigator app1
 ```
 
 This is useful for:
@@ -209,7 +209,7 @@ This is useful for:
 Use `--rootBase` to prefix all output paths:
 
 ```bash
-mariner build --all --rootBase /microfrontends
+sail build --all --rootBase /microfrontends
 ```
 
 This affects:
@@ -226,11 +226,11 @@ For production deployments with dynamic cargo:
 
 ```bash
 # 1. Build all apps with SSR
-mariner build --all --ssr
+sail build --all --ssr
 
 # 2. Deploy the dist/ directory
 # 3. Start the production server
-mariner serve --port 4200 --dist ./dist
+sail serve --port 4200 --dist ./dist
 ```
 
 See [Serve Mode](./serve-mode) for details on the production server.

@@ -43,7 +43,7 @@ pnpm add vite
 
 The `mariner-fe` package provides:
 
-- **A CLI** (`mariner dev`, `mariner build`, `mariner serve`) for developing, building, and serving microfrontends.
+- **A CLI** (`sail dev`, `sail build`, `sail serve`) for developing, building, and serving microfrontends.
 - **Config helpers** like `defineMarinerConfig()` for type-safe app configuration.
 - **Navigator utilities** like `createVueNavigator()` and `createReactNavigator()` for bootstrapping framework-specific microfrontends.
 - **Fleet mode** for orchestrating multiple apps together during development and builds.

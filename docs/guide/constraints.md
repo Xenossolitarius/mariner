@@ -255,7 +255,7 @@ In shared mode, all apps in the fleet share a single Vite dev server. This means
 - Only TypeScript navigators (`navigator.ts`) get type definitions generated
 - JavaScript navigators (`navigator.js`) are skipped — they appear in the workspace but produce no `declare module` block
 - The `.mariner/` directory is auto-generated and must not be edited manually
-- Re-run `mariner generate` after adding apps or changing navigator exports
+- Re-run `sail generate` after adding apps or changing navigator exports
 
 ### tsconfig.json
 
