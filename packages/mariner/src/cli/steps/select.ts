@@ -34,7 +34,7 @@ export const select = async ({ projects, global }: MarinerOptions, options: Serv
       if (options.fleet === true) {
         const fleetSelection = [
           {
-            type: 'list',
+            type: 'select',
             message: SELECT_FLEET,
             name: 'fleet',
             choices: Object.entries(global.fleet).map(([name, entry]) => ({
@@ -63,7 +63,8 @@ export const select = async ({ projects, global }: MarinerOptions, options: Serv
       name: 'projects',
       choices: projects.map((project) => ({
         name: `${project.mariner} - ${project.root}`,
-        checked: true,
+        // inquirer returns checked choices even when they are disabled, so never pre-check invalid ones
+        checked: project.isValid,
         value: project.root,
         disabled: !project.isValid && INVALID_NAVIGATOR_REASON(project),
       })),

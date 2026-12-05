@@ -25,6 +25,10 @@ function makeSetup(projects: MarinerProject[], fleet: MarinerOptions['global']['
   return { projects, global: { fleet } }
 }
 
+// The prompt types passed to inquirer.prompt (it is mocked, so it cannot reject unknown ones itself)
+const promptTypes = () =>
+  (vi.mocked(inquirer.prompt).mock.calls[0][0] as unknown as Array<{ type: string }>).map((question) => question.type)
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -119,7 +123,7 @@ describe('select', () => {
 
       const result = await select(makeSetup(projects, fleet), { fleet: true } as never)
 
-      expect(inquirer.prompt).toHaveBeenCalled()
+      expect(promptTypes()).toEqual(['select']) // inquirer 14 throws on unregistered types such as 'list'
       expect(result).toHaveLength(1)
       expect(result[0].mariner).toBe('app2')
     })
@@ -143,7 +147,7 @@ describe('select', () => {
 
       const result = await select(makeSetup(projects), {} as never)
 
-      expect(inquirer.prompt).toHaveBeenCalled()
+      expect(promptTypes()).toEqual(['checkbox'])
       expect(result).toHaveLength(2)
     })
 
@@ -170,6 +174,19 @@ describe('select', () => {
       const choices = promptCall[0].choices
       expect(choices[0].disabled).toBeFalsy()
       expect(choices[1].disabled).toBeTruthy()
+    })
+
+    it('does not pre-check invalid projects (a disabled but checked choice is still returned)', async () => {
+      const projects = [mockProject('app1', true), mockProject('broken', false)]
+
+      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: ['/projects/app1'] })
+
+      await select(makeSetup(projects), {} as never)
+
+      const promptCall = vi.mocked(inquirer.prompt).mock.calls[0][0] as unknown as Array<{
+        choices: Array<{ checked: boolean }>
+      }>
+      expect(promptCall[0].choices.map((choice) => choice.checked)).toEqual([true, false])
     })
   })
 })
