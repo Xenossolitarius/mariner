@@ -22,18 +22,18 @@ function makeOptions(command: 'serve' | 'build'): ServerOptions {
 }
 
 describe('createServer', () => {
-  it('creates a dev server when command is serve', () => {
+  it('creates a dev server when command is serve', async () => {
     const options = makeOptions('serve')
 
-    createServer(options)
+    await createServer(options)
 
     expect(createDevServer).toHaveBeenCalledWith(options)
   })
 
-  it('creates a build server when command is build', () => {
+  it('creates a build server when command is build', async () => {
     const options = makeOptions('build')
 
-    createServer(options)
+    await createServer(options)
 
     expect(createBuildServer).toHaveBeenCalledWith(options)
   })

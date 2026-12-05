@@ -18,5 +18,5 @@ serverOptions(program.command('dev', { isDefault: true }).description('Serve Mic
     })
 
     console.log(STARTING_DEV_SERVER)
-    createServer(serverOptions)
+    await createServer(serverOptions)
   })

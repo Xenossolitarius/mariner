@@ -58,12 +58,12 @@ export const createBuildServer = async (options: ServerOptions) => {
       }
     }
 
-    pool.close()
+    await pool.close()
   } else {
     // Backward compat: no fleet groups, all isolated
     const pool = new WorkerPool('server/build/worker.mjs', options.commands.threads)
     await Promise.all(options.projects.map((project) => pool.run({ options, project })))
-    pool.close()
+    await pool.close()
   }
 
   // SSR mode: build cargo files separately for the serve server

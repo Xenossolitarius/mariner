@@ -1,5 +1,7 @@
 import { defineBuildConfig } from 'obuild/config'
 
+// license: obuild now strips comments from bundled code, so THIRD-PARTY-LICENSES.md is where the
+// bundled dependencies' licenses ship; keep it a plain, readable file instead of the default .gz
 export default defineBuildConfig({
   entries: [
     // Library entries (consumed by user code) — with declarations
@@ -7,6 +9,7 @@ export default defineBuildConfig({
       type: 'bundle',
       input: ['src/index.ts', 'src/navigator/index.ts', 'src/server/plugins/index.ts'],
       dts: true,
+      license: { gzip: false },
       rolldown: {
         external: ['vite', 'defu', 'vue', 'react', 'react-dom/client'],
       },
@@ -16,8 +19,9 @@ export default defineBuildConfig({
       type: 'bundle',
       input: ['src/server/build/worker.ts', 'src/server/generate-types/worker.ts'],
       dts: false,
+      license: { gzip: false },
       rolldown: {
-        external: ['vite', 'vite-plugin-dts', 'defu', 'vue', 'react', 'react-dom/client'],
+        external: ['vite', 'rolldown', 'rolldown-plugin-dts', 'defu', 'vue', 'react', 'react-dom/client'],
       },
     },
     // CLI (standalone bundle, inline deps)
@@ -25,10 +29,12 @@ export default defineBuildConfig({
       type: 'bundle',
       input: ['src/cli/index.ts'],
       dts: false,
+      license: { gzip: false },
       rolldown: {
         external: [
           'vite',
-          'vite-plugin-dts',
+          'rolldown',
+          'rolldown-plugin-dts',
           'fsevents',
           'node:buffer',
           'node:child_process',
@@ -46,4 +52,15 @@ export default defineBuildConfig({
       },
     },
   ],
+  hooks: {
+    // obuild keeps every `#…` import external, meant for a package's own "imports" map. mariner-fe has
+    // none, but chalk (bundled into the CLI) imports `#ansi-styles` / `#supports-color` internally, and
+    // leaving those external broke the published CLI (ERR_PACKAGE_IMPORT_NOT_DEFINED). Let Rolldown
+    // resolve them through chalk's own package.json instead.
+    rolldownConfig(config) {
+      if (Array.isArray(config.external)) {
+        config.external = config.external.filter((rule) => !(rule instanceof RegExp && rule.source === '^#'))
+      }
+    },
+  },
 })

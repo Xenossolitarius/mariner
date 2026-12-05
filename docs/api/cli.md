@@ -260,7 +260,7 @@ mariner generate-types [options]
 ### Behavior
 
 - JavaScript navigators (`navigator.js`) are **skipped** — no type declarations generated
-- Uses `vite-plugin-dts` under the hood to extract types
+- Uses Rolldown with `rolldown-plugin-dts` and your project's TypeScript (5.x, 6.x or 7) to extract types
 - Processing is parallelized via the worker pool
 - Per-app type files are generated first, then combined into the final declaration file
 

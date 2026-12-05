@@ -14,6 +14,14 @@ export const options = (program: Command) =>
     )
     .option('-d, --debug', 'Debug (dev only)')
 
-// I almost went to ask Alice...
-export type SharedOptions = Parameters<Parameters<ReturnType<typeof options>['action']>[0]>[0]
+// The options above as commander passes them to .action() (its own typing is `any`)
+export type SharedOptions = {
+  fleet?: string | true
+  all?: true
+  mode?: string
+  navigator?: string
+  rootBase?: string
+  threads?: number
+  debug?: true
+}
 export type ServerCommandOptions = ConfigEnv & SharedOptions

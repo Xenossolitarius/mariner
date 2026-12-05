@@ -111,52 +111,37 @@ exports[`snapshot tests > manifest.json structure > shared manifest matches snap
 exports[`snapshot tests > mariner.d.ts type definitions > matches snapshot 1`] = `
 "declare module 'navigator:app1' {
 
-  import { Navigator as Navigator_2 } from 'mariner-fe/navigator';
-  
   export const cargo: any;
-  
-  const navigator_2: Navigator_2;
-  export { navigator_2 as navigator }
-  
-  export { }
-  
+  export const navigator: import("mariner-fe/navigator").Navigator;
 }
 declare module 'navigator:app2' {
 
-  import { Navigator as Navigator_2 } from 'mariner-fe/navigator';
-  
-  const navigator_2: Navigator_2;
-  export { navigator_2 as navigator }
-  
-  export { }
-  
+  export const navigator: import("mariner-fe/navigator").Navigator;
 }
 declare module 'navigator:app3' {
 
-  import { Navigator as Navigator_2 } from 'mariner-fe/navigator';
-  
-  const navigator_2: Navigator_2;
-  export { navigator_2 as navigator }
-  
-  export { }
-  
+  export const navigator: import("mariner-fe/navigator").Navigator;
 }
 declare module 'navigator:envs' {
 
   export const MARINER_GLOBAL_VARIABLE: any;
-  
-  export { }
-  
+}
+declare module 'navigator:lazy' {
+
+  export const lazy: () => void;
+}
+declare module 'navigator:shared' {
+
+  export const pinia: import("pinia").Pinia;
+  export const useCounter: import("pinia").StoreDefinition<"counter", {
+    counter: number;
+  }, {}, {
+    update(): void;
+  }>;
 }
 declare module 'navigator:tailwind-vue' {
 
-  import { Navigator as Navigator_2 } from 'mariner-fe/navigator';
-  
-  const navigator_2: Navigator_2;
-  export { navigator_2 as navigator }
-  
-  export { }
-  
+  export const navigator: import("mariner-fe/navigator").Navigator;
 }"
 `;
 

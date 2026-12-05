@@ -169,7 +169,7 @@ export const createDevServer = async (options: ServerOptions) => {
   }
 
   if (secure) {
-    startHTTPSServer(handler, { port, hostname, secure })
+    await startHTTPSServer(handler, { port, hostname, secure })
     printReady('https')
   } else {
     http.createServer(handler).listen(port, hostname, () => printReady('http'))

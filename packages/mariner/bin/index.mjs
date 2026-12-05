@@ -2,4 +2,4 @@
 
 import { run } from '../dist/cli/index.mjs'
 
-run()
+await run()

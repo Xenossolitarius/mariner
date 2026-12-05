@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest'
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -192,6 +192,31 @@ describe('package build — externals', () => {
   })
 })
 
+describe('package build — CLI runs from dist', () => {
+  it('has no "#" subpath imports left (mariner-fe defines no imports map to resolve them)', () => {
+    const offenders: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else if (entry.name.endsWith('.mjs') && /(?:from|import)\s*\(?\s*["']#/.test(fs.readFileSync(full, 'utf-8')))
+          offenders.push(path.relative(distDir, full))
+      }
+    }
+    walk(distDir)
+    expect(offenders).toEqual([])
+  })
+
+  it('bin/index.mjs starts and prints help', () => {
+    const out = execFileSync(process.execPath, [path.join(pkgDir, 'bin/index.mjs'), '--help'], {
+      encoding: 'utf-8',
+      timeout: 20000,
+    })
+    expect(out).toContain('Usage:')
+    expect(out).toContain('generate')
+  })
+})
+
 describe('package build — type declarations', () => {
   it('index.d.mts exports MarinerUserConfig type', () => {
     const dts = fileContent('index.d.mts')
@@ -236,8 +261,8 @@ describe('package build — package.json consistency', () => {
 
   it('bin entry points to existing file', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
-    for (const [name, binPath] of Object.entries(pkg.bin)) {
-      const fullPath = path.join(pkgDir, binPath as string)
+    for (const [name, binPath] of Object.entries(pkg.bin as Record<string, string>)) {
+      const fullPath = path.join(pkgDir, binPath)
       expect(fs.existsSync(fullPath), `bin.${name} → ${binPath} should exist`).toBe(true)
     }
   })

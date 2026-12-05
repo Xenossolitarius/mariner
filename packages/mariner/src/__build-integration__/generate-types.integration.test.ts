@@ -42,9 +42,7 @@ beforeAll(async () => {
   await fs.mkdir(testRoot, { recursive: true })
   process.chdir(testRoot)
 
-  // shared (pinia) and lazy break api-extractor's rollupTypes
-  const safeProjects = tsProjects.filter((p) => !['shared', 'lazy'].includes(p.mariner!))
-  for (const project of safeProjects) {
+  for (const project of tsProjects) {
     await generateTypes(serverOptions, project)
   }
 
@@ -87,5 +85,24 @@ describe('generate-types integration', () => {
   it('mariner.d.ts has actual type content', async () => {
     const content = await fs.readFile(path.join(marinerDir, 'mariner.d.ts'), 'utf-8')
     expect(content.length).toBeGreaterThan(100)
+  })
+
+  it('keeps inferred types from packages (shared: pinia store)', async () => {
+    const content = await fs.readFile(path.join(marinerDir, 'mariner.d.ts'), 'utf-8')
+    expect(content).toContain("declare module 'navigator:shared'")
+    expect(content).toContain('export const pinia: import("pinia").Pinia;')
+    expect(content).toMatch(/export const useCounter: import\("pinia"\)\.StoreDefinition<"counter"/)
+  })
+
+  it('includes re-exported navigators (lazy)', async () => {
+    const content = await fs.readFile(path.join(marinerDir, 'mariner.d.ts'), 'utf-8')
+    expect(content).toContain("declare module 'navigator:lazy'")
+    expect(content).toContain('export const lazy: () => void;')
+  })
+
+  it('inlines nothing from node_modules', async () => {
+    const content = await fs.readFile(path.join(marinerDir, 'mariner.d.ts'), 'utf-8')
+    // package types stay as imports: bundling them would pull in all of vue/pinia/react
+    expect(content.length).toBeLessThan(5000)
   })
 })

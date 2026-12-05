@@ -44,7 +44,9 @@ const runCargo = async (cargoPath: string): Promise<unknown> => {
   return cargoFn()
 }
 
-export const createServeHandler = (bundles: AppBundle[], options: ServeOptions): http.RequestListener => {
+export type ServeHandler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>
+
+export const createServeHandler = (bundles: AppBundle[], options: ServeOptions): ServeHandler => {
   const bundleMap = new Map<string, AppBundle>()
   for (const bundle of bundles) {
     const base = options.rootBase ? `/${options.rootBase}/${bundle.name}` : `/${bundle.name}`

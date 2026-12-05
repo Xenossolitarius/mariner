@@ -21,7 +21,7 @@ export type MarinerProject = {
   configFile: MarinerConfigFile | null
   mariner: string | null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  packageJson: any | null
+  packageJson: any
   navigator?: string
   isJs: boolean
   isValid: boolean

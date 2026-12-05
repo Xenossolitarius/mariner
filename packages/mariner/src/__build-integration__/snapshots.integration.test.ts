@@ -87,8 +87,7 @@ beforeAll(async () => {
     const allValid = allProjects
     const tsProjects = allValid.filter((p) => !p.isJs)
     const opts = makeServerOptions(allValid)
-    const safeProjects = tsProjects.filter((p) => !['shared', 'lazy'].includes(p.mariner!))
-    for (const project of safeProjects) {
+    for (const project of tsProjects) {
       await generateTypes(opts, project)
     }
     await generateMarinerTypeFile()

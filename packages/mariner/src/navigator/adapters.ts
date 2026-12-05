@@ -7,7 +7,12 @@ export type Navigator = {
   unmount: () => void
 }
 
-export const createVueNavigator = (app: App<Element>): Navigator => ({ mount: app.mount, unmount: app.unmount })
+export const createVueNavigator = (app: App<Element>): Navigator => ({
+  mount: (id) => {
+    app.mount(id)
+  },
+  unmount: () => app.unmount(),
+})
 
 export const createReactNavigator = (rootFactory: typeof ReactDOM.createRoot, app: React.ReactNode): Navigator => {
   let root: ReactDOM.Root | null = null

@@ -7,7 +7,7 @@ import { createBuildServer } from './build'
 export type ServerOptions = {
   setup: MarinerOptions
   projects: MarinerProject[]
-  commands: ServerCommandOptions & DevCommandOptions
+  commands: ServerCommandOptions & DevCommandOptions & BuildCommandOptions
   fleetGroups?: ResolvedFleetGroup[]
 }
 

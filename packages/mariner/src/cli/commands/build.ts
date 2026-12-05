@@ -15,5 +15,5 @@ serverOptions(program.command('build'))
     })
 
     console.log(STARTING_BUILD)
-    createServer(serverOptions)
+    await createServer(serverOptions)
   })

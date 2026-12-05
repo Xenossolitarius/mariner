@@ -53,7 +53,7 @@ Do not edit `.mariner/mariner.d.ts` manually. It is regenerated each time you ru
 1. **Discovery**: All apps are discovered via `mariner.config.{ts,js}` scanning
 2. **Filtering**: JavaScript navigators (`navigator.js`) are skipped — only TypeScript navigators are processed
 3. **Worker pool**: Each TypeScript app is sent to a worker thread for parallel processing
-4. **Type extraction**: Each worker uses `vite-plugin-dts` to build the navigator entry and extract type declarations
+4. **Type extraction**: Each worker bundles the navigator's declarations with Rolldown and [`rolldown-plugin-dts`](https://github.com/sxzz/rolldown-plugin-dts), using your project's TypeScript and the app's `tsconfig.json`. Package imports such as `vue` or `pinia` stay as imports
 5. **Per-app output**: Individual `index.d.ts` files are written to `.mariner/{appname}/`
 6. **Combination**: All per-app declarations are read and wrapped in `declare module 'navigator:{appname}'` blocks
 7. **Final output**: Combined declarations are written to `.mariner/mariner.d.ts`
@@ -81,10 +81,12 @@ Type generation uses the same worker pool as the build system:
 
 - **Default threads**: `Math.min(Math.floor(os.cpus().length / 2), 4)`
 - **Override**: Use `-t, --threads <n>` to customize
-- Each worker runs `vite-plugin-dts` independently for one app
+- Each worker generates the declarations for one app independently
 - Apps are processed in parallel for speed
 
 ## TypeScript Configuration
+
+Type generation uses the TypeScript installed in your project: TypeScript 5.x or 6.x (via `tsc`) or TypeScript 7 (via `tsgo`).
 
 Add the generated declarations to your `tsconfig.json` so the TypeScript compiler can resolve `navigator:` imports:
 
