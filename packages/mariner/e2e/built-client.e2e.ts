@@ -3,14 +3,20 @@ import { fetchNavigatorCode } from './helpers'
 import fs from 'node:fs'
 import path from 'node:path'
 
-// E2E tests for the production-built microfrontends.
+// E2E tests for the production-built microfrontends, in both link modes.
 // Requires: 1) mariner-fe built (pnpm --filter mariner-fe build)
-//           2) playground apps built (pnpm test:integration to populate dist/)
+//           2) dist/ as `sail build --all` writes it (linked: navigator.js is the code)
+//           3) dist/live as `sail build --all --import-map --rootBase live` writes it (pointers + import map)
 // The static server is started automatically by playwright.config.ts webServer on port 4173.
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
 const distDir = path.join(monorepoRoot, 'dist')
 const fixturesDir = path.join(import.meta.dirname, 'fixtures')
+
+/** A pointer module: what an --import-map build's navigator.js is, and what a linked build never serves */
+const POINTER = /^export \* from "\.\//
+/** A content-hashed module of the shared dir: `/_shared/vue@3/index-[hash].js` */
+const HASHED_SHARED = /^\/_shared\/(@[^/]+\/)?[^/]+@[^/]+\/[\w.-]+-[\w-]{8}\.js$/
 
 test.beforeAll(() => {
   // Copy test HTML fixture to dist so the static server can serve it
@@ -218,6 +224,103 @@ test.describe('built output — CSS injection', () => {
   })
 })
 
+test.describe('built output — linked: one script gives a page everything an app links', () => {
+  const BUILD = 'http://localhost:4173'
+
+  /** The whole host page: app1's navigator.js is its code, and one import of it loads everything it links */
+  const onePage = (url: string) => `<!doctype html>
+    <div id="app1"></div>
+    <script type="module">
+      import { navigator } from '${url}'
+      navigator.mount('#app1')
+    </script>`
+
+  // Start from a document without scripts: the fixture page the test starts on loads navigators of its own
+  test.beforeEach(async ({ page }) => {
+    await page.goto(`${BUILD}/_shared/mariner-shared.json`)
+  })
+
+  /** Every JavaScript response of the page: its path and body (bodies of the build server only) */
+  const recordScripts = (page: import('@playwright/test').Page) => {
+    const scripts: { path: string; body: Promise<string> }[] = []
+    page.on('response', (response) => {
+      const url = new URL(response.url())
+      if (url.origin !== BUILD || !url.pathname.endsWith('.js')) return
+      scripts.push({ path: url.pathname, body: response.text() })
+    })
+    return scripts
+  }
+
+  /** Mounts app1, counts on its shared store, then runs its dynamic import of the lazy navigator */
+  const useApp1 = async (page: import('@playwright/test').Page) => {
+    const store = page.locator('#app1 button', { hasText: 'Shared store count is' })
+    await expect(store).toContainText('Shared store count is 0', { timeout: 15000 })
+    await store.click()
+    await expect(store).toContainText('Shared store count is 1')
+    const lazy = page.waitForResponse((response) => new URL(response.url()).pathname === '/lazy/navigator.js')
+    await page.locator('#app1 button', { hasText: 'Import lazy navigator' }).click()
+    await lazy
+  }
+
+  /** What a linked build serves: no pointer anywhere, navigator.js the code, `_shared` by hashed URL only */
+  const expectLinked = async (scripts: { path: string; body: Promise<string> }[]) => {
+    const paths = scripts.map((script) => script.path)
+    for (const script of scripts) expect(await script.body, `${script.path} is a pointer`).not.toMatch(POINTER)
+    const navigators = paths.filter((url) => url.endsWith('/navigator.js'))
+    expect([...new Set(navigators)].sort()).toEqual([
+      '/app1/navigator.js',
+      '/lazy/navigator.js',
+      '/shared/navigator.js',
+    ])
+    for (const script of scripts.filter((one) => one.path.endsWith('/navigator.js'))) {
+      expect(await script.body, `${script.path} is the app's code`).toMatch(/\bexport\b/)
+    }
+    const shared = paths.filter((url) => url.startsWith('/_shared/'))
+    expect(shared.length).toBeGreaterThan(0)
+    for (const url of shared) expect(url, 'a _shared request names a hashed module').toMatch(HASHED_SHARED)
+    expect(shared).not.toContain('/_shared/vue@3/index.js')
+    // vue and pinia once each, though app1, shared and pinia all import vue
+    expect(shared.filter((url) => url.startsWith('/_shared/vue@3/'))).toHaveLength(1)
+    expect(shared.filter((url) => url.startsWith('/_shared/pinia@4/'))).toHaveLength(1)
+  }
+
+  test('a page whose only script imports /app1/navigator.js mounts app1, with its shared store and lazy navigator', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    const scripts = recordScripts(page)
+    await page.route(`${BUILD}/one-script.html`, (route) =>
+      route.fulfill({ contentType: 'text/html', body: onePage('/app1/navigator.js') }),
+    )
+    await page.goto(`${BUILD}/one-script.html`)
+
+    await useApp1(page)
+
+    await expectLinked(scripts)
+    expect(errors).toEqual([])
+  })
+
+  test('the same page on another origin, with the full URL of app1', async ({ page, context }) => {
+    // The host page is on another port, where nothing is served. Chromium asks before a page it sees as
+    // public (a routed one) loads from localhost, so the test grants that
+    const host = 'http://localhost:4174/'
+    await context.grantPermissions(['local-network-access'])
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    const scripts = recordScripts(page)
+    await page.route(host, (route) =>
+      route.fulfill({ contentType: 'text/html', body: onePage(`${BUILD}/app1/navigator.js`) }),
+    )
+    await page.goto(host)
+
+    await useApp1(page)
+
+    await expectLinked(scripts)
+    expect(errors).toEqual([])
+  })
+})
+
 test.describe('built output — shared dependencies, no import map', () => {
   const BUILD = 'http://localhost:4173'
 
@@ -263,11 +366,11 @@ test.describe('built output — shared dependencies, no import map', () => {
     await app1Store.click()
     await expect(app2Store).toContainText('Shared store count is 1')
 
-    // vue loaded once (pointer + its hashed module), even though four modules import it
-    const vueModules = new Set(sharedRequests.filter((url) => url.startsWith('/_shared/vue@3/')))
-    expect(vueModules.size).toBe(2)
-    expect(vueModules).toContain('/_shared/vue@3/index.js')
-    expect([...vueModules].some((url) => /^\/_shared\/vue@3\/index-[\w-]+\.js$/.test(url))).toBe(true)
+    // vue loaded once, by its hashed URL (linked: no pointer), even though four modules import it
+    const vueModules = sharedRequests.filter((url) => url.startsWith('/_shared/vue@3/'))
+    expect(vueModules).toHaveLength(1)
+    expect(vueModules[0]).toMatch(/^\/_shared\/vue@3\/index-[\w-]{8}\.js$/)
+    for (const url of sharedRequests) expect(url).toMatch(HASHED_SHARED)
   })
 
   test('the React app renders with react and react-dom from the shared dir', async ({ page: browser }) => {
@@ -288,18 +391,40 @@ test.describe('built output — shared dependencies, no import map', () => {
   })
 
   test('shared modules are served as JavaScript', async ({ request }) => {
-    const response = await request.get('/_shared/vue@3/index.js')
+    const index = (await (await request.get('/_shared/mariner-shared.json')).json()) as {
+      packages: { name: string; entries: Record<string, string> }[]
+    }
+    const vue = index.packages.find((pkg) => pkg.name === 'vue')!.entries.vue
+    const response = await request.get(`/_shared/${vue}`)
     expect(response.ok()).toBe(true)
     expect(response.headers()['content-type']).toContain('javascript')
+    // Linked: no pointer in the shared dir
+    expect((await request.get('/_shared/vue@3/index.js')).status()).toBe(404)
   })
 })
 
-test.describe('built output — with the import map', () => {
+test.describe('built output — --import-map: pointers and the import map (dist/live)', () => {
   const BUILD = 'http://localhost:4173'
+  const LIVE = `${BUILD}/live`
+
+  test.beforeAll(() => {
+    if (!fs.existsSync(path.join(distDir, 'live', 'importmap.json'))) {
+      throw new Error(
+        'dist/live has no import map: run `node packages/mariner/bin/index.mjs build --all --import-map --rootBase live` first',
+      )
+    }
+  })
 
   // A script-free document on the server's origin: the map's root-relative URLs resolve against it
   test.beforeEach(async ({ page }) => {
-    await page.goto(`${BUILD}/_shared/mariner-shared.json`)
+    await page.goto(`${LIVE}/_shared/mariner-shared.json`)
+  })
+
+  test('navigator.js is a pointer to the hashed module, and the shared dir has pointers', async ({ request }) => {
+    const pointer = await (await request.get(`${LIVE}/app1/navigator.js`)).text()
+    expect(pointer).toMatch(/^export \* from "\.\/navigator-[\w-]{8}\.js"\n/)
+    expect(await fetchNavigatorCode(request, `${LIVE}/app1/navigator.js`)).toContain('/live/_shared/vue@3/index.js')
+    expect((await request.get(`${LIVE}/_shared/vue@3/index.js`)).ok()).toBe(true)
   })
 
   test('importmap.js maps the stable URLs straight to the hashed modules', async ({ page }) => {
@@ -307,7 +432,7 @@ test.describe('built output — with the import map', () => {
     page.on('request', (request) => requested.push(new URL(request.url()).pathname))
 
     await page.setContent(`
-      <script src="${BUILD}/importmap.js"></script>
+      <script src="${LIVE}/importmap.js"></script>
       <div id="app1"></div>
       <div id="app2"></div>
       <script type="module">
@@ -329,17 +454,17 @@ test.describe('built output — with the import map', () => {
     // Every module came straight from its hashed URL: no pointer was fetched
     const pointers = requested.filter((url) => /\/navigator\.js$|\/_shared\/.+\/index\.js$/.test(url))
     expect(pointers).toEqual([])
-    expect(requested.some((url) => /^\/app1\/navigator-[\w-]+\.js$/.test(url))).toBe(true)
-    expect(requested.some((url) => /^\/_shared\/vue@3\/index-[\w-]+\.js$/.test(url))).toBe(true)
+    expect(requested.some((url) => /^\/live\/app1\/navigator-[\w-]+\.js$/.test(url))).toBe(true)
+    expect(requested.some((url) => /^\/live\/_shared\/vue@3\/index-[\w-]+\.js$/.test(url))).toBe(true)
   })
 
   test('a page can mix names and plain URLs: both give the same module', async ({ page }) => {
     await page.setContent(`
-      <script src="${BUILD}/importmap.js"></script>
+      <script src="${LIVE}/importmap.js"></script>
       <div id="result"></div>
       <script type="module">
         const byName = await import('navigator:shared')
-        const byUrl = await import('${BUILD}/shared/navigator.js')
+        const byUrl = await import('${LIVE}/shared/navigator.js')
         document.getElementById('result').textContent = String(byName === byUrl)
       </script>
     `)
@@ -347,11 +472,11 @@ test.describe('built output — with the import map', () => {
   })
 
   test('modules that do not match their integrity are refused', async ({ page }) => {
-    await page.route(/\/js-test\/navigator-[\w-]+\.js$/, (route) =>
+    await page.route(/\/live\/js-test\/navigator-[\w-]+\.js$/, (route) =>
       route.fulfill({ contentType: 'application/javascript', body: 'export const shout = () => "tampered"' }),
     )
     await page.setContent(`
-      <script src="${BUILD}/importmap.js"></script>
+      <script src="${LIVE}/importmap.js"></script>
       <div id="result"></div>
       <script type="module">
         const load = (name) => import(name).then(() => 'loaded', () => 'refused')

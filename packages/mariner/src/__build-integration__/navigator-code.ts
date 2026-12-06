@@ -2,8 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { AppManifest } from '../server/build/navigator-output'
 
-// navigator.js is a stable pointer that re-exports the content-hashed module named in the
-// app manifest; these helpers follow it to the real code.
+// The code of a built navigator is the module the app manifest names as its entry: navigator.js itself
+// (linked, the default), or the content-hashed module navigator.js re-exports (`--import-map`).
 
 export const readAppManifest = async (appDir: string): Promise<AppManifest> =>
   JSON.parse(await fs.readFile(path.join(appDir, 'mariner-manifest.json'), 'utf-8'))

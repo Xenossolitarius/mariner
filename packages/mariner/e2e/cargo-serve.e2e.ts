@@ -120,12 +120,17 @@ test.describe('cargo — serve mode (per-request cargo-data module)', () => {
     expect((await request.get(`${SERVE}/shared/cargo-data.js`)).status()).toBe(404)
   })
 
-  test('the pointer is revalidated, the hashed module is cached forever', async ({ request }) => {
-    const pointer = await request.get(`${SERVE}/app1/navigator.js`)
-    expect(pointer.headers()['cache-control']).toBe('no-cache')
+  test('navigator.js, the code of a linked build, is revalidated; the hashed modules it links are cached forever', async ({
+    request,
+  }) => {
+    const navigator = await request.get(`${SERVE}/app1/navigator.js`)
+    expect(navigator.headers()['cache-control']).toBe('no-cache')
+    const code = await navigator.text()
+    expect(code).not.toMatch(/^export \* from "\.\//)
 
-    const target = /"\.\/(navigator-[\w-]+\.js)"/.exec(await pointer.text())![1]
-    const hashed = await request.get(`${SERVE}/app1/${target}`)
+    // app1 imports vue by its hashed URL, which never changes
+    const vue = /"(\/_shared\/vue@3\/index-[\w-]{8}\.js)"/.exec(code)![1]
+    const hashed = await request.get(`${SERVE}${vue}`)
     expect(hashed.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
   })
 

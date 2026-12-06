@@ -283,8 +283,7 @@ Builds always output to `dist/{rootBase}/{appname}/`:
 dist/
   _shared/                  # Dependencies apps share by URL (only with `shared`)
   app1/
-    navigator.js            # Stable pointer: re-exports the hashed module
-    navigator-[hash].js     # Main bundle (immutable)
+    navigator.js            # The navigator (main bundle), at a stable URL
     mariner-manifest.json   # Entry, files, integrity, navigators, shared deps
     .vite/manifest.json     # Vite asset manifest
     cargo.js                # Only with --ssr
@@ -292,11 +291,9 @@ dist/
     vite.svg                # public/ files, copied unhashed
   app2/
     ...
-  importmap.json            # Optional import map
-  importmap.js
 ```
 
-Import navigators by their pointer (`/app1/navigator.js`), never by the hashed name: the hash changes with every build.
+Import navigators by `/app1/navigator.js`, which every build keeps. With [`--import-map`](./import-maps), `navigator.js` is a pointer to a hashed `navigator-[hash].js`, and `importmap.json`/`importmap.js` are written next to the apps: still import `navigator.js`, never the hashed name, which changes with every build.
 
 ### CSS Handling
 

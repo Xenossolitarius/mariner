@@ -42,6 +42,13 @@ beforeAll(() => {
     JSON.stringify({ files: ['navigator-AbCd1234.js', 'chunk-x1.js', 'logo.Zz9.svg'] }),
   )
   write(path.join(dist, 'app2/navigator.js'), 'export const navigator = {}')
+  // A linked app: navigator.js is the code; a manifest that lists it never makes it immutable
+  write(path.join(dist, 'linked/navigator.js'), "import '/_shared/vue@3/index-Qw12.js'\nexport const navigator = {}")
+  write(path.join(dist, 'linked/lazy-Ab12.js'), 'export {}')
+  write(
+    path.join(dist, 'linked/mariner-manifest.json'),
+    JSON.stringify({ entry: 'navigator.js', files: ['navigator.js', 'lazy-Ab12.js'], links: 'pinned' }),
+  )
   write(path.join(dist, 'broken/navigator.js'), 'export {}')
   write(path.join(dist, 'broken/cargo.js'), 'export const cargo = async () => { throw new Error("db down") }')
   write(path.join(dist, 'chunks/shared-chunk.js'), 'export {}')
@@ -89,7 +96,7 @@ describe('loadAppBundles', () => {
   it('finds every directory with a navigator.js, with its cargo and manifest', () => {
     const bundles = loadAppBundles(dist).sort((a, b) => a.name.localeCompare(b.name))
 
-    expect(bundles.map((b) => b.name)).toEqual(['app1', 'app2', 'broken'])
+    expect(bundles.map((b) => b.name)).toEqual(['app1', 'app2', 'broken', 'linked'])
     expect(bundles[0].cargoPath).toBe(path.join(dist, 'app1/cargo.js'))
     expect(bundles[0].manifest?.files).toContain('navigator-AbCd1234.js')
     expect(bundles[1].cargoPath).toBeNull()
@@ -114,6 +121,13 @@ describe('createServeHandler', () => {
     expect(res.body).toContain('navigator-AbCd1234.js')
     expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
     expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
+  })
+
+  it('always revalidates navigator.js, also where it is the code', async () => {
+    const res = await request('/linked/navigator.js')
+    expect(res.body).toContain('export const navigator')
+    expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
+    expect((await request('/linked/lazy-Ab12.js')).headers['Cache-Control']).toBe(CACHE_IMMUTABLE)
   })
 
   it('marks files listed in the app manifest as immutable', async () => {
@@ -217,6 +231,6 @@ describe('createServeServer', () => {
     expect(http.createServer).toHaveBeenCalledWith(expect.any(Function))
     const server = vi.mocked(http.createServer).mock.results[0].value as { listen: ReturnType<typeof vi.fn> }
     expect(server.listen).toHaveBeenCalledWith(4200, '0.0.0.0')
-    expect(bundles).toHaveLength(3)
+    expect(bundles).toHaveLength(4)
   })
 })

@@ -12,7 +12,7 @@ sail build --ssr
 
 For every app with a `cargo.ts`, this produces (in `dist/{appname}/`):
 
-- **`navigator.js` + `navigator-[hash].js`**: the microfrontend. `useCargo()` reads the default export of `/{appname}/cargo-data.js`
+- **`navigator.js`**: the microfrontend. `useCargo()` reads the default export of `/{appname}/cargo-data.js`
 - **`cargo.js`**: the compiled cargo function, ready to execute on the server
 
 Apps without a `cargo.ts` file build as usual.
@@ -68,13 +68,13 @@ Every other request is a file from the build, read from disk on each request.
 
 ## Caching
 
-| Files                                                                                     | `Cache-Control`                       |
-| ----------------------------------------------------------------------------------------- | ------------------------------------- |
-| Content-hashed files: navigator modules, chunks, assets, shared dependency modules        | `public, max-age=31536000, immutable` |
-| Pointers (`navigator.js`, `_shared/*/index.js`), `importmap.json`/`.js`, manifests, other | `no-cache`                            |
-| `cargo-data.js`                                                                           | `no-store`                            |
+| Files                                                                                                       | `Cache-Control`                       |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Content-hashed files: chunks, assets, shared dependency modules (and hashed navigators with `--import-map`) | `public, max-age=31536000, immutable` |
+| `navigator.js`, pointers (`--import-map`), `importmap.json`/`.js`, manifests, other                         | `no-cache`                            |
+| `cargo-data.js`                                                                                             | `no-store`                            |
 
-Hashed files are named after their content, so they can be cached forever. Pointers and the import map change with each deployment, so browsers revalidate them on every load. Hashed files are recognized from the manifests read at startup: files from a later deployment are served with `no-cache` until the server restarts, which is safe but caches less.
+Hashed files are named after their content, so they can be cached forever. `navigator.js` (the app's code, or with [`--import-map`](./import-maps) a pointer) and the import map change with each deployment, so browsers revalidate them on every load: an unchanged file is a `304`. `navigator.js` is never `immutable`, even if a manifest listed it. Hashed files are recognized from the manifests read at startup: files from a later deployment are served with `no-cache` until the server restarts, which is safe but caches less.
 
 ## Cache Busting
 
@@ -112,11 +112,11 @@ Files are read from disk on each request, so you can update individual microfron
 # Rebuild only app1
 sail build --ssr --navigator app1
 
-# Deploy dist/app1/ (and dist/_shared/, importmap.json and importmap.js, which the build rewrote)
+# Deploy dist/app1/ and dist/_shared/, which the build rewrote (the link step can rewrite other apps' files too)
 # Other apps (app2, shared, etc.) are untouched
 ```
 
-- **Navigator code**: the next request for `navigator.js` returns the new pointer, which names the new hashed module
+- **Navigator code**: the next request for `navigator.js` returns the new code (with `--import-map`: the new pointer, which names the new hashed module)
 - **Cargo**: the next request for `cargo-data.js` runs the new `cargo.js` (cache busting)
 
 Restart the server to serve a **new app's** `cargo-data.js`, and to cache the new hashed files for good (until then they are served with `no-cache`).
@@ -138,8 +138,7 @@ The serve server also handles every other request:
 ### Example Requests
 
 ```
-GET /app1/navigator.js              → pointer (no-cache)
-GET /app1/navigator-YLv4Hknz.js     → navigator code (immutable)
+GET /app1/navigator.js              → navigator code (no-cache)
 GET /app1/cargo-data.js             → cargo run for this request (no-store)
 GET /_shared/vue@3/index-muxI2Ppv.js → shared dependency (immutable)
 GET /app1/logo.x8Kj2mN1.png         → static file from dist/app1/ (immutable)
@@ -169,10 +168,11 @@ GET /microfrontends/shared/navigator.js → serves shared
 Browser                         Serve Server                   Disk
   |                                 |                            |
   |  GET /app1/navigator.js         |                            |
-  |-------------------------------->|  read pointer              |
-  |  export * from "./navigator-…"  |<---------------------------|
-  |<--------------------------------|                            |
-  |  GET /app1/navigator-….js       |                            |
+  |-------------------------------->|  read navigator.js         |
+  |  the navigator's code           |<---------------------------|
+  |<--------------------------------|  (no-cache: a 304 when the |
+  |                                 |   browser has it already)  |
+  |  GET /_shared/vue@3/index-….js  |                            |
   |-------------------------------->|  (cached by the browser    |
   |<--------------------------------|   after the first load)    |
   |  GET /app1/cargo-data.js        |                            |
@@ -186,7 +186,7 @@ Browser                         Serve Server                   Disk
 ## Production Deployment Checklist
 
 1. Build with SSR: `sail build --all --ssr`
-2. Verify `dist/` contains `navigator.js`, the hashed navigator and `mariner-manifest.json` (and `cargo.js` where applicable) for each app, and `_shared/` if apps share dependencies
+2. Verify `dist/` contains `navigator.js` and `mariner-manifest.json` (and `cargo.js` where applicable) for each app, and `_shared/` if apps share dependencies (`sail doctor` checks that they are linked)
 3. Deploy the `dist/` directory to your server
 4. Start the serve server: `sail serve --port 4200 --dist ./dist`
 5. Configure your reverse proxy (nginx, Caddy, etc.) to forward requests to the serve server, keeping its `Cache-Control` headers

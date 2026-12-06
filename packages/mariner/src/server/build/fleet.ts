@@ -70,7 +70,7 @@ export const buildFleet = async (
       resolveCargo({ ...appsInBuild, onRun: hooks.onCargo }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),
-      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage }),
+      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage, links: options.importMap ? 'pointer' : 'pinned' }),
     ],
     build: {
       manifest: true,

@@ -20,6 +20,7 @@ Run `sail` with no arguments in a terminal and it walks you through a run:
 │  ○ Build (sail build)
 │  ○ Serve a build (sail serve)
 │  ○ Generate types (sail generate)
+│  ○ Link a merged build (sail link)
 │  ○ Write import map (sail map)
 │  ○ Check the workspace (sail doctor)
 └
@@ -31,9 +32,10 @@ It then asks only what the command needs:
 | ---------- | ----------------------------------------------------------------------------- |
 | `create`   | its own: name, folder, framework, language, fleet, shared dependencies, cargo |
 | `dev`      | fleet, apps, port, HTTPS                                                      |
-| `build`    | fleet, apps, SSR, public URL                                                  |
+| `build`    | fleet, apps, SSR, import map, public URL                                      |
 | `serve`    | dist directory (must hold a build), port                                      |
 | `generate` | fleet, apps                                                                   |
+| `link`     | dist directory                                                                |
 | `map`      | dist directory, public URL                                                    |
 | `doctor`   | none                                                                          |
 
@@ -362,22 +364,23 @@ Build microfrontends for production.
 sail build [options]
 ```
 
-| Option                    | Description                                                             | Env               | Default      |
-| ------------------------- | ----------------------------------------------------------------------- | ----------------- | ------------ |
-| `-m, --mode <mode>`       | Vite mode                                                               | `SAIL_MODE`       | `production` |
-| `--ssr`                   | Build for SSR mode (cargo loaded per request)                           | —                 | `false`      |
-| `--public-url <url>`      | Origin the files are served from, for the import map and CSS asset URLs | `SAIL_PUBLIC_URL` | —            |
-| `-a, --all`               | Build every app                                                         | —                 | —            |
-| `-n, --navigator <names>` | Build these apps (`app1,app2`)                                          | —                 | —            |
-| `-f, --fleet [fleet]`     | Build a fleet's apps                                                    | `SAIL_FLEET`      | —            |
-| `-t, --threads <n>`       | Number of worker threads                                                | `SAIL_THREADS`    | auto         |
-| `-b, --rootBase <base>`   | Base path prefix for output                                             | `SAIL_ROOT_BASE`  | `''`         |
-| `--json`                  | Print the build report as JSON on stdout (the progress goes to stderr)  | —                 | —            |
-| `-y, --yes`               | Never prompt                                                            | —                 | —            |
+| Option                    | Description                                                              | Env               | Default      |
+| ------------------------- | ------------------------------------------------------------------------ | ----------------- | ------------ |
+| `-m, --mode <mode>`       | Vite mode                                                                | `SAIL_MODE`       | `production` |
+| `--ssr`                   | Build for SSR mode (cargo loaded per request)                            | —                 | `false`      |
+| `--import-map`            | Stable pointers to hashed modules, and an import map, instead of linking | —                 | `false`      |
+| `--public-url <url>`      | Origin the files are served from, for the import map and CSS asset URLs  | `SAIL_PUBLIC_URL` | —            |
+| `-a, --all`               | Build every app                                                          | —                 | —            |
+| `-n, --navigator <names>` | Build these apps (`app1,app2`)                                           | —                 | —            |
+| `-f, --fleet [fleet]`     | Build a fleet's apps                                                     | `SAIL_FLEET`      | —            |
+| `-t, --threads <n>`       | Number of worker threads                                                 | `SAIL_THREADS`    | auto         |
+| `-b, --rootBase <base>`   | Base path prefix for output                                              | `SAIL_ROOT_BASE`  | `''`         |
+| `--json`                  | Print the build report as JSON on stdout (the progress goes to stderr)   | —                 | —            |
+| `-y, --yes`               | Never prompt                                                             | —                 | —            |
 
 ### Progress
 
-In a terminal, a live task list: the running builds with their time and last lines of output, the apps waiting for a thread, then a row per app as it ends with its entry size, gzip size and time (`✔` built, `▲` with warnings listed under it, `✖` failed with its output kept), the shared dependencies and the import map, and `└  Done in 4.8 s · 1 warning`. Without a terminal: plain lines, one per app on stdout, warnings and failures on stderr. An app that fails does not stop the others; the shared dependencies and the import map are then skipped and the build exits `1`. See [Building: Progress and Summary](../guide/building#progress-and-summary).
+In a terminal, a live task list: the running builds with their time and last lines of output, the apps waiting for a thread, then a row per app as it ends with its entry size, gzip size and time (`✔` built, `▲` with warnings listed under it, `✖` failed with its output kept), the shared dependencies with the link step (or with `--import-map`, the import map), and `└  Done in 4.8 s · 1 warning`. Without a terminal: plain lines, one per app on stdout, warnings and failures on stderr. An app that fails does not stop the others; the shared dependencies, the link step and the import map are then skipped and the build exits `1`. See [Building: Progress and Summary](../guide/building#progress-and-summary).
 
 ### JSON Report
 
@@ -385,19 +388,21 @@ In a terminal, a live task list: the running builds with their time and last lin
 sail build --all --json > build.json
 ```
 
-stdout carries one JSON document, the report (apps with their entry size, gzip size, files, time, warnings; the shared dependencies; the import map; totals), and nothing else: the logo, the frame and the progress go to stderr. The exit code is the same as without `--json`. The shape is described in [Building: JSON Report](../guide/building#json-report); its TypeScript type is `BuildReport` from `mariner-fe`.
+stdout carries one JSON document, the report (apps with their entry size, gzip size, files, time, warnings; the shared dependencies; the link step; the import map; totals), and nothing else: the logo, the frame and the progress go to stderr. The exit code is the same as without `--json`. The shape is described in [Building: JSON Report](../guide/building#json-report); its TypeScript type is `BuildReport` from `mariner-fe`.
 
 ### Output
 
 ```
-dist/{rootBase}/{appname}/navigator.js             # Stable pointer to the hashed module
-dist/{rootBase}/{appname}/navigator-[hash].js      # Navigator code (immutable)
-dist/{rootBase}/{appname}/mariner-manifest.json    # Entry, files, integrity, navigators, shared deps
+dist/{rootBase}/{appname}/navigator.js             # The navigator: what a page loads, at a stable URL
+dist/{rootBase}/{appname}/mariner-manifest.json    # Entry, files, integrity, navigators, shared deps, pins
 dist/{rootBase}/{appname}/.vite/manifest.json      # Vite asset manifest
 dist/{rootBase}/{appname}/cargo.js                 # Only with --ssr (if cargo.ts exists)
-dist/{rootBase}/_shared/                           # Shared dependencies (if any app has `shared`)
-dist/{rootBase}/importmap.json, importmap.js       # Optional import map
+dist/{rootBase}/_shared/                           # Shared dependencies (if any app has `shared`), content-hashed
 ```
+
+Last, the build links the dist dir: every import of a shared package, in every app of `dist/{rootBase}/` and in `_shared/`, names the package's content-hashed module. One `<script type="module" src="/app1/navigator.js">` loads an app and everything it imports, with no import map.
+
+With `--import-map`, `navigator.js` is a pointer (`export * from "./navigator-[hash].js"`) to the hashed `navigator-[hash].js`, each shared module gets a pointer too, and `importmap.json`/`importmap.js` map the pointers to the hashed files.
 
 See [Building for Production](../guide/building#build-output) for the files, [Shared Dependencies](../guide/shared-dependencies) and [Import Maps](../guide/import-maps).
 
@@ -427,7 +432,7 @@ When `--ssr` is set:
 - Intra-fleet imports bundled together
 - Cross-fleet imports remain external
 
-After the apps, shared dependencies are built into `_shared/` and the import map is written. Missing navigators or shared packages, and apps whose declared range does not accept the shared version, are reported as warnings.
+After the apps, shared dependencies are built into `_shared/` and the dist dir is linked (with `--import-map`: the import map is written). Missing navigators or shared packages, and apps whose declared range does not accept the shared version, are reported as warnings.
 
 ### CSS Handling
 
@@ -473,7 +478,7 @@ On each request to `/{appname}/cargo-data.js`:
 2. Answers `export default {...}` with `Cache-Control: no-store`
 3. If cargo fails: answers `export default null` (non-fatal)
 
-Every other request under `/{rootBase}/` is a file from the dist directory, read from disk per request: content-hashed files with `Cache-Control: public, max-age=31536000, immutable`, everything else (pointers, import map, manifests) with `no-cache`. CORS headers are set on every response.
+Every other request under `/{rootBase}/` is a file from the dist directory, read from disk per request: content-hashed files with `Cache-Control: public, max-age=31536000, immutable`, everything else (`navigator.js`, pointers, import map, manifests) with `no-cache`. CORS headers are set on every response.
 
 ### Independent Deployment
 
@@ -481,7 +486,7 @@ You can rebuild a single app without affecting others:
 
 ```bash
 sail build --ssr --navigator app1
-# Deploy dist/app1/, dist/_shared/ and the import map
+# Deploy dist/app1/, dist/_shared/ and the files the link step rewrote (with --import-map: the import map)
 # Navigator and cargo changes are served on the next request, without a restart
 ```
 
@@ -493,9 +498,37 @@ See [Serve Mode](../guide/serve-mode) for the full guide.
 
 ---
 
+## sail link
+
+Link a dist directory merged from separate builds: every import of a shared package names its content-hashed module.
+
+```bash
+sail link [options]
+```
+
+| Option                  | Description                                            | Env              | Default |
+| ----------------------- | ------------------------------------------------------ | ---------------- | ------- |
+| `-b, --rootBase <base>` | Base path the navigators are served from               | `SAIL_ROOT_BASE` | `''`    |
+| `--dist <dir>`          | Build output directory (linked in `{dist}/{rootBase}`) | `SAIL_DIST`      | `dist`  |
+
+`sail build` already links the directory. Use `sail link` when apps are built by separate jobs and their outputs copied into one directory afterwards, so every app imports the shared packages the directory now has.
+
+### Behavior
+
+- Indexes `_shared/` again: rewrites `_shared/mariner-shared.json` from each package's `mariner-package.json`
+- Pins every import of a shared package (`/_shared/vue@3/index.js`, or a hashed URL from an earlier link) in the apps, the shared fleets' chunks and the shared packages to the hashed module the directory has, and records the pins in each manifest. A module that changes gets a new content-hashed name, and the modules that import it are relinked too. App-to-app imports (`/app2/navigator.js`) are left as they are
+- Removes the pointers of `_shared/` and the import map, which a linked directory does not use (a pointer is written only where two shared packages import each other)
+- Changes nothing in a directory that is linked already: `sail link` prints `nothing to change`
+- Exits with code 1, writing nothing, when an app imports a navigator or shared module the directory does not have, or when there are no built apps
+- Warns, and still links, when an app's declared range does not accept the shared version
+
+See [Building: `sail link`](../guide/building#sail-link).
+
+---
+
 ## sail map
 
-Write the [import map](../guide/import-maps) for a dist directory.
+Write the [import map](../guide/import-maps) for a dist directory built with `--import-map`.
 
 ```bash
 sail map [options]
@@ -507,7 +540,7 @@ sail map [options]
 | `--public-url <url>`    | Origin the files are served from (`https://cdn.example.com`)       | `SAIL_PUBLIC_URL` | —       |
 | `--dist <dir>`          | Build output directory (the map is written to `{dist}/{rootBase}`) | `SAIL_DIST`       | `dist`  |
 
-`sail build` already writes the map. Use `sail map` when apps are built separately and their outputs merged into one directory afterwards.
+`sail build --import-map` already writes the map. Use `sail map` when apps are built separately with `--import-map` and their outputs merged into one directory afterwards. A linked directory (`sail build` without `--import-map`) needs no map: `sail map` refuses it, and says to run `sail link` or to rebuild with `--import-map`.
 
 ### Behavior
 
@@ -582,14 +615,14 @@ sail doctor [options]
 └  1 problem · 1 warning
 ```
 
-| Group               | Checks                                                                                                                                                                                                                                                                                                                                              |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Environment         | Node against `mariner-fe`'s `engines` (✖); the TypeScript each TypeScript app has installed, for `sail generate` (`>=5`, ▲)                                                                                                                                                                                                                         |
-| Workspace           | Apps found (✖ none); configs that fail to load (✖); apps without a navigator (▲); two apps with one name (✖); configs without `defineMarinerConfig()` (✖, see below); `fleet.config.json` that is not valid JSON or not a valid fleet config (✖); fleets naming apps the workspace lacks (▲); each app's Vite against `mariner-fe`'s peer range (✖) |
-| Shared dependencies | A shared package not installed for its app (▲); an app whose declared range does not accept the version shared, the highest installed per compatibility line (▲, as `sail build` warns)                                                                                                                                                             |
-| Dev server          | The dev port, and the HMR ports of the apps (▲ when in use); the `--https` certificate cache, `node_modules/.mariner/_pem.key` (▲ expired but still reused, or not a certificate)                                                                                                                                                                   |
-| Types               | `.mariner/mariner.d.ts` missing, without an app, or older than a TypeScript navigator (▲, fix: `sail generate --all`)                                                                                                                                                                                                                               |
-| Build               | `{dist}/{rootBase}` with built apps and no import map, or a map older than a build (▲; skipped without a build)                                                                                                                                                                                                                                     |
+| Group               | Checks                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Environment         | Node against `mariner-fe`'s `engines` (✖); the TypeScript each TypeScript app has installed, for `sail generate` (`>=5`, ▲)                                                                                                                                                                                                                                                          |
+| Workspace           | Apps found (✖ none); configs that fail to load (✖); apps without a navigator (▲); two apps with one name (✖); configs without `defineMarinerConfig()` (✖, see below); `fleet.config.json` that is not valid JSON or not a valid fleet config (✖); fleets naming apps the workspace lacks (▲); each app's Vite against `mariner-fe`'s peer range (✖)                                  |
+| Shared dependencies | A shared package not installed for its app (▲); an app whose declared range does not accept the version shared, the highest installed per compatibility line (▲, as `sail build` warns)                                                                                                                                                                                              |
+| Dev server          | The dev port, and the HMR ports of the apps (▲ when in use); the `--https` certificate cache, `node_modules/.mariner/_pem.key` (▲ expired but still reused, or not a certificate)                                                                                                                                                                                                    |
+| Types               | `.mariner/mariner.d.ts` missing, without an app, or older than a TypeScript navigator (▲, fix: `sail generate --all`)                                                                                                                                                                                                                                                                |
+| Build               | Links: an import of a shared package not pinned to the module `{dist}/{rootBase}` has (▲, fix: `sail link`), a navigator or shared module it lacks (✖), linked and `--import-map` apps in one directory (▲). Import map: with `--import-map`, a map that lacks an app or is older than a build (▲; none is fine); in a linked directory, a leftover map (▲). Skipped without a build |
 
 A check is ✔ ok, ▲ a warning, ✖ a problem or – skipped (nothing to check). The exit code is `1` when a check fails, `0` with warnings only.
 

@@ -14,6 +14,8 @@ import {
   IMPORT_MAP_PROBLEMS_HINT,
   IMPORT_MAP_WARNINGS,
   IMPORT_MAP_WRITTEN,
+  MAP_PINNED,
+  MAP_PINNED_HINT,
   NO_BUILD,
   NO_BUILD_HINT,
   NO_BUILT_NAVIGATORS,
@@ -28,6 +30,11 @@ export const map = async (options: { rootBase: string; publicUrl?: string; dist:
   checkPublicUrl(options.publicUrl) // a bad URL fails before anything is written
   if (!fs.existsSync(distRoot))
     throw new CliError(NO_BUILD(path.relative(process.cwd(), distRoot) || '.'), NO_BUILD_HINT)
+  // Linked code names the hashed modules itself: a map would redirect nothing it loads
+  const { linkModes } = await import('../../server/link/link')
+  const { pinned } = linkModes(distRoot)
+  if (pinned.length > 0)
+    throw new CliError(MAP_PINNED(path.relative(process.cwd(), distRoot) || '.', pinned), MAP_PINNED_HINT)
 
   // A dist dir merged from separate builds: index the shared packages it now holds
   await indexSharedDir(distRoot)
@@ -45,7 +52,7 @@ export const map = async (options: { rootBase: string; publicUrl?: string; dist:
 
 const command = program
   .command('map')
-  .description('Write the import map (importmap.json, importmap.js) for built Micro Frontends')
+  .description('Write the import map (importmap.json, importmap.js) for Micro Frontends built with --import-map')
 rootBaseDefaultOption(command, 'Base path the navigators are served from')
 publicUrlOption(command, 'Origin the files are served from (https://cdn.example.com)')
 distOption(command)

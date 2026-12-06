@@ -40,13 +40,20 @@ export type DevServerOptions = ServerOptions & {
 export type BuildServerOptions = ServerOptions & {
   /** Cargo runs per request on the serve server instead of at build time */
   ssr?: boolean
+  /**
+   * `--import-map`: the import-map mode. Every app and shared entry is a stable pointer + a content-hashed
+   * module, the code imports the pointers, and `importmap.json`/`importmap.js` map them to the hashes.
+   * Without it (the default), `navigator.js` is each app's code and the link step pins every import of a
+   * shared package to its content-hashed module
+   */
+  importMap?: boolean
   /** Origin the built files are served from, for absolute URLs in the import map */
   publicUrl?: string
   /** Build worker threads */
   threads?: number
   /**
    * Receives the build's progress: each app's start, output lines and outcome, the shared dependencies,
-   * the import map (the CLI's task list). Without it, the build prints its lines as Vite would.
+   * the link step, the import map (the CLI's task list). Without it, the build prints its lines as Vite would.
    */
   onEvent?: BuildEventListener
 }

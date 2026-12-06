@@ -77,17 +77,21 @@ export const MIME_TYPES: Record<string, string> = {
 
 /** Content-hashed files never change, so browsers and CDNs may keep them forever */
 export const CACHE_IMMUTABLE = 'public, max-age=31536000, immutable'
-/** Pointers (navigator.js), import maps and everything else: always revalidate */
+/** navigator.js (the code, or a pointer), import maps and everything else: always revalidate */
 export const CACHE_REVALIDATE = 'no-cache'
 
 export type ServeHandler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>
 
-/** Absolute paths of the immutable files listed by the app and shared-dependency manifests */
+/**
+ * Absolute paths of the immutable files listed by the app and shared-dependency manifests. Never an app's
+ * `navigator.js`: its URL stays the same from build to build, whatever a manifest lists
+ */
 const collectImmutableFiles = (distRoot: string, bundles: AppBundle[]) => {
   const immutable = new Set<string>()
   for (const bundle of bundles) {
     for (const file of bundle.manifest?.files ?? []) immutable.add(path.resolve(distRoot, bundle.name, file))
   }
+  for (const bundle of bundles) immutable.delete(path.resolve(distRoot, bundle.name, `${FILES.navigator}.js`))
   const sharedDir = path.join(distRoot, FILES.sharedDir)
   const shared = readJsonSync<SharedManifest>(path.join(sharedDir, FILES.sharedManifest))
   for (const file of shared?.files ?? []) immutable.add(path.resolve(sharedDir, file))

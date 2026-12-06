@@ -99,14 +99,14 @@ describe('hashes', () => {
 describe('navigatorOutput (isolated app)', () => {
   const code = 'import "./chunk-Aa.js"; import { pinia } from "/shared/navigator.js"; export const navigator = {}'
 
-  beforeEach(async () => {
+  const build = async (links?: NavigatorOutputOptions['links']) => {
     write('navigator.js', code)
     write('chunk-Aa.js', 'export const a = 1')
     write('lazy-Bb.js', 'export const b = 1')
     write('logo.Cc.svg', '<svg/>')
     const app1 = project('app1', { cargo: true })
     await runWriteBundle(
-      { projects: [app1] },
+      { projects: [app1], links },
       {
         'navigator.js': entry('navigator.js', app1, {
           exports: ['navigator', 'cargo'],
@@ -119,49 +119,89 @@ describe('navigatorOutput (isolated app)', () => {
         '.vite/manifest.json': asset('.vite/manifest.json'),
       },
     )
-  })
+  }
 
-  it('moves the code to a file named after the hash of its final bytes', () => {
-    const hashed = `navigator-${contentHash(code)}.js`
-    expect(read(hashed)).toBe(code)
-  })
+  describe('by default (pinned)', () => {
+    beforeEach(() => build())
 
-  it('turns navigator.js into a pointer to the hashed module', () => {
-    expect(read('navigator.js')).toBe(createPointerSource(`navigator-${contentHash(code)}.js`, ['navigator', 'cargo']))
-  })
-
-  it('writes the app manifest', () => {
-    const hashed = `navigator-${contentHash(code)}.js`
-    const manifest = manifestOf('.')
-    expect(manifest).toMatchObject({
-      version: 1,
-      name: 'app1',
-      entry: hashed,
-      pointer: 'navigator.js',
-      exports: ['cargo', 'navigator'],
-      navigators: ['lazy', 'shared'], // its own URL and non-navigator externals are left out
-      shared: {},
-      cargo: 'baked',
+    it('keeps navigator.js as the code: no pointer, no hashed entry', () => {
+      expect(read('navigator.js')).toBe(code)
+      expect(fs.readdirSync(outDir).filter((file) => file.startsWith('navigator-'))).toEqual([])
     })
-    expect(manifest.files).toEqual([hashed, 'chunk-Aa.js', 'lazy-Bb.js', 'logo.Cc.svg'])
+
+    it('writes the app manifest: navigator.js is the entry, never an immutable file', () => {
+      const manifest = manifestOf('.')
+      expect(manifest).toMatchObject({
+        version: 1,
+        name: 'app1',
+        entry: 'navigator.js',
+        exports: ['cargo', 'navigator'],
+        navigators: ['lazy', 'shared'], // its own URL and non-navigator externals are left out
+        shared: {},
+        cargo: 'baked',
+        links: 'pinned',
+        pins: {},
+      })
+      expect(manifest).not.toHaveProperty('pointer')
+      expect(manifest.files).toEqual(['chunk-Aa.js', 'lazy-Bb.js', 'logo.Cc.svg'])
+    })
+
+    it('records the integrity of every JavaScript module, navigator.js too, not of assets', () => {
+      const manifest = manifestOf('.')
+      expect(Object.keys(manifest.integrity).sort()).toEqual(['chunk-Aa.js', 'lazy-Bb.js', 'navigator.js'])
+      expect(manifest.integrity['navigator.js']).toBe(subresourceIntegrity(code))
+      expect(manifest.integrity['chunk-Aa.js']).toBe(subresourceIntegrity('export const a = 1'))
+    })
   })
 
-  it('records the integrity of every JavaScript module, not of assets', () => {
-    const manifest = manifestOf('.')
-    expect(Object.keys(manifest.integrity).sort()).toEqual(
-      [`navigator-${contentHash(code)}.js`, 'chunk-Aa.js', 'lazy-Bb.js'].sort(),
-    )
-    expect(manifest.integrity['chunk-Aa.js']).toBe(subresourceIntegrity('export const a = 1'))
+  describe('--import-map (pointer)', () => {
+    beforeEach(() => build('pointer'))
+
+    it('moves the code to a file named after the hash of its final bytes', () => {
+      const hashed = `navigator-${contentHash(code)}.js`
+      expect(read(hashed)).toBe(code)
+    })
+
+    it('turns navigator.js into a pointer to the hashed module', () => {
+      expect(read('navigator.js')).toBe(
+        createPointerSource(`navigator-${contentHash(code)}.js`, ['navigator', 'cargo']),
+      )
+    })
+
+    it('writes the app manifest', () => {
+      const hashed = `navigator-${contentHash(code)}.js`
+      const manifest = manifestOf('.')
+      expect(manifest).toMatchObject({
+        version: 1,
+        name: 'app1',
+        entry: hashed,
+        pointer: 'navigator.js',
+        exports: ['cargo', 'navigator'],
+        navigators: ['lazy', 'shared'],
+        shared: {},
+        cargo: 'baked',
+        links: 'pointer',
+      })
+      expect(manifest.files).toEqual([hashed, 'chunk-Aa.js', 'lazy-Bb.js', 'logo.Cc.svg'])
+    })
+
+    it('records the integrity of every JavaScript module, not of assets', () => {
+      const manifest = manifestOf('.')
+      expect(Object.keys(manifest.integrity).sort()).toEqual(
+        [`navigator-${contentHash(code)}.js`, 'chunk-Aa.js', 'lazy-Bb.js'].sort(),
+      )
+      expect(manifest.integrity['chunk-Aa.js']).toBe(subresourceIntegrity('export const a = 1'))
+    })
   })
 })
 
 describe('navigatorOutput (details)', () => {
-  it('renames the sourcemap with the module and points the comment at it', async () => {
+  it('--import-map: renames the sourcemap with the module and points the comment at it', async () => {
     write('navigator.js', 'export const navigator = {}\n//# sourceMappingURL=navigator.js.map\n')
     write('navigator.js.map', '{}')
     const app1 = project('app1')
     await runWriteBundle(
-      { projects: [app1] },
+      { projects: [app1], links: 'pointer' },
       { 'navigator.js': entry('navigator.js', app1, { exports: ['navigator'] }) },
     )
     const hashed = `navigator-${contentHash('export const navigator = {}')}.js`
@@ -180,8 +220,9 @@ describe('navigatorOutput (details)', () => {
     expect(manifestOf('.').navigators).toEqual(['shared'])
   })
 
-  it('handles shared-fleet output: one entry per app dir, chunks in ../chunks', async () => {
-    write('app1/navigator.js', 'import "../chunks/common-Zz.js"; export const navigator = 1')
+  it('handles shared-fleet output: one entry per app dir, chunks in ../chunks, other entries are navigators', async () => {
+    const app1Code = 'import "../chunks/common-Zz.js"; import "../shared/navigator.js"; export const navigator = 1'
+    write('app1/navigator.js', app1Code)
     write('shared/navigator.js', 'export const pinia = 1')
     write('chunks/common-Zz.js', 'export {}')
     const app1 = project('app1')
@@ -197,17 +238,21 @@ describe('navigatorOutput (details)', () => {
       {
         'app1/navigator.js': entry('app1/navigator.js', app1, {
           exports: ['navigator'],
-          imports: ['chunks/common-Zz.js'],
+          imports: ['chunks/common-Zz.js', 'shared/navigator.js'],
         }),
         'shared/navigator.js': entry('shared/navigator.js', shared, { exports: ['pinia'] }),
         'chunks/common-Zz.js': chunk('chunks/common-Zz.js'),
       },
     )
     const manifest = manifestOf('app1')
-    expect(manifest.files).toContain('../chunks/common-Zz.js')
+    expect(manifest.entry).toBe('navigator.js')
+    expect(read('app1/navigator.js')).toBe(app1Code)
+    // The other app's navigator.js is not a chunk of this one: it is that app, imported by its stable URL
+    expect(manifest.files).toEqual(['../chunks/common-Zz.js'])
+    expect(manifest.navigators).toEqual(['shared'])
+    expect(Object.keys(manifest.integrity).sort()).toEqual(['../chunks/common-Zz.js', 'navigator.js'])
     expect(manifest.integrity['../chunks/common-Zz.js']).toBe(subresourceIntegrity('export {}'))
     expect(manifest.shared['vue@3'].version).toBe('3.5.47')
-    expect(read('app1/navigator.js')).toContain(manifest.entry)
     expect(manifestOf('shared').exports).toEqual(['pinia'])
   })
 

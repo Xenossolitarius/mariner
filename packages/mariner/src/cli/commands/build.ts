@@ -21,6 +21,7 @@ import {
 
 export type BuildCommandOptions = SelectionOptions & {
   ssr?: true
+  importMap?: true
   publicUrl?: string
   threads?: number
   json?: true
@@ -64,6 +65,7 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
       env,
       rootBase: options.rootBase,
       ssr: options.ssr,
+      importMap: options.importMap,
       publicUrl: options.publicUrl,
       threads: options.threads,
       onEvent: printer.event,
@@ -84,6 +86,11 @@ const command = program.command('build').description('Build Micro Frontends')
 selectionOptions(command)
 threadsOption(command)
 command.option('--ssr', 'Build for SSR mode (cargo runs per-request on the serve server)')
+// No SAIL_IMPORT_MAP: it changes what the build writes, which belongs on the command line
+command.option(
+  '--import-map',
+  'Stable navigator.js and _shared pointers to content-hashed modules, and an import map (importmap.json, importmap.js) for them',
+)
 publicUrlOption(
   command,
   'Origin the files are served from (https://cdn.example.com), for the import map and CSS asset URLs',
@@ -92,8 +99,9 @@ jsonOption(command, 'Print the build report as JSON on stdout (the progress goes
 yesOption(command)
 addExamples(command, [
   ['sail build', 'pick the fleet and apps (in a terminal)'],
-  ['sail build --all', 'every app, into dist/'],
+  ['sail build --all', 'every app, into dist/: navigator.js is the code, linked to _shared'],
   ['sail build -n app1 --ssr', 'one app, cargo per request on sail serve'],
-  ['sail build --all --public-url https://cdn.example.com', 'absolute URLs in the import map and CSS'],
-  ['sail build --all --json > build.json', 'the report for CI: apps, sizes, warnings, shared, import map'],
+  ['sail build --all --import-map', 'pointers and an import map instead of linked code'],
+  ['sail build --all --public-url https://cdn.example.com', 'absolute URLs in CSS (and the import map)'],
+  ['sail build --all --json > build.json', 'the report for CI: apps, sizes, warnings, shared, link'],
 ]).action(build)

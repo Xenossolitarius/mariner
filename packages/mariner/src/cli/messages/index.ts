@@ -39,6 +39,8 @@ export const HTTPS_QUESTION = 'Serve over HTTPS (self-signed certificate)?'
 
 export const SSR_QUESTION = 'Build for SSR (cargo runs per request on sail serve)?'
 
+export const IMPORT_MAP_QUESTION = 'Write an import map (stable pointers instead of linked code)?'
+
 export const PUBLIC_URL_QUESTION = 'Public URL the files are served from? (empty: the page origin)'
 
 export const DIST_QUESTION = 'Dist directory?'
@@ -178,6 +180,24 @@ export const IMPORT_MAP_AT = (file: string, entries: number) =>
 
 export const SHARED_SKIPPED = 'Skipped _shared and the import map: an app failed (dist/ keeps the last ones)'
 
+/** A pinned build whose app failed: the apps that built are linked to the `_shared` the dir keeps */
+export const SHARED_SKIPPED_LINKED =
+  'Skipped _shared: an app failed (dist/ keeps the last one, and the apps that built are linked to it)'
+
+/** The link step of a pinned build: imports of shared packages pointed at their hashed modules */
+export const LINK_PINNED = (pinned: number, rewritten: number) =>
+  joinParts([`linked: ${plural(pinned, 'import')} pinned`, rewritten > 0 && `${plural(rewritten, 'module')} rewritten`])
+
+/** Plain output: the link step with its time */
+export const LINK_PINNED_IN = (pinned: number, rewritten: number, ms: number) =>
+  joinParts([LINK_PINNED(pinned, rewritten), formatDuration(ms)])
+
+/** An --import-map build pointed what a pinned build left at the pointers again */
+export const LINK_UNPINNED = (rewritten: number) =>
+  `unpinned: ${plural(rewritten, 'module')} a pinned build left import the pointers again`
+
+export const LINK_FAILED = (error: string) => `link failed: ${error}`
+
 export const SHARED_BUILD_FAILED = (error: string) => `_shared failed: ${error}`
 
 export const IMPORT_MAP_SKIPPED = 'Skipped the import map: the shared dependencies failed'
@@ -220,6 +240,38 @@ export const IMPORT_MAP_PROBLEMS_HINT =
 
 export const IMPORT_MAP_WARNINGS = (warnings: string[]) =>
   `Import map warnings:\n${warnings.map((warning) => `  ! ${warning}`).join('\n')}`
+
+/** `sail map` on a pinned dist dir: its code names hashed URLs, so a map has nothing to redirect */
+export const MAP_PINNED = (dir: string, pinned: string[]) =>
+  `${dir} is linked (${plural(pinned.length, 'app or shared package', 'apps and shared packages')}): its code imports the shared packages by their hashed URLs, so an import map would change nothing it loads`
+
+export const MAP_PINNED_HINT =
+  'For the import-map mode, build with sail build --import-map (it writes the map); for a merged pinned dir, run sail link'
+
+// Link
+
+export const LINKED_DIST = (
+  dir: string,
+  result: { apps: string[]; packages: string[]; pinned: number; changed: string[] },
+) =>
+  `Linked ${dir}: ${plural(result.pinned, 'import')} pinned, ${plural(result.changed.length, 'module')} rewritten` +
+  style('dim', ` (${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')})`)
+
+export const ALREADY_LINKED = (dir: string, result: { apps: string[]; packages: string[]; pinned: number }) =>
+  `${dir} is linked: nothing to change` +
+  style(
+    'dim',
+    ` (${plural(result.pinned, 'import')} pinned, ${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')})`,
+  )
+
+export const LINK_PROBLEMS = (problems: string[]) =>
+  `Nothing linked:\n${problems.map((problem) => `  ✗ ${problem}`).join('\n')}`
+
+export const LINK_PROBLEMS_HINT =
+  'Build the missing apps into the same dist directory (or fix their imports), then run sail link again'
+
+export const LINK_WARNINGS = (warnings: string[]) =>
+  `Link warnings:\n${warnings.map((warning) => `  ! ${warning}`).join('\n')}`
 
 // Dev console
 

@@ -4,6 +4,7 @@ import type { BuildServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 import type { TaskHooks, TaskPayload } from '../worker-pool'
 import type { BuildEvent, BuildWorkerEvent } from './events'
+import type { LinkResult } from '../link/link'
 
 vi.mock('vite', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vite')>()),
@@ -54,6 +55,27 @@ vi.mock('./report', async (importOriginal) => ({
     bytes: 7000,
   })),
 }))
+const { linkResult } = vi.hoisted(() => ({
+  /** What the link step finds in a dist dir that has app1 and nothing to fix */
+  linkResult: (overrides: Partial<LinkResult> = {}): LinkResult => ({
+    mode: 'pinned',
+    apps: ['app1'],
+    packages: ['vue@3'],
+    pinned: 3,
+    changed: ['app1/navigator.js'],
+    renamed: {},
+    cycles: [],
+    missingNavigators: {},
+    missingShared: {},
+    rangeMismatches: [],
+    missingFiles: [],
+    pointersWritten: [],
+    pointersRemoved: [],
+    removedImportMap: false,
+    ...overrides,
+  }),
+}))
+vi.mock('../link/link', () => ({ linkDist: vi.fn(async () => linkResult()) }))
 vi.mock('../import-map/import-map', () => ({
   composeImportMap: vi.fn(() => ({
     map: { imports: { 'navigator:app1': '/app1/navigator-abc.js' }, integrity: {} },
@@ -72,6 +94,7 @@ import { build, type Logger } from 'vite'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { loadMarinerConfigFile } from '../../setup'
 import { composeImportMap, writeImportMap } from '../import-map/import-map'
+import { linkDist } from '../link/link'
 import { buildSharedDeps } from '../shared/build-shared'
 import { WorkerPool } from '../worker-pool'
 import { buildCargo } from './build-cargo'
@@ -278,7 +301,7 @@ describe('createBuildServer', () => {
       'task-end app2',
       'shared-start',
       'shared-end',
-      'import-map',
+      'link',
     ])
     expect(events[0]).toEqual({ type: 'start', threads: 2, apps: [{ name: 'app1' }, { name: 'app2' }] })
     expect(report).toMatchObject({
@@ -290,10 +313,13 @@ describe('createBuildServer', () => {
       outDir: 'dist',
       threads: 2,
       shared: { status: 'built', packages: [] },
-      importMap: { status: 'written', path: 'dist/importmap.json', entries: 1, apps: 1 },
+      links: 'pinned',
+      link: { status: 'linked', mode: 'pinned', pinned: 3, relinked: 1, apps: 1, packages: 1, ms: expect.any(Number) },
+      importMap: null,
       warnings: [],
       totals: { apps: 2, built: 2, failed: 0, warnings: 0, errors: 0 },
     })
+    expect(composeImportMap).not.toHaveBeenCalled()
     expect(report.apps[0]).toEqual({
       name: 'app1',
       status: 'built',
@@ -331,7 +357,7 @@ describe('createBuildServer', () => {
     expect(report.ok).toBe(true)
   })
 
-  it('builds every app when one fails, then leaves the shared dependencies and the import map as they were', async () => {
+  it('builds every app when one fails, leaves the shared dependencies as they were, and links what built', async () => {
     workerScript.broken = {
       events: [{ type: 'log', level: 'info', message: 'vite v8 building...' }],
       error: 'Could not resolve ./missing',
@@ -348,11 +374,18 @@ describe('createBuildServer', () => {
       error: 'Could not resolve ./missing',
     })
     expect(buildSharedDeps).not.toHaveBeenCalled()
-    expect(writeImportMap).not.toHaveBeenCalled()
     expect(report.shared.status).toBe('skipped')
-    expect(report.importMap.status).toBe('skipped')
+    // The apps that built import the shared packages the dir keeps
+    expect(linkDist).toHaveBeenCalled()
+    expect(report.link.status).toBe('linked')
+    expect(report.importMap).toBeNull()
     expect(report.ok).toBe(false)
     expect(report.totals).toEqual({ apps: 2, built: 1, failed: 1, warnings: 0, errors: 1 })
+
+    // --import-map: the dir keeps its last import map too
+    const again = await run({ ...makeOpts([makeProject('broken'), makeProject('app1')]), importMap: true })
+    expect(writeImportMap).not.toHaveBeenCalled()
+    expect(again.report.importMap?.status).toBe('skipped')
   })
 
   it('then builds the dependencies the apps share into dist/{rootBase}/_shared, with every valid app of the workspace', async () => {
@@ -369,6 +402,7 @@ describe('createBuildServer', () => {
       mode: 'production',
       projects: [projects[0]],
       customLogger: expect.anything(),
+      links: 'pinned',
     })
     expect(report.shared).toEqual({
       status: 'built',
@@ -384,16 +418,80 @@ describe('createBuildServer', () => {
       throw new Error('vue is not installed')
     })
 
-    const { report } = await run(makeOpts([makeProject('app1')]))
+    const { report } = await run({ ...makeOpts([makeProject('app1')]), importMap: true })
 
     expect(report.shared).toMatchObject({ status: 'failed', error: 'vue is not installed' })
-    expect(report.importMap.status).toBe('skipped')
+    expect(report.importMap?.status).toBe('skipped')
     expect(report.warnings).toEqual([{ source: '_shared', code: 'vite', message: 'a shared package warns' }])
     expect(report.ok).toBe(false)
     expect(report.totals.errors).toBe(1)
   })
 
-  it('writes the import map next to the apps, and gives each app what the map found about it', async () => {
+  it('links the whole dist dir, and gives each app what the link found about it', async () => {
+    vi.mocked(linkDist).mockResolvedValueOnce(
+      linkResult({
+        apps: ['app1', 'old'],
+        missingNavigators: { shared: ['app1', 'old'] },
+        cycles: [['a@1', 'b@1']],
+        removedImportMap: true,
+      }),
+    )
+
+    const { report, events } = await run({ ...makeOpts([makeProject('app1')]), rootBase: 'cdn' })
+
+    expect(linkDist).toHaveBeenCalledWith({
+      distRoot: expect.stringMatching(/dist[\\/]cdn$/),
+      rootBase: 'cdn',
+      mode: 'pinned',
+    })
+    const missing = 'imports navigator:shared, which is not in the dist dir (build it too)'
+    expect(report.apps[0].warnings).toEqual([{ code: 'missing-navigator', message: missing }])
+    expect(report.warnings.map(({ source, code }) => [source, code])).toEqual([
+      ['old', 'missing-navigator'],
+      ['a@1', 'link-cycle'],
+      ['b@1', 'link-cycle'],
+      ['importmap.json', 'import-map-removed'],
+    ])
+    expect(report.warnings[1].message).toBe('imports b@1 in a cycle: those imports keep the pointer URL')
+    expect(events.find((event) => event.type === 'link')).toMatchObject({
+      link: { status: 'linked', mode: 'pinned', apps: 2 },
+    })
+    expect(events.some((event) => event.type === 'import-map')).toBe(false)
+  })
+
+  it('with --import-map, links to the pointers and leaves the findings to the import map', async () => {
+    vi.mocked(linkDist).mockResolvedValueOnce(
+      linkResult({ mode: 'pointer', pinned: 0, changed: [], missingNavigators: { shared: ['app1'] } }),
+    )
+
+    const { report, events } = await run({ ...makeOpts([makeProject('app1')]), importMap: true })
+
+    expect(linkDist).toHaveBeenCalledWith(expect.objectContaining({ mode: 'pointer' }))
+    expect(events.slice(-2).map((event) => event.type)).toEqual(['link', 'import-map'])
+    expect(report).toMatchObject({
+      links: 'pointer',
+      link: { status: 'linked', mode: 'pointer', pinned: 0, relinked: 0 },
+      importMap: { status: 'written', path: 'dist/importmap.json', entries: 1, apps: 1 },
+    })
+    // The map reports what it finds (here: nothing); the link's findings are not counted twice
+    expect(report.apps[0].warnings).toEqual([])
+  })
+
+  it('reports a failed link step as an error, and skips the import map', async () => {
+    vi.mocked(linkDist).mockRejectedValueOnce(new Error('Cannot parse app1/navigator.js'))
+
+    const pinned = await run(makeOpts([makeProject('app1')]))
+    expect(pinned.report.link).toMatchObject({ status: 'failed', error: 'Cannot parse app1/navigator.js' })
+    expect(pinned.report.ok).toBe(false)
+    expect(pinned.report.totals.errors).toBe(1)
+
+    vi.mocked(linkDist).mockRejectedValueOnce(new Error('Cannot parse app1/navigator.js'))
+    const mapped = await run({ ...makeOpts([makeProject('app1')]), importMap: true })
+    expect(mapped.report.importMap?.status).toBe('skipped')
+    expect(writeImportMap).not.toHaveBeenCalled()
+  })
+
+  it('with --import-map, writes the import map next to the apps, and gives each app what the map found about it', async () => {
     vi.mocked(composeImportMap).mockReturnValueOnce({
       map: { imports: {}, integrity: {} },
       apps: ['app1', 'old'],
@@ -406,6 +504,7 @@ describe('createBuildServer', () => {
       ...makeOpts([makeProject('app1')]),
       rootBase: 'cdn',
       publicUrl: 'https://cdn.example.com',
+      importMap: true,
     })
 
     expect(composeImportMap).toHaveBeenCalledWith({
@@ -430,7 +529,7 @@ describe('createBuildServer', () => {
   it('reports a failed import map as an error', async () => {
     vi.mocked(writeImportMap).mockRejectedValueOnce(new Error('EACCES'))
 
-    const { report } = await run(makeOpts([makeProject('app1')]))
+    const { report } = await run({ ...makeOpts([makeProject('app1')]), importMap: true })
 
     expect(report.importMap).toMatchObject({ status: 'failed', error: 'EACCES' })
     expect(report.ok).toBe(false)

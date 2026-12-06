@@ -1,6 +1,7 @@
 import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { linkDist } from '../server/link/link'
 import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/options'
@@ -40,6 +41,8 @@ beforeAll(async () => {
       await buildNavigator(opts, project)
     }
     await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
+    // As sail build: navigator.js is the code, its imports of shared packages pinned to their hashed modules
+    await linkDist({ distRoot: distDir })
   } else {
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
     allProjects = setup.projects.filter((p) => p.isValid)

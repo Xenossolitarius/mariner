@@ -29,7 +29,7 @@ const app = (folder: string, name: string, navigator: string) => {
   write(`${folder}/navigator.js`, navigator)
 }
 
-const build = async (names: string[]) => {
+const build = async (names: string[], importMap?: boolean) => {
   const env = { command: 'build' as const, mode: 'production' }
   const setup = await getMarinerSetup(env)
   const projects = setup.projects.filter((project) => names.includes(project.mariner!))
@@ -40,6 +40,7 @@ const build = async (names: string[]) => {
     env,
     rootBase: '',
     threads: 2,
+    importMap,
     onEvent: (event) => events.push(event),
   })
   return { events, report }
@@ -91,7 +92,8 @@ describe('createBuildServer events, from a real build', () => {
   it('measures the built apps: the entry module, its gzip size, its files', () => {
     const ok = report.apps.find((one) => one.name === 'ok')!
     expect(ok).toMatchObject({ status: 'built', warnings: [] })
-    expect(ok.entry!.file).toMatch(/^navigator-[\w-]+\.js$/)
+    // navigator.js is the code (linked, the default)
+    expect(ok.entry!.file).toBe('navigator.js')
     expect(ok.entry!.bytes).toBeGreaterThan(1000)
     expect(ok.entry!.gzip).toBeGreaterThan(0)
     expect(ok.entry!.gzip).toBeLessThan(ok.entry!.bytes)
@@ -112,23 +114,39 @@ describe('createBuildServer events, from a real build', () => {
     expect(broken.error).toContain('missing.js')
   })
 
-  it('skips the shared dependencies and the import map, and is not ok', () => {
+  it('skips the shared dependencies, links the apps that built, and is not ok', () => {
     expect(report.shared.status).toBe('skipped')
-    expect(report.importMap.status).toBe('skipped')
+    expect(report.links).toBe('pinned')
+    expect(report.link).toMatchObject({ status: 'linked', mode: 'pinned', pinned: 0, apps: 2, packages: 0 })
+    expect(report.importMap).toBeNull()
     expect(fs.existsSync(path.join(workspace, 'dist', 'importmap.json'))).toBe(false)
     expect(report).toMatchObject({ ok: false, totals: { apps: 3, built: 2, failed: 1, warnings: 1, errors: 1 } })
+    expect(events.map((event) => event.type).slice(-2)).toEqual(['shared-end', 'link'])
     // What --json prints
     expect(JSON.parse(JSON.stringify(report))).toEqual(report)
   })
 
-  it('builds the shared dependencies and writes the import map when every app builds', async () => {
+  it('builds the shared dependencies and links when every app builds; --import-map writes the import map', async () => {
     const { report: clean, events: cleanEvents } = await build(['ok', 'cargo-warn'])
 
     expect(clean.ok).toBe(true)
     expect(clean.shared).toMatchObject({ status: 'built', packages: [] })
-    expect(clean.importMap).toMatchObject({ status: 'written', path: 'dist/importmap.json', apps: 2 })
-    expect(clean.importMap.entries).toBeGreaterThan(0)
+    expect(clean.link).toMatchObject({ status: 'linked', mode: 'pinned' })
+    expect(cleanEvents.map((event) => event.type).slice(-3)).toEqual(['shared-start', 'shared-end', 'link'])
+
+    const { report: mapped, events: mappedEvents } = await build(['ok', 'cargo-warn'], true)
+
+    expect(mapped.ok).toBe(true)
+    expect(mapped.links).toBe('pointer')
+    expect(mapped.apps.find((one) => one.name === 'ok')!.entry!.file).toMatch(/^navigator-[\w-]+\.js$/)
+    expect(mapped.importMap).toMatchObject({ status: 'written', path: 'dist/importmap.json', apps: 2 })
+    expect(mapped.importMap!.entries).toBeGreaterThan(0)
     expect(fs.existsSync(path.join(workspace, 'dist', 'importmap.json'))).toBe(true)
-    expect(cleanEvents.map((event) => event.type).slice(-3)).toEqual(['shared-start', 'shared-end', 'import-map'])
+    expect(mappedEvents.map((event) => event.type).slice(-4)).toEqual([
+      'shared-start',
+      'shared-end',
+      'link',
+      'import-map',
+    ])
   }, 120_000)
 })

@@ -19,10 +19,10 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 - **Fleet**: Groups of apps configured together in `fleet.config.json`
 - **Dep Isolation**: Each app gets its own Vite dev server, isolating dependencies so different apps can use different versions of the same dep
 - **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Dev runs the cargo on every page load, a build bakes the data into navigator bundles, or (SSR builds) imported from `/{app}/cargo-data.js`, which the serve server answers per request
-- **Pointer + hashed module**: A built navigator is `navigator.js` (stable URL, `export * from "./navigator-[hash].js"`) plus the immutable hashed module, described by `mariner-manifest.json`
+- **Linked build**: A built navigator is `navigator.js`, the app's code at a stable URL, described by `mariner-manifest.json`. `sail build` ends with the link step (`src/server/link/`): every import of a shared package in the dist dir (apps, fleet chunks, `_shared/` itself) is rewritten to its content-hashed URL (`/_shared/vue@3/index-[hash].js`), so one `<script type=module>` loads an app with no pointers and no import map. App-to-app imports stay on `navigator.js`. `sail link` does it for a dist dir merged from separate builds
 - **Shared Dependencies**: `shared: ['vue']` in a `mariner.config` loads the package from `/_shared/vue@3/index.js` (one build per compatibility line, in dev and build) instead of bundling it. Bundling stays the default; `build.rolldownOptions.external` still means host-provided
 - **CLI (`sail`)**: `sail create` scaffolds an app (Vue/React/vanilla, TS/JS, joins a fleet; versions from the workspace), `sail doctor` checks the workspace (`--json`, exit 1 on a failed check). Plain `sail` in an interactive terminal is a guided setup (what to do, which apps, the options; prints `↳ next time: sail …` and remembers answers in `node_modules/.mariner/sail-choices.json`); without a TTY (or with `CI`) it runs `sail dev`, and no command ever prompts. `-y/--yes` takes the last choices; `SAIL_*` env vars set option defaults (not `MARINER_*`, which Vite exposes to apps). Prompts/UI: `@clack/prompts` + `util.styleText`
-- **Import Map (optional)**: `sail build` writes `importmap.json`/`importmap.js` (pointer URL → hashed URL, `navigator:*` names, integrity). Nothing requires it; `sail map` rewrites it for a merged dist dir
+- **Import Map (opt-in, `sail build --import-map`)**: the pointer layout: `navigator.js` and `_shared/*/index.js` are pointers (`export * from "./navigator-[hash].js"`) to immutable hashed modules, and `importmap.json`/`importmap.js` map them (pointer URL → hashed URL, `navigator:*` names, integrity). Nothing requires the map; `sail map` rewrites it for a merged `--import-map` dist dir and refuses a linked one
 
 ## Commands
 
@@ -34,7 +34,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 765 tests)
+pnpm test                  # Unit tests (fast, 810 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (auto-starts servers; Chromium only)
@@ -99,7 +99,7 @@ Uses GitHub Actions (`.github/workflows/publish.yml`). Triggered by creating a G
 
 ## Roadmap
 
-`ROADMAP.md` lists the planned work after 3.0 (A + B follow-ups, navigator contract v2 and islands, DX, production hardening, SSR/edge) and the open 3.0-or-4.0 question for the contract change.
+`ROADMAP.md` lists the planned work after 3.0 (A + B follow-ups, 3.0 loose ends, navigator contract v2 and islands, DX, production hardening, SSR/edge) and the open 3.0-or-4.0 question for the contract change.
 
 ## Documentation
 

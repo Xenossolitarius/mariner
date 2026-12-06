@@ -8,8 +8,8 @@
 import type { APIRequestContext } from '@playwright/test'
 
 /**
- * Code of a built navigator. A built navigator.js is a stable pointer
- * (`export * from "./navigator-<hash>.js"`), so follow it to the module with the real code.
+ * Code of a built navigator. A linked build's navigator.js is the code; an `--import-map` build's is a
+ * stable pointer (`export * from "./navigator-<hash>.js"`), followed to the module with the code.
  * Dev-server navigators are returned as they are.
  */
 export const fetchNavigatorCode = async (request: APIRequestContext, url: string) => {

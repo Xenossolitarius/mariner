@@ -73,6 +73,7 @@ export const doctor = async (options: DoctorOptions) => {
         port: options.port,
         hostname: options.hostname,
         distRoot: path.resolve(cwd, options.dist, options.rootBase),
+        rootBase: options.rootBase,
         now: Date.now(),
       },
       printer,

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { FILES } from '../../constants'
 import type { MarinerProject } from '../../setup/setup'
+import type { LinkMode } from '../link/types'
 import { loadMarinerConfigFile } from '../../setup/utils'
 import { createPointerSource, subresourceIntegrity } from '../build/navigator-output'
 import {
@@ -105,6 +106,11 @@ export type BuildSharedOptions = {
   projects: MarinerProject[]
   /** Vite's logger for the package builds (`sail build` reports their lines as `_shared`'s) */
   customLogger?: Logger
+  /**
+   * `pinned` (default): no pointers, the link step then points every import at the hashed modules.
+   * `pointer` (`--import-map`): a stable pointer per entry, which the code imports
+   */
+  links?: LinkMode
 }
 
 /** The config of the app a package is built from: its plugins and defines apply (Vue's feature flags, …) */
@@ -135,11 +141,14 @@ export type SharedPackageOptions = {
   minify?: boolean
   /** Vite's logger for the build (the dev server labels its lines `_shared`) */
   customLogger?: Logger
+  /** Write a stable pointer per entry (default true; a pinned `sail build` has none) */
+  pointers?: boolean
 }
 
 /**
  * Builds one package at one compatibility line: an entry per specifier (content-hashed) and a
- * stable pointer per entry. Returns what it built and the shared specifiers its code imports.
+ * stable pointer per entry (unless `pointers: false`). Returns what it built and the shared specifiers
+ * its code imports.
  */
 export const buildSharedPackage = async (options: SharedPackageOptions) => {
   const key = `${options.name}@${options.line}`
@@ -188,12 +197,14 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
   for (const file of output) {
     if (file.type !== 'chunk' || !file.isEntry || !file.facadeModuleId?.startsWith(`\0${ENTRY_PREFIX}`)) continue
     const specifier = file.facadeModuleId.slice(ENTRY_PREFIX.length + 1)
-    const pointer = sharedPointerPath(options.name, options.line, parseSpecifier(specifier)!.subpath)
-    await fsp.writeFile(
-      path.join(options.sharedDir, pointer),
-      createPointerSource(path.basename(file.fileName), file.exports),
-    )
-    pointers[specifier] = pointer
+    if (options.pointers !== false) {
+      const pointer = sharedPointerPath(options.name, options.line, parseSpecifier(specifier)!.subpath)
+      await fsp.writeFile(
+        path.join(options.sharedDir, pointer),
+        createPointerSource(path.basename(file.fileName), file.exports),
+      )
+      pointers[specifier] = pointer
+    }
     entries[specifier] = `${key}/${file.fileName}`
   }
 
@@ -215,9 +226,9 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
 
 /**
  * Builds every dependency the apps in `distRoot` share by URL into `distRoot/_shared/`: one build
- * per package and compatibility line (`vue@3`), with an entry per specifier the apps import, a
- * stable pointer per entry, and `mariner-shared.json`. Apps that bundle everything need none of it,
- * so with no shared usage the shared dir is removed.
+ * per package and compatibility line (`vue@3`), with an entry per specifier the apps import (and with
+ * `links: 'pointer'` a stable pointer per entry), and `mariner-shared.json`. Apps that bundle everything
+ * need none of it, so with no shared usage the shared dir is removed.
  */
 export const buildSharedDeps = async (options: BuildSharedOptions): Promise<SharedManifest | null> => {
   const sharedDir = path.join(options.distRoot, FILES.sharedDir)
@@ -291,6 +302,7 @@ export const buildSharedDeps = async (options: BuildSharedOptions): Promise<Shar
       mode: options.mode,
       sharedDir,
       customLogger: options.customLogger,
+      pointers: options.links === 'pointer',
     })
     built.set(key, { specifiers: new Set(specifiers), output, files })
 
@@ -312,8 +324,10 @@ export const buildSharedDeps = async (options: BuildSharedOptions): Promise<Shar
     const packageManifest: SharedPackageManifest = {
       ...output,
       apps: [...tasks.get(key)!.apps].sort(),
+      links: options.links ?? 'pinned',
       files: [...files].sort(),
       integrity,
+      pins: {},
     }
     await fsp.writeFile(
       path.join(sharedDir, key, FILES.sharedPackageManifest),

@@ -15,6 +15,7 @@ import {
   hmrCheck,
   importMapCheck,
   keepsExports,
+  linksCheck,
   namesCheck,
   navigatorsCheck,
   nodeCheck,
@@ -68,6 +69,7 @@ const context = (overrides: Partial<DoctorContext> = {}): DoctorContext => ({
   port: 3000,
   hostname: 'localhost',
   distRoot: at('dist'),
+  rootBase: '',
   now: Date.now(),
   portFree: async () => true,
   ...overrides,
@@ -339,7 +341,7 @@ describe('types', () => {
 describe('build', () => {
   const built = (name: string) => write(`dist/${name}/mariner-manifest.json`, { name })
 
-  it('skips without a build, and checks the import map against the apps built', () => {
+  it('skips without a build; an --import-map build needs no map, but a stale one is out of date', () => {
     expect(importMapCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
     write('dist/_shared/x.js')
     expect(importMapCheck(context())).toMatchObject({ status: 'skip', title: 'No built apps in dist' })
@@ -348,7 +350,10 @@ describe('build', () => {
     built('b')
     touch('dist/a/mariner-manifest.json', -60)
     touch('dist/b/mariner-manifest.json', -60)
-    expect(importMapCheck(context())).toMatchObject({ status: 'warn', title: 'dist: 2 built apps, no import map' })
+    expect(importMapCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 2 built apps, no import map (optional: pages load the pointers)',
+    })
 
     write('dist/importmap.json', {
       imports: { 'navigator:a': '/a/navigator-1.js', 'navigator:b': '/b/navigator-2.js' },
@@ -364,6 +369,137 @@ describe('build', () => {
       status: 'warn',
       title: 'dist/importmap.json is out of date',
       details: ['b: built after it', 'c: not in it'],
+      fix: 'sail map (sail build --import-map writes it too)',
+    })
+  })
+
+  it('a linked build needs no import map, and does not read one', () => {
+    write('dist/a/mariner-manifest.json', { name: 'a', links: 'pinned' })
+    expect(importMapCheck(context())).toMatchObject({ status: 'skip', title: 'dist: linked, no import map needed' })
+    write('dist/importmap.json', { imports: {} })
+    expect(importMapCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist/importmap.json: linked code does not read it',
+    })
+  })
+
+  /** A built app: navigator.js is its code (linked), or a pointer to `navigator-h.js` (--import-map) */
+  const app = (name: string, links: 'pinned' | 'pointer', code: string, pins: Record<string, string> = {}) => {
+    const entry = links === 'pinned' ? 'navigator.js' : 'navigator-Hh00Hh00.js'
+    write(`dist/${name}/${entry}`, code)
+    if (links === 'pointer') write(`dist/${name}/navigator.js`, `export * from "./${entry}"\n`)
+    write(`dist/${name}/mariner-manifest.json`, {
+      version: 1,
+      name,
+      entry,
+      ...(links === 'pointer' && { pointer: 'navigator.js' }),
+      exports: ['navigator'],
+      files: links === 'pointer' ? [entry] : [],
+      integrity: {},
+      navigators: [],
+      shared: {},
+      cargo: null,
+      links,
+      pins,
+    })
+  }
+  /** vue@3 in `_shared/`: its hashed entry, and its pointer (--import-map) */
+  const vue = (links: 'pinned' | 'pointer') => {
+    write('dist/_shared/vue@3/index-Vv00Vv00.js', 'export const ref = 1\n')
+    if (links === 'pointer') write('dist/_shared/vue@3/index.js', 'export * from "./index-Vv00Vv00.js"\n')
+    write('dist/_shared/vue@3/mariner-package.json', {
+      name: 'vue',
+      version: '3.5.0',
+      line: '3',
+      entries: { vue: 'vue@3/index-Vv00Vv00.js' },
+      pointers: links === 'pointer' ? { vue: 'vue@3/index.js' } : {},
+      files: ['vue@3/index-Vv00Vv00.js'],
+      integrity: {},
+      links,
+      pins: {},
+    })
+  }
+
+  it('skips without a build, and passes a linked build', async () => {
+    expect(await linksCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
+    write('dist/_shared/x.js')
+    expect(await linksCheck(context())).toMatchObject({ status: 'skip', title: 'No built apps in dist' })
+
+    vue('pinned')
+    app('a', 'pinned', 'import { ref } from "/_shared/vue@3/index-Vv00Vv00.js"\nexport const navigator = ref\n', {
+      '/_shared/vue@3/index.js': '/_shared/vue@3/index-Vv00Vv00.js',
+    })
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 1 built app, linked to _shared (1 import pinned)',
+    })
+  })
+
+  it('warns on a dir that is not linked yet, and fails on modules a page would miss', async () => {
+    vue('pinned')
+    app('a', 'pinned', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n')
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist is not linked: these files would change',
+      details: ['a/navigator.js'],
+      fix: expect.stringContaining('sail link'),
+    })
+
+    app('b', 'pinned', 'import { x } from "/_shared/pinia@3/index.js"\nexport const navigator = x\n')
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'fail',
+      title: 'dist: pages would load modules it does not have',
+      details: ['shared "pinia@3" is loaded by b but is not in the shared dir'],
+    })
+  })
+
+  it('passes an --import-map build, and warns on one mixed with linked builds', async () => {
+    vue('pointer')
+    app('a', 'pointer', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n')
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 1 built app, import-map mode (pointers)',
+    })
+
+    app('b', 'pinned', 'import { ref } from "/_shared/vue@3/index-Vv00Vv00.js"\nexport const navigator = ref\n')
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist mixes linked builds and --import-map builds',
+      details: ['linked: b', '--import-map: a, vue@3'],
+    })
+  })
+
+  it('reads URLs under the root base', async () => {
+    write('dist/mfe/_shared/vue@3/index-Vv00Vv00.js', 'export const ref = 1\n')
+    write('dist/mfe/_shared/vue@3/mariner-package.json', {
+      name: 'vue',
+      version: '3.5.0',
+      line: '3',
+      entries: { vue: 'vue@3/index-Vv00Vv00.js' },
+      pointers: {},
+      files: ['vue@3/index-Vv00Vv00.js'],
+      integrity: {},
+      links: 'pinned',
+    })
+    write(
+      'dist/mfe/a/navigator.js',
+      'import { ref } from "/mfe/_shared/vue@3/index-Vv00Vv00.js"\nexport const n = ref\n',
+    )
+    write('dist/mfe/a/mariner-manifest.json', {
+      version: 1,
+      name: 'a',
+      entry: 'navigator.js',
+      exports: ['n'],
+      files: [],
+      integrity: {},
+      navigators: [],
+      shared: {},
+      cargo: null,
+      links: 'pinned',
+    })
+    expect(await linksCheck(context({ distRoot: at('dist/mfe'), rootBase: 'mfe' }))).toMatchObject({
+      status: 'ok',
+      title: 'dist/mfe: 1 built app, linked to _shared (1 import pinned)',
     })
   })
 })
@@ -395,6 +531,7 @@ describe('DOCTOR_GROUPS', () => {
       'hmr-ports',
       'https-cert',
       'types',
+      'links',
       'import-map',
     ])
   })

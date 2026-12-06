@@ -169,7 +169,9 @@ const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): B
     ms: 1200,
     apps,
     shared: { status: 'built', ms: 120, packages: [] },
-    importMap: { status: 'written', path: 'dist/importmap.json', entries: 21, apps: 3 },
+    links: 'pinned',
+    link: { status: 'linked', mode: 'pinned', pinned: 21, relinked: 2, apps: 3, packages: 1, ms: 4 },
+    importMap: null,
     warnings: [],
     totals: { apps: apps.length, built: apps.length - failed, failed, warnings, errors: failed },
     ...overrides,
@@ -206,8 +208,8 @@ const failingBuild = (): BuildEvent[] => {
     { type: 'task-end', task: 'app3', apps: [app('app3', { ms: 1460 })], warnings: [] },
     { type: 'shared-end', shared: { status: 'skipped', ms: 0, packages: [] }, warnings: [] },
     {
-      type: 'import-map',
-      importMap: { status: 'skipped', path: 'dist/importmap.json', entries: 0, apps: 0 },
+      type: 'link',
+      link: { status: 'linked', mode: 'pinned', pinned: 4, relinked: 0, apps: 3, packages: 1, ms: 3 },
       warnings: [],
     },
   ]
@@ -223,8 +225,13 @@ const failingReport = () =>
     { shared: { status: 'skipped', ms: 0, packages: [] } },
   )
 
-/** Every app of a shared fleet builds; the shared deps and the import map too, with a range warning */
-const fleetBuild = (): BuildEvent[] => {
+const linked = { status: 'linked', mode: 'pinned', pinned: 21, relinked: 2, apps: 2, packages: 1, ms: 4 } as const
+
+/**
+ * Every app of a shared fleet builds; the shared deps and the link step too, with a range warning. With
+ * `--import-map`, the import map reports the warning
+ */
+const fleetBuild = (importMap = false): BuildEvent[] => {
   const apps = [
     app('app1', { fleet: 'shared-vue', ms: 900 }),
     app('tailwind-vue', {
@@ -252,11 +259,20 @@ const fleetBuild = (): BuildEvent[] => {
     { type: 'shared-start' },
     { type: 'log', task: '_shared', level: 'info', message: 'building vue' },
     { type: 'shared-end', shared: { status: 'built', ms: 120, packages: [vue] }, warnings: [] },
-    {
-      type: 'import-map',
-      importMap: { status: 'written', path: 'dist/importmap.json', entries: 21, apps: 2 },
-      warnings: [{ app: 'app1', warning: range }],
-    },
+    ...((importMap
+      ? [
+          {
+            type: 'link',
+            link: { ...linked, mode: 'pointer', pinned: 0, relinked: 0 },
+            warnings: [],
+          },
+          {
+            type: 'import-map',
+            importMap: { status: 'written', path: 'dist/importmap.json', entries: 21, apps: 2 },
+            warnings: [{ app: 'app1', warning: range }],
+          },
+        ]
+      : [{ type: 'link', link: linked, warnings: [{ app: 'app1', warning: range }] }]) satisfies BuildEvent[]),
   ]
 }
 
@@ -317,14 +333,15 @@ describe('createBuildPrinter, live', () => {
         '│  ▲ app1     6.54 kB  gz  3.06 kB   181 ms',
         '│      cargo failed in 12 ms, useCargo() returns null: API down',
         '│  ✔ app3     6.54 kB  gz  3.06 kB    1.5 s',
-        '▲  Skipped _shared and the import map: an app failed (dist/ keeps the last ones)',
+        '▲  Skipped _shared: an app failed (dist/ keeps the last one, and the apps that built are linked to it)',
+        '◇  linked: 4 imports pinned',
         '│',
         '└  Build failed: 1 of 3 apps · 1.2 s · 1 warning',
       ].join('\n'),
     )
   })
 
-  it("shows a shared fleet's apps as one task, then the shared dependencies, the import map and their warnings", () => {
+  it("shows a shared fleet's apps as one task, then the shared dependencies, the link step and their warnings", () => {
     const { printer, screen } = live()
     const events = fleetBuild()
     for (const event of events.slice(0, 3)) printer.event(event)
@@ -351,12 +368,43 @@ describe('createBuildPrinter, live', () => {
         '│  ✔ app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
         '│  ✔ tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
         '│  ▲ shared-vue: (!) a fleet-wide warning',
-        '◇  _shared: vue@3   import map: 21 entries',
+        '◇  _shared: vue@3   linked: 21 imports pinned · 2 modules rewritten',
         '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
         '│',
         '└  Done in 1.2 s · 2 warnings',
       ].join('\n'),
     )
+  })
+
+  it('with --import-map, shows the import map instead of the link step, and a link that unpinned modules', () => {
+    const { printer, screen } = live()
+    for (const event of fleetBuild(true)) printer.event(event)
+    printer.finish(report([app('app1'), app('tailwind-vue')]))
+    expect(screen().split('\n').slice(5, 7)).toEqual([
+      '◇  _shared: vue@3   import map: 21 entries',
+      '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
+    ])
+
+    const again = live()
+    const events = fleetBuild(true)
+    const link = events.find((event) => event.type === 'link')!
+    if (link.type === 'link') link.link.relinked = 3
+    for (const event of events) again.printer.event(event)
+    again.printer.stop()
+    expect(again.screen().split('\n').slice(5, 8)).toEqual([
+      '◇  _shared: vue@3   import map: 21 entries',
+      '│  unpinned: 3 modules a pinned build left import the pointers again',
+      '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
+    ])
+  })
+
+  it('shows a failed link step', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.event({ type: 'shared-end', shared: { status: 'built', ms: 1, packages: [vue] }, warnings: [] })
+    printer.event({ type: 'link', link: { ...linked, status: 'failed', error: 'Cannot parse a/x.js' }, warnings: [] })
+    printer.stop()
+    expect(screen().split('\n').at(-1)).toBe('✖  link failed: Cannot parse a/x.js')
   })
 
   it('prints a line a worker printed before any task above the list', () => {
@@ -389,6 +437,7 @@ describe('createBuildPrinter, plain', () => {
         'failed  broken  failed in 87 ms',
         'built   app1     6.54 kB  gz  3.06 kB   181 ms',
         'built   app3     6.54 kB  gz  3.06 kB    1.5 s',
+        'linked: 4 imports pinned · 3 ms',
         '',
       ].join('\n'),
     )
@@ -399,7 +448,7 @@ describe('createBuildPrinter, plain', () => {
         'error: broken: Could not resolve "./missing"',
         '    at navigator.js:1:25',
         'warning: app1: cargo failed in 12 ms, useCargo() returns null: API down',
-        'warning: Skipped _shared and the import map: an app failed (dist/ keeps the last ones)',
+        'warning: Skipped _shared: an app failed (dist/ keeps the last one, and the apps that built are linked to it)',
         'Build failed: 1 of 3 apps · 1.2 s · 1 warning',
         '',
       ].join('\n'),
@@ -407,9 +456,35 @@ describe('createBuildPrinter, plain', () => {
     expect(out() + err()).not.toContain('\x1b[')
   })
 
-  it("names the shared fleet, the shared packages' versions and the import map", () => {
+  it("names the shared fleet, the shared packages' versions and the link step", () => {
     const { out, err, printer } = plain()
     for (const event of fleetBuild()) printer.event(event)
+    printer.finish(
+      report([app('app1'), app('tailwind-vue')], { totals: { apps: 2, built: 2, failed: 0, warnings: 2, errors: 0 } }),
+    )
+    expect(out()).toBe(
+      [
+        'Building 2 apps',
+        'built   app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
+        'built   tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        '_shared: vue@3 (3.5.47) · 120 ms',
+        'linked: 21 imports pinned · 2 modules rewritten · 4 ms',
+        'Done in 1.2 s · 2 warnings',
+        '',
+      ].join('\n'),
+    )
+    expect(err()).toBe(
+      [
+        'warning: shared-vue: (!) a fleet-wide warning',
+        'warning: app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
+        '',
+      ].join('\n'),
+    )
+  })
+
+  it('with --import-map, names the import map', () => {
+    const { out, err, printer } = plain()
+    for (const event of fleetBuild(true)) printer.event(event)
     printer.finish(
       report([app('app1'), app('tailwind-vue')], { totals: { apps: 2, built: 2, failed: 0, warnings: 2, errors: 0 } }),
     )
@@ -433,7 +508,7 @@ describe('createBuildPrinter, plain', () => {
     )
   })
 
-  it('reports failed shared dependencies with their output, and a failed import map', () => {
+  it('reports failed shared dependencies with their output, a failed link and a failed import map', () => {
     const { err, printer } = plain()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
     printer.event({ type: 'shared-start' })
@@ -441,6 +516,11 @@ describe('createBuildPrinter, plain', () => {
     printer.event({
       type: 'shared-end',
       shared: { status: 'failed', ms: 5, packages: [], error: 'vue is not installed' },
+      warnings: [],
+    })
+    printer.event({
+      type: 'link',
+      link: { ...linked, mode: 'pointer', status: 'failed', error: 'Cannot parse a/x.js' },
       warnings: [],
     })
     printer.event({
@@ -452,6 +532,7 @@ describe('createBuildPrinter, plain', () => {
       [
         '  vue: no package.json',
         'error: _shared failed: vue is not installed',
+        'error: link failed: Cannot parse a/x.js',
         'error: import map failed: EACCES',
         '',
       ].join('\n'),

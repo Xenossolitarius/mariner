@@ -189,7 +189,44 @@ export const BUILD_NONE = (dir: string) => `No build in ${dir}`
 
 export const BUILD_NO_APPS = (dir: string) => `No built apps in ${dir}`
 
-export const MAP_MISSING = (dir: string, apps: number) => `${dir}: ${plural(apps, 'built app')}, no import map`
+export const LINKS_OK = (dir: string, apps: number, pinned: number) =>
+  `${dir}: ${plural(apps, 'built app')}, linked to _shared (${plural(pinned, 'import')} pinned)`
+
+export const LINKS_STALE = (dir: string) => `${dir} is not linked: these files would change`
+
+export const LINKS_FIX = 'sail link (after copying builds into one dist dir; sail build links what it builds)'
+
+export const LINKS_POINTER_OK = (dir: string, apps: number) =>
+  `${dir}: ${plural(apps, 'built app')}, import-map mode (pointers)`
+
+export const LINKS_POINTER_PINNED = (dir: string) => `${dir}: an --import-map build with linked code in it`
+
+export const LINKS_POINTER_FIX = 'sail build --all --import-map, into a clean dist dir'
+
+export const LINKS_MIXED = (dir: string) => `${dir} mixes linked builds and --import-map builds`
+
+export const LINKS_MIXED_PINNED = (names: string[]) => `linked: ${names.join(', ')}`
+
+export const LINKS_MIXED_POINTER = (names: string[]) => `--import-map: ${names.join(', ')}`
+
+export const LINKS_MIXED_FIX = 'sail link (to link them all), or build them all with --import-map'
+
+export const LINKS_MISSING = (dir: string) => `${dir}: pages would load modules it does not have`
+
+export const LINKS_MISSING_FIX = 'Build the missing apps into the same dist dir (sail build links them)'
+
+export const LINKS_UNREADABLE = (dir: string) => `${dir}: cannot read its built code`
+
+export const LINKS_REBUILD_FIX = 'sail build --all'
+
+export const MAP_MISSING = (dir: string, apps: number) =>
+  `${dir}: ${plural(apps, 'built app')}, no import map (optional: pages load the pointers)`
+
+export const MAP_NOT_NEEDED = (dir: string) => `${dir}: linked, no import map needed`
+
+export const MAP_UNUSED = (file: string) => `${file}: linked code does not read it`
+
+export const MAP_UNUSED_FIX = 'Remove it (sail link does), or build with sail build --all --import-map'
 
 export const MAP_STALE = (file: string) => `${file} is out of date`
 
@@ -199,4 +236,4 @@ export const MAP_OLDER = (app: string) => `${app}: built after it`
 
 export const MAP_OK = (dir: string, apps: number) => `${dir}: ${plural(apps, 'built app')}, import map up to date`
 
-export const MAP_FIX = 'sail map (sail build writes it too); only pages that use navigator: names or integrity need it'
+export const MAP_FIX = 'sail map (sail build --import-map writes it too)'

@@ -9,10 +9,12 @@ import {
   errorMessage,
   gzipSize,
   importMapAppWarnings,
+  linkAppWarnings,
   reportTotals,
   viteWarning,
 } from './report'
 import type { AppBuildReport } from './events'
+import type { LinkResult } from '../link/link'
 
 let dir: string
 beforeEach(() => {
@@ -38,6 +40,16 @@ describe('appOutputStats', () => {
       // A listed file that is missing counts nothing
       bytes: entry.length + 100,
     })
+  })
+
+  it('counts a linked navigator.js, the entry that is not in files, once', async () => {
+    fs.writeFileSync(path.join(dir, 'navigator.js'), 'export const navigator = {}\n')
+    fs.writeFileSync(path.join(dir, 'lazy-def.js'), 'x'.repeat(10))
+    fs.writeFileSync(
+      path.join(dir, 'mariner-manifest.json'),
+      JSON.stringify({ entry: 'navigator.js', files: ['lazy-def.js'], links: 'pinned' }),
+    )
+    expect(await appOutputStats(dir)).toMatchObject({ entry: { file: 'navigator.js', bytes: 28 }, files: 2, bytes: 38 })
   })
 
   it('has no entry and no files without a manifest', async () => {
@@ -72,8 +84,6 @@ describe('warnings and errors', () => {
 describe('importMapAppWarnings', () => {
   it("names each app's missing navigators, missing shared packages and range mismatches", () => {
     const warnings = importMapAppWarnings({
-      map: { imports: {}, integrity: {} },
-      apps: ['app1', 'app2'],
       missingNavigators: { shared: ['app1', 'app2'] },
       missingShared: { 'react@19': ['app2'] },
       rangeMismatches: [{ app: 'app1', key: 'vue@3', name: 'vue', range: '^2', version: '3.5.47' }],
@@ -88,6 +98,35 @@ describe('importMapAppWarnings', () => {
     expect(warnings[0].warning.message).toBe('imports navigator:shared, which is not in the dist dir (build it too)')
     expect(warnings[2].warning.message).toBe('loads the shared react@19, which is not in the shared dir')
     expect(warnings[3].warning.message).toContain('app1 accepts vue "^2", but the shared vue@3 is 3.5.47')
+  })
+})
+
+describe('linkAppWarnings', () => {
+  it("adds the shared packages that import each other to the link's findings", () => {
+    const result = {
+      missingNavigators: {},
+      missingShared: { 'pinia@3': ['app1'] },
+      rangeMismatches: [],
+      cycles: [['a@1', 'b@1'], ['self@1']],
+    } as unknown as LinkResult
+    expect(linkAppWarnings(result)).toEqual([
+      {
+        app: 'app1',
+        warning: { code: 'missing-shared', message: 'loads the shared pinia@3, which is not in the shared dir' },
+      },
+      {
+        app: 'a@1',
+        warning: { code: 'link-cycle', message: 'imports b@1 in a cycle: those imports keep the pointer URL' },
+      },
+      {
+        app: 'b@1',
+        warning: { code: 'link-cycle', message: 'imports a@1 in a cycle: those imports keep the pointer URL' },
+      },
+      {
+        app: 'self@1',
+        warning: { code: 'link-cycle', message: 'imports itself in a cycle: those imports keep the pointer URL' },
+      },
+    ])
   })
 })
 

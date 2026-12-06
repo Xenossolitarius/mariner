@@ -154,6 +154,7 @@ describe('runDoctor / doctor', () => {
     port: 3000,
     hostname: 'localhost',
     distRoot: path.join(cwd, 'dist'),
+    rootBase: '',
     now: Date.now(),
     portFree: async () => true,
   })

@@ -54,7 +54,7 @@ export const indexSharedDir = async (distRoot: string): Promise<SharedManifest |
   }
 
   const packages = packageManifests
-    .map(({ files: _files, integrity: _integrity, ...build }) => ({
+    .map(({ files: _files, integrity: _integrity, pins: _pins, ...build }) => ({
       ...build,
       apps: [...new Set([...build.apps, ...(appsByKey.get(`${build.name}@${build.line}`) ?? [])])].sort(),
     }))
@@ -65,6 +65,9 @@ export const indexSharedDir = async (distRoot: string): Promise<SharedManifest |
   )
 
   const manifest: SharedManifest = { version: 1, packages, files, integrity }
-  await fsp.writeFile(path.join(sharedDir, FILES.sharedManifest), JSON.stringify(manifest, null, 2) + '\n')
+  const file = path.join(sharedDir, FILES.sharedManifest)
+  const text = JSON.stringify(manifest, null, 2) + '\n'
+  // Unchanged: leave the file as it is (a link that changes nothing changes no file)
+  if ((await fsp.readFile(file, 'utf8').catch(() => null)) !== text) await fsp.writeFile(file, text)
   return manifest
 }

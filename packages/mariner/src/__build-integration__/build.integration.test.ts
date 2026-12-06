@@ -1,6 +1,7 @@
 import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { buildNavigator } from '../server/build/build'
+import { linkDist } from '../server/link/link'
 import { buildSharedDeps } from '../server/shared/build-shared'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/options'
@@ -45,6 +46,8 @@ beforeAll(async () => {
       await buildNavigator(opts, project)
     }
     await buildSharedDeps({ distRoot: distDir, mode: 'production', projects: allProjects })
+    // As sail build: navigator.js is the code, its imports of shared packages pinned to their hashed modules
+    await linkDist({ distRoot: distDir })
   }
 }, 120000)
 
@@ -85,9 +88,10 @@ describe('build integration', () => {
       expect(code).not.toContain('navigator:shared')
     })
 
-    it('loads vue from the shared dir instead of bundling it', async () => {
+    it('loads vue from the shared dir instead of bundling it, by its hashed URL (linked)', async () => {
       const code = await readNavigatorCode(path.join(distDir, 'app1'))
-      expect(code).toContain('"/_shared/vue@3/index.js"')
+      expect(code).toMatch(/"\/_shared\/vue@3\/index-[\w-]{8}\.js"/)
+      expect(code).not.toContain('"/_shared/vue@3/index.js"')
       expect(code).not.toContain('createRenderer')
     })
 
@@ -138,36 +142,44 @@ describe('build integration', () => {
       expect(app3.shared['react@19'].specifiers).toEqual(['react', 'react/jsx-runtime'])
     })
 
-    it('shared packages load each other by URL: pinia → vue, react-dom → react', async () => {
+    it('shared packages load each other by their hashed URLs: pinia → vue, react-dom → react', async () => {
       const { packages } = await sharedManifest()
       const entry = (name: string, specifier: string) => packages.find((pkg) => pkg.name === name)!.entries[specifier]
-      expect(await readShared(entry('pinia', 'pinia'))).toContain('"/_shared/vue@3/index.js"')
-      expect(await readShared(entry('react-dom', 'react-dom/client'))).toContain('"/_shared/react@19/index.js"')
+      expect(await readShared(entry('pinia', 'pinia'))).toContain(`"/_shared/${entry('vue', 'vue')}"`)
+      expect(await readShared(entry('react-dom', 'react-dom/client'))).toContain(
+        `"/_shared/${entry('react', 'react')}"`,
+      )
     })
 
-    it('react (CommonJS) is shared with its named exports', async () => {
-      const pointer = await readShared('react@19/index.js')
+    it('react (CommonJS) is shared with its named exports and its default', async () => {
       const { packages } = await sharedManifest()
       const code = await readShared(packages.find((pkg) => pkg.name === 'react')!.entries.react)
-      expect(pointer).toContain('export { default }')
       expect(code).toMatch(/export\s*\{[^}]*\buseState\b/)
+      expect(code).toMatch(/export\s*\{[^}]*\bas default\b/)
     })
 
     it('app3 no longer bundles react', async () => {
       const code = await readNavigatorCode(path.join(distDir, 'app3'))
-      expect(code).toContain('"/_shared/react-dom@19/client.js"')
-      expect(code).toContain('"/_shared/react@19/jsx-runtime.js"')
+      expect(code).toMatch(/"\/_shared\/react-dom@19\/client-[\w-]{8}\.js"/)
+      expect(code).toMatch(/"\/_shared\/react@19\/jsx-runtime-[\w-]{8}\.js"/)
       expect(code.length).toBeLessThan(20 * 1024)
+    })
+
+    it('has no pointers (linked): every module of the shared dir is content-hashed', async () => {
+      const modules = (await fs.readdir(sharedDir, { recursive: true })).filter((file) => file.endsWith('.js'))
+      expect(modules.length).toBeGreaterThan(4)
+      for (const file of modules) expect(file).toMatch(/-[\w-]{8}\.js$/)
     })
   })
 
   describe('naming conventions', () => {
-    it('entry pointer is navigator.js, the module and chunks are [name]-[hash].js', async () => {
+    it('the entry is navigator.js (the code: linked), chunks are [name]-[hash].js', async () => {
       for (const app of ['app1', 'shared']) {
         const files = await fs.readdir(path.join(distDir, app))
         const jsFiles = files.filter((f) => f.endsWith('.js'))
         expect(jsFiles).toContain('navigator.js')
-        expect(jsFiles.some((f) => /^navigator-[\w-]{8}\.js$/.test(f))).toBe(true)
+        expect(jsFiles.some((f) => /^navigator-[\w-]{8}\.js$/.test(f))).toBe(false)
+        expect((await readAppManifest(path.join(distDir, app))).entry).toBe('navigator.js')
         const chunks = jsFiles.filter((f) => f !== 'navigator.js')
         for (const chunk of chunks) {
           // Rolldown hashes are base64url: `_` and `-` too (app1's cargo bakes Date.now(), so they vary per build)

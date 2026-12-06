@@ -105,9 +105,10 @@ describe('sail create, built', () => {
       const app = report.apps.find((one) => one.name === name)!
       return fs.readFileSync(path.join(workspace, 'dist', name, app.entry!.file), 'utf-8')
     }
-    expect(entry('vue-ts')).toMatch(/\/_shared\/vue@3\/index\.js/)
+    // Linked: by the hashed URL of the shared vue
+    expect(entry('vue-ts')).toMatch(/\/_shared\/vue@3\/index-[\w-]{8}\.js/)
     expect(report.shared).toMatchObject({ status: 'built' })
-    expect(fs.existsSync(path.join(workspace, 'dist', '_shared', 'vue@3', 'index.js'))).toBe(true)
+    expect(fs.existsSync(path.join(workspace, 'dist', '_shared', 'vue@3', 'mariner-package.json'))).toBe(true)
     // vue-js bundles its Vue: no shared URL
     expect(entry('vue-js')).not.toMatch(/\/_shared\//)
   })

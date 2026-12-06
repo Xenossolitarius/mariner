@@ -6,6 +6,7 @@ import {
   type BuildEventListener,
   type BuildReport,
   type BuildWarning,
+  type LinkReport,
   SHARED_TASK,
   type SharedBuildReport,
   type SourcedWarning,
@@ -19,11 +20,16 @@ import {
   IMPORT_MAP_ENTRIES,
   IMPORT_MAP_FAILED,
   IMPORT_MAP_SKIPPED,
+  LINK_FAILED,
+  LINK_PINNED,
+  LINK_PINNED_IN,
+  LINK_UNPINNED,
   SHARED_BUILD_FAILED,
   SHARED_BUILDING,
   SHARED_BUILT_PACKAGES,
   SHARED_BUILT_VERSIONS,
   SHARED_SKIPPED,
+  SHARED_SKIPPED_LINKED,
   WAITING,
 } from '../messages'
 import { style } from '../ui'
@@ -93,7 +99,7 @@ const createOutputs = () => {
 /**
  * In a terminal: the task list. `◇  Building 8 apps on 4 threads`, a row per app as it ends (✔ built,
  * ▲ with warnings, ✖ failed with its output kept), the running builds live with their last lines,
- * `◇  _shared: … import map: …`, then `└  Done in …`.
+ * `◇  _shared: …   linked: …` (`import map: …` with --import-map), then `└  Done in …`.
  */
 const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   const output = options.stdout ?? process.stdout
@@ -105,6 +111,7 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   let waiting: string[] = []
   let shared: SharedBuildReport | undefined
   let sharedWarnings: SourcedWarning[] = []
+  let link: LinkReport | undefined
 
   const footer = () => list.footer(waiting.length > 0 ? WAITING(waiting) : undefined)
   /** Warnings under a row (`│      message`), or on their own (`│  ▲ source: message`) */
@@ -180,6 +187,27 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         }
         return
       }
+      case 'link': {
+        link = event.link
+        const lines: string[] = []
+        const failure = `${s('red', SYMBOLS.fail)}  ${s('red', LINK_FAILED(event.link.error ?? ''))}`
+        if (event.link.mode === 'pointer') {
+          // The import map's line follows; a failure cannot wait for it
+          if (event.link.status === 'failed') list.print(failure)
+          return
+        }
+        if (shared?.status === 'skipped')
+          lines.push(`${s('yellow', SYMBOLS.warn)}  ${s('yellow', SHARED_SKIPPED_LINKED)}`)
+        const pinned = LINK_PINNED(event.link.pinned, event.link.relinked)
+        if (event.link.status === 'failed') lines.push(failure)
+        else if (shared?.status === 'built')
+          lines.push(`${s('green', S_STEP_SUBMIT)}  ${SHARED_BUILT_PACKAGES(shared.packages)}   ${pinned}`)
+        else lines.push(`${s('green', S_STEP_SUBMIT)}  ${pinned}`)
+        for (const warning of sharedWarnings) lines.push(...warningLines([warning], warning.source))
+        for (const { app, warning } of event.warnings) lines.push(...warningLines([warning], app))
+        list.print(lines.join('\n'))
+        return
+      }
       case 'import-map': {
         const lines: string[] = []
         if (shared?.status === 'skipped') lines.push(`${s('yellow', SYMBOLS.warn)}  ${s('yellow', SHARED_SKIPPED)}`)
@@ -191,6 +219,9 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
           lines.push(
             `${s('green', S_STEP_SUBMIT)}  ${SHARED_BUILT_PACKAGES(shared?.packages ?? [])}   ${IMPORT_MAP_ENTRIES(event.importMap.entries)}`,
           )
+        }
+        if (link?.status === 'linked' && link.relinked > 0) {
+          lines.push(`${bar}  ${s('dim', LINK_UNPINNED(link.relinked))}`)
         }
         for (const warning of sharedWarnings) lines.push(...warningLines([warning], warning.source))
         for (const { app, warning } of event.warnings) lines.push(...warningLines([warning], app))
@@ -266,6 +297,18 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
           complain(`error: ${SHARED_BUILD_FAILED(event.shared.error ?? '')}`)
         } else if (event.shared.status === 'built') {
           say(SHARED_BUILT_VERSIONS(event.shared.packages, event.shared.ms))
+        }
+        return
+      }
+      case 'link': {
+        const { link } = event
+        if (link.mode === 'pinned' && shared?.status === 'skipped') complain(`warning: ${SHARED_SKIPPED_LINKED}`)
+        if (link.status === 'failed') complain(`error: ${LINK_FAILED(link.error ?? '')}`)
+        else if (link.mode === 'pinned') say(LINK_PINNED_IN(link.pinned, link.relinked, link.ms))
+        else if (link.relinked > 0) say(LINK_UNPINNED(link.relinked))
+        if (link.mode === 'pinned') {
+          for (const warning of sharedWarnings) warn(warning.source, warning)
+          for (const { app, warning } of event.warnings) warn(app, warning)
         }
         return
       }

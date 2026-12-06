@@ -1,11 +1,13 @@
 /**
  * E2E helper: builds all navigators with --ssr (cargo as runtime ref), the shared
- * dependencies and the cargo files, then starts the serve server on port 4200.
+ * dependencies and the cargo files, links them as `sail build` does, then starts the serve
+ * server on port 4200.
  */
 import path from 'node:path'
 import { getMarinerSetup } from '../src/setup'
 import { buildNavigator } from '../src/server/build/build'
 import { buildCargo } from '../src/server/build/build-cargo'
+import { linkDist } from '../src/server/link/link'
 import { buildSharedDeps } from '../src/server/shared/build-shared'
 import { createServeServer } from '../src/server/serve'
 import type { ServerOptions } from '../src/server/options'
@@ -45,6 +47,9 @@ for (const project of projects) {
   const outDir = path.join(ssrDistDir, project.mariner!)
   await buildCargo(project, outDir)
 }
+
+console.log('Linking...')
+await linkDist({ distRoot: ssrDistDir })
 
 fs.mkdirSync(ssrDistDir, { recursive: true })
 console.log('Starting serve server...')

@@ -1,3 +1,5 @@
+import type { LinkMode } from '../link/types'
+
 /** How bad a line of a build's output is: Vite's log types */
 export type BuildLogLevel = 'info' | 'warn' | 'error'
 
@@ -8,9 +10,18 @@ export const SHARED_TASK = '_shared'
  * Why a build warned. `vite`: a warning of the app's Vite build (a plugin's, Rolldown's); `cargo`: the
  * app's cargo failed at build time, so `useCargo()` returns null; `shared-range`: the app's declared range
  * does not accept the shared version; `missing-navigator` / `missing-shared`: the app imports a navigator
- * or a shared package the dist dir does not have (the import map cannot map it)
+ * or a shared package the dist dir does not have (its import cannot be linked, or mapped);
+ * `link-cycle`: shared packages import each other, so those imports keep a pointer URL; `import-map-removed`:
+ * a pinned build removed the import map an `--import-map` build left in the dist dir
  */
-export type BuildWarningCode = 'vite' | 'cargo' | 'shared-range' | 'missing-navigator' | 'missing-shared'
+export type BuildWarningCode =
+  | 'vite'
+  | 'cargo'
+  | 'shared-range'
+  | 'missing-navigator'
+  | 'missing-shared'
+  | 'link-cycle'
+  | 'import-map-removed'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }
 
@@ -20,7 +31,7 @@ export type BuildWarning = { code: BuildWarningCode; message: string }
  */
 export type SourcedWarning = BuildWarning & { source: string }
 
-/** The entry module of a built app: `navigator-[hash].js`, what a page loads first */
+/** The entry module of a built app: `navigator.js` (`navigator-[hash].js` with `--import-map`), what a page loads first */
 export type EntryReport = {
   /** File name, relative to the app's directory */
   file: string
@@ -37,9 +48,9 @@ export type AppBuildReport = {
   status: 'built' | 'failed'
   /** How long its build took (a shared fleet's apps share their fleet's), without the time it waited for a thread */
   ms: number
-  /** The entry module; null when the app failed or has no `mariner-manifest.json` */
+  /** The entry module, as linked; null when the app failed or has no `mariner-manifest.json` */
   entry: EntryReport | null
-  /** Its content-hashed files (entry, chunks, assets) and their total size */
+  /** Its files (entry, chunks, assets) and their total size */
   files: number
   bytes: number
   warnings: BuildWarning[]
@@ -59,6 +70,25 @@ export type SharedBuildReport = {
   error?: string
 }
 
+/**
+ * The link step, over the whole dist dir (not only this build's apps). `pinned` (the default): every import
+ * of a shared package names its content-hashed module. `pointer` (`--import-map`): every such import names
+ * the stable pointer; it only rewrites what an earlier pinned build left
+ */
+export type LinkReport = {
+  status: 'linked' | 'failed'
+  mode: LinkMode
+  /** Imports of shared packages that name a content-hashed module (0 with `--import-map`) */
+  pinned: number
+  /** Modules this step rewrote (renamed after their new content, but `navigator.js`) */
+  relinked: number
+  /** Apps and shared packages in the dist dir */
+  apps: number
+  packages: number
+  ms: number
+  error?: string
+}
+
 export type ImportMapReport = {
   status: 'written' | 'failed' | 'skipped'
   /** `importmap.json`, relative to the working directory */
@@ -72,7 +102,8 @@ export type ImportMapReport = {
 
 /**
  * What `sail build` did, as `sail build --json` prints it (the same object `createBuildServer` resolves
- * with). `ok` is false when any app, the shared dependencies or the import map failed: the exit code is 1.
+ * with). `ok` is false when any app, the shared dependencies, the link step or the import map failed: the
+ * exit code is 1.
  */
 export type BuildReport = {
   /** Version of this report's shape */
@@ -91,7 +122,11 @@ export type BuildReport = {
   /** The apps built, in build order: isolated apps, then each shared fleet's */
   apps: AppBuildReport[]
   shared: SharedBuildReport
-  importMap: ImportMapReport
+  /** How the code links: `pinned` (the default) or `pointer` (`--import-map`) */
+  links: LinkMode
+  link: LinkReport
+  /** The import map: `--import-map` only (null without it) */
+  importMap: ImportMapReport | null
   /** Warnings no single app of this build is responsible for (a shared fleet's own, the shared dependencies') */
   warnings: SourcedWarning[]
   totals: { apps: number; built: number; failed: number; warnings: number; errors: number }
@@ -124,8 +159,14 @@ export type BuildEvent =
   | { type: 'shared-start' }
   | { type: 'shared-end'; shared: SharedBuildReport; warnings: SourcedWarning[] }
   /**
-   * The import map was written (or skipped, or failed). `warnings`: what it found about the apps
-   * (range mismatches, missing navigators or shared packages), by app; also in each app's report
+   * The dist dir was linked (after the shared dependencies; also when an app failed: the dir must stay
+   * consistent). `warnings` (pinned mode): what it found about the apps and packages (missing navigators
+   * or shared modules, range mismatches, cycles), by app or package; also in each app's report
+   */
+  | { type: 'link'; link: LinkReport; warnings: { app: string; warning: BuildWarning }[] }
+  /**
+   * `--import-map` only, after `link`: the import map was written (or skipped, or failed). `warnings`: what
+   * it found about the apps (range mismatches, missing navigators or shared packages), by app
    */
   | { type: 'import-map'; importMap: ImportMapReport; warnings: { app: string; warning: BuildWarning }[] }
 

@@ -44,14 +44,17 @@ Each app decides for itself. An app that does not list `vue` keeps bundling it, 
 
 ### 1. App code imports a URL
 
-When an app that shares `vue` is built, its imports of `vue` become imports of the shared URL:
+When an app that shares `vue` is built, its imports of `vue` become imports of the package's URL on its compatibility line, which the [link step](#_4-the-link-step-pins-the-imports) then pins to the hashed module:
 
 ```js
 // your code
 import { ref } from 'vue'
 
-// dist/app1/navigator-[hash].js
+// dist/app1/navigator.js, as built
 import { ref } from '/_shared/vue@3/index.js'
+
+// dist/app1/navigator.js, as linked
+import { ref } from '/_shared/vue@3/index-muxI2Ppv.js'
 ```
 
 Subpaths are shared too: `react/jsx-runtime` becomes `/_shared/react@19/jsx-runtime.js`. Only JavaScript is shared: CSS, JSON and asset subpaths of a package (`some-lib/style.css`) stay bundled.
@@ -65,24 +68,24 @@ dist/
   _shared/
     mariner-shared.json         # index of every package: what was built, for which apps, with integrity
     vue@3/
-      index.js                  # stable pointer: export * from "./index-[hash].js"
       index-muxI2Ppv.js         # the code (immutable)
       mariner-package.json      # this package's build: version, entries, files, integrity
     react@19/
-      index.js
       index-Cz47Malp.js
-      jsx-runtime.js
       jsx-runtime-D4gxufzx.js
   app1/
     navigator.js
-    navigator-YLv4Hknz.js
 ```
 
-Like navigators, every shared module is a stable **pointer** that re-exports an immutable, content-hashed module. Pages and apps import the pointer; the [import map](./import-maps) can skip it.
+Every module of `_shared/` is content-hashed: it never changes. With [`--import-map`](./import-maps), each entry also gets a stable **pointer** (`vue@3/index.js`: `export * from "./index-muxI2Ppv.js"`) that the code imports and the import map maps.
 
 ### 3. Shared packages share each other
 
 When a shared package imports another shared package (Pinia imports Vue, `react-dom` imports React), it imports it from `/_shared/` too, so there is still one Vue on the page. If a shared package needs a peer dependency that an app bundles instead (sharing `pinia` but bundling `vue`), the build warns: share both.
+
+### 4. The link step pins the imports
+
+Last, `sail build` links the whole dist dir: every import of a shared package, in the apps, the shared fleets' chunks and the shared packages themselves, is rewritten to name the package's hashed module (`/_shared/vue@3/index-muxI2Ppv.js`). Pinia is linked to Vue before the apps are linked to Pinia, since linking changes Pinia's hash. A page loads no pointer on its way to Vue, and needs no import map. See [`navigator.js` and the Link Step](./building#navigator-js-and-the-link-step).
 
 ## Compatibility Lines
 
@@ -98,11 +101,11 @@ This matches how semver carets treat versions: from 1.0 on the major version dec
 
 - Apps on Vue 3.4 and 3.5 both load `vue@3`. It is built from the highest version installed for those apps (3.5).
 - An app on Vue 2 and an app on Vue 3 load `vue@2` and `vue@3`, side by side.
-- Upgrading Vue from 3.5.1 to 3.5.2 keeps the URL. The next `sail build` moves the pointer to the new hashed module, and apps built earlier pick it up without being rebuilt.
+- Upgrading Vue from 3.5.1 to 3.5.2 keeps the line. The next `sail build` builds the new version (a new hash) and links every module of the dist dir to it, the apps built earlier included, without rebuilding them. With `--import-map`, it moves the pointer instead.
 
 ## Version Checks
 
-Apps on one compatibility line share one build: the highest version installed for any of them. When an app's declared range does not accept that version, `sail build` and `sail map` warn:
+Apps on one compatibility line share one build: the highest version installed for any of them. When an app's declared range does not accept that version, `sail build`, `sail link` and `sail map` warn:
 
 ```
 warning: app2 accepts vue "~3.4.0", but the shared vue@3 is 3.5.47: install a version the range accepts for every app sharing it, or widen the range
@@ -126,16 +129,16 @@ Shared packages are kept out of Vite's dependency pre-bundling for the apps that
 
 ## Building Some Apps
 
-`sail build --navigator app1` rebuilds `_shared/` for every app in `dist/{rootBase}/`, not just `app1`: it reads which packages each app loads from their `mariner-manifest.json`. Each package is built from an app in your workspace that has it installed. If none has it (the apps that use it are not in the workspace), the build stops and names the apps to rebuild.
+`sail build --navigator app1` rebuilds `_shared/` for every app in `dist/{rootBase}/`, not just `app1`: it reads which packages each app loads from their `mariner-manifest.json`. Each package is built from an app in your workspace that has it installed. If none has it (the apps that use it are not in the workspace), the build stops and names the apps to rebuild. Then it links the whole dist dir, so the apps it did not build import the rebuilt packages too.
 
 ### Merging Separate Builds
 
-When each app is built by its own job and the outputs are copied into one directory, each job's `_shared/mariner-shared.json` overwrites the previous one, but every package keeps its own `mariner-package.json`. Run [`sail map`](./import-maps#sail-map) on the merged directory: it rebuilds the index from the package manifests, then writes the import map.
+When each app is built by its own job and the outputs are copied into one directory, each job's `_shared/mariner-shared.json` overwrites the previous one, but every package keeps its own `mariner-package.json`. Run [`sail link`](./building#sail-link) on the merged directory: it rebuilds the index from the package manifests, then links everything to the packages the directory now has. (With `--import-map` builds, run [`sail map`](./import-maps#sail-map) instead: it writes the import map.)
 
-If two jobs build the same package line, the one copied last wins: its pointer and its `mariner-package.json` replace the other's together, so they stay consistent, and the [version check](#version-checks) names any app the winning version does not suit.
+If two jobs build the same package line, the one copied last wins: its `mariner-package.json` (and pointer, with `--import-map`) replaces the other's, `sail link` points the other job's apps at it, and the [version check](#version-checks) names any app the winning version does not suit. Apps that go on one page should come from one linked directory: two builds of Vue on a page are two Vues.
 
 ## Deploying
 
 - Deploy `_shared/` next to the app directories: apps import it by root-relative URL (`/_shared/...`, or `/{rootBase}/_shared/...` with `--rootBase`).
-- Hashed files never change, so serve them with a long cache lifetime. Serve pointers (`navigator.js`, `_shared/*/index.js`) with `no-cache`. [`sail serve`](./serve-mode#caching) does both.
-- When deploying over an earlier version, keep the old hashed files for a while: a page that loaded an old pointer may still request them.
+- Hashed files never change, so serve them with a long cache lifetime. Serve `navigator.js` (and with `--import-map` the pointers `_shared/*/index.js`) with `no-cache`. [`sail serve`](./serve-mode#caching) does both.
+- When deploying over an earlier version, keep the old hashed files for a while: a page that loaded an old `navigator.js` may still request them.

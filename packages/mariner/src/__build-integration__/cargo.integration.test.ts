@@ -187,15 +187,13 @@ describe('cargo — serve handler', () => {
     expect(data.features).toEqual({ darkMode: true, beta: false })
   })
 
-  it('serves the navigator pointer and hashed module without cargo in them', async () => {
-    const pointer = await request('/cargo-test-serve/app1/navigator.js')
-    expect(pointer.status).toBe(200)
-    expect(pointer.body).not.toContain('Hello from server')
-
-    const manifest = loadAppBundles(serveDistDir).find((b) => b.name === 'app1')!.manifest!
-    const hashed = await request(`/cargo-test-serve/app1/${manifest.entry}`)
-    expect(hashed.status).toBe(200)
-    expect(hashed.headers['Cache-Control']).toContain('immutable')
+  it('serves navigator.js, the code, without cargo in it and always revalidated', async () => {
+    const navigator = await request('/cargo-test-serve/app1/navigator.js')
+    expect(navigator.status).toBe(200)
+    expect(navigator.body).toContain('/cargo-test-serve/app1/cargo-data.js')
+    expect(navigator.body).not.toContain('Hello from server')
+    expect(navigator.headers['Cache-Control']).toBe('no-cache')
+    expect(loadAppBundles(serveDistDir).find((b) => b.name === 'app1')!.manifest!.entry).toBe('navigator.js')
   })
 
   it('apps without cargo have no cargo-data route', async () => {

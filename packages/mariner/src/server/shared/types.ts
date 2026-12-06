@@ -1,3 +1,5 @@
+import type { LinkMode } from '../link/types'
+
 /**
  * The `shared` option of a Mariner config: dependencies loaded from one URL by every app that
  * lists them, instead of being bundled into each app. Bundling stays the default.
@@ -27,12 +29,18 @@ export type SharedPackageBuild = {
   /** Version that was built: the highest installed version on the line */
   version: string
   line: string
-  /** Specifier → stable pointer, relative to the shared dir (`react/jsx-runtime` → `react@19/jsx-runtime.js`) */
+  /**
+   * Specifier → stable pointer, relative to the shared dir (`react/jsx-runtime` → `react@19/jsx-runtime.js`).
+   * `--import-map` builds write one per entry; by default there are none (the code imports `entries` by
+   * their hashed URLs), except for an import the link step keeps on its pointer (a cycle)
+   */
   pointers: Record<string, string>
-  /** Specifier → content-hashed module the pointer re-exports, relative to the shared dir */
+  /** Specifier → its content-hashed module, relative to the shared dir */
   entries: Record<string, string>
   /** Apps that load this package from the shared dir (directly or through another shared package) */
   apps: string[]
+  /** How the package's code imports other shared packages: `pinned` (the default) or `pointer` (`--import-map`). Absent: `pointer` */
+  links?: LinkMode
 }
 
 /**
@@ -44,6 +52,8 @@ export type SharedPackageManifest = SharedPackageBuild & {
   files: string[]
   /** Subresource integrity (sha384) of every JavaScript module in `files` */
   integrity: Record<string, string>
+  /** What the link step pinned in the package's modules: each stable `_shared` URL → the hashed URL imported instead */
+  pins?: Record<string, string>
 }
 
 /** `_shared/mariner-shared.json`: what the shared dir holds, indexed from the package manifests */

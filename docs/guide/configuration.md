@@ -105,7 +105,7 @@ Mariner adds these plugins automatically during dev and build. You don't need to
 | `resolveVirtualNavigators` | Resolves `navigator:*` imports                                                        |
 | `resolveCargo`             | Transforms `useCargo()` calls                                                         |
 | `buildAssetUrls`           | Sets the build's `base` and asset URLs (build only)                                   |
-| Navigator output           | Writes the pointer, hashed module and `mariner-manifest.json` (build only)            |
+| Navigator output           | Writes `mariner-manifest.json` (and the pointer with `--import-map`) (build only)     |
 
 These run alongside your user plugins. The cargo plugin runs without `enforce`, meaning it executes after framework plugins like `@vitejs/plugin-vue` — this ensures `<script setup>` is already compiled when the `useCargo()` transform runs.
 
@@ -141,7 +141,7 @@ export default defineMarinerConfig({
 ```
 
 ::: tip
-Sharing `vue` loads it from `/_shared/vue@3/index.js`, built once for every app that shares it. This avoids bundling Vue into every microfrontend, reducing total download size and ensuring all apps share the same Vue instance. See [Shared Dependencies](./shared-dependencies).
+Sharing `vue` loads it from `/_shared/vue@3/` (its content-hashed module, which the build links the apps to), built once for every app that shares it. This avoids bundling Vue into every microfrontend, reducing total download size and ensuring all apps share the same Vue instance. See [Shared Dependencies](./shared-dependencies).
 :::
 
 ### React with Shared React

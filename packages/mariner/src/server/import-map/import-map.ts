@@ -83,7 +83,8 @@ export const composeImportMap = (options: ImportMapOptions): ImportMapResult => 
 
   for (const manifest of manifests) {
     const entry = url(manifest.name, manifest.entry)
-    imports[url(manifest.name, manifest.pointer)] = entry
+    // Without a pointer (a pinned build), navigator.js is the entry itself: nothing to map
+    if (manifest.pointer) imports[url(manifest.name, manifest.pointer)] = entry
     if (options.navigatorNames !== false) imports[`navigator:${manifest.name}`] = entry
     for (const [file, hash] of Object.entries(manifest.integrity)) integrity[url(manifest.name, file)] = hash
 

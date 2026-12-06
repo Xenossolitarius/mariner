@@ -111,9 +111,18 @@ To consume the microfrontend, import the navigator module from any HTML page:
 </html>
 ```
 
-::: info
-In production, you would point to the built navigator asset rather than the dev server URL. Use `sail build` to generate production-ready output.
-:::
+In production, it is the same one script, pointed at the build. `sail build --all` writes `dist/my-app/navigator.js`, the app's code with every import linked; deploy `dist/` and import it from where it is served:
+
+```html
+<div id="app"></div>
+<script type="module">
+  import { navigator } from 'https://mfe.example.com/my-app/navigator.js'
+
+  navigator.mount('#app')
+</script>
+```
+
+The page needs no import map: the navigator loads its chunks, its [shared dependencies](../guide/shared-dependencies) and the other apps it imports by itself. See [Building for Production](../guide/building#one-script-tag).
 
 ## 6. Import from Other Apps
 

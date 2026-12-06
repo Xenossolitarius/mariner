@@ -7,6 +7,7 @@ import { FILES } from '../../constants'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
 import type { MarinerProject } from '../../setup/setup'
+import type { LinkMode } from '../link/types'
 import type { SharedUsage } from '../shared/types'
 
 /**
@@ -18,15 +19,24 @@ export type AppManifest = {
   version: 1
   /** Slugified app name (the `navigator:<name>` it is imported as) */
   name: string
-  /** Content-hashed navigator module: the real code, safe to cache forever */
+  /**
+   * The navigator module, the code a page loads first: `navigator.js` itself (the default), or a
+   * content-hashed `navigator-[hash].js` that `pointer` re-exports (`--import-map`)
+   */
   entry: string
-  /** Stable `navigator.js` that re-exports `entry`; the URL other apps and host pages import */
-  pointer: string
+  /**
+   * `--import-map` only: the stable `navigator.js` that re-exports `entry`. Absent in the default mode,
+   * where `entry` is `navigator.js`
+   */
+  pointer?: string
   /** Names the navigator exports */
   exports: string[]
-  /** Every immutable (content-hashed) file of the app: entry, chunks and assets */
+  /**
+   * Every immutable (content-hashed) file of the app: chunks and assets, and `entry` when it is hashed
+   * (`--import-map`). Never `navigator.js`, which changes with every build
+   */
   files: string[]
-  /** Subresource integrity (sha384) of every JavaScript module in `files` */
+  /** Subresource integrity (sha384) of every JavaScript module of the app: `entry` and the modules in `files` */
   integrity: Record<string, string>
   /** Other navigators this one imports (statically or lazily) */
   navigators: string[]
@@ -34,6 +44,10 @@ export type AppManifest = {
   shared: Record<string, SharedUsage>
   /** How cargo is delivered: baked into the build, loaded per request (SSR), or not used */
   cargo: 'baked' | 'runtime' | null
+  /** How the code reaches `_shared/`: hashed URLs (`pinned`, the default) or pointers (`--import-map`). Absent: `pointer` */
+  links?: LinkMode
+  /** What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead */
+  pins?: Record<string, string>
 }
 
 export type NavigatorOutputOptions = {
@@ -44,6 +58,11 @@ export type NavigatorOutputOptions = {
   rootBase?: string
   /** Shared dependencies each app resolved to `/_shared/` during the build */
   sharedUsage?: (mariner: string) => Record<string, SharedUsage>
+  /**
+   * `pinned` (default): `navigator.js` stays the code. `pointer` (`--import-map`): the entry becomes a
+   * content-hashed `navigator-[hash].js` and `navigator.js` a pointer re-exporting it
+   */
+  links?: LinkMode
 }
 
 const HASH_LENGTH = 8
@@ -67,15 +86,23 @@ export const createPointerSource = (hashedFileName: string, exportNames: string[
 const navigatorUrlPattern = (rootBase?: string) =>
   new RegExp(`^${escapeRegExp(urlBase(rootBase))}/([^/]+)/navigator\\.js$`)
 
-/** Chunks reachable from an entry (static and dynamic imports), excluding the entry itself */
-const reachableChunks = (bundle: Rolldown.OutputBundle, entryFileName: string) => {
+/**
+ * Chunks reachable from an entry (static and dynamic imports), excluding the entry itself. In a shared
+ * fleet another app's entry is not a chunk of this one: it is that app's `navigator.js` (its stable URL),
+ * imported like any other navigator, so it is reported in `navigators` and its chunks are its own.
+ */
+const reachableChunks = (bundle: Rolldown.OutputBundle, entryFileName: string, otherEntries: Map<string, string>) => {
   const seen = new Set<string>()
   const externals = new Set<string>()
+  const navigators = new Set<string>()
   const visit = (fileName: string) => {
     const chunk = bundle[fileName]
     if (!chunk || chunk.type !== 'chunk') return
     for (const id of [...chunk.imports, ...chunk.dynamicImports]) {
-      if (bundle[id]) {
+      const other = otherEntries.get(id)
+      if (other !== undefined) {
+        navigators.add(other)
+      } else if (bundle[id]) {
         if (!seen.has(id) && id !== entryFileName) {
           seen.add(id)
           visit(id)
@@ -86,7 +113,7 @@ const reachableChunks = (bundle: Rolldown.OutputBundle, entryFileName: string) =
     }
   }
   visit(entryFileName)
-  return { chunks: [...seen], externals: [...externals] }
+  return { chunks: [...seen], externals: [...externals], navigators: [...navigators] }
 }
 
 /** Module id of the project's navigator as Vite reports it: real path, forward slashes */
@@ -120,12 +147,14 @@ const exists = (file: string) =>
   )
 
 /**
- * Turns each navigator entry into a stable pointer + an immutable content-hashed module, and
- * writes the app manifest. Runs after the files are written, so the hash covers the final bytes
- * (vite-plugin-css-injected-by-js rewrites the entry after Rolldown has hashed it).
+ * Writes each app's manifest. With `links: 'pointer'` (`--import-map`) it first turns the navigator
+ * entry into a stable pointer + an immutable content-hashed module; by default `navigator.js` stays the
+ * code. Runs after the files are written, so hashes cover the final bytes (vite-plugin-css-injected-by-js
+ * rewrites the entry after Rolldown has hashed it).
  */
 export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
   const ownNavigator = navigatorUrlPattern(options.rootBase)
+  const links = options.links ?? 'pinned'
 
   return {
     name: 'mariner-navigator-output',
@@ -136,27 +165,34 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
       const outDir = outputOptions.dir
       if (!outDir) return
 
-      for (const { project, chunk } of entryChunks(bundle, options.projects)) {
+      const entries = entryChunks(bundle, options.projects)
+      for (const { project, chunk } of entries) {
         const name = project.mariner!
         const appDir = path.join(outDir, path.dirname(chunk.fileName))
         const entryPath = path.join(outDir, chunk.fileName)
         const relative = (fileName: string) =>
           path.relative(appDir, path.join(outDir, fileName)).split(path.sep).join('/')
+        const otherEntries = new Map(
+          entries
+            .filter((other) => other.chunk !== chunk)
+            .map((other) => [other.chunk.fileName, other.project.mariner!]),
+        )
+        const { chunks, externals, navigators: inBuild } = reachableChunks(bundle, chunk.fileName, otherEntries)
 
-        // Hash the final bytes, minus the sourcemap comment (it names the file being renamed)
         let code = await fs.readFile(entryPath, 'utf-8')
-        const hash = contentHash(code.replace(SOURCEMAP_COMMENT, ''))
-        const hashedName = `${FILES.navigator}-${hash}.js`
-
-        if (await exists(`${entryPath}.map`)) {
-          await fs.rename(`${entryPath}.map`, path.join(appDir, `${hashedName}.map`))
-          code = code.replace(SOURCEMAP_COMMENT, `\n//# sourceMappingURL=${hashedName}.map\n`)
+        let entry = path.basename(chunk.fileName)
+        if (links === 'pointer') {
+          // Hash the final bytes, minus the sourcemap comment (it names the file being renamed)
+          entry = `${FILES.navigator}-${contentHash(code.replace(SOURCEMAP_COMMENT, ''))}.js`
+          if (await exists(`${entryPath}.map`)) {
+            await fs.rename(`${entryPath}.map`, path.join(appDir, `${entry}.map`))
+            code = code.replace(SOURCEMAP_COMMENT, `\n//# sourceMappingURL=${entry}.map\n`)
+          }
+          await fs.writeFile(path.join(appDir, entry), code)
+          await fs.writeFile(entryPath, createPointerSource(entry, chunk.exports))
         }
-        await fs.writeFile(path.join(appDir, hashedName), code)
-        await fs.writeFile(entryPath, createPointerSource(hashedName, chunk.exports))
 
-        const { chunks, externals } = reachableChunks(bundle, chunk.fileName)
-        const integrity: Record<string, string> = { [hashedName]: subresourceIntegrity(code) }
+        const integrity: Record<string, string> = { [entry]: subresourceIntegrity(code) }
         for (const fileName of chunks) {
           integrity[relative(fileName)] = subresourceIntegrity(await fs.readFile(path.join(outDir, fileName)))
         }
@@ -165,21 +201,24 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           .filter((file) => file.type === 'asset' && !file.fileName.startsWith('.vite/'))
           .map((file) => relative(file.fileName))
 
-        const navigators = externals
-          .map((id) => ownNavigator.exec(id)?.[1])
-          .filter((other): other is string => !!other && other !== name)
+        const navigators = [...externals.map((id) => ownNavigator.exec(id)?.[1]), ...inBuild].filter(
+          (other): other is string => !!other && other !== name,
+        )
 
         const manifest: AppManifest = {
           version: 1,
           name,
-          entry: hashedName,
-          pointer: path.basename(chunk.fileName),
+          entry,
+          ...(links === 'pointer' && { pointer: path.basename(chunk.fileName) }),
           exports: [...chunk.exports].sort(),
-          files: [hashedName, ...chunks.map(relative), ...assets],
+          // navigator.js is never immutable: by default it is the code, and it changes with every build
+          files: [...(links === 'pointer' ? [entry] : []), ...chunks.map(relative), ...assets],
           integrity,
           navigators: [...new Set(navigators)].sort(),
           shared: options.sharedUsage?.(name) ?? {},
           cargo: hasCargo(project.root) ? (options.ssr ? 'runtime' : 'baked') : null,
+          links,
+          pins: {},
         }
         await fs.writeFile(path.join(appDir, FILES.manifest), JSON.stringify(manifest, null, 2) + '\n')
       }

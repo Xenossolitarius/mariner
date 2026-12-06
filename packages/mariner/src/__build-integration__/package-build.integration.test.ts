@@ -403,7 +403,9 @@ describe('package build — shell completion and --json', () => {
         ok: true,
         outDir: 'dist',
         apps: [{ name: 'solo', status: 'built', warnings: [] }],
-        importMap: { status: 'written', path: 'dist/importmap.json' },
+        links: 'pinned',
+        link: { status: 'linked', mode: 'pinned', apps: 1 },
+        importMap: null,
         totals: { apps: 1, built: 1, failed: 0, errors: 0 },
       })
       expect(report.apps[0].entry.bytes).toBeGreaterThan(0)

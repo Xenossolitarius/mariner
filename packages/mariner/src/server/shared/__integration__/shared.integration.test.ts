@@ -12,6 +12,7 @@ import { resolveShared } from '../resolve-shared'
 import { buildSharedDeps } from '../build-shared'
 import { indexSharedDir } from '../shared-dir'
 import { composeImportMap } from '../../import-map/import-map'
+import { linkDist } from '../../link/link'
 import type { SharedConfig, SharedUsage } from '../types'
 
 // Real Vite builds against fake packages in a temp dir:
@@ -262,7 +263,8 @@ describe('buildSharedDeps', () => {
     })
     manifest('app-b', { 'core-lib@1': usage('core-lib', '1.3.0', '1', ['core-lib']) })
     write(path.join(distRoot, 'not-an-app/readme.txt'), 'x')
-    result = await buildSharedDeps({ distRoot, mode: 'production', projects })
+    // The pointers of an --import-map build; the default (linked) is below
+    result = await buildSharedDeps({ distRoot, mode: 'production', projects, links: 'pointer' })
   }, 60000)
 
   it('builds every package once per compatibility line', () => {
@@ -351,7 +353,7 @@ describe('buildSharedDeps', () => {
         shared,
         cargo: null,
       } satisfies AppManifest)
-      await buildSharedDeps({ distRoot: dir, mode: 'production', projects })
+      await buildSharedDeps({ distRoot: dir, mode: 'production', projects, links: 'pointer' })
       return dir
     }
     const first = await job('job-a', 'app-a', { 'esm-lib@2': usage('esm-lib', '2.1.0', '2', ['esm-lib']) })
@@ -370,6 +372,62 @@ describe('buildSharedDeps', () => {
     expect(missingShared).toEqual({})
     expect(map.imports['/_shared/esm-lib@2/index.js']).toMatch(/^\/_shared\/esm-lib@2\/index-[\w-]+\.js$/)
     expect(map.imports['/_shared/core-lib@1/index.js']).toMatch(/^\/_shared\/core-lib@1\/index-[\w-]+\.js$/)
+  }, 60000)
+
+  it('by default writes no pointers: the link step points every import at the hashed modules', async () => {
+    const linked = path.join(root, 'dist-linked')
+    write(path.join(linked, 'app-a/mariner-manifest.json'), {
+      version: 1,
+      name: 'app-a',
+      entry: 'navigator.js',
+      exports: ['navigator'],
+      files: [],
+      integrity: { 'navigator.js': 'sha384-as-built' },
+      navigators: [],
+      shared: {
+        'ui-lib@1': usage('ui-lib', '1.0.0', '1', ['ui-lib']),
+        'esm-lib@2': usage('esm-lib', '2.1.0', '2', ['esm-lib/feature']),
+      },
+      cargo: null,
+      links: 'pinned',
+    } satisfies AppManifest)
+    write(
+      path.join(linked, 'app-a/navigator.js'),
+      'import { ui } from "/_shared/ui-lib@1/index.js"\nexport const navigator = () => import("/_shared/esm-lib@2/feature.js")\n',
+    )
+    const built = await buildSharedDeps({ distRoot: linked, mode: 'production', projects })
+    const ui = built!.packages.find((pkg) => pkg.name === 'ui-lib')!
+    expect(ui).toMatchObject({ pointers: {}, links: 'pinned' })
+    expect(fs.existsSync(path.join(linked, '_shared/ui-lib@1/index.js'))).toBe(false)
+    // Built, ui-lib imports core-lib by its stable URL, which has no file: the link step pins it
+    expect(fs.readFileSync(path.join(linked, '_shared', ui.entries['ui-lib']), 'utf8')).toContain(
+      '"/_shared/core-lib@1/index.js"',
+    )
+
+    const result = await linkDist({ distRoot: linked })
+    expect(result).toMatchObject({ mode: 'pinned', apps: ['app-a'], missingShared: {}, cycles: [], missingFiles: [] })
+    const index = JSON.parse(fs.readFileSync(path.join(linked, '_shared/mariner-shared.json'), 'utf8'))
+    const entryOf = (name: string, specifier = name) =>
+      `/_shared/${index.packages.find((pkg: { name: string }) => pkg.name === name).entries[specifier]}`
+    // ui-lib's code changed, so it has a new hash; the app imports that one
+    expect(entryOf('ui-lib')).not.toBe(`/_shared/${ui.entries['ui-lib']}`)
+    const uiCode = fs.readFileSync(path.join(linked, entryOf('ui-lib')), 'utf8')
+    expect(uiCode).toContain(`"${entryOf('core-lib')}"`)
+    expect(uiCode).toContain(`"${entryOf('core-lib', 'core-lib/extra')}"`)
+    expect(uiCode).not.toContain('/_shared/core-lib@1/index.js')
+    expect(fs.existsSync(path.join(linked, '_shared', ui.entries['ui-lib']))).toBe(false)
+    const app = fs.readFileSync(path.join(linked, 'app-a/navigator.js'), 'utf8')
+    expect(app).toContain(`from "${entryOf('ui-lib')}"`)
+    expect(app).toContain(`import("${entryOf('esm-lib', 'esm-lib/feature')}")`)
+    expect(index.files).toContain(entryOf('ui-lib').slice('/_shared/'.length))
+    const manifest = JSON.parse(fs.readFileSync(path.join(linked, 'app-a/mariner-manifest.json'), 'utf8'))
+    expect(manifest.pins).toEqual({
+      '/_shared/esm-lib@2/feature.js': entryOf('esm-lib', 'esm-lib/feature'),
+      '/_shared/ui-lib@1/index.js': entryOf('ui-lib'),
+    })
+    expect(manifest.integrity['navigator.js']).toBe(subresourceIntegrity(app))
+
+    expect((await linkDist({ distRoot: linked })).changed).toEqual([])
   }, 60000)
 
   it('fails clearly when a package is installed for none of the apps being built', async () => {

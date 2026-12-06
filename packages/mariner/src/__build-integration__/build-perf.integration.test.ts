@@ -133,7 +133,7 @@ describe('build performance — output sizes', () => {
   it('navigator module sizes: leaf nodes < 1KB, apps that share their framework stay small', async () => {
     const sizes: Record<string, number> = {}
     for (const app of Object.keys(SIZE_LIMITS)) {
-      // navigator.js is a one-line pointer; measure the hashed module it re-exports
+      // The navigator module: navigator.js (linked), or the hashed module it re-exports (--import-map)
       const navPath = path.join(outputDir, app, 'navigator.js')
       if (fss.existsSync(navPath)) {
         sizes[app] = (await fs.stat(await navigatorEntryPath(path.join(outputDir, app)))).size

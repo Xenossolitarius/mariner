@@ -98,24 +98,28 @@ describe('guidedFlow', () => {
   })
 
   it('a fleet, and every app, become their flags', async () => {
-    answers({ select: ['build', 'vue'], apps: [['app1', 'shared']], confirm: [false], text: [''] })
+    answers({ select: ['build', 'vue'], apps: [['app1', 'shared']], confirm: [false, false], text: [''] })
     expect(await guidedFlow(program)).toEqual(['build', '-f', 'vue'])
 
     answers({ select: ['generate', ''], apps: [['app1', 'app2', 'shared']] })
     expect(await guidedFlow(program)).toEqual(['generate', '-a'])
   })
 
-  it('build asks for SSR and the public URL', async () => {
-    answers({ select: ['build', ''], apps: [['app2']], confirm: [true], text: [' https://cdn.example.com '] })
+  it('build asks for SSR, the import map and the public URL', async () => {
+    answers({ select: ['build', ''], apps: [['app2']], confirm: [true, true], text: [' https://cdn.example.com '] })
 
     expect(await guidedFlow(program)).toEqual([
       'build',
       '-n',
       'app2',
       '--ssr',
+      '--import-map',
       '--public-url',
       'https://cdn.example.com',
     ])
+    expect(vi.mocked(clack.confirm).mock.calls[1][0].message).toBe(
+      'Write an import map (stable pointers instead of linked code)?',
+    )
   })
 
   it('preselects the last choices: the command, the fleet, the apps and the options', async () => {
@@ -123,7 +127,7 @@ describe('guidedFlow', () => {
       last: 'build',
       commands: { build: { fleet: 'vue', navigator: ['app1', 'gone'], ssr: true, publicUrl: 'https://cdn.test' } },
     })
-    answers({ select: ['build', 'vue'], apps: [['app1']], confirm: [true], text: ['https://cdn.test'] })
+    answers({ select: ['build', 'vue'], apps: [['app1']], confirm: [true, false], text: ['https://cdn.test'] })
 
     await guidedFlow(program)
 
@@ -156,7 +160,7 @@ describe('guidedFlow', () => {
     expect(setup).not.toHaveBeenCalled()
   })
 
-  it('serve and map need an existing build directory', async () => {
+  it('serve, link and map need an existing build directory', async () => {
     const exists = vi.spyOn(fs, 'existsSync').mockReturnValue(false)
     answers({ select: ['map'], text: ['out', ''] })
 
@@ -166,6 +170,10 @@ describe('guidedFlow', () => {
     expect(validate('nope')).toBe('No build in nope')
     exists.mockReturnValue(true)
     expect(validate('out')).toBeUndefined()
+
+    answers({ select: ['link'], text: ['merged'] })
+    expect(await guidedFlow(program)).toEqual(['link', '--dist', 'merged'])
+    expect(setup).not.toHaveBeenCalled()
   })
 
   it('skips the questions an environment variable answers', async () => {
@@ -199,6 +207,7 @@ describe('guidedFlow', () => {
       'build',
       'serve',
       'generate',
+      'link',
       'map',
       'doctor',
     ])

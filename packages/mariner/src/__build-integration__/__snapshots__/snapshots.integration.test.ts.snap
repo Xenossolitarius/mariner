@@ -4,7 +4,6 @@ exports[`snapshot tests > dist file listing per app > app1 file listing matches 
 [
   ".vite",
   "mariner-manifest.json",
-  "navigator-[hash].js",
   "navigator.js",
   "vite.svg",
 ]
@@ -14,7 +13,6 @@ exports[`snapshot tests > dist file listing per app > app3 file listing matches 
 [
   ".vite",
   "mariner-manifest.json",
-  "navigator-[hash].js",
   "navigator.js",
   "react-[hash].svg",
   "vite.svg",
@@ -25,7 +23,6 @@ exports[`snapshot tests > dist file listing per app > lazy file listing matches 
 [
   ".vite",
   "mariner-manifest.json",
-  "navigator-[hash].js",
   "navigator.js",
   "vite.svg",
 ]
@@ -35,7 +32,6 @@ exports[`snapshot tests > dist file listing per app > shared file listing matche
 [
   ".vite",
   "mariner-manifest.json",
-  "navigator-[hash].js",
   "navigator.js",
   "vite.svg",
 ]
@@ -173,7 +169,7 @@ exports[`snapshot tests > navigator.js import/export structure > app1 imports ma
     "navigator",
   ],
   "imports": [
-    "/_shared/vue@3/index.js",
+    "/_shared/vue@3/index-[hash].js",
     "/lazy/navigator.js",
     "/shared/navigator.js",
   ],
@@ -186,7 +182,7 @@ exports[`snapshot tests > navigator.js import/export structure > app2 imports ma
     "navigator",
   ],
   "imports": [
-    "/_shared/vue@3/index.js",
+    "/_shared/vue@3/index-[hash].js",
     "/envs/navigator.js",
     "/js-test/navigator.js",
     "/shared/navigator.js",
@@ -200,9 +196,9 @@ exports[`snapshot tests > navigator.js import/export structure > app3 imports ma
     "navigator",
   ],
   "imports": [
-    "/_shared/react-dom@19/client.js",
-    "/_shared/react@19/index.js",
-    "/_shared/react@19/jsx-runtime.js",
+    "/_shared/react-dom@19/client-[hash].js",
+    "/_shared/react@19/index-[hash].js",
+    "/_shared/react@19/jsx-runtime-[hash].js",
   ],
 }
 `;
@@ -241,7 +237,7 @@ exports[`snapshot tests > navigator.js import/export structure > shared imports 
     "useCounter",
   ],
   "imports": [
-    "/_shared/pinia@4/index.js",
+    "/_shared/pinia@4/index-[hash].js",
   ],
 }
 `;

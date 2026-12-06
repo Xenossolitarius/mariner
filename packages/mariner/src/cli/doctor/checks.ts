@@ -6,6 +6,7 @@ import type { MarinerUserConfig } from '../../config'
 import { FILES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
 import { CERTIFICATE_DAYS, CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
+import { linkDist, linkModes, linkProblems } from '../../server/link/link'
 import { checkableRange, rangeMismatchMessage } from '../../server/shared/ranges'
 import {
   compareVersions,
@@ -34,6 +35,8 @@ export type DoctorContext = DoctorWorkspace & {
   hostname: string
   /** Where `sail build` writes: `{dist}/{rootBase}`, absolute */
   distRoot: string
+  /** The base path the build is served from (its URLs start with `/{rootBase}/`) */
+  rootBase: string
   /** Now, in milliseconds (tests pass their own) */
   now: number
   /** Whether a port is free (tests pass their own) */
@@ -397,7 +400,54 @@ export const typesCheck = (context: DoctorContext): DoctorCheck => {
 
 // Build
 
-/** The import map of `{dist}/{rootBase}` against the apps built there (it is optional; a stale one misleads) */
+/**
+ * How the code of `{dist}/{rootBase}` reaches `_shared/`: linked (`sail build`: every import of a shared
+ * package names its hashed module) or by pointers (`sail build --import-map`). A dry run of the link step
+ * finds what a page would miss (a module the dir lacks) and what is not linked yet (a dir merged from
+ * separate builds, before `sail link`).
+ */
+export const linksCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
+  const dir = relative(context, context.distRoot)
+  if (!fs.existsSync(context.distRoot)) return check('links', 'build', 'skip', M.BUILD_NONE(dir))
+  if (readAppManifests(context.distRoot).length === 0) return check('links', 'build', 'skip', M.BUILD_NO_APPS(dir))
+  const modes = linkModes(context.distRoot)
+  if (modes.pinned.length > 0 && modes.pointer.length > 0) {
+    return check(
+      'links',
+      'build',
+      'warn',
+      M.LINKS_MIXED(dir),
+      [M.LINKS_MIXED_PINNED(modes.pinned), M.LINKS_MIXED_POINTER(modes.pointer)],
+      M.LINKS_MIXED_FIX,
+    )
+  }
+  const mode = modes.pinned.length > 0 ? 'pinned' : 'pointer'
+  let result: Awaited<ReturnType<typeof linkDist>>
+  try {
+    result = await linkDist({ distRoot: context.distRoot, rootBase: context.rootBase, mode, dryRun: true })
+  } catch (error) {
+    return check('links', 'build', 'fail', M.LINKS_UNREADABLE(dir), [(error as Error).message], M.LINKS_REBUILD_FIX)
+  }
+  const problems = linkProblems(result)
+  if (problems.length > 0) {
+    return check('links', 'build', 'fail', M.LINKS_MISSING(dir), problems, M.LINKS_MISSING_FIX)
+  }
+  const apps = result.apps.length
+  if (mode === 'pointer') {
+    return result.changed.length === 0
+      ? check('links', 'build', 'ok', M.LINKS_POINTER_OK(dir, apps))
+      : check('links', 'build', 'warn', M.LINKS_POINTER_PINNED(dir), result.changed, M.LINKS_POINTER_FIX)
+  }
+  const unlinked = [...result.changed, ...result.pointersRemoved]
+  return unlinked.length === 0
+    ? check('links', 'build', 'ok', M.LINKS_OK(dir, apps, result.pinned))
+    : check('links', 'build', 'warn', M.LINKS_STALE(dir), unlinked, M.LINKS_FIX)
+}
+
+/**
+ * The import map of `{dist}/{rootBase}` against the apps built there. Only `--import-map` builds have one,
+ * and it is optional there; a stale one misleads, and linked code does not read one
+ */
 export const importMapCheck = (context: DoctorContext): DoctorCheck => {
   const dir = relative(context, context.distRoot)
   if (!fs.existsSync(context.distRoot)) return check('import-map', 'build', 'skip', M.BUILD_NONE(dir))
@@ -405,11 +455,17 @@ export const importMapCheck = (context: DoctorContext): DoctorCheck => {
   if (manifests.length === 0) return check('import-map', 'build', 'skip', M.BUILD_NO_APPS(dir))
   const file = path.join(context.distRoot, `${FILES.importMap}.json`)
   const name = relative(context, file)
+  const pinned = manifests.filter((manifest) => manifest.links === 'pinned').map((manifest) => manifest.name)
+  if (pinned.length === manifests.length) {
+    return fs.existsSync(file)
+      ? check('import-map', 'build', 'warn', M.MAP_UNUSED(name), [], M.MAP_UNUSED_FIX)
+      : check('import-map', 'build', 'skip', M.MAP_NOT_NEEDED(dir))
+  }
   let imports: Record<string, unknown>
   try {
     imports = (JSON.parse(fs.readFileSync(file, 'utf8')) as { imports?: Record<string, unknown> }).imports ?? {}
   } catch {
-    return check('import-map', 'build', 'warn', M.MAP_MISSING(dir, manifests.length), [], M.MAP_FIX)
+    return check('import-map', 'build', 'ok', M.MAP_MISSING(dir, manifests.length))
   }
   const written = mtime(file) ?? 0
   const problems = manifests.flatMap((manifest) => {
@@ -443,5 +499,5 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
   ['shared', (context) => [sharedInstalledCheck(context), sharedRangesCheck(context)]],
   ['dev', async (context) => [await portCheck(context), await hmrCheck(context), certificateCheck(context)]],
   ['types', (context) => [typesCheck(context)]],
-  ['build', (context) => [importMapCheck(context)]],
+  ['build', async (context) => [await linksCheck(context), importMapCheck(context)]],
 ]

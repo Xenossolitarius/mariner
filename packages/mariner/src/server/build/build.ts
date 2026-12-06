@@ -15,6 +15,7 @@ import { buildSharedDeps } from '../shared/build-shared'
 import { normalizeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { findCommonRoot } from '../utils/common-root'
+import type { LinkMode } from '../link/types'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
 import { buildCargo } from './build-cargo'
@@ -26,13 +27,22 @@ import {
   type BuildWarning,
   type BuildWorkerEvent,
   type ImportMapReport,
+  type LinkReport,
   type SharedBuildReport,
   type SourcedWarning,
   SHARED_TASK,
 } from './events'
 import { buildFleet } from './fleet'
 import { navigatorOutput } from './navigator-output'
-import { appOutputStats, cargoWarning, errorMessage, importMapAppWarnings, reportTotals, viteWarning } from './report'
+import {
+  appOutputStats,
+  cargoWarning,
+  errorMessage,
+  importMapAppWarnings,
+  linkAppWarnings,
+  reportTotals,
+  viteWarning,
+} from './report'
 
 /**
  * Vite's `logLevel` for a build whose lines go to a custom logger: Rolldown's native reporter prints its
@@ -93,10 +103,14 @@ export const buildNavigator = async (
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       resolveCargo({ ...appsInBuild, onRun: emit && ((run) => emit({ type: 'cargo', ...run })) }),
       buildAssetUrls({ base: servedBase(options.rootBase, project.mariner!, normalizePublicUrl(options.publicUrl)) }),
-      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage }),
+      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage, links: linkMode(options) }),
     ],
   })
 }
+
+/** The link mode of a build: pinned, unless `--import-map` */
+export const linkMode = (options: Pick<BuildServerOptions, 'importMap'>): LinkMode =>
+  options.importMap ? 'pointer' : 'pinned'
 
 const since = (started: number) => Math.round(performance.now() - started)
 
@@ -299,6 +313,7 @@ const buildShared = async (
       mode: options.env.mode,
       projects: (options.setup?.projects ?? options.projects).filter((project) => project.isValid),
       customLogger: createDevLogger(SHARED_TASK, ({ level, message }) => log(level, message), 'warn'),
+      links: linkMode(options),
     })
     shared = {
       status: 'built',
@@ -313,7 +328,60 @@ const buildShared = async (
   return { shared, warnings }
 }
 
-/** The optional import map, for pages that want it (apps work without it); what it finds about the apps */
+/**
+ * Links the whole dist dir in the build's mode: pinned (the default) points every import of a shared
+ * package at its content-hashed module; `--import-map` points them at the pointers again (what a pinned
+ * build left). Its findings are warnings in the pinned mode (the import map reports them otherwise).
+ */
+const linkStep = async (context: BuildContext) => {
+  const { options, distRoot } = context
+  const mode = linkMode(options)
+  const started = performance.now()
+  try {
+    // On demand: the parser and the link step load at the end of a build, not with the CLI
+    const { linkDist } = await import('../link/link')
+    const result = await linkDist({ distRoot, rootBase: options.rootBase, mode })
+    const link: LinkReport = {
+      status: 'linked',
+      mode,
+      pinned: result.pinned,
+      relinked: result.changed.length,
+      apps: result.apps.length,
+      packages: result.packages.length,
+      ms: since(started),
+    }
+    if (mode !== 'pinned') return { link, warnings: [] }
+    const warnings = linkAppWarnings(result)
+    if (result.removedImportMap) {
+      warnings.push({
+        app: `${FILES.importMap}.json`,
+        warning: {
+          code: 'import-map-removed',
+          message: IMPORT_MAP_REMOVED,
+        },
+      })
+    }
+    return { link, warnings }
+  } catch (error) {
+    const link: LinkReport = {
+      status: 'failed',
+      mode,
+      pinned: 0,
+      relinked: 0,
+      apps: 0,
+      packages: 0,
+      ms: since(started),
+      error: errorMessage(error),
+    }
+    return { link, warnings: [] }
+  }
+}
+
+/** What a pinned build says when it removes an import map an `--import-map` build left */
+export const IMPORT_MAP_REMOVED =
+  'removed importmap.json and importmap.js, left by an --import-map build: the code now imports hashed URLs (build with --import-map to keep a map)'
+
+/** `--import-map`: the import map, for pages that want it (apps work without it); what it finds about the apps */
 const writeMap = async (context: BuildContext) => {
   const { options, distRoot } = context
   const file = relativePath(path.join(distRoot, `${FILES.importMap}.json`))
@@ -335,10 +403,11 @@ const writeMap = async (context: BuildContext) => {
 
 /**
  * `sail build`: the isolated apps in parallel on build workers, each shared fleet in one build, then the
- * shared dependencies and the import map (both skipped when an app failed: the dist dir keeps the last
- * ones). With --ssr each app's cargo module is built with it. An app that fails does not stop the
- * others. Reports its progress to `onEvent` (without it, Vite's lines are printed) and resolves with
- * the report, `ok: false` when anything failed.
+ * shared dependencies (skipped when an app failed: the dist dir keeps the last ones), the link step over
+ * the whole dist dir (always: apps built now must link to what the dir has), and with `--import-map` the
+ * import map (skipped when anything failed). With --ssr each app's cargo module is built with it. An app
+ * that fails does not stop the others. Reports its progress to `onEvent` (without it, Vite's lines are
+ * printed) and resolves with the report, `ok: false` when anything failed.
  */
 export const createBuildServer = async (options: BuildServerOptions): Promise<BuildReport> => {
   const started = performance.now()
@@ -400,26 +469,41 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     warnings.push(...fleet.warnings)
   }
 
+  // A warning about an app of this build is that app's; the others are about apps built before, or packages
+  const attribute = (found: { app: string; warning: BuildWarning }[]) => {
+    for (const { app, warning } of found) {
+      const report = apps.find((candidate) => candidate.name === app)
+      if (report) report.warnings.push(warning)
+      else warnings.push({ source: app, ...warning })
+    }
+  }
+
   let shared: SharedBuildReport
-  let importMap: ImportMapReport
   const failed = apps.filter((app) => app.status === 'failed').length
   if (failed > 0) {
-    // The dist dir keeps the last shared dependencies and import map: not ones missing the failed apps
+    // The dist dir keeps the last shared dependencies: not ones missing the failed apps
     shared = { status: 'skipped', ms: 0, packages: [] }
     emit({ type: 'shared-end', shared, warnings: [] })
-    importMap = {
-      status: 'skipped',
-      path: relativePath(path.join(distRoot, `${FILES.importMap}.json`)),
-      entries: 0,
-      apps: 0,
-    }
-    emit({ type: 'import-map', importMap, warnings: [] })
   } else {
     const built = await buildShared(context)
     shared = built.shared
     warnings.push(...built.warnings)
+  }
 
-    if (shared.status === 'failed') {
+  // Always, whatever failed: the apps that did build must link to what the dir has
+  const linked = await linkStep(context)
+  const link = linked.link
+  attribute(linked.warnings)
+  emit({ type: 'link', link, warnings: linked.warnings })
+  // What the report says of each app built now: its output as linked
+  for (const report of apps) {
+    if (report.status === 'built') Object.assign(report, await appOutputStats(path.join(distRoot, report.name)))
+  }
+
+  let importMap: ImportMapReport | null = null
+  if (options.importMap) {
+    if (failed > 0 || shared.status === 'failed' || link.status === 'failed') {
+      // The dist dir keeps the last import map: not one missing the failed apps
       importMap = {
         status: 'skipped',
         path: relativePath(path.join(distRoot, `${FILES.importMap}.json`)),
@@ -430,17 +514,12 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     } else {
       const written = await writeMap(context)
       importMap = written.importMap
-      // A warning about an app of this build is that app's; the others are about apps built before
-      for (const { app, warning } of written.warnings) {
-        const report = apps.find((candidate) => candidate.name === app)
-        if (report) report.warnings.push(warning)
-        else warnings.push({ source: app, ...warning })
-      }
+      attribute(written.warnings)
       emit({ type: 'import-map', importMap, warnings: written.warnings })
     }
   }
 
-  const stepErrors = (shared.status === 'failed' ? 1 : 0) + (importMap.status === 'failed' ? 1 : 0)
+  const stepErrors = [shared.status, link.status, importMap?.status].filter((status) => status === 'failed').length
   const totals = reportTotals(apps, warnings, stepErrors)
   return {
     version: 1,
@@ -453,6 +532,8 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     ms: since(started),
     apps,
     shared,
+    links: linkMode(options),
+    link,
     importMap,
     warnings,
     totals,

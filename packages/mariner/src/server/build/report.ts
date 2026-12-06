@@ -5,6 +5,7 @@ import { gzip } from 'node:zlib'
 import { FILES } from '../../constants'
 import { getJSON } from '../../utils/json'
 import type { ImportMapResult } from '../import-map/import-map'
+import type { LinkResult } from '../link/link'
 import { rangeMismatchMessage } from '../shared/ranges'
 import type { AppBuildReport, BuildReport, BuildWarning, EntryReport } from './events'
 import type { AppManifest } from './navigator-output'
@@ -17,7 +18,7 @@ export const gzipSize = async (content: Buffer | string) => (await gzipAsync(con
 export type AppOutputStats = { entry: EntryReport | null; files: number; bytes: number }
 
 /**
- * A built app's entry module (size, gzip size) and its content-hashed files, from its
+ * A built app's entry module (size, gzip size) and its files (entry, chunks, assets), from its
  * `mariner-manifest.json`. No manifest (an app whose build wrote none): no entry, no files.
  */
 export const appOutputStats = async (appDir: string): Promise<AppOutputStats> => {
@@ -25,8 +26,10 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
   if (!manifest?.entry) return { entry: null, files: 0, bytes: 0 }
 
   const content = await fsp.readFile(path.join(appDir, manifest.entry))
+  // The entry is in `files` when it is content-hashed (--import-map); by default it is navigator.js
+  const files = [...new Set([manifest.entry, ...manifest.files])]
   let bytes = 0
-  for (const file of manifest.files) {
+  for (const file of files) {
     bytes += await fsp.stat(path.join(appDir, file)).then(
       (stat) => stat.size,
       () => 0,
@@ -34,7 +37,7 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
   }
   return {
     entry: { file: manifest.entry, bytes: content.length, gzip: await gzipSize(content) },
-    files: manifest.files.length,
+    files: files.length,
     bytes,
   }
 }
@@ -55,11 +58,14 @@ export const cargoWarning = (ms: number, reason: string): BuildWarning => ({
   message: `cargo failed in ${ms} ms, useCargo() returns null: ${reason}`,
 })
 
+/** What the import map or the link step finds about a dist dir's apps */
+type DistFindings = Pick<ImportMapResult, 'missingNavigators' | 'missingShared' | 'rangeMismatches'>
+
 /**
- * What the import map found about the apps, by app: navigators and shared packages an app imports
- * that the dist dir does not have, and shared versions an app's declared range does not accept
+ * What the import map (or the link step) found about the apps, by app: navigators and shared packages an
+ * app imports that the dist dir does not have, and shared versions an app's declared range does not accept
  */
-export const importMapAppWarnings = (result: ImportMapResult): { app: string; warning: BuildWarning }[] => [
+export const importMapAppWarnings = (result: DistFindings): { app: string; warning: BuildWarning }[] => [
   ...Object.entries(result.missingNavigators).flatMap(([navigator, importers]) =>
     importers.map((app) => ({
       app,
@@ -99,3 +105,20 @@ export const reportTotals = (
     errors: failed + stepErrors,
   }
 }
+
+/**
+ * What the link step found, by app or shared package: the import map's findings (missing navigators and
+ * shared modules, range mismatches), shared packages that import each other (those imports keep a pointer)
+ */
+export const linkAppWarnings = (result: LinkResult): { app: string; warning: BuildWarning }[] => [
+  ...importMapAppWarnings(result),
+  ...result.cycles.flatMap((cycle) =>
+    cycle.map((unit) => ({
+      app: unit,
+      warning: {
+        code: 'link-cycle' as const,
+        message: `${cycle.length > 1 ? `imports ${cycle.filter((other) => other !== unit).join(', ')} in a cycle` : 'imports itself in a cycle'}: those imports keep the pointer URL`,
+      },
+    })),
+  ),
+]
