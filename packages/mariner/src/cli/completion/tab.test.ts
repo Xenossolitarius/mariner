@@ -31,6 +31,13 @@ const sources: CompletionSources = {
   ]),
   fleets: vi.fn(() => [{ name: 'shared-vue', mode: 'shared', apps: ['app1', 'shared'] }]),
   modes: vi.fn(() => ['development', 'production', 'staging']),
+  releases: vi.fn((dist: string, rootBase: string): Record<string, string[]> =>
+    dist === 'dist' && rootBase === ''
+      ? { app1: ['v2', 'v1'], envs: ['pr-1'] }
+      : dist === 'build' && rootBase === 'mfe'
+        ? { app2: ['r9'] }
+        : {},
+  ),
 }
 
 /** What `sail complete -- <words>` prints: `value\tdescription` lines, then `:directive` */
@@ -105,6 +112,7 @@ describe('complete', () => {
     expect(sources.apps).not.toHaveBeenCalled()
     expect(sources.fleets).not.toHaveBeenCalled()
     expect(sources.modes).not.toHaveBeenCalled()
+    expect(sources.releases).not.toHaveBeenCalled()
   })
 })
 
@@ -130,6 +138,23 @@ describe("complete, sail's own commands", () => {
     expect(create).toEqual(expect.arrayContaining([...options, '--cargo', '--dir', '--yes']))
     expect(create).not.toContain('--port')
     expect(sailValues('doctor', '--')).toEqual(expect.arrayContaining(['--port', '--hostname', '--dist', '--json']))
+  })
+
+  it('offers check, with its options', () => {
+    expect(sailValues('')).toContain('check')
+    expect(sailValues('check', '--')).toEqual(expect.arrayContaining(['--against', '--dist', '--rootBase', '--json']))
+  })
+
+  it("offers rollback's and promote's apps (built ones first) and the typed app's releases, from --dist/--rootBase", () => {
+    expect(sailValues('rollback', '')).toEqual(['app1', 'envs', 'app2', 'shared'])
+    expect(sailValues('rollback', 'app1', '')).toEqual(['v2', 'v1'])
+    expect(sailValues('promote', 'envs', '')).toEqual(['pr-1'])
+    expect(sailValues('promote', '--dist', 'build', '--rootBase', 'mfe', 'app2', '')).toEqual(['r9'])
+    // releases: its subcommand, then the apps
+    expect(sailValues('releases', '')).toEqual(['sign', 'app1', 'envs', 'app2', 'shared'])
+    expect(sailValues('releases', 'sign', '')).toEqual(['app1', 'envs', 'app2', 'shared'])
+    expect(sailValues('releases', 'sign', 'app1', '')).toEqual(['v2', 'v1'])
+    expect(sailValues('releases', 'sign', '--')).toContain('--expires')
   })
 
   it("offers create's values: frameworks, languages, fleets, fleet modes, packages to share", () => {

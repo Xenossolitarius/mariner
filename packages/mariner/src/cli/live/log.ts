@@ -1,7 +1,17 @@
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { type DevEvent, type DevLogLevel, SERVER_SOURCE } from '../../server/dev/events'
-import { CARGO_FAILED, CARGO_RAN, NAVIGATOR_RELOADED, REQUEST_LINE, SHARED_BUILT, SHARED_FAILED } from '../messages'
+import {
+  CARGO_FAILED,
+  CARGO_RAN,
+  NAVIGATOR_RELOADED,
+  REQUEST_LINE,
+  SHARED_BUILT,
+  SHARED_FAILED,
+  TYPES_CHANGED,
+  TYPES_KEPT,
+  TYPES_UPDATED,
+} from '../messages'
 import { hasColors, type LabelColor, labelColor, style } from '../ui'
 
 /** One line of the dev console: who it is about, how bad it is, what it says */
@@ -35,6 +45,20 @@ export const describeEvent = (event: DevEvent): LiveLine => {
       }
     case 'shared-error':
       return { source: event.source, level: 'error', text: SHARED_FAILED(event.package, event.message) }
+    case 'types': {
+      // Labeled with the one app it generated, else the server's label and the apps in the text
+      const one = event.source !== SERVER_SOURCE
+      const generated = event.apps.filter((app) => !event.failed.some((failure) => failure.app === app))
+      const lines = [
+        ...(event.file ? [TYPES_UPDATED(event.file, event.ms, one ? undefined : generated)] : []),
+        ...event.failed.map(({ app, error }) => TYPES_KEPT(error, one ? undefined : app)),
+      ]
+      return {
+        source: event.source,
+        level: event.failed.length > 0 ? 'warn' : 'info',
+        text: (event.changed ? TYPES_CHANGED(path.basename(event.changed)) : '') + lines.join('\n'),
+      }
+    }
   }
 }
 
@@ -52,6 +76,8 @@ export type LivePrinter = {
   line: (line: LiveLine) => void
   /** Prints a dev server event */
   event: (event: DevEvent) => void
+  /** The labels to pad to from now on (the dev console's `r` changed the apps) */
+  setLabels: (labels: string[]) => void
 }
 
 /**
@@ -66,7 +92,8 @@ export const createLivePrinter = ({
   stderr = process.stderr,
   now = () => new Date(),
 }: LivePrinterOptions): LivePrinter => {
-  const width = Math.max(0, ...labels.map((label) => label.length + 2))
+  const widthOf = (labels: string[]) => Math.max(0, ...labels.map((label) => label.length + 2))
+  let width = widthOf(labels)
 
   const line = ({ source, level, text }: LiveLine) => {
     const stream = level === 'info' ? stdout : stderr
@@ -82,5 +109,11 @@ export const createLivePrinter = ({
     stream.write(`${prefix}${body.split('\n').join(`\n${indent}`)}\n`)
   }
 
-  return { line, event: (event) => line(describeEvent(event)) }
+  return {
+    line,
+    event: (event) => line(describeEvent(event)),
+    setLabels: (labels) => {
+      width = widthOf(labels)
+    },
+  }
 }

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mariner islands</title>
+    <style>
+      /* The apps' CSS makes the body a centering flex row: one block container keeps the page in a column */
+      main {
+        width: 100%;
+      }
+      mariner-island {
+        display: block;
+        margin: 1rem 0;
+        border: 1px dashed #888;
+      }
+    </style>
+    <!-- sail dev's import map, with React Fast Refresh's preamble (React apps need it in dev): first, classic -->
+    <script src="http://localhost:3000/importmap.js"></script>
+    <!-- The island runtime: <mariner-island name="app1"> loads http://localhost:3000/app1/navigator.js -->
+    <script type="module" src="http://localhost:3000/mariner-island.js"></script>
+  </head>
+  <body>
+    <main>
+      <p>
+        <button type="button" id="rename">Change the first island's title</button>
+        <button type="button" id="remove">Remove the React island</button>
+      </p>
+
+      <!-- Two islands of one app: two instances, each with its own state -->
+      <mariner-island id="first" name="app1" props='{"title":"First app1"}'><p>Loading app1…</p></mariner-island>
+      <mariner-island name="app1" props='{"title":"Second app1"}'><p>Loading app1…</p></mariner-island>
+
+      <mariner-island id="react" name="app3" props='{"title":"React island"}' loading="idle">
+        <p>Loading app3…</p>
+      </mariner-island>
+
+      <!-- Loaded once it scrolls into view -->
+      <div style="height: 120vh"></div>
+      <mariner-island name="tailwind-vue" loading="visible"><p>tailwind-vue loads when you get here</p></mariner-island>
+    </main>
+
+    <script type="module">
+      let renamed = 0
+      document.querySelector('#rename').addEventListener('click', () => {
+        // An attribute change updates the app; it keeps its state (try the counters first)
+        document.querySelector('#first').setAttribute('props', JSON.stringify({ title: `Renamed ${++renamed}` }))
+      })
+      document.querySelector('#remove').addEventListener('click', () => document.querySelector('#react')?.remove())
+      document.addEventListener('mariner-island:mount', (event) => console.log('mounted', event.detail))
+      document.addEventListener('mariner-island:error', (event) => console.error('island failed', event.detail))
+    </script>
+  </body>
+</html>

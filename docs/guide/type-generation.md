@@ -26,20 +26,49 @@ sail generate [options]
 
 ## Output
 
-The command produces a `.mariner/mariner.d.ts` file at the workspace root. This file contains `declare module` blocks for each app:
+The command produces a `.mariner/mariner.d.ts` file at the workspace root. This file contains `declare module` blocks for each app, and the `MarinerIslands` interface:
 
 ```ts
 // .mariner/mariner.d.ts (auto-generated)
 declare module 'navigator:shared' {
   export const pinia: import('pinia').Pinia
   export const useCounter: import('pinia').StoreDefinition<...>
-  export const navigator: import('mariner-fe/navigator').Navigator
 }
 
 declare module 'navigator:app1' {
   export const cargo: { greeting: string; timestamp: number }
-  export const navigator: import('mariner-fe/navigator').Navigator
+  export type App1Props = { title?: string }
+  export const navigator: import('mariner-fe/navigator').Navigator<App1Props>
 }
+
+/** The props of each app's navigator, for typed <mariner-island> elements (`MarinerIslandElement<'app1'>`) */
+interface MarinerIslands {
+  'app1': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:app1').navigator>
+}
+```
+
+## Navigator Props
+
+A navigator's type carries its props: `Navigator<App1Props>` above. Another app that mounts app1 through `navigator:app1` gets them checked:
+
+```ts
+import { navigator } from 'navigator:app1'
+
+navigator.mount('#app1', { title: 'Hello' }) // ✅
+navigator.mount('#app1', { title: 42 }) // ❌ Type 'number' is not assignable to type 'string'
+```
+
+The props are what the navigator's adapter infers or is given (see [Typing Props](./navigators#typing-props)). A Vue navigator should give them explicitly (`createVueNavigator<App1Props>(App)`): the declarations are built without the Vue compiler, so they cannot read a `.vue` file's `defineProps`, and the navigator would take any props. A React navigator's are its component's. `NavigatorProps<typeof navigator>` extracts them.
+
+## Typed Islands
+
+The `MarinerIslands` interface maps every TypeScript app that exports a navigator to its props. It is global, and `mariner-fe/island` reads it: `MarinerIslandElement<'app1'>` types its `props` as app1's. See [Islands](./islands#typed-islands).
+
+```ts
+import type { MarinerIslandElement } from 'mariner-fe/island'
+
+const island = document.querySelector<MarinerIslandElement<'app1'>>('mariner-island[name="app1"]')
+if (island) island.props = { title: 'Hello' } // checked against App1Props
 ```
 
 ::: warning
@@ -130,10 +159,10 @@ Re-run `sail generate` when:
 
 - Adding a new app to the workspace
 - Changing a navigator's exports (adding, removing, or renaming exports)
-- Changing the types of existing exports
+- Changing the types of existing exports, a navigator's props included
 - Switching a navigator from `.js` to `.ts`
 
-In `sail dev`, <kbd>t</kbd> does it for the apps that run; [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
+`sail dev` does it for the apps it runs: when a TypeScript app's navigator, or a script its relative imports reach, changes, it generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping the other apps' (see [Types Follow the Navigators](./dev-server#types-follow-the-navigators); `--no-types` turns it off). <kbd>t</kbd> generates every app that runs. [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
 
 You do **not** need to re-run when:
 

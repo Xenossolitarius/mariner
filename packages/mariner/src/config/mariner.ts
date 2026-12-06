@@ -1,6 +1,6 @@
 import { type UserConfig, defineConfig } from 'vite'
 import { defu } from 'defu'
-import { FILES } from '../constants'
+import { marinerBuildOptions } from './build-options'
 import type { SharedConfig } from '../server/shared/types'
 
 export type MarinerUserConfig = {
@@ -23,20 +23,6 @@ export type MarinerUserConfig = {
   shared?: SharedConfig
 } & UserConfig
 
-const getMarinerViteConfig = (): UserConfig => ({
-  build: {
-    modulePreload: {
-      polyfill: false,
-    },
-    manifest: true,
-    rolldownOptions: {
-      input: FILES.navigator,
-      preserveEntrySignatures: 'exports-only',
-      output: {},
-    },
-  },
-})
-
 // Mariner's defaults go first: defu keeps the first value it finds, so the app cannot override them
 export const defineMarinerConfig = (marinerOptions: MarinerUserConfig) =>
-  defineConfig(() => defu(getMarinerViteConfig(), marinerOptions) as UserConfig)
+  defineConfig(() => defu({ build: marinerBuildOptions() }, marinerOptions) as UserConfig)

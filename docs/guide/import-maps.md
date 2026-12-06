@@ -55,7 +55,7 @@ The map points every stable URL straight at its hashed module, adds a `navigator
 A page with the map gets:
 
 - **One request less per module**: no pointer is fetched, imports go straight to the hashed files
-- **Pinned versions**: the map, not the pointers, decides which build the page runs. Serving an older map rolls the page back; serving a different map to some users is a canary
+- **Pinned versions**: the map, not the pointers, decides which build the page runs. [`sail serve`](./releases#how-a-choice-is-applied) answers the map per request: a [canary or an override](./releases) is a different map for some browsers, and `sail rollback` changes the map everyone gets
 - **Integrity**: the browser refuses a module whose content does not match the map
 - **Names**: host page code can import `navigator:app1` instead of a URL
 
@@ -85,6 +85,34 @@ If the page has an import map of its own, merge Mariner's entries into it on the
 
 A page can use names and URLs side by side: with the map, `import('navigator:shared')` and `import('/shared/navigator.js')` give the same module. Pages without the map keep working against the same deployment.
 
+## In Development
+
+`sail dev` answers the same URL, `/{rootBase}/importmap.js`, with a map of its own: `navigator:<name>` for every running app, pointing at its dev `navigator.js` on the dev server's origin (and, when a React app runs, React Fast Refresh's preamble). So a host page keeps one tag in development and against an `--import-map` build:
+
+```html
+<script src="http://localhost:3000/importmap.js"></script>
+<script type="module">
+  import { navigator } from 'navigator:app1'
+  navigator.mount('#app1')
+</script>
+```
+
+The dev map has names only: dev URLs have no hashes to map and no integrity. Its URLs are built from the script's own `src`, so it works on a page of any origin. See [The Dev Import Map](./dev-server#the-dev-import-map).
+
+## The Names-Only Map of a Linked Build
+
+A linked build (the default) needs no map: its pages import `navigator.js` by URL, or load apps with [`<mariner-island>`](./islands), which needs no map in any mode. It still writes `importmap.js`, a **names-only** map: `navigator:<app>` for each app, pointing at its `navigator.js` (URLs built from the script's own `src`, as the dev map's are), with no pointers and no integrity, since the linked code names its hashed modules itself. So the tag above works against a linked build too:
+
+```html
+<script src="https://mfe.example.com/importmap.js"></script>
+<script type="module">
+  import { navigator } from 'navigator:app1'
+  navigator.mount('#app1')
+</script>
+```
+
+It writes no `importmap.json`. Built with `--overrides`, both kinds of `importmap.js` also carry each app's [releases](./releases), for `?mariner=app1@pr-123` overrides on the host page (off by default). `sail serve` answers both per request, with the releases a canary or an override chose. Both insert the map with the page's [CSP nonce](./csp). The kinds are told apart by the first line, `// mariner-import-map: names-only`: `sail link` and `sail build` replace a full map left in a linked dir with the names-only one (the build warns), `sail map` refuses a linked dir, and `sail doctor` flags a full map in a linked dir and a names-only map that no longer names every app.
+
 ## Serving From Another Origin
 
 By default the map's URLs are root-relative (`/app1/...`), so the map only works on pages served from the same origin as the files. When the files are on a CDN, give its origin:
@@ -108,13 +136,79 @@ sail build --all --import-map --rootBase mfe --public-url https://cdn.example.co
 sail map --dist dist --rootBase mfe --public-url https://cdn.example.com
 ```
 
-`sail map` first indexes `_shared/` again from each package's `mariner-package.json` (merging overwrote `_shared/mariner-shared.json`), then composes the map from each app's `mariner-manifest.json` and the index. It fails (exit code 1) and writes nothing when an app imports a navigator or a shared package the directory does not have. It warns, and still writes the map, when an app's declared range does not accept the shared version (see [Version Checks](./shared-dependencies#version-checks)).
+`sail map` first indexes `_shared/` again from each package's `mariner-package.json` (merging overwrote `_shared/mariner-shared.json`), and the [release](./releases) index from the records in `_releases/`, then composes the map from each app's `mariner-manifest.json` and the index. It fails (exit code 1) and writes nothing when an app imports a navigator or a shared package the directory does not have. It warns, and still writes the map, when an app's declared range does not accept the shared version (see [Version Checks](./shared-dependencies#version-checks)).
 
-`sail map` refuses a linked directory (one `sail build` wrote without `--import-map`): its code imports the hashed modules itself, so a map would change nothing it loads. Build with `--import-map` for the map, or link a merged linked directory with [`sail link`](./building#sail-link).
+Like `sail build --import-map`, it leaves the directory with the [`<mariner-island>`](./islands) runtime: a `mariner-island.js` one of the merged builds brought is kept as it is, and the running `mariner-fe`'s is written when none did.
+
+`sail map` refuses a linked directory (one `sail build` wrote without `--import-map`): its code imports the hashed modules itself, so a full map would change nothing it loads. Build with `--import-map` for the map, or link a merged linked directory with [`sail link`](./building#sail-link), which writes its names-only `importmap.js` again.
+
+## es-module-shims
+
+[es-module-shims](https://github.com/guybedford/es-module-shims) brings import maps (and the map's `integrity`) to browsers that lack them. Whether a page needs it depends on what it takes from the map:
+
+- **A linked build needs nothing.** Its `navigator.js` and every module it imports are plain URLs, and [islands](./islands) import `navigator.js` by URL too. Only host page code that imports `navigator:app1` needs the names-only map, and with it a browser that reads import maps.
+- **An `--import-map` build works without the map**, by its pointers. The map adds names, pinned versions and integrity, and only where the browser reads it.
+
+es-module-shims runs in one of two modes, decided when it starts.
+
+### Polyfill Mode
+
+The default: add it after `importmap.js`, as its README advises, `async`:
+
+```html
+<script src="https://mfe.example.com/importmap.js"></script>
+<script async src="https://ga.jspm.io/npm:es-module-shims@2.8.4/dist/es-module-shims.js"></script>
+<script type="module">
+  import { navigator } from 'navigator:app1'
+  navigator.mount('#app1')
+</script>
+```
+
+The page keeps its `<script type="importmap">` and its `type="module"` scripts. A browser that supports import maps runs them itself and es-module-shims does nothing; one without them gets the map from es-module-shims. es-module-shims does not detect whether a browser checks the map's `integrity`. On a browser that reads import maps but not their `integrity` key (Safari before 18, for one), the modules load **unchecked**: the README's words are that integrity "can only be validated when in shim mode or when the polyfill is definitely engaging".
+
+### Shim Mode
+
+For integrity on every browser, or for a page that already uses es-module-shims this way, set its options before `importmap.js`:
+
+```html
+<script>
+  window.esmsInitOptions = { shimMode: true }
+</script>
+<script src="https://mfe.example.com/importmap.js"></script>
+<script async src="https://ga.jspm.io/npm:es-module-shims@2.8.4/dist/es-module-shims.js"></script>
+<script type="module-shim">
+  import { navigator } from 'navigator:app1'
+  navigator.mount('#app1')
+</script>
+```
+
+In shim mode es-module-shims reads only `importmap-shim` scripts and loads only `module-shim` scripts and `importShim()` calls. Every `importmap.js` (a build's, the names-only one and `sail dev`'s) inserts its map as an `importmap-shim` when `esmsInitOptions.shimMode` is set, or when the page already has a `module-shim` or `importmap-shim` script; on any other page it inserts a plain `importmap`. It never inserts an `importmap-shim` on its own initiative: one on the page would switch es-module-shims into shim mode.
+
+What shim mode changes:
+
+- **Integrity**: es-module-shims fetches every module the map lists with the map's `integrity`, so the browser refuses one whose bytes changed, also where native import maps do not check it.
+- **Only shimmed code sees the map.** The browser has no native map: a `type="module"` script that imports `navigator:app1` fails, and [islands](./islands), which import natively, load `navigator.js` by URL (through the pointers of an `--import-map` build), without the map's integrity.
+
+The E2E tests run es-module-shims 2.8.4 in Chromium in both modes: shim mode against an `--import-map` build (names and a tampered module refused) and against the names-only map of a linked build, and polyfill mode keeping the native map. They show what Mariner's scripts do. They do not show which browsers need the shim.
+
+### With a Content Security Policy
+
+An import map is inline code, so under a strict policy it needs the page's nonce. `importmap.js` gives the map it inserts the nonce of `<meta property="csp-nonce">` (see [CSP](./csp)), as an `importmap` or an `importmap-shim`. es-module-shims loads the modules it rewrites from `blob:` URLs, and gives the scripts it inserts the nonce of `esmsInitOptions.nonce`, or else of the first `script[nonce]` on the page; its README names `blob:` in `script-src` as the other way. Give the es-module-shims tag the nonce too, like every other tag. The E2E tests run shim mode under `script-src 'nonce-…' 'strict-dynamic'; style-src 'nonce-…'` in Chromium with no violation. Trusted Types are not supported yet: `importmap.js` sets the map's `textContent`.
+
+### Safari and Integrity
+
+Safari checks an import map's `integrity` since Safari 18. With the [`Integrity-Policy`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Integrity-Policy) header (Safari 26), the two do not work together: [WebKit bug 326340](https://bugs.webkit.org/show_bug.cgi?id=326340), "importmap integrity key is broken in Safari", reports that a page sending `Integrity-Policy: blocked-destinations=(script)` refuses modules the map gives an integrity for. Checked on 2026-12-06, the bug is still NEW (confirmed in Safari Technology Preview 253), and no Safari or Technology Preview release notes name a fix.
+
+The opt-in browsers run of the E2E suite (`pnpm test:e2e:browsers`) reproduces it with Playwright's WebKit (27.2): under the header, a module whose integrity only the map gives is refused, as in Safari, while Chromium and Firefox load it. Playwright's WebKit is a build of WebKit, not Safari, so treat this as a sign, not a test of Safari itself.
+
+Until the bug is fixed:
+
+- The map's `integrity` without the header works in Safari 18 and later: a changed module is refused, as in other browsers (the opt-in run checks it in WebKit too).
+- Do not send `Integrity-Policy` for scripts to Safari. Elsewhere it fits only an `--import-map` build with its map on the page: the header refuses every script without an integrity, so `importmap.js` (and every other tag) needs `integrity` and `crossorigin` attributes, and the modules get theirs from the map. A linked build's modules have no integrity anywhere, so under the header every browser refuses them.
 
 ## Caching
 
-Serve `importmap.json` and `importmap.js` with `no-cache`, like the pointers: they change with every deployment. [`sail serve`](./serve-mode#caching) does this. Every hashed file the map points to can be cached forever.
+Serve `importmap.json` and `importmap.js` with `no-cache`, like the pointers: they change with every deployment. [`sail serve`](./serve-mode#caching) does this, with `Vary: Origin, Cookie, Mariner-Release` (its answer depends on a canary's side and on overrides). Every hashed file the map points to can be cached forever.
 
 ::: tip
 SSR cargo is not in the map: `cargo-data.js` is data for one request, fetched by URL every time. See [Serve Mode](./serve-mode).

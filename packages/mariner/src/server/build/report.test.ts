@@ -10,6 +10,7 @@ import {
   gzipSize,
   importMapAppWarnings,
   linkAppWarnings,
+  missingFileWarnings,
   reportTotals,
   viteWarning,
 } from './report'
@@ -102,18 +103,39 @@ describe('importMapAppWarnings', () => {
 })
 
 describe('linkAppWarnings', () => {
-  it("adds the shared packages that import each other to the link's findings", () => {
+  it("adds the files the dir lacks and the shared packages that import each other to the link's findings", () => {
     const result = {
       missingNavigators: {},
       missingShared: { 'pinia@3': ['app1'] },
+      outsideBase: { '/_shared/vue@3/index-Aaaaaaaa.js': ['app2'] },
+      base: '/mfe/',
       rangeMismatches: [],
+      missingFileOwners: { 'chunks/common-x.js': ['app1', 'app2'] },
       cycles: [['a@1', 'b@1'], ['self@1']],
     } as unknown as LinkResult
+    const missing = (app: string) => ({
+      app,
+      warning: {
+        code: 'missing-file',
+        message: `its manifest lists chunks/common-x.js, which is not in the dist dir (build ${app} again)`,
+      },
+    })
+    expect(missingFileWarnings(result)).toEqual([missing('app1'), missing('app2')])
     expect(linkAppWarnings(result)).toEqual([
       {
         app: 'app1',
         warning: { code: 'missing-shared', message: 'loads the shared pinia@3, which is not in the shared dir' },
       },
+      {
+        app: 'app2',
+        warning: {
+          code: 'missing-shared',
+          message:
+            'loads /_shared/vue@3/index-Aaaaaaaa.js, outside /mfe/, where this dist dir is served: it was built for another --rootBase (build it again with --rootBase mfe)',
+        },
+      },
+      missing('app1'),
+      missing('app2'),
       {
         app: 'a@1',
         warning: { code: 'link-cycle', message: 'imports b@1 in a cycle: those imports keep the pointer URL' },

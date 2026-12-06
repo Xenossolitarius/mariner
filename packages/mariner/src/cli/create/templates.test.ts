@@ -74,17 +74,38 @@ describe('appFiles', () => {
     expect(vanilla).not.toContain('shared')
   })
 
-  it("exports each framework's navigator", () => {
-    expect(files()['navigator.ts']).toContain('export const navigator = createVueNavigator(createApp(App))')
-    expect(files()['navigator.ts']).toContain("import App from './src/App.vue'")
-    expect(files({ framework: 'react' })['navigator.ts']).toContain(
-      'export const navigator = createReactNavigator(createRoot, createElement(App))',
+  it("exports each framework's navigator (contract v2: a title prop, one app per mount)", () => {
+    const vue = files()['navigator.ts']
+    expect(vue).toContain("import { createVueNavigator } from 'mariner-fe/navigator/vue'")
+    expect(vue).toContain("import App from './src/App.vue'")
+    expect(vue).toContain('export type Props = { title?: string }')
+    expect(vue).toContain('export const navigator = createVueNavigator<Props>(App)')
+    expect(vue).toContain(`<mariner-island name="my-app"></mariner-island>`)
+    expect(vue).toContain("navigator.mount('#my-app', { title: 'Hi' })")
+    expect(files({ language: 'js' })['navigator.js']).toContain('export const navigator = createVueNavigator(App)')
+    expect(files()['src/App.vue']).toContain('defineProps<{ title?: string }>()')
+    expect(files()['src/App.vue']).toContain("<h1>{{ title ?? 'my-app' }}</h1>")
+    expect(files({ language: 'js' })['src/App.vue']).toContain('defineProps({ title: String })')
+
+    const react = files({ framework: 'react' })
+    expect(react['navigator.ts']).toContain("import { createReactNavigator } from 'mariner-fe/navigator/react'")
+    expect(react['navigator.ts']).toContain('export const navigator = createReactNavigator(App)')
+    expect(react['src/App.tsx']).toContain("export function App({ title = 'my-app' }: { title?: string }) {")
+    expect(files({ framework: 'react', language: 'js' })['src/App.jsx']).toContain(
+      "export function App({ title = 'my-app' }) {",
     )
-    expect(files({ framework: 'react' })['navigator.ts']).toContain("import { createRoot } from 'react-dom/client'")
-    const vanilla = files({ framework: 'vanilla' })['navigator.ts']
-    expect(vanilla).toContain('export const navigator = defineNavigator({')
-    expect(vanilla).toContain('let target: HTMLElement | null = null')
-    expect(files({ framework: 'vanilla', language: 'js' })['navigator.js']).toContain('let target = null')
+
+    const vanilla = files({ framework: 'vanilla' })
+    expect(vanilla['navigator.ts']).toContain("import { defineNavigator, resolveTarget } from 'mariner-fe/navigator'")
+    expect(vanilla['navigator.ts']).toContain('export const navigator = defineNavigator<Props>({')
+    expect(vanilla['navigator.ts']).toContain('update: (next) => app.update(next),')
+    expect(vanilla['src/app.ts']).toContain('export const render = (target: Element, props: Props) => {')
+    expect(files({ framework: 'vanilla', language: 'js' })['navigator.js']).toContain(
+      'export const navigator = defineNavigator({',
+    )
+    expect(files({ framework: 'vanilla', language: 'js' })['src/app.js']).toContain(
+      'export const render = (target, props) => {',
+    )
   })
 
   it('uses the cargo in the component, typed in TypeScript', () => {

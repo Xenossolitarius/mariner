@@ -1,17 +1,33 @@
 import { program, type Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createServeServer } from '../../server/serve'
+import { PREVIEW_DIR } from '../../constants'
 import { urlBase } from '../../server/utils/paths'
 import { CliError } from '../errors'
-import { NO_BUILD, NO_BUILD_HINT, NO_BUILT_NAVIGATORS, SERVE_READY, STARTING_SERVE } from '../messages'
+import {
+  NO_BUILD,
+  NO_BUILD_HINT,
+  NO_BUILT_NAVIGATORS,
+  OVERRIDE_SECRET_UNUSED,
+  SERVE_READY,
+  STARTING_SERVE,
+} from '../messages'
 import { createSession, handOver } from '../prompt/session'
 import { resolvePort } from '../steps/port'
 import { ui } from '../ui'
 import { addExamples } from './help'
-import { distOption, hostnameOption, portOption, rootBaseDefaultOption, yesOption } from './options'
+import { distOption, ENV, hostnameOption, portOption, rootBaseDefaultOption, yesOption } from './options'
 
-export type ServeCommandOptions = { port: number; hostname: string; rootBase: string; dist: string; yes?: true }
+export type ServeCommandOptions = {
+  port: number
+  hostname: string
+  rootBase: string
+  dist: string
+  preview?: true
+  /** `--overrides`: testers pick releases (off by default) */
+  overrides?: true
+  yes?: true
+}
 
 export const serve = async (options: ServeCommandOptions, command: Command) => {
   // sail build writes to dist/{rootBase}
@@ -21,12 +37,21 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const session = createSession(command, options)
   const port = await resolvePort(session, options.port, options.hostname)
 
+  // A secret signs overrides: from the environment only (a flag would show in the process list)
+  const secret = process.env[ENV.overrideSecret] || undefined
+  if (secret && !options.overrides) ui.warn(OVERRIDE_SECRET_UNUSED)
+
   handOver(session, command, STARTING_SERVE)
+  // The serve server (with Vite's module runner for cargo) loads only when it starts
+  const { createServeServer } = await import('../../server/serve')
   const { server, bundles } = createServeServer({
     distDir,
     rootBase: options.rootBase,
     port,
     hostname: options.hostname,
+    preview: options.preview,
+    overrides: options.overrides === true,
+    overrideSecret: secret,
   })
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve)
@@ -34,10 +59,13 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   })
 
   if (bundles.length === 0) ui.warn(NO_BUILT_NAVIGATORS(distDir))
+  const url = `http://${options.hostname}:${port}`
   console.log(
     SERVE_READY(
-      `http://${options.hostname}:${port}`,
+      url,
       bundles.map((bundle) => `${urlBase(options.rootBase)}/${bundle.name}/navigator.js`),
+      options.preview ? `${url}${urlBase(options.rootBase)}/${PREVIEW_DIR}` : undefined,
+      options.overrides ? (secret ? 'signed' : 'on') : undefined,
     ),
   )
 }
@@ -47,9 +75,21 @@ portOption(command, 3000)
 hostnameOption(command, 'localhost')
 rootBaseDefaultOption(command, 'Base path for serving')
 distOption(command)
+command.option(
+  '--preview',
+  'Also serve preview pages of the built apps at /{rootBase}/_preview (off by default: a production server)',
+)
+// No env var, as the other on/off flags; SAIL_OVERRIDE_SECRET (a value) is read from the environment only
+command.option(
+  '--overrides',
+  `Let testers pick releases: the Mariner-Release header, the /_mariner/override cookie, ?mariner= in the import map (off by default; with ${ENV.overrideSecret} set, only values sail releases sign made)`,
+)
 yesOption(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
+  ['sail serve --preview', 'with a preview page per app, in mariner.host.html when there is one'],
   ['sail serve -p 4200 --dist ./build-output', 'another port and directory'],
   ['sail serve --rootBase mfe', 'a build made with --rootBase mfe'],
+  ['sail serve --overrides', 'testers pick releases (a staging server)'],
+  [`${ENV.overrideSecret}=… sail serve --overrides`, 'only signed overrides (sail releases sign)'],
 ]).action(serve)

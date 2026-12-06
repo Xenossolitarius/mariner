@@ -67,15 +67,30 @@ const { linkResult } = vi.hoisted(() => ({
     cycles: [],
     missingNavigators: {},
     missingShared: {},
+    outsideBase: {},
+    base: '/',
     rangeMismatches: [],
     missingFiles: [],
+    missingFileOwners: {},
     pointersWritten: [],
     pointersRemoved: [],
     removedImportMap: false,
+    releases: [],
     ...overrides,
   }),
 }))
 vi.mock('../link/link', () => ({ linkDist: vi.fn(async () => linkResult()) }))
+// Releases: recorded in memory (a build here writes no file)
+vi.mock('../releases/files', () => ({ listedFiles: vi.fn(() => new Set()), touchUnlisted: vi.fn(async () => []) }))
+vi.mock('../releases/record', () => ({
+  adoptLiveReleases: vi.fn(async (_distRoot: string, apps: string[]) => new Map(apps.map((app) => [app, null]))),
+  recordReleases: vi.fn(async (options: { id?: string; promote: boolean }, apps: string[]) =>
+    apps.map((name) => ({ name, id: options.id ?? 'r1', recorded: true, live: options.promote, previous: null })),
+  ),
+}))
+vi.mock('../releases/records', () => ({ indexReleases: vi.fn(async () => null) }))
+vi.mock('../import-map/names-only', () => ({ writeNamesOnlyImportMap: vi.fn(async () => 'importmap.js') }))
+vi.mock('../island', () => ({ writeIslandRuntime: vi.fn(async () => true) }))
 vi.mock('../import-map/import-map', () => ({
   composeImportMap: vi.fn(() => ({
     map: { imports: { 'navigator:app1': '/app1/navigator-abc.js' }, integrity: {} },
@@ -91,9 +106,12 @@ vi.mock('../import-map/import-map', () => ({
 }))
 
 import { build, type Logger } from 'vite'
+import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
+import { CSS_INJECTION } from '../utils/csp'
 import { loadMarinerConfigFile } from '../../setup'
 import { composeImportMap, writeImportMap } from '../import-map/import-map'
+import { writeIslandRuntime } from '../island'
 import { linkDist } from '../link/link'
 import { buildSharedDeps } from '../shared/build-shared'
 import { WorkerPool } from '../worker-pool'
@@ -191,6 +209,46 @@ describe('buildNavigator', () => {
       [{ base: '/app1/' }],
       [{ base: 'https://cdn.example.com/cdn/app1/' }],
     ])
+  })
+
+  it('builds a config without defineMarinerConfig() as defineMarinerConfig() would: the entry keeps its exports', async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: {
+        mariner: 'app1',
+        build: { manifest: false, rolldownOptions: { preserveEntrySignatures: false } },
+      } as never,
+      dependencies: [],
+    })
+
+    await buildNavigator(makeOpts(), makeProject())
+
+    const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    const buildConfig = callArgs.build as Record<string, unknown>
+    expect(buildConfig).toMatchObject({
+      manifest: true,
+      modulePreload: { polyfill: false },
+      rolldownOptions: { preserveEntrySignatures: 'exports-only', input: '/projects/app1/navigator.ts' },
+    })
+  })
+
+  it("injects the app's CSS with the page's CSP nonce", async () => {
+    await buildNavigator(makeOpts(), makeProject())
+
+    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+  })
+
+  it('keeps the rest of the build options a plain config sets', async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', build: { sourcemap: true, rolldownOptions: { external: ['jquery'] } } } as never,
+      dependencies: [],
+    })
+
+    await buildNavigator(makeOpts(), makeProject())
+
+    const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    expect(callArgs.build).toMatchObject({ sourcemap: true, rolldownOptions: { external: ['jquery'] } })
   })
 
   it('returns early when config is not found', async () => {
@@ -302,6 +360,7 @@ describe('createBuildServer', () => {
       'shared-start',
       'shared-end',
       'link',
+      'releases',
     ])
     expect(events[0]).toEqual({ type: 'start', threads: 2, apps: [{ name: 'app1' }, { name: 'app2' }] })
     expect(report).toMatchObject({
@@ -378,6 +437,12 @@ describe('createBuildServer', () => {
     // The apps that built import the shared packages the dir keeps
     expect(linkDist).toHaveBeenCalled()
     expect(report.link.status).toBe('linked')
+    // The link event has the apps that built, read again after linking: the report's sizes
+    const link = events.find((event) => event.type === 'link')
+    expect(link?.type === 'link' && link.apps).toEqual([report.apps[1]])
+    expect(events.at(-1)?.type).toBe('releases')
+    // Only the apps that built are recorded
+    expect(report.releases?.apps.map((app) => app.name)).toEqual(['app1'])
     expect(report.importMap).toBeNull()
     expect(report.ok).toBe(false)
     expect(report.totals).toEqual({ apps: 2, built: 1, failed: 1, warnings: 0, errors: 1 })
@@ -443,6 +508,7 @@ describe('createBuildServer', () => {
       distRoot: expect.stringMatching(/dist[\\/]cdn$/),
       rootBase: 'cdn',
       mode: 'pinned',
+      served: expect.any(Set),
     })
     const missing = 'imports navigator:shared, which is not in the dist dir (build it too)'
     expect(report.apps[0].warnings).toEqual([{ code: 'missing-navigator', message: missing }])
@@ -459,6 +525,25 @@ describe('createBuildServer', () => {
     expect(events.some((event) => event.type === 'import-map')).toBe(false)
   })
 
+  it('writes mariner-island.js into dist/{rootBase}, in either link mode; failing to is a warning', async () => {
+    await run({ ...makeOpts([makeProject('app1')]), rootBase: 'cdn' })
+    expect(writeIslandRuntime).toHaveBeenCalledWith(expect.stringMatching(/dist[\\/]cdn$/))
+
+    await run({ ...makeOpts([makeProject('app1')]), importMap: true })
+    expect(writeIslandRuntime).toHaveBeenLastCalledWith(expect.stringMatching(/dist$/))
+
+    vi.mocked(writeIslandRuntime).mockRejectedValueOnce(new Error('ENOENT: dist/island/index.mjs'))
+    const { report, events } = await run(makeOpts([makeProject('app1')]))
+    expect(report.ok).toBe(true)
+    expect(report.warnings).toEqual([
+      { source: 'mariner-island.js', code: 'island', message: 'not written: ENOENT: dist/island/index.mjs' },
+    ])
+    // Printed with the link step's findings
+    expect(events.find((event) => event.type === 'link')).toMatchObject({
+      warnings: [{ app: 'mariner-island.js', warning: { code: 'island' } }],
+    })
+  })
+
   it('with --import-map, links to the pointers and leaves the findings to the import map', async () => {
     vi.mocked(linkDist).mockResolvedValueOnce(
       linkResult({ mode: 'pointer', pinned: 0, changed: [], missingNavigators: { shared: ['app1'] } }),
@@ -467,7 +552,7 @@ describe('createBuildServer', () => {
     const { report, events } = await run({ ...makeOpts([makeProject('app1')]), importMap: true })
 
     expect(linkDist).toHaveBeenCalledWith(expect.objectContaining({ mode: 'pointer' }))
-    expect(events.slice(-2).map((event) => event.type)).toEqual(['link', 'import-map'])
+    expect(events.slice(-3).map((event) => event.type)).toEqual(['link', 'releases', 'import-map'])
     expect(report).toMatchObject({
       links: 'pointer',
       link: { status: 'linked', mode: 'pointer', pinned: 0, relinked: 0 },
@@ -475,6 +560,47 @@ describe('createBuildServer', () => {
     })
     // The map reports what it finds (here: nothing); the link's findings are not counted twice
     expect(report.apps[0].warnings).toEqual([])
+  })
+
+  it('records a release of each app built, after the link step: --release names it, --no-promote keeps the live one', async () => {
+    const { adoptLiveReleases, recordReleases } = await import('../releases/record')
+    const { writeNamesOnlyImportMap } = await import('../import-map/names-only')
+    const { report } = await run({ ...makeOpts([makeProject('app1'), makeProject('app2')]), threads: 2 })
+    // What was live is recorded first (it can come back), and the linked build writes the names-only map
+    expect(adoptLiveReleases).toHaveBeenCalledWith(expect.any(String), ['app1', 'app2'])
+    expect(report.releases).toMatchObject({ status: 'recorded', promoted: true })
+    expect(report.releases?.apps).toEqual([
+      { name: 'app1', id: 'r1', recorded: true, live: true, previous: null },
+      { name: 'app2', id: 'r1', recorded: true, live: true, previous: null },
+    ])
+    expect(writeNamesOnlyImportMap).toHaveBeenCalledTimes(1)
+
+    const named = await run({ ...makeOpts([makeProject('app1')]), release: { id: 'pr-123', promote: false } })
+    expect(vi.mocked(recordReleases).mock.calls.at(-1)?.[0]).toMatchObject({ id: 'pr-123', promote: false })
+    expect(named.report.releases).toMatchObject({ promoted: false, apps: [{ id: 'pr-123', live: false }] })
+  })
+
+  it('--no-release records nothing, and the report says so (null)', async () => {
+    const { adoptLiveReleases, recordReleases } = await import('../releases/record')
+    const { report, events } = await run({ ...makeOpts([makeProject('app1')]), release: false })
+    expect(adoptLiveReleases).not.toHaveBeenCalled()
+    expect(recordReleases).not.toHaveBeenCalled()
+    expect(report.releases).toBeNull()
+    expect(events.some((event) => event.type === 'releases')).toBe(false)
+  })
+
+  it('skips the releases when the link step failed, and reports a failed recording as an error', async () => {
+    const { recordReleases } = await import('../releases/record')
+    vi.mocked(linkDist).mockRejectedValueOnce(new Error('Cannot parse app1/navigator.js'))
+    const unlinked = await run(makeOpts([makeProject('app1')]))
+    expect(unlinked.report.releases).toMatchObject({ status: 'skipped', apps: [] })
+    expect(recordReleases).not.toHaveBeenCalled()
+
+    vi.mocked(recordReleases).mockRejectedValueOnce(new Error('EACCES: _releases'))
+    const failed = await run(makeOpts([makeProject('app1')]))
+    expect(failed.report.releases).toMatchObject({ status: 'failed', error: 'EACCES: _releases' })
+    expect(failed.report.ok).toBe(false)
+    expect(failed.report.totals.errors).toBe(1)
   })
 
   it('reports a failed link step as an error, and skips the import map', async () => {
@@ -512,7 +638,11 @@ describe('createBuildServer', () => {
       rootBase: 'cdn',
       publicUrl: 'https://cdn.example.com',
     })
-    expect(writeImportMap).toHaveBeenCalledWith(expect.stringMatching(/dist[\\/]cdn$/), { imports: {}, integrity: {} })
+    expect(writeImportMap).toHaveBeenCalledWith(
+      expect.stringMatching(/dist[\\/]cdn$/),
+      { imports: {}, integrity: {} },
+      { overrides: false },
+    )
     const missing = 'imports navigator:shared, which is not in the dist dir (build it too)'
     expect(report.apps[0].warnings).toEqual([
       { code: 'missing-navigator', message: missing },

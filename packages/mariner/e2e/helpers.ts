@@ -1,11 +1,12 @@
 /**
  * Shared HTML templates and helpers for E2E tests.
  *
- * Eliminates duplication of Vue importmaps, React refresh preambles,
+ * Eliminates duplication of Vue importmaps, the dev import map's tag,
  * and app mount boilerplate across test files.
  */
 
-import type { APIRequestContext } from '@playwright/test'
+import path from 'node:path'
+import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
 
 /**
  * Code of a built navigator. A linked build's navigator.js is the code; an `--import-map` build's is a
@@ -24,28 +25,29 @@ export const VUE_IMPORTMAP = `
   </script>
 `
 
-export const reactPreamble = (devUrl: string) => `
-  <script type="module">
-    import RefreshRuntime from '${devUrl}/app3/@react-refresh'
-    RefreshRuntime.injectIntoGlobalHook(window)
-    window.$RefreshReg$ = () => {}
-    window.$RefreshSig$ = () => (type) => type
-    window.__vite_plugin_react_preamble_installed__ = true
-  </script>
+/**
+ * `sail dev`'s `importmap.js`, as a host page loads it: a classic script, first. It adds the dev import
+ * map (`navigator:app1`) and React Fast Refresh's preamble, which React apps need in dev
+ */
+export const devClient = (devUrl: string) => `
+  <script src="${devUrl}/importmap.js"></script>
 `
 
 type MountEntry = {
   id: string
   url: string
-  /** Use 'react' for React apps that mount by element id (no #), default is 'vue' (mounts with #id) */
+  /** 'react' adds the dev importmap.js (React's refresh preamble, in dev); default 'vue' adds the Vue import map */
   type?: 'vue' | 'react'
+  /** The props passed to `mount('#id', props)` */
+  props?: Record<string, unknown>
 }
 
 /**
- * Generates HTML that mounts one or more navigators.
- * Includes Vue importmap and React preamble automatically based on mount types.
+ * Generates HTML that mounts one or more navigators (contract v2: `mount('#id', props)` returns
+ * `{ update, unmount }`). Each handle is `window.mounted[id]`. Includes the Vue importmap, and for a
+ * React mount the dev `importmap.js` of `devUrl` (its preamble), based on the mount types.
  */
-export const mountPage = (mounts: MountEntry[], options?: { reactDevUrl?: string }) => {
+export const mountPage = (mounts: MountEntry[], options?: { devUrl?: string }) => {
   const hasVue = mounts.some((m) => m.type !== 'react')
   const hasReact = mounts.some((m) => m.type === 'react')
 
@@ -57,16 +59,17 @@ export const mountPage = (mounts: MountEntry[], options?: { reactDevUrl?: string
 
   const mountCalls = mounts
     .map((m, i) => {
-      const selector = m.type === 'react' ? `'${m.id}'` : `'#${m.id}'`
-      return `nav${i}.mount(${selector})`
+      const props = m.props ? `, ${JSON.stringify(m.props)}` : ''
+      return `window.mounted['${m.id}'] = nav${i}.mount('#${m.id}'${props})`
     })
     .join('\n        ')
 
   return `
       ${hasVue ? VUE_IMPORTMAP : ''}
-      ${hasReact && options?.reactDevUrl ? reactPreamble(options.reactDevUrl) : ''}
+      ${hasReact && options?.devUrl ? devClient(options.devUrl) : ''}
       ${divs}
       <script type="module">
+        window.mounted = {}
         const [${destructure}] = await Promise.all([
           ${imports},
         ])
@@ -74,6 +77,18 @@ export const mountPage = (mounts: MountEntry[], options?: { reactDevUrl?: string
       </script>
     `
 }
+
+/**
+ * A page with `<mariner-island>` elements: the runtime from `islandUrl` (a module script), and `body`
+ * (the islands and anything else) after it, in a `<main>`: the playground apps' CSS makes the body a
+ * centering flex row once one mounts, and one block container keeps the islands in a column (where
+ * `loading="visible"` is below the fold). With `devUrl`, the dev `importmap.js` first (React's preamble)
+ */
+export const islandPage = (islandUrl: string, body: string, options?: { devUrl?: string }) => `
+      ${options?.devUrl ? devClient(options.devUrl) : ''}
+      <script type="module" src="${islandUrl}"></script>
+      <main style="width: 100%">${body}</main>
+    `
 
 /**
  * Generates HTML that imports a module and writes the result to #result.
@@ -93,12 +108,47 @@ export const probePage = (preamble: string, url: string, evalFn: string) => `
     `
 
 /**
- * Screenshot page layout styles.
+ * Screenshot page layout styles. The root's background too, over the apps' `:root` light-scheme white,
+ * so a full-page shot taller than the body stays dark. The apps' CSS makes the body a flex row centering
+ * its sections in one viewport's height: `safe center` puts a taller section (tailwind-vue's
+ * `min-h-screen` app under its label) at the top instead of pushing its label above the page, where a
+ * full-page shot cannot reach it. These rules are in the head before the apps' styles, hence `html body`
  */
 export const SCREENSHOT_STYLES = `
   <style>
+    html:root { background: #242424; }
+    html body { align-items: safe center; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #242424; color: #fff; }
     .app-section { padding: 2rem; border-bottom: 1px solid #333; }
     .app-label { font-size: 0.75rem; color: #888; text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 1rem; }
   </style>
 `
+
+/** Where the screenshots are kept: tracked in git, so a change to the page shows as a diff of its image */
+export const SCREENSHOTS_DIR = path.join(import.meta.dirname, 'screenshots')
+
+/**
+ * A full-page screenshot for people to look at, written to `e2e/screenshots/{name}.jpeg` (tracked) and
+ * attached to the test, so the HTML report shows it too. Never compared (no `toHaveScreenshot`): a
+ * change is reviewed in the git diff. Deterministic, so a run rewrites the file only when the page
+ * changed: taken once the fonts and images are loaded, with animations stopped (React's spinning logo)
+ * and no caret, over the fixed background of `SCREENSHOT_STYLES`.
+ */
+export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: string) => {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await Promise.all(
+      [...document.images].filter((image) => !image.complete).map((image) => image.decode().catch(() => undefined)),
+    )
+  })
+  const file = path.join(SCREENSHOTS_DIR, `${name}.jpeg`)
+  await page.screenshot({
+    path: file,
+    type: 'jpeg',
+    quality: 90,
+    fullPage: true,
+    animations: 'disabled',
+    caret: 'hide',
+  })
+  await testInfo.attach(`${name}.jpeg`, { path: file, contentType: 'image/jpeg' })
+}

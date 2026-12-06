@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { getHmrPortBase } from './defaults'
-import { createHandler, createNavServer, createDevServer, getServerUrl, type AppRoute } from './dev'
+import { createHandler, createNavServer, createDevServer, getServerUrl, mountsNavigator, type AppRoute } from './dev'
 import type { DevServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 
@@ -347,6 +350,104 @@ describe('createHandler', () => {
     })
   })
 
+  describe('island runtime', () => {
+    const island = (read = vi.fn().mockResolvedValue('export const island = 1')) => ({
+      path: '/cdn/mariner-island.js',
+      read,
+    })
+
+    it('answers GET and HEAD at its path with the runtime as JavaScript, revalidated', async () => {
+      const res = mockRes()
+      createHandler([mockRoute('/cdn/app1')], { island: island() })(mockReq('/cdn/mariner-island.js?v=1'), res)
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      expect(res.writeHead).toHaveBeenCalledWith(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      })
+      expect(res.end).toHaveBeenCalledWith('export const island = 1')
+
+      const head = mockRes()
+      createHandler([], { island: island() })(mockReq('/cdn/mariner-island.js', 'HEAD'), head)
+      await vi.waitFor(() => expect(head.end).toHaveBeenCalledWith(undefined))
+    })
+
+    it('is 404 with a hint when the runtime is not built', async () => {
+      const res = mockRes()
+      const read = vi.fn().mockRejectedValue(new Error('ENOENT'))
+      createHandler([], { island: island(read) })(mockReq('/cdn/mariner-island.js'), res)
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      expect(res.writeHead).toHaveBeenCalledWith(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      expect(String(res.end.mock.calls[0][0])).toContain('build mariner-fe')
+    })
+
+    it('never takes an app route: an app named mariner-island keeps its URLs', () => {
+      const app = mockRoute('/cdn/mariner-island')
+      const read = vi.fn()
+      createHandler([app], { island: island(read) })(mockReq('/cdn/mariner-island/navigator.js'), mockRes())
+      expect(app.vite.middlewares).toHaveBeenCalledOnce()
+      expect(read).not.toHaveBeenCalled()
+    })
+
+    it('other methods fall through to the 404', () => {
+      const res = mockRes()
+      const read = vi.fn()
+      createHandler([], { island: island(read) })(mockReq('/cdn/mariner-island.js', 'POST'), res)
+      expect(read).not.toHaveBeenCalled()
+      expect(res.writeHead).toHaveBeenCalledWith(404)
+    })
+  })
+
+  describe('dev import map (importmap.js)', () => {
+    const devClient = (render = vi.fn(() => '/* client */')) => ({ path: '/cdn/importmap.js', render })
+
+    it('answers GET and HEAD at its path with the script, revalidated', () => {
+      const res = mockRes()
+      createHandler([mockRoute('/cdn/app1')], { devClient: devClient() })(mockReq('/cdn/importmap.js?v=2'), res)
+      expect(res.writeHead).toHaveBeenCalledWith(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      })
+      expect(res.end).toHaveBeenCalledWith('/* client */')
+
+      const head = mockRes()
+      createHandler([], { devClient: devClient() })(mockReq('/cdn/importmap.js', 'HEAD'), head)
+      expect(head.end).toHaveBeenCalledWith(undefined)
+    })
+
+    it('never takes an app route, and other methods fall through', () => {
+      const app = mockRoute('/cdn/importmap')
+      const render = vi.fn(() => '')
+      createHandler([app], { devClient: devClient(render) })(mockReq('/cdn/importmap/navigator.js'), mockRes())
+      expect(app.vite.middlewares).toHaveBeenCalledOnce()
+      const res = mockRes()
+      createHandler([], { devClient: devClient(render) })(mockReq('/cdn/importmap.js', 'POST'), res)
+      expect(render).not.toHaveBeenCalled()
+      expect(res.writeHead).toHaveBeenCalledWith(404)
+    })
+  })
+
+  describe('preview pages', () => {
+    it('asks the preview handler what no app, fleet or index answers', () => {
+      const handle = vi.fn(() => true)
+      const res = mockRes()
+      createHandler([mockRoute('/app1')], { preview: { handle } })(mockReq('/_preview/app1'), res)
+      expect(handle).toHaveBeenCalledOnce()
+      expect(res.writeHead).not.toHaveBeenCalled()
+
+      const missing = mockRes()
+      createHandler([], { preview: { handle: () => false } })(mockReq('/nothing'), missing)
+      expect(missing.writeHead).toHaveBeenCalledWith(404)
+    })
+
+    it('never takes an app route: an app named _preview keeps its URLs', () => {
+      const app = mockRoute('/_preview')
+      const handle = vi.fn(() => true)
+      createHandler([app], { preview: { handle } })(mockReq('/_preview/navigator.js'), mockRes())
+      expect(app.vite.middlewares).toHaveBeenCalledOnce()
+      expect(handle).not.toHaveBeenCalled()
+    })
+  })
+
   describe('shared fleet URL rewriting', () => {
     const fleetRoute = () => mockFleetRoute('/app1', '/_fleet/shared-vue/playground/app1', '/_fleet/shared-vue')
 
@@ -436,13 +537,22 @@ describe('createHandler', () => {
 describe('getServerUrl', () => {
   it('returns defaults when no options specified', () => {
     const result = getServerUrl(makeOptions([]))
-    expect(result).toEqual({ hostname: 'localhost', port: 3000, secure: false })
+    expect(result).toEqual({ hostname: 'localhost', port: 3000, secure: false, origin: 'http://localhost:3000' })
   })
 
   it('uses custom port and hostname', () => {
     const result = getServerUrl(makeOptions([], { port: 8080, hostname: '0.0.0.0' }))
     expect(result.port).toBe(8080)
     expect(result.hostname).toBe('0.0.0.0')
+  })
+
+  it('takes the origin from --origin, else from the hostname (0.0.0.0: a network address, never 0.0.0.0)', () => {
+    expect(getServerUrl(makeOptions([], { origin: 'http://192.168.1.20:3000/' })).origin).toBe(
+      'http://192.168.1.20:3000',
+    )
+    expect(getServerUrl(makeOptions([], { hostname: '0.0.0.0', port: 8080 })).origin).toMatch(
+      /^http:\/\/(?!0\.0\.0\.0)[^/]+:8080$/,
+    )
   })
 
   it('passes through https flag', () => {
@@ -561,6 +671,19 @@ describe('createNavServer', () => {
 })
 
 describe('createDevServer', () => {
+  it('builds its URL and every Vite origin on --origin, while it listens on the hostname', async () => {
+    const project = makeProject('app1')
+    const ready = await createDevServer(
+      makeOptions([project], { hostname: '0.0.0.0', port: 3005, origin: 'http://192.168.1.20:3005' }),
+    )
+
+    expect(ready.url).toBe('http://192.168.1.20:3005')
+    expect(ready.indexUrl).toBe('http://192.168.1.20:3005/')
+    expect(vi.mocked(createViteServer).mock.calls[0]![0]!.server).toMatchObject({ origin: 'http://192.168.1.20:3005' })
+    const server = vi.mocked(http.createServer).mock.results[0].value as { listen: ReturnType<typeof vi.fn> }
+    expect(server.listen).toHaveBeenCalledWith(3005, '0.0.0.0', expect.any(Function))
+  })
+
   it('creates HTTP server in non-secure mode', async () => {
     const project = makeProject('shared')
     const opts = makeOptions([project])
@@ -571,6 +694,7 @@ describe('createDevServer', () => {
     expect(ready).toMatchObject({
       url: 'http://localhost:3000',
       indexUrl: 'http://localhost:3000/',
+      previewUrl: 'http://localhost:3000/_preview',
       bases: ['/shared'],
       apps: [{ name: 'shared', base: '/shared', navigator: '/shared/navigator.js' }],
     })
@@ -716,6 +840,76 @@ describe('createDevServer', () => {
     const html = res.end.mock.calls[0][0] as string
     expect(html).toContain('http://localhost:3000/cdn/app1/navigator.js')
     expect(html).toContain('http://localhost:3000/cdn/app2/navigator.js')
+    expect(html).toContain('http://localhost:3000/cdn/mariner-island.js')
+  })
+
+  it('serves the island runtime at /{rootBase}/mariner-island.js', async () => {
+    await createDevServer(makeOptions([makeProject('app1')], { rootBase: 'cdn' }))
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+
+    const res = mockRes()
+    listener(mockReq('/cdn/mariner-island.js', 'HEAD'), res)
+
+    // Built or not (a 404 says to build mariner-fe), the dev server answers it, not an app's Vite server
+    await vi.waitFor(() => expect(res.writeHead).toHaveBeenCalled())
+    expect([200, 404]).toContain(res.writeHead.mock.calls[0][0])
+    const vite = await vi.mocked(createViteServer).mock.results[0].value
+    expect(vite.middlewares).not.toHaveBeenCalled()
+  })
+
+  it('serves the dev import map at /{rootBase}/importmap.js, naming every running app', async () => {
+    await createDevServer(makeOptions([makeProject('app1'), makeProject('app2')], { rootBase: 'cdn' }))
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+
+    const res = mockRes()
+    listener(mockReq('/cdn/importmap.js'), res)
+    const script = res.end.mock.calls[0][0] as string
+    expect(script).toContain('var apps = ["app1","app2"]')
+    expect(script).toContain('// <script src="http://localhost:3000/cdn/importmap.js"></script>')
+    // No React app: no Fast Refresh preamble
+    expect(script).not.toContain('$RefreshReg$')
+    const vite = await vi.mocked(createViteServer).mock.results[0].value
+    expect(vite.middlewares).not.toHaveBeenCalled()
+  })
+
+  it("links each app's preview page from the index, and answers them under /{rootBase}/_preview", async () => {
+    const server = await createDevServer(
+      makeOptions([makeProject('app1'), makeProject('app2')], {
+        rootBase: 'cdn',
+        previewTemplate: '/nowhere/mariner.host.html',
+      }),
+    )
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+
+    const index = mockRes()
+    listener(mockReq('/cdn/'), index)
+    const html = index.end.mock.calls[0][0] as string
+    expect(html).toContain('href="/cdn/_preview/app1"')
+    expect(html).toContain('href="/cdn/_preview"')
+    expect(html).toContain('http://localhost:3000/cdn/importmap.js')
+
+    const page = mockRes()
+    listener(mockReq('/cdn/_preview/app2'), page)
+    await vi.waitFor(() => expect(page.end).toHaveBeenCalled())
+    expect(page.writeHead).toHaveBeenCalledWith(
+      200,
+      expect.objectContaining({ 'Content-Type': 'text/html; charset=utf-8' }),
+    )
+    expect(page.end.mock.calls[0][0]).toContain('<mariner-island id="mariner-preview-app2-1" name="app2"')
+
+    const cargo = mockRes()
+    listener(mockReq('/cdn/_preview/@cargo/app1'), cargo)
+    expect(JSON.parse(cargo.end.mock.calls[0][0] as string)).toEqual({ cargo: false })
+    await server.close()
   })
 
   it('turns the request log on and off', async () => {
@@ -775,6 +969,47 @@ describe('createDevServer', () => {
     ])
   })
 
+  it('restarts with a new selection: new routes for added apps, none for removed ones, fleets regrouped', async () => {
+    const app1 = makeProject('app1')
+    const app2 = makeProject('app2')
+    const app3 = makeProject('app3')
+    const server = await createDevServer(makeOptions([app1, app2]))
+    expect(server.apps.map((app) => app.name)).toEqual(['app1', 'app2'])
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+
+    await server.restart({
+      setup: { projects: [app1, app3], global: { fleet: { web: { apps: ['app1'], mode: 'shared' } } } },
+      projects: [app1, app3],
+      fleetGroups: [
+        { name: 'web', mode: 'shared', projects: [app1] },
+        { name: 'app3', mode: 'isolated', projects: [app3] },
+      ],
+    })
+
+    // The configs came with the selection: nothing loaded again
+    expect(loadMarinerConfigFile).not.toHaveBeenCalled()
+    expect(createFleetNavServers).toHaveBeenCalledWith(
+      expect.objectContaining({ projects: [app1, app3] }),
+      expect.objectContaining({ name: 'web' }),
+      getHmrPortBase(3000),
+      expect.anything(),
+    )
+    expect(vi.mocked(createViteServer).mock.calls.at(-1)![0]).toMatchObject({ base: '/app3' })
+    expect(server.apps).toEqual([
+      expect.objectContaining({ name: 'app1', fleet: 'shared-vue' }),
+      expect.objectContaining({ name: 'app3', base: '/app3' }),
+    ])
+    expect(server.bases).toEqual(['/app1', '/app3'])
+    // The removed app is not served any more; the same HTTP server serves the new one
+    const gone = mockRes()
+    listener(mockReq('/app2/navigator.js'), gone)
+    expect(gone.writeHead).toHaveBeenCalledWith(404)
+    expect(http.createServer).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the running servers when a config does not load, naming the app', async () => {
     const server = await createDevServer(makeOptions([makeProject('app1')]))
     const vite = (await vi.mocked(createViteServer).mock.results[0].value) as { close: ReturnType<typeof vi.fn> }
@@ -829,5 +1064,36 @@ describe('createDevServer', () => {
     expect(vite.close).toHaveBeenCalled()
     expect(httpServer.close).toHaveBeenCalled()
     expect(httpServer.closeAllConnections).toHaveBeenCalled()
+  })
+})
+
+describe('mountsNavigator', () => {
+  it("reads an app's navigator source: an exported navigator, or a re-export that may hold one", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-mounts-'))
+    const check = (source: string) => {
+      fs.writeFileSync(path.join(root, 'navigator.ts'), source)
+      return mountsNavigator({ root, navigator: 'navigator.ts' })
+    }
+    try {
+      expect(check('export const navigator = createVueNavigator(App)')).toBe(true)
+      expect(check('const navigator = {}\nexport { navigator, cargo }')).toBe(true)
+      expect(check('export const pinia = createPinia()\nexport const useCounter = () => {}')).toBe(false)
+      // Re-exports: followed into the files they name
+      fs.mkdirSync(path.join(root, 'src'))
+      fs.writeFileSync(path.join(root, 'src/index.ts'), "export * from './store.js'\nexport * from './cycle'")
+      fs.writeFileSync(path.join(root, 'src/store.ts'), 'export const useCounter = () => {}')
+      fs.writeFileSync(path.join(root, 'src/cycle.ts'), "export * from './index'")
+      expect(check("export * from './src'")).toBe(false)
+      fs.writeFileSync(path.join(root, 'src/store.ts'), 'export const navigator = {}')
+      expect(check("export * from './src'")).toBe(true)
+      // What it cannot follow may have one
+      expect(check("export * from 'some-package'")).toBe(true)
+      expect(check("export * from './missing'")).toBe(true)
+      expect(mountsNavigator({ root, navigator: undefined })).toBe(false)
+      // Unreadable: tried on the page all the same
+      expect(mountsNavigator({ root, navigator: 'missing.ts' })).toBe(true)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 })

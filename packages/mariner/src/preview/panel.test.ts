@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
+import type { MarinerIslandElement } from '../island/element'
+import { parsePropsInput, recordErrors, resetPanel, startPreviewPanel, PANEL_TAG, type PanelConfig } from './panel'
+
+const config: PanelConfig = {
+  mode: 'dev',
+  base: '/_preview',
+  apps: ['app1', 'app2'],
+  available: ['app1', 'app2', 'app3'],
+}
+
+class FakeEventSource {
+  static last: FakeEventSource | null = null
+  listeners: ((event: MessageEvent) => void)[] = []
+  constructor(public url: string) {
+    FakeEventSource.last = this
+  }
+  addEventListener(_type: string, listener: (event: MessageEvent) => void) {
+    this.listeners.push(listener)
+  }
+  close() {}
+}
+
+/** A page as the server writes it: islands, then the panel's element */
+const page = (islands: string) => {
+  document.body.innerHTML =
+    `<main>${islands}</main>` + `<${PANEL_TAG} config='${JSON.stringify(config)}'></${PANEL_TAG}>`
+  return startPreviewPanel()
+}
+
+/** An island as the page writes it (no runtime here: a plain element, its props an expando property) */
+const island = (app: string, n = 1) =>
+  `<mariner-island id="mariner-preview-${app}-${n}" name="${app}" data-mariner-preview="${app}"><p>Loading…</p></mariner-island>`
+
+const byId = (id: string) => document.getElementById(id) as MarinerIslandElement
+const click = (root: ShadowRoot, selector: string) => (root.querySelector(selector) as HTMLButtonElement).click()
+
+beforeAll(() => {
+  recordErrors()
+})
+beforeEach(() => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  sessionStorage.clear()
+})
+afterEach(() => {
+  resetPanel()
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('parsePropsInput', () => {
+  it('takes a JSON object (empty text is {}), and says why anything else is not props', () => {
+    expect(parsePropsInput('{ "title": "Hi", "n": 2 }')).toEqual({ props: { title: 'Hi', n: 2 } })
+    expect(parsePropsInput('  ')).toEqual({ props: {} })
+    expect(parsePropsInput('{ title: 1 }')).toEqual({ error: expect.stringMatching(/^Not JSON: /) })
+    expect(parsePropsInput('[1]')).toEqual({ error: 'Props are a JSON object' })
+    expect(parsePropsInput('null')).toEqual({ error: 'Props are a JSON object' })
+    expect(parsePropsInput('"text"')).toEqual({ error: 'Props are a JSON object' })
+  })
+})
+
+describe('startPreviewPanel', () => {
+  it("gives its styles the page's CSP nonce (Vite's meta tag), when there is one", () => {
+    expect(page(island('app1')).querySelector('style')!.hasAttribute('nonce')).toBe(false)
+    resetPanel()
+
+    const meta = document.createElement('meta')
+    meta.setAttribute('property', 'csp-nonce')
+    meta.setAttribute('nonce', 'panel-nonce')
+    document.head.append(meta)
+    try {
+      expect(page(island('app1')).querySelector('style')!.getAttribute('nonce')).toBe('panel-nonce')
+    } finally {
+      meta.remove()
+    }
+  })
+
+  it("renders in its element's shadow root: each app, its islands, and links to every app", () => {
+    const root = page(island('app1') + island('app2'))
+    expect(document.querySelector(PANEL_TAG)!.shadowRoot).toBe(root)
+    expect([...root.querySelectorAll('.app')].map((app) => app.getAttribute('data-app'))).toEqual(['app1', 'app2'])
+    expect(root.querySelector('[data-app="app1"] .instance code')!.textContent).toBe('#mariner-preview-app1-1')
+    expect(root.querySelector('header .mode')!.textContent).toBe('dev')
+    expect([...root.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toEqual([
+      '/_preview',
+      '/_preview/app1',
+      '/_preview/app2',
+      '/_preview/app3',
+    ])
+    // Nothing of it is in the page's DOM
+    expect(document.querySelector('.panel')).toBeNull()
+    expect(FakeEventSource.last!.url).toBe('/_preview/@events')
+  })
+
+  it("sets the island's props from the editor, and shows why when they are not an object", () => {
+    const root = page(island('app1'))
+    const target = byId('mariner-preview-app1-1')
+    const editor = root.querySelector('textarea') as HTMLTextAreaElement
+    expect(editor.getAttribute('aria-label')).toBe('Props of mariner-preview-app1-1')
+    expect(editor.value).toBe('{}')
+
+    editor.value = '{ "title": "Hello" }'
+    click(root, '[data-action="apply"]')
+    expect(target.props).toEqual({ title: 'Hello' })
+    expect(root.querySelector('[role="alert"]')!.textContent).toBe('')
+
+    editor.value = '{ broken'
+    click(root, '[data-action="apply"]')
+    expect(root.querySelector('[role="alert"]')!.textContent).toMatch(/^Not JSON: /)
+    expect(target.props).toEqual({ title: 'Hello' })
+  })
+
+  it('unmounts an island (out of the page, a marker in its place) and remounts it where it was', () => {
+    const root = page(island('app1') + '<p id="after">after</p>')
+    const target = byId('mariner-preview-app1-1')
+    click(root, '[data-action="unmount"]')
+    expect(target.isConnected).toBe(false)
+    expect(root.querySelector('.state')!.textContent).toBe('unmounted')
+    expect(document.querySelector('main')!.firstChild!.nodeType).toBe(Node.COMMENT_NODE)
+
+    click(root, '[data-action="remount"]')
+    expect(target.isConnected).toBe(true)
+    expect(target.nextElementSibling!.id).toBe('after')
+    expect(root.querySelector('[data-action="unmount"]')!.textContent).toBe('Unmount')
+  })
+
+  it('adds an instance after the last one, with its props and a fallback, and controls it too', () => {
+    const root = page(island('app1') + '<p id="after">after</p>')
+    byId('mariner-preview-app1-1').props = { title: 'Hi' }
+    click(root, '[data-app="app1"] [data-action="add"]')
+    const added = byId('mariner-preview-app1-2')
+    expect(added.previousElementSibling!.id).toBe('mariner-preview-app1-1')
+    expect(added.getAttribute('name')).toBe('app1')
+    expect(added.getAttribute('data-mariner-preview')).toBe('app1')
+    expect(added.props).toEqual({ title: 'Hi' })
+    expect(added.textContent).toBe('Loading app1…')
+    expect(root.querySelectorAll('[data-app="app1"] .instance')).toHaveLength(2)
+
+    // After the last one, unmounted or not
+    click(root, '[data-island="mariner-preview-app1-2"] [data-action="unmount"]')
+    click(root, '[data-app="app1"] [data-action="add"]')
+    const third = byId('mariner-preview-app1-3')
+    expect(third.nextElementSibling!.id).toBe('after')
+  })
+
+  it('adds the first instance of an app with none before the panel', () => {
+    const root = page(island('app1'))
+    click(root, '[data-app="app2"] [data-action="add"]')
+    expect(byId('mariner-preview-app2-1').nextElementSibling!.tagName.toLowerCase()).toBe(PANEL_TAG)
+  })
+
+  it("shows each island's state from its events", () => {
+    const root = page(island('app1'))
+    const target = byId('mariner-preview-app1-1')
+    target.dispatchEvent(new CustomEvent('mariner-island:mount', { bubbles: true, detail: {} }))
+    expect(root.querySelector('.state')!.textContent).toBe('mounted')
+    target.dispatchEvent(
+      new CustomEvent('mariner-island:error', { bubbles: true, detail: { name: 'app1', phase: 'update', error: 'x' } }),
+    )
+    expect(root.querySelector('.state')!.textContent).toBe('update failed')
+    expect(root.querySelector('.state')!.classList.contains('failed')).toBe(true)
+  })
+
+  it("lists the islands' errors and the page's uncaught ones, with a count, until cleared", () => {
+    const root = page(island('app1'))
+    const errors = root.querySelector('.errors-block') as HTMLElement
+    expect(errors.hidden).toBe(true)
+    byId('mariner-preview-app1-1').dispatchEvent(
+      new CustomEvent('mariner-island:error', {
+        bubbles: true,
+        detail: { name: 'app1', url: '/app1/navigator.js', phase: 'mount', error: new Error('boom') },
+      }),
+    )
+    window.dispatchEvent(new ErrorEvent('error', { message: 'Uncaught TypeError: x is undefined' }))
+    expect([...root.querySelectorAll('.errors li')].map((li) => li.textContent)).toEqual([
+      'app1 · mount boom',
+      'window Uncaught TypeError: x is undefined',
+    ])
+    expect(root.querySelector('.badge')!.textContent).toBe('2 errors')
+    expect(errors.hidden).toBe(false)
+
+    click(root, '[data-action="clear"]')
+    expect(root.querySelectorAll('.errors li')).toHaveLength(0)
+    expect((root.querySelector('.badge') as HTMLElement).hidden).toBe(true)
+  })
+
+  it("reads an app's cargo once one of its islands mounted, and again on Refresh", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ cargo: true, run: { data: { user: 'Ada' }, ms: 4, at: Date.now() } }),
+    )
+    vi.stubGlobal('fetch', fetch)
+    const root = page(island('app1') + island('app2'))
+    byId('mariner-preview-app2-1').dispatchEvent(new CustomEvent('mariner-island:mount', { bubbles: true }))
+    byId('mariner-preview-app1-1').dispatchEvent(new CustomEvent('mariner-island:mount', { bubbles: true }))
+    byId('mariner-preview-app1-1').dispatchEvent(new CustomEvent('mariner-island:mount', { bubbles: true }))
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toMatch(/^Ran at .* in 4 ms$/),
+    )
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/_preview/@cargo/app2', '/_preview/@cargo/app1'])
+    expect(JSON.parse(root.querySelector('[data-app="app1"] pre.cargo')!.textContent!)).toEqual({ user: 'Ada' })
+
+    fetch.mockImplementation(async () => Response.json({ cargo: 'baked' }))
+    click(root, '[data-app="app1"] [data-action="cargo"]')
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toBe(
+        'Baked into navigator.js by the build',
+      ),
+    )
+    expect((root.querySelector('[data-app="app1"] pre.cargo') as HTMLElement).hidden).toBe(true)
+  })
+
+  it('remembers being collapsed for the session', () => {
+    const root = page(island('app1'))
+    const toggle = root.querySelector('header button') as HTMLButtonElement
+    toggle.click()
+    expect(root.querySelector('.panel')!.classList.contains('collapsed')).toBe(true)
+    expect(toggle.getAttribute('aria-label')).toBe('Expand the panel')
+    const again = page(island('app1'))
+    expect(again.querySelector('.panel')!.classList.contains('collapsed')).toBe(true)
+  })
+})

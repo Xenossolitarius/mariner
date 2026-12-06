@@ -5,31 +5,31 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Vite + Vue + TS</title>
+    <!-- sail dev's import map (navigator:app1 → http://localhost:3000/app1/navigator.js), with React Fast
+         Refresh's preamble: a classic script, before any module. An --import-map build has the same URL -->
+    <script src="http://localhost:3000/importmap.js"></script>
   </head>
   <body>
-    <script type="module">
-      import RefreshRuntime from 'http://localhost:3000/app3/@react-refresh'
-      RefreshRuntime.injectIntoGlobalHook(window)
-      window.$RefreshReg$ = () => {}
-      window.$RefreshSig$ = () => (type) => type
-      window.__vite_plugin_react_preamble_installed__ = true
-    </script>
+    <p><a href="./islands.html">The same apps as islands</a></p>
     <div id="app2"></div>
 
+    <!-- mount(target, props) takes a CSS selector (or an element) and returns { update, unmount } -->
     <script type="module">
-      import { navigator as navigator2 } from 'http://localhost:3000/app2/navigator.js'
+      import { navigator as navigator2 } from 'navigator:app2'
       navigator2.mount('#app2')
     </script>
     <div id="app1"></div>
     <script type="module">
-      import { navigator as navigator1 } from 'http://localhost:3000/app1/navigator.js'
+      import { navigator as navigator1 } from 'navigator:app1'
       navigator1.mount('#app1')
     </script>
 
     <div id="app3"></div>
     <script type="module">
-      import { navigator as navigator3 } from 'http://localhost:3000/app3/navigator.js'
-      navigator3.mount('app3')
+      import { navigator as navigator3 } from 'navigator:app3'
+      const app3 = navigator3.mount('#app3')
+      // The props can change later: app3.update({ title: 'React, updated' })
+      window.app3 = app3
     </script>
   </body>
 </html>

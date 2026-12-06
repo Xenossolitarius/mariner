@@ -181,7 +181,16 @@ describe('writeImportMap', () => {
     const element = {}
     const currentScript = { parentNode: {}, after: (node: object) => inserted.push(node) }
     vm.runInNewContext(createImportMapScript(map), {
-      document: { createElement: () => element, currentScript, head: { appendChild: () => {} } },
+      document: {
+        createElement: () => element,
+        currentScript,
+        querySelector: () => null,
+        head: { appendChild: () => {} },
+      },
+      location: { search: '' },
+      URLSearchParams,
+      sessionStorage: { getItem: () => null },
+      window: {},
     })
     expect(inserted).toEqual([{ type: 'importmap', textContent: JSON.stringify(map) }])
   })

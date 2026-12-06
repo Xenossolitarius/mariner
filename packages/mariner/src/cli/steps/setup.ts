@@ -9,7 +9,7 @@ import {
 } from '../messages'
 import { didYouMean } from '../prompt/suggest'
 import { createSpinner, ui } from '../ui'
-import { type FleetConfig, getMarinerSetup, type MarinerOptions } from '../../setup'
+import type { FleetConfig, MarinerOptions } from '../../setup'
 
 /** Fleets naming apps that are not among `names`: a typo in fleet.config.json, or a removed app */
 export const fleetAppProblems = (fleets: FleetConfig | null, names: string[]) =>
@@ -42,6 +42,8 @@ export const setup = async ({ mode, command }: ConfigEnv): Promise<MarinerOption
   spinner.start(ENLISTING_NAVIGATORS)
   let config: MarinerOptions
   try {
+    // Discovery loads each mariner.config with Vite: imported here, so the CLI starts without Vite
+    const { getMarinerSetup } = await import('../../setup')
     config = await getMarinerSetup({ mode, command })
   } catch (error) {
     spinner.clear()

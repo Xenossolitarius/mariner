@@ -1,5 +1,7 @@
 import { RootCommand, type Command as TabCommand, type Complete } from '@bomb.sh/tab'
 import type { Command } from 'commander'
+import fs from 'node:fs'
+import path from 'node:path'
 import { type AppName, type FleetName, scanAppNames, scanFleetNames, scanModes } from '../../setup/names'
 import type { Shell } from '../commands/completion'
 import { SHARED_OFFERS } from '../create/choices'
@@ -19,6 +21,23 @@ export type CompletionSources = {
   apps: () => AppName[]
   fleets: () => FleetName[]
   modes: () => string[]
+  /** Each app's release ids, newest first, from the build's index (`{dist}/{rootBase}/_releases/`) */
+  releases: (dist: string, rootBase: string) => Record<string, string[]>
+}
+
+/** The release ids of each app in a build's index (none: no build, or no releases) */
+const readReleaseIds = (cwd: string, dist: string, rootBase: string): Record<string, string[]> => {
+  try {
+    const file = path.resolve(cwd, dist, rootBase, '_releases', 'mariner-releases.json')
+    const index = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      apps?: Record<string, { releases?: { id: string }[] }>
+    }
+    return Object.fromEntries(
+      Object.entries(index.apps ?? {}).map(([app, { releases = [] }]) => [app, releases.map((release) => release.id)]),
+    )
+  } catch {
+    return {}
+  }
 }
 
 /** The workspace in the working directory, each part read once and only when an option needs it */
@@ -33,6 +52,57 @@ export const workspaceSources = (cwd = process.cwd()): CompletionSources => {
         appNames().map((app) => app.folder),
         cwd,
       ),
+    releases: (dist, rootBase) => readReleaseIds(cwd, dist, rootBase),
+  }
+}
+
+/** The options of rollback and promote that take a value (the word after them is not an argument) */
+const VALUE_OPTIONS = new Set(['--dist', '--rootBase', '-b', '--canary', '--expires'])
+
+/** The value of an option among the words typed (`--dist build`, `--dist=build`), or its environment default */
+const typedOption = (words: string[], names: string[], fallback: string) => {
+  for (let i = words.length - 2; i >= 0; i--) {
+    const word = words[i]
+    if (names.includes(word)) return words[i + 1] ?? fallback
+    const eq = word.indexOf('=')
+    if (eq > 0 && names.includes(word.slice(0, eq))) return word.slice(eq + 1)
+  }
+  return fallback
+}
+
+/**
+ * The values of the commands' arguments that name what a build has: `<app>` (the apps with releases, then
+ * the workspace's) and `[id]`/`<id>` (the releases of the app typed before it, newest first)
+ */
+export const argumentValues = (
+  sources: CompletionSources,
+  words: string[],
+): Record<string, (complete: Complete) => void> => {
+  const releases = () =>
+    sources.releases(
+      typedOption(words, ['--dist'], process.env.SAIL_DIST ?? 'dist'),
+      typedOption(words, ['--rootBase', '-b'], process.env.SAIL_ROOT_BASE ?? ''),
+    )
+  return {
+    app: (complete) => {
+      const built = releases()
+      for (const [app, ids] of Object.entries(built)) complete(app, `${ids.length} releases`)
+      for (const app of sources.apps()) if (!built[app.name]) complete(app.name, app.folder)
+    },
+    id: (complete) => {
+      const built = releases()
+      // The first argument after the command: not an option, nor the value of one
+      const commandAt = words.findIndex((word) => word === 'rollback' || word === 'promote' || word === 'sign')
+      let app: string | undefined
+      for (let i = commandAt + 1; i < words.length - 1 && app === undefined; i++) {
+        if (VALUE_OPTIONS.has(words[i])) i++
+        else if (!words[i].startsWith('-')) app = words[i]
+      }
+      for (const [name, ids] of Object.entries(built)) {
+        if (app !== undefined && name !== app) continue
+        for (const id of ids) complete(id, name)
+      }
+    },
   }
 }
 
@@ -96,11 +166,20 @@ const addOptions = (target: TabCommand, command: Command, values: ReturnType<typ
   }
 }
 
-/** A commander command's arguments: their choices (`completion <shell>`), or `names` (`help [command]`) */
-const addArguments = (target: TabCommand, command: Command, names: string[]) => {
+/**
+ * A commander command's arguments: their choices (`completion <shell>`), `names` (`help [command]`), or what
+ * the build has (`rollback <app> [id]`)
+ */
+const addArguments = (
+  target: TabCommand,
+  command: Command,
+  names: string[],
+  values: ReturnType<typeof argumentValues>,
+) => {
   for (const argument of command.registeredArguments) {
     const choices = argument.argChoices ?? (command.name() === 'help' ? names : undefined)
-    target.argument(argument.name(), choices?.length ? listing(choices) : undefined, argument.variadic)
+    const handler = choices?.length ? listing(choices) : values[argument.name()]
+    target.argument(argument.name(), handler, argument.variadic)
   }
 }
 
@@ -108,11 +187,17 @@ const addArguments = (target: TabCommand, command: Command, names: string[]) => 
  * The completion tree of the program: its commands (hidden ones left out) and their options. The root
  * also takes the default command's options, as `sail --all` runs `sail dev --all`.
  */
-export const completionTree = (program: Command, sources: CompletionSources, typed: string) => {
+export const completionTree = (
+  program: Command,
+  sources: CompletionSources,
+  typed: string,
+  words: string[] = [typed],
+) => {
   const root = new RootCommand()
   // Each command offers its own options only (build has no --port)
   root.optionLookupMode = 'local'
   const values = optionValues(sources, typed)
+  const argValues = argumentValues(sources, words)
   const commands = program.createHelp().visibleCommands(program)
   const names = commands.map((command) => command.name())
 
@@ -125,14 +210,21 @@ export const completionTree = (program: Command, sources: CompletionSources, typ
   for (const command of commands) {
     const target = root.command(command.name(), command.description())
     addOptions(target, command, values)
-    addArguments(target, command, names)
+    addArguments(target, command, names, argValues)
+    // Subcommands (`sail releases sign`): tab names them by their words
+    for (const sub of command.createHelp().visibleCommands(command)) {
+      if (sub.name() === 'help') continue
+      const nested = root.command(`${command.name()} ${sub.name()}`, sub.description())
+      addOptions(nested, sub, values)
+      addArguments(nested, sub, names, argValues)
+    }
   }
   return root
 }
 
 /** `sail complete -- <words>`: prints the completions of the last word (tab's protocol: `value\tdescription` lines, `:directive`) */
 export const complete = (program: Command, words: string[], sources: CompletionSources = workspaceSources()) =>
-  completionTree(program, sources, words.at(-1) ?? '').parse([...words])
+  completionTree(program, sources, words.at(-1) ?? '', words).parse([...words])
 
 /** `sail completion <shell>`: the script that makes the shell call `sail complete` on Tab */
 export const printScript = (shell: Shell) => new RootCommand().setup(PROGRAM, PROGRAM, shell)

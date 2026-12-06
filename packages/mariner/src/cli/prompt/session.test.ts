@@ -23,9 +23,11 @@ import { readChoices, saveChoices } from './choices'
 import { createSession, handOver, Session, wrapUp } from './session'
 import { portOption, selectionOptions } from '../commands/options'
 import { ui } from '../ui'
+import { handOff, resetHandOff } from '../flow/handoff'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetHandOff()
 })
 
 const devCommand = async (argv: string[] = []) => {
@@ -126,6 +128,25 @@ describe('wrapUp', () => {
   it('prints nothing when nothing was asked or assumed', async () => {
     expect(wrapUp(new Session('dev', { interactive: true }), await devCommand(['--all']))).toBeUndefined()
     expect(ui.info).not.toHaveBeenCalled()
+  })
+
+  it("from the guided flow: one command line with the flow's answers (typed) and the command's own", async () => {
+    handOff()
+    // What the guided flow passed, parsed as typed arguments; nothing asked here
+    expect(wrapUp(new Session('dev', { interactive: true }), await devCommand(['-f', 'shared-vue', '-a']))).toBe(
+      'sail dev -f shared-vue -a',
+    )
+    expect(ui.info).toHaveBeenCalledWith(expect.stringContaining('next time: '))
+    expect(saveChoices).not.toHaveBeenCalled()
+
+    // A question of the command's own (a port taken meanwhile) joins the line
+    vi.mocked(ui.info).mockClear()
+    const session = new Session('dev', { interactive: true })
+    session.asked = true
+    session.answer({ port: 3001 })
+    expect(wrapUp(session, await devCommand(['-a']))).toBe('sail dev -a -p 3001')
+    expect(ui.info).toHaveBeenCalledTimes(1)
+    expect(saveChoices).toHaveBeenCalledWith('dev', { port: 3001 })
   })
 
   it('handOver closes the frame with what starts', async () => {

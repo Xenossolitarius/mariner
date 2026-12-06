@@ -41,10 +41,11 @@ const since = (started: number) => Math.round(performance.now() - started)
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * `sail generate` (and the dev console's `t`): each TypeScript app's declarations on a worker, then
- * `.mariner/mariner.d.ts`. `log` gets the thread count, the workers' lines and the outcome. Without
- * `onEvent` it rejects with the first app that fails; with it, every app runs, each reported, and it
- * resolves with the report (the combined file is written only when every app succeeded)
+ * `sail generate` (and `sail dev`, `keep`ing the other apps' declarations): each TypeScript app's
+ * declarations on a worker, then `.mariner/mariner.d.ts`. `log` gets the thread count, the workers' lines
+ * and the outcome. Without `onEvent` it rejects with the first app that fails; with it, every app runs,
+ * each reported, and it resolves with the report (the combined file is written only when every app
+ * succeeded; with `keep`, when any did)
  */
 export const createTypeGeneratorServer = async (
   options: GenerateTypesOptions,
@@ -99,8 +100,9 @@ export const createTypeGeneratorServer = async (
   apps.push(...skipped.map((name): GenerateAppReport => ({ name, status: 'skipped', ms: 0 })))
 
   const ok = apps.every((app) => app.status !== 'failed')
-  const combined = ok ? await generateMarinerTypeFile(onEvent ? () => {} : log) : null
+  const combine = ok || (!!options.keep && apps.some((app) => app.status === 'generated'))
+  const combined = combine ? await generateMarinerTypeFile(onEvent ? () => {} : log, { keep: options.keep }) : null
   const file = combined && path.relative(process.cwd(), combined.file).split(path.sep).join('/')
-  if (ok) onEvent?.({ type: 'combined', file, apps: combined?.apps ?? [] })
+  if (combine) onEvent?.({ type: 'combined', file, apps: combined?.apps ?? [] })
   return { ok, threads, ms: since(started), apps, file }
 }

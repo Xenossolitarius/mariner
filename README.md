@@ -79,62 +79,70 @@ export default defineMarinerConfig({
 })
 ```
 
-The navigator will build as an ES module so you can auto mount a whole app, expose only a few components or make it read the data from the DOM. The choice is full on the developer
+The navigator will build as an ES module. It exports a `navigator` whose `mount(target, props)` renders the app into an element (a CSS selector or the element itself) and returns a handle to update or unmount that instance. Next to it, it can export anything else: a few components, stores, utilities
 
 ```ts
 /* navigator.ts */
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import './src/style.css'
 import App from './src/App.vue'
 
-const app = createApp(App)
-
-export { app }
+export const navigator = createVueNavigator(App)
 ```
 
 After that you can import it into your DOM any way you see fit (keep in mind of ES module)
 
 ```html
+<div id="app1"></div>
 <script type="module">
-  import { app } from 'http://localhost:3000/app1/navigator.js'
-  app.mount('#app1')
+  import { navigator } from 'http://localhost:3000/app1/navigator.js'
+
+  const app1 = navigator.mount('#app1', { title: 'Hello' })
+  // app1.update({ title: 'Hi' }) keeps its state, app1.unmount() removes it
 </script>
 ```
 
-or mount it from inside the navigator
+or with an app island, no script of your own: load the island runtime once and put a tag where the app goes
 
 ```html
-<script type="module" src="http://localhost:3000/app1/navigator.js"></script>
+<script type="module" src="http://localhost:3000/mariner-island.js"></script>
+
+<mariner-island name="app1" props='{"title":"Hello"}'>Loading…</mariner-island>
 ```
 
 ## <a name="framework-development">💻 Framework Development</a>
 
 Mariner is framework agnostic although it does bundle a Vue and React helpers if you need a XSS safe way to expose your micro apps to the runtime environment. Always be aware when exposing an ES module especially if the DOM is not fully in your control (3rd party integration).
 
+Each adapter has its own entry, so an app installs only its own framework (`vue`, `react` and `react-dom` are optional peer dependencies). Every `mount` creates a new instance of the app with its own state: one page can mount an app several times.
+
 **Vue**
 
 ```ts
 /* navigator.ts */
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import './src/style.css'
 import App from './src/App.vue'
+import { pinia } from 'navigator:shared'
 
-const app = createApp(App)
-
-export const navigator = createVueNavigator(app)
+// One Vue app per mount; plugins go in setup
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
 **React**
 
 ```ts
 /* navigator.ts */
-import { createReactNavigator } from 'mariner-fe/navigator'
+import { createReactNavigator } from 'mariner-fe/navigator/react'
 import { NavigatorApp } from './src/main-navigator'
-import ReactDOM from 'react-dom/client'
 
-export const navigator = createReactNavigator(ReactDOM.createRoot, NavigatorApp())
+// One React root per mount; the props are NavigatorApp's
+export const navigator = createReactNavigator(NavigatorApp)
 ```
+
+**Anything else**: write the navigator by hand with `defineNavigator` from `mariner-fe/navigator`; its `mount(target, props)` returns `{ update, unmount }`.
+
+Coming from contract v1 (`createVueNavigator(createApp(App))`, `createReactNavigator(createRoot, App)`, `navigator.unmount()`)? See [Migrating from 1.x/2.x](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/navigators.md#migrating-from-1x2x-contract-v1) in the docs.
 
 ## <a name="combine-microfrontends">🧩 Combine microfrontends</a>
 
@@ -210,9 +218,13 @@ This way you can locally host only affected microfrontends and not put such a he
 
 Also you can use this mechanism to override certain microfrontends and redirect to a _different build_ for a specific market you are supporting.
 
-## <a name="hmr">🚧 HMR </a>
+## <a name="hmr">🔥 HMR </a>
 
-Hmr is available for most Vite supported frameworks although it requires a bit of manual setup (refer to playground) and launches one WS connection per micro app. It's WIP.
+Hot Module Replacement works out of the box for all Vite-supported frameworks (Vue, React, etc.). Each microfrontend gets its own HMR WebSocket connection in isolated mode, or shares one in shared fleet mode.
+
+**Cross-app HMR**: When a navigator file changes in one app, all other apps automatically reload to pick up the updated exports. This means editing `shared/navigator.ts` will trigger a reload in every app that imports from `navigator:shared`.
+
+**Cargo HMR**: Changes to `cargo.ts` files trigger an automatic full reload, re-executing the cargo function and injecting fresh data — no manual refresh needed.
 
 ## <a name="cargo">📦 Cargo (Server-Side Data)</a>
 
@@ -292,14 +304,28 @@ sail build --ssr    # Build navigators for server-side serving
 sail serve          # Start the production server
 ```
 
-The serve server does two things on each request:
+With `--ssr`, each navigator imports its data from `/{app}/cargo-data.js` instead of carrying it. For that request the serve server:
 
 1. Runs your `cargo.ts` to get fresh data (API calls, database queries, feature flags)
-2. Serves the navigator bundle with that data already baked in
+2. Answers with that data as a module (`Cache-Control: no-store`)
+
+The navigator code itself never changes between requests, so it stays cacheable.
 
 This means your users get server-fresh data without any client-side loading spinners or waterfall requests. Each microfrontend gets its own data — there's no cross-contamination between apps.
 
 This also enables **independent deployment**: update one microfrontend's bundle without rebuilding the others. The serve server picks up changes automatically.
+
+Every build is kept as a **release**, so you can go back or try one out without building again:
+
+```bash
+sail build -n app1 --release pr-123 --no-promote   # record a PR build, not live
+sail promote app1 pr-123 --canary 10               # give it to 10% of users (sail serve)
+sail rollback app1                                 # back to the release live before
+```
+
+Where you turn overrides on (`sail serve --overrides`, or `sail build --overrides` for static hosts; off by default, signed with `SAIL_OVERRIDE_SECRET`), testers can force a release for themselves with `?mariner=app1@pr-123` on any page that loads `importmap.js`. See the [Releases guide](docs/guide/releases.md).
+
+Before deploying some apps, `sail check --against https://mfe.example.com` checks that every name an app imports from another app is still exported, both ways. See [Checking Imports Across Apps](docs/guide/check.md).
 
 ## <a name="type-generation">🧰 Type generation </a>
 

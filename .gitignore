@@ -20,6 +20,11 @@ coverage
 /cypress/videos/
 /cypress/screenshots/
 
+# Playwright output: each run's results and the HTML report
+**/test-results/*
+!**/test-results/.last-run.json
+**/playwright-report/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

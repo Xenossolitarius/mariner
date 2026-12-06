@@ -1,0 +1,82 @@
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { FILES } from '../../constants'
+import type { AppManifest } from '../build/navigator-output'
+import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
+import { urlBase } from '../utils/paths'
+import { readRecords, recordFile } from './records'
+import type { ReleaseRecord } from './types'
+
+const posix = path.posix
+
+/** The files an app manifest lists (its entry and `files`), relative to the dist dir */
+export const manifestFiles = (dir: string, manifest: Pick<AppManifest, 'entry' | 'files'>) =>
+  [...new Set([manifest.entry, ...manifest.files])].map((file) => posix.normalize(`${dir}/${file}`))
+
+/**
+ * Every file a Mariner manifest of the dist dir lists, relative to it: each app's (entry and `files`), each
+ * release's, each shared package's. What a build, a link or a rollback stops listing is a file a page may
+ * still load for a while (see {@link touchUnlisted})
+ */
+export const listedFiles = (distRoot: string) => {
+  const files = new Set<string>()
+  for (const manifest of readAppManifests(distRoot)) {
+    if (manifest.entry) for (const file of manifestFiles(manifest.name, manifest)) files.add(file)
+  }
+  for (const records of readRecords(distRoot).values()) {
+    for (const record of records) for (const file of manifestFiles(record.app, record.manifest)) files.add(file)
+  }
+  for (const manifest of readSharedPackageManifests(path.join(distRoot, FILES.sharedDir))) {
+    for (const file of manifest.files) files.add(posix.normalize(`${FILES.sharedDir}/${file}`))
+  }
+  return files
+}
+
+/**
+ * Marks the files no manifest lists any more (listed in `before`, not now) with the time they stopped being
+ * listed, and their sourcemaps: `sail link --prune` keeps a file for its grace period from then, as a
+ * browser still running the code it belonged to may load it. Resolves with the files marked
+ */
+export const touchUnlisted = async (distRoot: string, before: Set<string>, now = new Date()) => {
+  const after = listedFiles(distRoot)
+  const touched: string[] = []
+  for (const file of before) {
+    if (after.has(file)) continue
+    for (const candidate of [file, `${file}.map`]) {
+      const absolute = path.join(distRoot, candidate)
+      if (!fs.existsSync(absolute)) continue
+      await fsp.utimes(absolute, now, now)
+      touched.push(candidate)
+    }
+  }
+  return touched.sort()
+}
+
+/** A hashed `_shared` URL a module pins, as a file of the dist dir (null: not a `_shared` URL of this dir) */
+const sharedFileOfUrl = (url: string, rootBase: string | undefined) => {
+  const prefix = `${urlBase(rootBase)}/${FILES.sharedDir}/`
+  return url.startsWith(prefix) ? `${FILES.sharedDir}/${url.slice(prefix.length)}` : null
+}
+
+/**
+ * The files a release needs that the dist dir does not have, relative to it: its entry, the chunks and
+ * assets it lists, the shared modules it pins, the shared packages it loads (by their manifest) and an SSR
+ * release's cargo. Empty: it can go live
+ */
+export const releaseMissingFiles = (distRoot: string, record: ReleaseRecord, rootBase?: string) => {
+  const needed = new Set(manifestFiles(record.app, record.manifest))
+  for (const url of Object.values(record.manifest.pins ?? {})) {
+    const file = sharedFileOfUrl(url, rootBase)
+    if (file) needed.add(file)
+  }
+  for (const usage of Object.values(record.manifest.shared ?? {})) {
+    needed.add(`${FILES.sharedDir}/${usage.name}@${usage.line}/${FILES.sharedPackageManifest}`)
+  }
+  const missing = [...needed].filter((file) => !fs.existsSync(path.join(distRoot, file)))
+  if (record.cargo) {
+    const cargo = path.join(path.dirname(recordFile(distRoot, record.app, record.id)), `${FILES.cargo}.js`)
+    if (!fs.existsSync(cargo)) missing.push(path.relative(distRoot, cargo).split(path.sep).join('/'))
+  }
+  return missing.sort()
+}

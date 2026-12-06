@@ -111,16 +111,63 @@ The fleet server's own URLs (`/_fleet/shared-vue/@vite/client`, `/_fleet/shared-
 
 ### Special Paths
 
-| Path Pattern                  | Handler                           |
-| ----------------------------- | --------------------------------- |
-| `/` (`/{rootBase}/`)          | [Dev index page](#dev-index-page) |
-| `/{appname}/navigator.js`     | Navigator entry (transformed)     |
-| `/{appname}/@vite/client`     | Vite client runtime (HMR)         |
-| `/{appname}/node_modules/...` | Pre-bundled dependencies          |
-| `/{appname}/@react-refresh`   | React refresh runtime (if React)  |
-| `/{appname}/src/...`          | Source files (HMR, source maps)   |
-| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)   |
-| `/_fleet/{fleet}/...`         | A shared fleet's Vite server      |
+| Path Pattern                  | Handler                                   |
+| ----------------------------- | ----------------------------------------- |
+| `/` (`/{rootBase}/`)          | [Dev index page](#dev-index-page)         |
+| `/importmap.js`               | [The dev import map](#the-dev-import-map) |
+| `/mariner-island.js`          | The [island](./islands) runtime           |
+| `/mariner-overlay.js`         | The [dev overlay](#the-dev-overlay)       |
+| `/_preview/...`               | [Preview pages](./preview) of the apps    |
+| `/{appname}/navigator.js`     | Navigator entry (transformed)             |
+| `/{appname}/@vite/client`     | Vite client runtime (HMR)                 |
+| `/{appname}/node_modules/...` | Pre-bundled dependencies                  |
+| `/{appname}/@react-refresh`   | React refresh runtime (if React)          |
+| `/{appname}/src/...`          | Source files (HMR, source maps)           |
+| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)           |
+| `/_fleet/{fleet}/...`         | A shared fleet's Vite server              |
+
+`importmap.js`, `mariner-island.js` and `mariner-overlay.js` are file names, and app names have no dots, so no app takes them. `_shared`, `_fleet` and `_preview` are Mariner's: `sail doctor` fails an app named after one of them. An app named `_preview` would still keep its URLs (the previews are asked last), but no preview would show.
+
+## The Dev Import Map
+
+`http://localhost:3000/importmap.js` (`/{rootBase}/importmap.js`) is a classic script for a host page in development. Load it first in `<head>`, before any module script:
+
+```html
+<script src="http://localhost:3000/importmap.js"></script>
+<script type="module">
+  import { navigator } from 'navigator:app1'
+  navigator.mount('#app1')
+</script>
+```
+
+It runs at once and adds two things:
+
+- An import map after itself, naming every running app: `navigator:app1` → `http://localhost:3000/app1/navigator.js`. A host page imports apps by the same names their own code uses, and the URLs come from the script's own `src`, so a page on another origin works as it is
+- When a React app runs (a Vite server with `@vitejs/plugin-react` or `-swc`), what React Fast Refresh needs before the app loads: the globals plugin-react's modules check, and every React app's refresh runtime (`/app3/@react-refresh`, a shared fleet's once) injected into React's global hook. Without a React app, none of it
+- The [dev overlay](#the-dev-overlay), hidden: what it shows is recorded from here on, and its code loads the first time it opens
+
+It is the URL of an [`--import-map` build's](./import-maps) `importmap.js`, so a page loads the same tag in development and against such a build. It loads nothing else: the island runtime is a tag of its own (`/mariner-island.js`), in development and in production alike. On a page that runs [es-module-shims in shim mode](./import-maps#es-module-shims) the map goes in as an `importmap-shim`, as a build's does.
+
+### The Dev Overlay
+
+Any page that loads the dev `importmap.js` has a small overlay, hidden until you ask for it: press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> (<kbd>Option</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on a Mac; not while typing in a field), or add `?mariner-overlay` to the page's URL. It stays open across reloads in that tab until you close it (`×`, the shortcut again, or `?mariner-overlay=0`). It works on the host page you develop against, on another origin, under a strict CSP, the same as on the [preview pages](./preview).
+
+It shows, for each app whose navigator the page loaded:
+
+- its version (the app's `package.json`) and, when the page knows it, the release it runs
+- when the page loaded its `navigator.js`, how many instances are mounted, and the last of its `mariner:*` [performance measures](./islands#performance)
+- its islands on the page (`#id`), each `mounted`, still loading, or failed (`import failed`, `mount failed`)
+- its cargo, read from the dev server when you open it (its last run: the data, when it ran, how long it took)
+
+Then the apps running that the page has not loaded, the last errors (`mariner:error` from the adapters and `mariner-island:error` from islands, once per error, with the app, the phase and the release when known; <kbd>Clear</kbd> empties them), and the page's `mariner:*` measures, newest first.
+
+`importmap.js` records all of it from the moment it runs, before any app: errors that happen before you open the overlay are there when you do. The overlay itself is a module (`/mariner-overlay.js`) that loads the first time it opens, into a shadow root (the page's CSS and the overlay's never meet), with the page's [CSP nonce](./csp) on its script and its `<style>`. It is for development only: `sail build` writes no overlay, and a build's `importmap.js` has no shortcut.
+
+### Several React Apps
+
+Each isolated React app has its own Vite server, and its components register with that server's refresh runtime. A preamble with one app's runtime (`import RefreshRuntime from '…/app3/@react-refresh'`, as pages used to paste) refreshes that app only: an edit to another one is sent, and silently not applied. `importmap.js` injects every runtime, and keeps each one's refresh handler on React's renderer, so an edit to any app refreshes it in place, keeping its state, and an instance of one app mounted after another app's refresh renders its current code.
+
+A build needs none of it: built React apps have no refresh code.
 
 ## HMR (Hot Module Replacement)
 
@@ -230,7 +277,7 @@ Mariner auto-generates a self-signed certificate using [`selfsigned`](https://gi
 - Certificate cached at `node_modules/.mariner/_pem.key`
 - Valid for `localhost`, `localhost.localdomain`, `lvh.me`, `*.lvh.me`, `127.0.0.1` and `::1`
 - 30-day validity period
-- Automatically renewed when expired
+- Reused while the certificate itself is valid for more than two more days; replaced when it expires sooner, has expired, or the file is not a certificate (`sail doctor` says until when it is valid)
 - Uses `node:https` instead of `node:http` for the server
 
 ::: warning
@@ -269,14 +316,15 @@ Apps that list a package in `shared` import it from the same URL in dev as in a 
 
 ## The Dev Console
 
-Once the server listens, `sail dev` prints where everything is: the dev server URL, then each app with its mode (`isolated`, or the shared fleet that runs it) and its navigator URL, and the shared packages built so far.
+Once the server listens, `sail dev` prints where everything is: the dev server URL, then each app with its mode (`isolated`, or the shared fleet that runs it) and its navigator URL, the shared packages built so far, and the [preview pages](./preview).
 
 ```
 ╭─ Mariner dev · http://localhost:3000 ────────────────╮
-│  app1      fleet shared-vue   /app1/navigator.js     │
-│  shared    fleet shared-vue   /shared/navigator.js   │
-│  app3      isolated           /app3/navigator.js     │
-│  _shared   pinia@4 · react@19 · vue@3                │
+│  app1       fleet shared-vue   /app1/navigator.js    │
+│  shared     fleet shared-vue   /shared/navigator.js  │
+│  app3       isolated           /app3/navigator.js    │
+│  _shared    pinia@4 · react@19 · vue@3               │
+│  _preview   /_preview/{app}                          │
 ╰──────────────────────────────────────────────────────╯
   o open · u urls · r restart · t types · l request log · c clear · q quit   (h shows this)
 ```
@@ -285,10 +333,11 @@ Without an interactive terminal (piped output, `CI` set, `TERM=dumb`) the same l
 
 ```
 Mariner Dev: http://localhost:3000
-  app1     fleet shared-vue  /app1/navigator.js
-  shared   fleet shared-vue  /shared/navigator.js
-  app3     isolated          /app3/navigator.js
-  _shared  pinia@4, react@19, vue@3
+  app1      fleet shared-vue  /app1/navigator.js
+  shared    fleet shared-vue  /shared/navigator.js
+  app3      isolated          /app3/navigator.js
+  _shared   pinia@4, react@19, vue@3
+  _preview  /_preview
 ```
 
 ### Labeled Logs
@@ -307,6 +356,7 @@ Every Vite server logs through Mariner, so each line says which app it is about,
 - `[_shared]` is the [shared dependencies](#shared-dependencies) builder; `[mariner]` is the dev server itself (restarts, the request log of unknown URLs, the shortcuts)
 - The cargo logs one line per run, and a cargo that throws or does not compile is a warning on its app (`cargo failed in 4 ms, useCargo() returns null: …`)
 - A change to a navigator in isolated mode logs the reload of the other apps' pages (the [cross-app HMR bridge](#cross-app-hmr-bridge))
+- A TypeScript app's [types](#types-follow-the-navigators) generated again is one line on its app: `navigator.ts changed → .mariner/mariner.d.ts updated in 180 ms`
 - Warnings are yellow and errors red, on stderr. Without colors (no terminal, or `NO_COLOR`) they start with `warning:` and `error:` instead, and Vite's own colors are removed
 
 Mariner sets `clearScreen: false` on every Vite server, so the screen is never cleared under you.
@@ -320,15 +370,38 @@ In an interactive terminal the console reads single keys:
 | `h` | List the shortcuts                                                                            |
 | `o` | Open the page from [`--open`](#opening-the-browser), or the [dev index page](#dev-index-page) |
 | `u` | Print the apps and URLs again (with the shared packages built since)                          |
-| `r` | Restart the Vite servers                                                                      |
-| `t` | Generate types for the TypeScript apps, as `sail generate` does (`.mariner/mariner.d.ts`)     |
+| `r` | Restart: find the apps again (added, removed, `fleet.config.json`) and reload their configs   |
+| `t` | Generate types for every TypeScript app running, into `.mariner/mariner.d.ts`                 |
 | `l` | Turn the request log on or off                                                                |
 | `c` | Clear the screen                                                                              |
 | `q` | Quit (<kbd>Ctrl</kbd>+<kbd>C</kbd> too)                                                       |
 
-`r` reloads every app's `mariner.config` and creates the Vite servers again, so new plugins, a changed `define`, `.env` files or newly installed packages are picked up; the HTTP server keeps its port, and requests that arrive meanwhile wait. A config that no longer loads is reported (`restart failed: app1: …`) and the running servers stay. Adding or removing apps, or changing `fleet.config.json`, still needs a new `sail dev`.
+`r` finds the apps again and creates the Vite servers again: every `mariner.config` is loaded anew (new plugins, a changed `define`, `.env` files or newly installed packages are picked up), `fleet.config.json` is read again, and the selection `sail dev` started with is applied once more. `--all` runs the apps there are now, a new one included; `--fleet shared-vue` the apps `fleet.config.json` lists for it now, on its Vite server; `-n app1,app2` the named apps that are still there. The console says what changed:
 
-`t` uses the same worker pool as `sail generate`, from the package's build, and prints its lines in the console; the dev server keeps serving meanwhile.
+```
+14:02:15 [mariner]  restarted in 612 ms
+14:02:15 [mariner]  added app9 (isolated) /app9/navigator.js
+14:02:15 [mariner]  removed legacy-app
+14:02:15 [mariner]  app2: isolated → fleet shared-vue
+```
+
+The HTTP server keeps its port, and requests that arrive meanwhile wait. A config that no longer loads, a fleet that is gone from `fleet.config.json`, or a selection with no app left is reported (`restart failed: …`) and the running servers stay. To run another selection, quit and start `sail dev` with it.
+
+`t` generates the types of every TypeScript app running, after any generation already running (it never says busy), on a worker from the package's build; the dev server keeps serving meanwhile. Its outcome is one line, as for [types that follow the navigators](#types-follow-the-navigators).
+
+### Types Follow the Navigators
+
+When a TypeScript app's navigator changes, or a file its declarations come from (what `navigator.ts` imports through relative imports, followed: a props type in `src/props.ts`), `sail dev` generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping every other app's block as it was. An editor that saves several files at once is one generation: changes settle for 300 ms, one generation runs at a time, and what changes meanwhile is the next one. Each is one line, never the generator's log:
+
+```
+14:05:02 [app1]     navigator.ts changed → .mariner/mariner.d.ts updated in 182 ms
+14:05:40 [app1]     props.ts changed → types not generated, the last ones kept: [UNRESOLVED_IMPORT] Could not resolve './missing' in navigator.d.ts
+```
+
+- Only the app that changed is generated, with any app whose files are newer than `.mariner/mariner.d.ts` (changed while `sail dev` was not running): once the file is written, every block in it is as new as its app's files, so [`sail doctor`](../api/cli#sail-doctor)'s "types older than a navigator" check keeps its meaning
+- An app that fails (an import that does not resolve) keeps its last declarations; nothing is written when no app succeeded, so the file's age still shows it is behind
+- Styles, `.vue` components (typed through their shim, not their props) and files outside the app's imports never start one; packages, `navigator:*` and path aliases stay imports in the declarations, so their changes do not either
+- It costs a worker for about 150 ms per change (types are bundled as `sail generate` does), so it is on by default; `sail dev --no-types` turns it off, and `t` still generates on demand
 
 Without a terminal there are no shortcuts: the dev server never reads stdin and never switches the terminal to raw mode, so it runs the same under a process manager, in CI or in a test runner. On exit (`q`, <kbd>Ctrl</kbd>+<kbd>C</kbd>) the terminal is restored.
 
@@ -359,15 +432,16 @@ The browser is the system's default (`open`, `xdg-open`, `explorer.exe`); `BROWS
 
 ### Dev Index Page
 
-The dev server's own URL, `http://localhost:3000/` (`/{rootBase}/` with `--rootBase`), answers a small page listing the apps, their mode and their navigator URLs, and the shared packages. It is not a host page: it mounts nothing, it only says where things are. Point `--open` at your host page to open that instead.
+The dev server's own URL, `http://localhost:3000/` (`/{rootBase}/` with `--rootBase`), answers a small page listing the apps, their mode, their navigator URLs and their island tags (`<mariner-island name="app1"></mariner-island>`), a link to each app's [preview page](./preview) and to all of them together, the script tags of the [island](./islands) runtime and of the [dev import map](#the-dev-import-map), and the shared packages. It mounts nothing itself, it only says where things are; a preview page mounts the apps. Point `--open` at your host page to open that instead.
 
 ## Port and Host Configuration
 
-| Flag                    | Default     | Description                        |
-| ----------------------- | ----------- | ---------------------------------- |
-| `-p, --port <port>`     | `3000`      | HTTP server port                   |
-| `-h, --hostname <host>` | `localhost` | Hostname to bind                   |
-| `--https`               | `false`     | Enable HTTPS with self-signed cert |
+| Flag                    | Default                        | Description                                   |
+| ----------------------- | ------------------------------ | --------------------------------------------- |
+| `-p, --port <port>`     | `3000`                         | HTTP server port                              |
+| `-h, --hostname <host>` | `localhost`                    | Hostname to bind                              |
+| `--origin <url>`        | from `--hostname` and `--port` | Where browsers reach the server, for its URLs |
+| `--https`               | `false`                        | Enable HTTPS with self-signed cert            |
 
 Example:
 
@@ -377,11 +451,19 @@ sail dev --port 8080 --hostname 0.0.0.0
 
 This makes the dev server accessible on all network interfaces at port 8080.
 
-::: warning
-Imports of other apps and of shared dependencies are full URLs built from `--hostname` and `--port` (Vite's `server.origin`), as are Vite's own asset URLs in dev. With `0.0.0.0` those URLs point at `0.0.0.0`, which other devices cannot reach. To test on another device, bind to the machine's network address instead:
+Imports of other apps and of shared dependencies are full URLs on the dev server's origin (Vite's `server.origin`), as are Vite's own asset URLs in dev, so the origin must be one the browser can reach. It comes from `--hostname` and `--port`, except for a hostname that binds every interface (`0.0.0.0` or `::`): no device can open `http://0.0.0.0:8080`, so Mariner uses the machine's network address instead (its first IPv4 address that is not loopback, `localhost` without a network). The ready box and the dev index page show that URL:
 
-```bash
-sail dev --hostname 192.168.1.20
+```
+╭─ Mariner dev · http://192.168.1.20:8080 ─────────────╮
 ```
 
-:::
+A phone on the same network loads `http://192.168.1.20:8080/app1/navigator.js`, and every import in it points back at `192.168.1.20`.
+
+`--origin <url>` (or `SAIL_ORIGIN`) sets the origin when neither is right: another interface, a hostname that resolves to the machine, or a tunnel or proxy in front of the dev server. It is an origin only (protocol, host and port, no path); the server still listens on `--hostname` and `--port`:
+
+```bash
+sail dev --hostname 0.0.0.0 --origin http://my-laptop.local:3000
+sail dev --origin https://abc123.tunnel.example.com   # behind a tunnel to localhost:3000
+```
+
+The HMR WebSocket of each app connects to the host its code was loaded from, on the app's HMR port (see [Port Allocation](#port-allocation)), so a proxy or tunnel must forward those ports too for hot updates.

@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { SharedPackageReport } from '../../server/build/events'
 import type { DevApp } from '../../server/dev/index-page'
+import type { AppChanges } from '../live/reselect'
 import type { MarinerProject } from '../../setup'
 import { formatDuration, joinParts, plural } from '../progress/format'
 import { isInteractive, labelColor, renderBox, style } from '../ui'
@@ -38,6 +39,8 @@ export const PORT_INVALID = 'A port is a whole number from 1 to 65535'
 export const HTTPS_QUESTION = 'Serve over HTTPS (self-signed certificate)?'
 
 export const SSR_QUESTION = 'Build for SSR (cargo runs per request on sail serve)?'
+
+export const PREVIEW_QUESTION = 'Also serve preview pages of the apps (/_preview)?'
 
 export const IMPORT_MAP_QUESTION = 'Write an import map (stable pointers instead of linked code)?'
 
@@ -136,18 +139,50 @@ export const NO_BUILD_HINT = 'Run sail build first, or pass --dist (and --rootBa
 
 export const NO_BUILT_NAVIGATORS = (dir: string) => `No built navigators in ${dir}`
 
-const readyBox = (title: string, color: 'green' | 'cyan', url: string, navigators: string[]) => {
-  if (!isInteractive()) return [`${title}: ${url}`, ...navigators.map((navigator) => `  ${navigator}`)].join('\n')
+const readyBox = (
+  title: string,
+  color: 'green' | 'cyan',
+  url: string,
+  navigators: string[],
+  preview?: string,
+  note?: string,
+) => {
+  if (!isInteractive()) {
+    return [
+      `${title}: ${url}`,
+      ...navigators.map((navigator) => `  ${navigator}`),
+      ...(preview ? [`  preview: ${preview}`] : []),
+      ...(note ? [`  ${note}`] : []),
+    ].join('\n')
+  }
   const apps = navigators.map((navigator) => `  ${style('green', '➜')} ${style('bold', navigator)}`).join('\n')
-  return renderBox(`${style(['green', 'bold'], url)}\n\n${style('dim', 'Navigators:')}\n${apps}`, ` ${title} `, {
-    titleAlign: 'center',
-    rounded: true,
-    contentPadding: 2,
-    formatBorder: (text) => style(color, text),
-  })
+  const previews = preview ? `\n\n${style('dim', 'Preview pages:')}\n  ${style('green', '➜')} ${preview}` : ''
+  const notes = note ? `\n\n${style('yellow', note)}` : ''
+  return renderBox(
+    `${style(['green', 'bold'], url)}\n\n${style('dim', 'Navigators:')}\n${apps}${previews}${notes}`,
+    ` ${title} `,
+    {
+      titleAlign: 'center',
+      rounded: true,
+      contentPadding: 2,
+      formatBorder: (text) => style(color, text),
+    },
+  )
 }
 
-export const SERVE_READY = (url: string, navigators: string[]) => readyBox('Mariner Serve', 'cyan', url, navigators)
+/** `preview`: the preview pages' URL (`sail serve --preview`); `overrides`: `--overrides`, signed with a secret or not */
+export const SERVE_READY = (url: string, navigators: string[], preview?: string, overrides?: 'on' | 'signed') =>
+  readyBox('Mariner Serve', 'cyan', url, navigators, preview, overrides && OVERRIDES_ON(overrides))
+
+/** `sail serve --overrides`: what testers can do */
+export const OVERRIDES_ON = (kind: 'on' | 'signed') =>
+  kind === 'signed'
+    ? 'overrides: signed only (Mariner-Release header, /_mariner/override; sail releases sign)'
+    : 'overrides: on (Mariner-Release header, /_mariner/override, ?mariner=): anyone can pick any release here'
+
+/** `SAIL_OVERRIDE_SECRET` without `--overrides` */
+export const OVERRIDE_SECRET_UNUSED =
+  'SAIL_OVERRIDE_SECRET is set, but overrides are off: pass --overrides to take signed overrides'
 
 // Build and type generation progress
 
@@ -160,7 +195,14 @@ export const GENERATING = (apps: number, threads: number) =>
 /** The apps no thread took yet */
 export const WAITING = (apps: string[]) => `waiting: ${apps.join(', ')}`
 
+/** The apps that built, whose rows (with their linked sizes) print once the dist dir is linked */
+export const BUILT_UNLINKED = (apps: string[]) => `built: ${apps.join(', ')}`
+
 export const FAILED_IN = (ms: number) => `failed in ${formatDuration(ms)}`
+
+/** Under a shared fleet's rows: its apps are one Vite build, so the time is the fleet's */
+export const FLEET_BUILT = (fleet: string, apps: number, ms: number) =>
+  `${fleet}: one Vite build for ${apps} apps · ${formatDuration(ms)}`
 
 /** The row of the shared dependencies while they build */
 export const SHARED_BUILDING = '_shared  building the shared dependencies'
@@ -246,7 +288,7 @@ export const MAP_PINNED = (dir: string, pinned: string[]) =>
   `${dir} is linked (${plural(pinned.length, 'app or shared package', 'apps and shared packages')}): its code imports the shared packages by their hashed URLs, so an import map would change nothing it loads`
 
 export const MAP_PINNED_HINT =
-  'For the import-map mode, build with sail build --import-map (it writes the map); for a merged pinned dir, run sail link'
+  "For the import-map mode, build with sail build --import-map (it writes the map). A linked dir's importmap.js is the names-only map: sail link writes it"
 
 // Link
 
@@ -264,6 +306,13 @@ export const ALREADY_LINKED = (dir: string, result: { apps: string[]; packages: 
     ` (${plural(result.pinned, 'import')} pinned, ${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')})`,
   )
 
+/** `sail link`/`sail map` wrote the island runtime a merged dist dir did not have */
+export const ISLAND_WRITTEN = (dir: string) =>
+  `Wrote ${dir}/mariner-island.js` + style('dim', ' (the <mariner-island> runtime: the merged builds did not bring it)')
+
+export const ISLAND_NOT_WRITTEN = (dir: string, reason: string) =>
+  `${dir}/mariner-island.js (the <mariner-island> runtime) is missing and could not be written: ${reason}`
+
 export const LINK_PROBLEMS = (problems: string[]) =>
   `Nothing linked:\n${problems.map((problem) => `  ✗ ${problem}`).join('\n')}`
 
@@ -278,7 +327,10 @@ export const LINK_WARNINGS = (warnings: string[]) =>
 /** Shared dependencies, in the ready box (the label of their lines) */
 export const SHARED_LABEL = '_shared'
 
-const modeOf = (app: DevApp) => (app.fleet ? `fleet ${app.fleet}` : 'isolated')
+/** The preview pages, in the ready box */
+export const PREVIEW_LABEL = '_preview'
+
+const modeOf = (app: Pick<DevApp, 'fleet'>) => (app.fleet ? `fleet ${app.fleet}` : 'isolated')
 
 /** Every cell but a row's last padded to its column's width (a row's last cell may span the rest) */
 const aligned = (rows: string[][]) => {
@@ -289,14 +341,19 @@ const aligned = (rows: string[][]) => {
 
 /**
  * `sail dev` is ready. In a terminal, a box titled with the dev server's URL: per app its name (in its
- * label color), mode (isolated, or its shared fleet) and navigator URL, then the shared packages served.
- * Otherwise plain lines: `Mariner Dev: url`, an aligned line per app, and the shared packages.
+ * label color), mode (isolated, or its shared fleet) and navigator URL, then the shared packages served
+ * and the preview pages' path. Otherwise plain lines: `Mariner Dev: url`, an aligned line per app, the
+ * shared packages and the previews.
  */
-export const DEV_READY = (url: string, apps: DevApp[], shared: string[] = []) => {
+export const DEV_READY = (url: string, apps: DevApp[], shared: string[] = [], preview?: string) => {
   const interactive = isInteractive()
+  const previewPath = preview?.startsWith(url) ? preview.slice(url.length) : preview
   const rows = aligned([
     ...apps.map((app) => [app.name, modeOf(app), app.navigator]),
     ...(shared.length > 0 ? [[SHARED_LABEL, shared.join(interactive ? style('dim', ' · ') : ', ')]] : []),
+    ...(previewPath && apps.length > 0
+      ? [[PREVIEW_LABEL, `${previewPath}${interactive ? style('dim', '/{app}') : ''}`]]
+      : []),
   ])
   if (!interactive) return [`Mariner Dev: ${url}`, ...rows.map((row) => `  ${row.join('  ')}`)].join('\n')
 
@@ -336,7 +393,7 @@ export const SHORTCUTS_HELP = (openUrl: string, requestLog: boolean) =>
       [
         ['o', `open ${openUrl} in the browser`],
         ['u', 'show the apps and URLs again'],
-        ['r', 'restart the Vite servers (picks up mariner.config changes)'],
+        ['r', 'restart: find the apps again (new, removed, fleet.config.json) and reload their configs'],
         ['t', 'generate types (.mariner/mariner.d.ts)'],
         ['l', `turn the request log ${requestLog ? 'off' : 'on'}`],
         ['c', 'clear the screen'],
@@ -357,6 +414,22 @@ export const RESTARTED = (ms: number) => `restarted in ${ms} ms`
 
 export const RESTART_FAILED = (message: string) => `restart failed: ${message}`
 
+/** What a restart changed in the apps it runs: one line each */
+export const APP_CHANGES = ({ added, removed, moved }: AppChanges) => [
+  ...added.map((app) => `added ${app.name} (${modeOf(app)}) ${app.navigator}`),
+  ...removed.map((app) => `removed ${app.name}`),
+  ...moved.map(({ name, from, to }) => `${name}: ${modeOf({ fleet: from })} → ${modeOf({ fleet: to })}`),
+]
+
+export const RESTART_APPS_GONE = (names: string[]) =>
+  `${list(names)} ${names.length === 1 ? 'is' : 'are'} no longer in the workspace: not run`
+
+export const RESTART_NO_FLEET = (fleet: string, fleets: string[]) =>
+  `fleet.config.json has no fleet ${fleet} now (fleets: ${list(fleets)}): quit and start sail dev with another`
+
+export const RESTART_NO_APPS =
+  'none of the apps sail dev runs is left in the workspace: quit and start sail dev with others'
+
 export const BUSY = (what: string) => `${what} is still running`
 
 export const GENERATING_TYPES_FOR = (apps: string[]) => `generating types: ${apps.join(', ')}`
@@ -364,6 +437,23 @@ export const GENERATING_TYPES_FOR = (apps: string[]) => `generating types: ${app
 export const NO_TYPESCRIPT_APPS = 'no TypeScript apps to generate types for'
 
 export const TYPES_FAILED = (message: string) => `type generation failed: ${message}`
+
+/** The line that says what went wrong (Rolldown's `Build failed with 1 error:` comes first; its code frame after) */
+const firstErrorLine = (error: string) =>
+  error
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line && !/^Build failed with \d+ errors?:?$/.test(line)) ?? error
+
+/** `sail dev` generated types: the file, and the apps when the line is not labeled with the one app */
+export const TYPES_UPDATED = (file: string, ms: number, apps?: string[]) =>
+  `${file} updated in ${ms} ms${apps && apps.length > 0 ? `: ${apps.join(', ')}` : ''}`
+
+/** An app whose types could not be generated: its block in the file stays as it was */
+export const TYPES_KEPT = (error: string, app?: string) =>
+  `${app ? `${app}: ` : ''}types not generated, the last ones kept: ${firstErrorLine(error)}`
+
+export const TYPES_CHANGED = (file: string) => `${file} changed → `
 
 export const REQUEST_LOG = (on: boolean) => `request log ${on ? 'on' : 'off'}`
 
@@ -385,3 +475,15 @@ const statusColor = (status: number) =>
 export const REQUEST_LINE = (request: { method: string; url: string; target?: string; status: number; ms: number }) =>
   `${request.method} ${request.url}${request.target ? style('dim', ` → ${request.target}`) : ''} ` +
   `${style(statusColor(request.status), String(request.status))} ${style('dim', `${request.ms} ms`)}`
+
+// Release options (sail promote --canary, sail link --prune): the rest of the releases' messages are in releases.ts
+
+export const INVALID_SHARE = 'A canary share is a percentage from 0 to 100 (0 stops the canary).'
+
+export const INVALID_KEEP = 'Keep is a whole number of releases per app, from 1.'
+
+export const INVALID_GRACE = 'A grace period is a duration such as 7d, 12h, 30m or 0.'
+
+export const PRUNE_OPTIONS_WITHOUT_PRUNE = '--keep, --grace, --dry-run and --json go with --prune'
+
+export const PRUNE_OPTIONS_HINT = 'sail link --prune --dry-run lists what a prune would delete'

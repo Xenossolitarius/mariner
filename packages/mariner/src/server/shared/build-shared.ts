@@ -18,7 +18,7 @@ import {
 } from './packages'
 import { prefixFilter } from '../utils/vite'
 import { resolveShared } from './resolve-shared'
-import { indexSharedDir, readAppManifests } from './shared-dir'
+import { indexSharedDir, readAppManifests, readSharedPackageManifests } from './shared-dir'
 import type { SharedManifest, SharedPackageBuild, SharedPackageManifest } from './types'
 
 const ENTRY_PREFIX = 'mariner-shared-entry:'
@@ -173,7 +173,8 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
     plugins: [...(appConfig?.plugins ?? []), resolver, sharedEntries(options.source.dir)],
     build: {
       outDir: path.join(options.sharedDir, key),
-      emptyOutDir: true,
+      // The modules an earlier build wrote stay: a page or a release may still load them (`sail link --prune`)
+      emptyOutDir: false,
       copyPublicDir: false,
       manifest: false,
       minify: options.minify,
@@ -225,10 +226,27 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
 }
 
 /**
+ * Before the shared packages are built again: what describes the last build goes (each package's manifest
+ * and pointers, the index), its content-hashed modules stay. A page loaded before, or a release of an app,
+ * may still import them; `sail link --prune` deletes the ones nothing needs
+ */
+const clearSharedIndex = async (sharedDir: string) => {
+  for (const manifest of readSharedPackageManifests(sharedDir)) {
+    for (const pointer of Object.values(manifest.pointers ?? {})) {
+      await fsp.rm(path.join(sharedDir, pointer), { force: true })
+    }
+    await fsp.rm(path.join(sharedDir, `${manifest.name}@${manifest.line}`, FILES.sharedPackageManifest), {
+      force: true,
+    })
+  }
+  await fsp.rm(path.join(sharedDir, FILES.sharedManifest), { force: true })
+}
+
+/**
  * Builds every dependency the apps in `distRoot` share by URL into `distRoot/_shared/`: one build
  * per package and compatibility line (`vue@3`), with an entry per specifier the apps import (and with
  * `links: 'pointer'` a stable pointer per entry), and `mariner-shared.json`. Apps that bundle everything
- * need none of it, so with no shared usage the shared dir is removed.
+ * need none of it, so with no shared usage there is no index (earlier modules stay for `sail link --prune`).
  */
 export const buildSharedDeps = async (options: BuildSharedOptions): Promise<SharedManifest | null> => {
   const sharedDir = path.join(options.distRoot, FILES.sharedDir)
@@ -264,7 +282,7 @@ export const buildSharedDeps = async (options: BuildSharedOptions): Promise<Shar
     }
   }
 
-  await fsp.rm(sharedDir, { recursive: true, force: true })
+  await clearSharedIndex(sharedDir)
   if (tasks.size === 0) return null
 
   // Shared packages import each other (pinia → vue, react-dom → react): a build can find new

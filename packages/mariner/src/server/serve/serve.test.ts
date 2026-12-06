@@ -56,6 +56,7 @@ beforeAll(() => {
   write(path.join(dist, '_shared/vue@3/index-Qw12.js'), 'export const createApp = () => {}')
   write(path.join(dist, '_shared/mariner-shared.json'), JSON.stringify({ files: ['vue@3/index-Qw12.js'] }))
   write(path.join(dist, 'importmap.json'), '{"imports":{}}')
+  write(path.join(dist, 'mariner-island.js'), 'customElements.define("mariner-island", class {})')
 })
 
 afterAll(() => {
@@ -156,6 +157,13 @@ describe('createServeHandler', () => {
     expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
   })
 
+  it('serves the <mariner-island> runtime as JavaScript, always revalidated (a stable URL)', async () => {
+    const res = await request('/mariner-island.js')
+    expect(res.status).toBe(200)
+    expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+    expect(res.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
+  })
+
   it('returns 404 for missing files and directories', async () => {
     expect((await request('/app1/nope.js')).status).toBe(404)
     expect((await request('/app1')).status).toBe(404)
@@ -221,6 +229,114 @@ describe('createServeHandler', () => {
     it('returns 404 outside the base path', async () => {
       expect((await request('/app1/navigator.js', 'GET', withBase)).status).toBe(404)
     })
+  })
+})
+
+describe('preview pages (--preview)', () => {
+  const template = path.join(root, 'mariner.host.html')
+  const withPreview = (overrides: Partial<ServeOptions> = {}) =>
+    options({ preview: true, previewTemplate: template, ...overrides })
+
+  /** A request the preview handler answers: its response is written after the handler returns */
+  const previewRequest = async (handler: ReturnType<typeof createServeHandler>, url: string) => {
+    let status = 0
+    let headers: Record<string, string> = {}
+    const ended = new Promise<string>((resolve) => {
+      const res = {
+        headersSent: false,
+        setHeader: () => {},
+        writeHead: (code: number, head: Record<string, string> = {}) => {
+          status = code
+          headers = head
+          return { end: (content?: string | Buffer) => resolve(content === undefined ? '' : String(content)) }
+        },
+      } as unknown as ServerResponse
+      void handler({ url, method: 'GET' } as IncomingMessage, res)
+    })
+    const body = await ended
+    return { status, headers, body }
+  }
+
+  it('are off by default: a production server serves the build only', async () => {
+    expect((await request('/_preview')).status).toBe(404)
+    expect((await request('/_preview/app1')).status).toBe(404)
+  })
+
+  it('show the built apps as islands, without importmap.js in a linked build', async () => {
+    const handler = createServeHandler(loadAppBundles(dist), withPreview())
+    const page = await previewRequest(handler, '/_preview/app1')
+    expect(page.status).toBe(200)
+    expect(page.headers['Content-Type']).toBe('text/html; charset=utf-8')
+    expect(page.body).toContain('<mariner-island id="mariner-preview-app1-1" name="app1"')
+    expect(page.body).toContain('<script type="module" src="/mariner-island.js"></script>')
+    expect(page.body).not.toContain('importmap.js')
+    expect(page.body).toContain('&#34;mode&#34;:&#34;serve&#34;')
+    expect((await previewRequest(handler, '/_preview?apps=nope')).status).toBe(404)
+    // The build's files are still served as they are
+    expect((await request('/app1/navigator.js', 'GET', withPreview())).status).toBe(200)
+  })
+
+  it("load an --import-map build's importmap.js first, under the rootBase", async () => {
+    const live = path.join(root, 'dist-live')
+    write(path.join(live, 'app1/navigator.js'), 'export const navigator = {}')
+    write(path.join(live, 'importmap.js'), '/* map */')
+    const handler = createServeHandler(loadAppBundles(live), withPreview({ distDir: live, rootBase: 'live' }))
+    const page = await previewRequest(handler, '/live/_preview')
+    expect(page.body).toContain('<head>\n<script src="/live/importmap.js"></script>')
+  })
+
+  it("show an SSR app's last cargo run (none before a request runs it), and say which apps have none", async () => {
+    write(path.join(dist, 'baked/navigator.js'), 'export const navigator = {}')
+    write(path.join(dist, 'baked/mariner-manifest.json'), JSON.stringify({ files: [], cargo: 'baked' }))
+    const handler = createServeHandler(loadAppBundles(dist), withPreview())
+    const cargo = async (app: string) => JSON.parse((await previewRequest(handler, `/_preview/@cargo/${app}`)).body)
+
+    expect(await cargo('app1')).toEqual({ cargo: true, run: null })
+    await handler(
+      { url: '/app1/cargo-data.js', method: 'GET' } as IncomingMessage,
+      {
+        setHeader: () => {},
+        writeHead: () => ({ end: () => {} }),
+      } as unknown as ServerResponse,
+    )
+    expect(await cargo('app1')).toEqual({
+      cargo: true,
+      run: { data: { server: true, count: 42 }, ms: expect.any(Number), at: expect.any(Number) },
+    })
+    await handler(
+      { url: '/broken/cargo-data.js', method: 'GET' } as IncomingMessage,
+      {
+        setHeader: () => {},
+        writeHead: () => ({ end: () => {} }),
+      } as unknown as ServerResponse,
+    )
+    expect((await cargo('broken')).run).toMatchObject({ data: null, error: 'db down' })
+    expect(await cargo('baked')).toEqual({ cargo: 'baked' })
+    expect(await cargo('app2')).toEqual({ cargo: false })
+    fs.rmSync(path.join(dist, 'baked'), { recursive: true })
+  })
+
+  it('leave an app whose manifest lists no navigator export out of the page of every app', async () => {
+    const libs = path.join(root, 'dist-libs')
+    write(path.join(libs, 'ui/navigator.js'), 'export const navigator = {}')
+    write(path.join(libs, 'ui/mariner-manifest.json'), JSON.stringify({ files: [], exports: ['navigator'] }))
+    write(path.join(libs, 'lib/navigator.js'), 'export const store = {}')
+    write(path.join(libs, 'lib/mariner-manifest.json'), JSON.stringify({ files: [], exports: ['store'] }))
+    write(path.join(libs, 'old/navigator.js'), 'export const navigator = {}')
+    const handler = createServeHandler(loadAppBundles(libs), withPreview({ distDir: libs }))
+    const page = (await previewRequest(handler, '/_preview')).body
+    expect(page).toContain('name="ui"')
+    expect(page).toContain('name="old"')
+    expect(page).not.toContain('name="lib"')
+    expect((await previewRequest(handler, '/_preview/lib')).body).toContain('name="lib"')
+  })
+
+  it('never take the URLs of an app named _preview', async () => {
+    const named = path.join(root, 'dist-named')
+    write(path.join(named, '_preview/navigator.js'), 'export const navigator = "mine"')
+    const response = await request('/_preview/navigator.js', 'GET', withPreview({ distDir: named }))
+    expect(response.status).toBe(200)
+    expect(response.body).toContain('"mine"')
   })
 })
 

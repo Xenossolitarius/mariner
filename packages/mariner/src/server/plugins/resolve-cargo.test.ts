@@ -196,6 +196,32 @@ describe('resolveCargo', () => {
       ])
     })
 
+    it("keeps each app's last run for the preview panel (api), without running it again", async () => {
+      const plugin = resolveCargo({
+        projects: [makeProject(dirs.normal), makeProject(dirs.throws), makeProject(dirs.noCargo)],
+      })
+      expect(plugin.api!.hasCargo('normal')).toBe(true)
+      expect(plugin.api!.hasCargo('no-cargo')).toBe(false)
+      expect(plugin.api!.lastRun('normal')).toBeUndefined()
+
+      const before = Date.now()
+      await load(plugin, moduleId(dirs.normal))
+      await load(plugin, moduleId(dirs.throws))
+      expect(plugin.api!.lastRun('normal')).toEqual({
+        data: { hello: 'world', num: 42 },
+        ms: expect.any(Number),
+        at: expect.any(Number),
+      })
+      expect(plugin.api!.lastRun('normal')!.at).toBeGreaterThanOrEqual(before)
+      expect(plugin.api!.lastRun('throws')).toEqual({
+        data: null,
+        ms: expect.any(Number),
+        at: expect.any(Number),
+        error: expect.stringContaining('API down'),
+      })
+      expect(plugin.api!.lastRun('no-cargo')).toBeUndefined()
+    })
+
     it('never sees other ids: its filter skips them', async () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.normal)] })
       expect(await callLoad(plugin, 'some-id')).toBe(filteredOut)

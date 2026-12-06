@@ -36,22 +36,19 @@ export default defineMarinerConfig({
 The store only works across apps if they all use the same Vue and Pinia. A Vue app that uses the store only through `navigator:shared` needs `shared: ['vue']`; one that also imports `pinia` itself (`storeToRefs`, its own stores) should share `pinia` too.
 
 ::: info
-The shared navigator has no `mount`/`unmount` — it only exports data and stores for other apps to import.
+The shared app exports no `navigator`: nothing mounts it. It only exports data and stores for other apps to import.
 :::
 
 ## Consuming from another app
 
 ```ts
 // app1/navigator.ts
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 import { pinia } from 'navigator:shared'
 
-const app = createApp(App)
-app.use(pinia)
-
-export const navigator = createVueNavigator(app)
+// One Vue app per mount, each with the shared pinia installed
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
 ```vue
@@ -71,7 +68,7 @@ const counterStore = useCounter()
 
 1. `navigator:shared` resolves to `/shared/navigator.js` at runtime
 2. Both apps import the same module URL — the browser caches it as a singleton
-3. The pinia instance is shared, so store state is synchronized across all apps on the page
+3. The pinia instance is shared, so store state is synchronized across all apps on the page, and across every instance of each (every Vue app the navigators create installs the same pinia)
 
 ## Multiple apps on one page
 
@@ -90,4 +87,11 @@ When two Vue apps both use `navigator:shared`, they share the same pinia instanc
 </script>
 ```
 
-Both apps see the same `useCounter()` state because the browser deduplicates the `/shared/navigator.js` import.
+Both apps see the same `useCounter()` state because the browser deduplicates the `/shared/navigator.js` import. The same holds for [islands](../guide/islands):
+
+```html
+<script type="module" src="/mariner-island.js"></script>
+
+<mariner-island name="app1"></mariner-island>
+<mariner-island name="tailwind-vue"></mariner-island>
+```

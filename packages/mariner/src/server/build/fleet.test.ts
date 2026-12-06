@@ -23,7 +23,9 @@ vi.mock('../plugins/resolve-virtual-navigators', () => ({
 vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
 
 import { build } from 'vite'
+import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
+import { CSS_INJECTION } from '../utils/csp'
 import { loadMarinerConfigFile } from '../../setup/utils'
 
 beforeEach(() => vi.clearAllMocks())
@@ -75,6 +77,12 @@ describe('buildFleet', () => {
     expect(config.logLevel).toBe('warn')
     const plugins = config.plugins as { name: string }[]
     expect(plugins.some((plugin) => plugin.name === 'mariner-resolve-cargo')).toBe(true)
+  })
+
+  it("injects the CSS with the page's CSP nonce", async () => {
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
+
+    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
   })
 
   it("keeps Vite's logging without hooks", async () => {

@@ -1,9 +1,7 @@
 import { program, type Command } from 'commander'
-import { createDevServer, DEV_SERVER_DEFAULTS } from '../../server/dev'
+import { DEV_SERVER_DEFAULTS } from '../../server/dev/defaults'
 import { SERVER_SOURCE, SHARED_SOURCE } from '../../server/dev/events'
-import { createTypeGeneratorServer } from '../../server/generate-types'
 import type { AppSelection } from '../../server/options'
-import { startDevConsole } from '../live/dev-console'
 import { createLivePrinter } from '../live/log'
 import { STARTING_DEV_SERVER } from '../messages'
 import { createSession, handOver } from '../prompt/session'
@@ -14,6 +12,7 @@ import {
   commandEnv,
   hostnameOption,
   openOption,
+  originOption,
   portOption,
   selectionOptions,
   yesOption,
@@ -23,8 +22,11 @@ import {
 export type DevCommandOptions = SelectionOptions & {
   port: number
   hostname: string
+  origin?: string
   https?: true
   debug?: true
+  /** `--no-types`: false */
+  types?: boolean
   open?: string | boolean
 }
 
@@ -36,13 +38,22 @@ export const consoleLabels = (apps: AppSelection) => [
   SERVER_SOURCE,
 ]
 
+const typeScriptApps = (apps: AppSelection) =>
+  apps.projects.filter((project) => !project.isJs).map((project) => project.mariner!)
+
 export const dev = async (options: DevCommandOptions, command: Command) => {
   const session = createSession(command, options)
   const env = commandEnv('dev', options.mode)
-  const apps = await configure(env, options, session)
+  let apps = await configure(env, options, session)
   const port = await resolvePort(session, options.port, options.hostname)
 
   handOver(session, command, STARTING_DEV_SERVER)
+  // Vite and the dev server load only now: the CLI starts without them (shell completion runs on every Tab)
+  const [{ createDevServer }, { startDevConsole }, { reselect, startedSelection }] = await Promise.all([
+    import('../../server/dev'),
+    import('../live/dev-console'),
+    import('../live/reselect'),
+  ])
   const printer = createLivePrinter({ labels: consoleLabels(apps) })
   const server = await createDevServer({
     ...apps,
@@ -50,20 +61,34 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     rootBase: options.rootBase,
     port,
     hostname: options.hostname,
+    origin: options.origin,
     https: options.https,
     requestLog: options.debug,
+    types: options.types !== false,
     onEvent: printer.event,
   })
 
+  // `r` selects again as the run started: the flags, or what the prompts chose
+  const selection = startedSelection(
+    options,
+    session.answers,
+    apps.projects.map((project) => project.mariner!),
+    apps.fleetGroups !== undefined,
+  )
   startDevConsole(server, {
     printer,
     open: options.open,
-    typeApps: apps.projects.filter((project) => !project.isJs).map((project) => project.mariner!),
-    generateTypes: async (log) => {
-      await createTypeGeneratorServer(
-        { ...apps, env: commandEnv('generate', options.mode), rootBase: options.rootBase },
-        log,
-      )
+    typeApps: () => typeScriptApps(apps),
+    generateTypes: () => server.generateTypes(),
+    reselect: async () => {
+      const next = await reselect(env, selection)
+      // The new Vite servers log as they start: pad to the labels of both selections meanwhile
+      printer.setLabels([...consoleLabels(apps), ...consoleLabels(next.selection)])
+      return next
+    },
+    onRestarted: (next) => {
+      apps = next
+      printer.setLabels(consoleLabels(apps))
     },
   })
 }
@@ -73,9 +98,11 @@ const command = program.command('dev', { isDefault: true }).description('Serve M
 selectionOptions(command)
 portOption(command, DEV_SERVER_DEFAULTS.port)
 hostnameOption(command, DEV_SERVER_DEFAULTS.hostname)
+originOption(command)
 command
   .option('--https', 'Serve over HTTPS with a self-signed certificate')
   .option('-d, --debug', 'Log every request the dev server answers (l toggles it)')
+  .option('--no-types', "Leave .mariner/mariner.d.ts alone when a TypeScript app's files change (t still generates)")
 openOption(command)
 yesOption(command)
 addExamples(command, [
@@ -83,6 +110,7 @@ addExamples(command, [
   ['sail dev --all', 'every app, each on its own Vite server'],
   ['sail dev --all --fleet shared-vue', 'every app, the shared-vue fleet on one Vite server'],
   ['sail dev -n app1,app2 -p 3001', 'two apps on port 3001'],
+  ['sail dev --all --hostname 0.0.0.0', 'reachable from other devices, at the network address'],
   ['sail dev --all --open http://localhost:5500/', 'and open your host page in the browser'],
   ['sail dev --yes', 'the apps picked last time, without prompts'],
 ]).action(dev)

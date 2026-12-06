@@ -15,7 +15,9 @@ import {
   BUILD_DONE,
   BUILD_FAILED,
   BUILDING,
+  BUILT_UNLINKED,
   FAILED_IN,
+  FLEET_BUILT,
   IMPORT_MAP_AT,
   IMPORT_MAP_ENTRIES,
   IMPORT_MAP_FAILED,
@@ -32,6 +34,7 @@ import {
   SHARED_SKIPPED_LINKED,
   WAITING,
 } from '../messages'
+import { RELEASES_FAILED, RELEASES_RECORDED, RELEASES_RECORDED_IN, RELEASES_SKIPPED } from '../messages/releases'
 import { style } from '../ui'
 import { formatBytes, formatDuration, SYMBOLS } from './format'
 import { createTaskList, type TaskList, type TaskListOutput } from './task-list'
@@ -66,11 +69,52 @@ export const sizeColumns = (app: AppBuildReport) =>
     ? `${formatBytes(app.entry.bytes).padStart(SIZE_WIDTH)}  gz ${formatBytes(app.entry.gzip).padStart(SIZE_WIDTH)}`
     : ''.padEnd(SIZE_WIDTH * 2 + 5)
 
-/** An app's row after its name: sizes, time, the shared fleet it was built with */
-export const appColumns = (app: AppBuildReport) =>
+const TIME_WIDTH = 7
+
+/**
+ * An app's row after its name: sizes, time, the shared fleet it was built with. Without `time` (the apps
+ * of a shared fleet's one build: `fleetLine` says the fleet's time once) the time column is blank
+ */
+export const appColumns = (app: AppBuildReport, { time = true } = {}) =>
   app.status === 'failed'
     ? FAILED_IN(app.ms)
-    : `${sizeColumns(app)}  ${formatDuration(app.ms).padStart(7)}${app.fleet ? `  ${app.fleet}` : ''}`
+    : `${sizeColumns(app)}  ${(time ? formatDuration(app.ms) : '').padStart(TIME_WIDTH)}${app.fleet ? `  ${app.fleet}` : ''}`
+
+/** The apps of a task that built, waiting for the link step to print their rows */
+type BuiltTask = { apps: AppBuildReport[]; warnings: SourcedWarning[] }
+
+/** A shared fleet's task builds several apps at once: their rows leave the time out, this line says it */
+const fleetLine = (task: BuiltTask) => {
+  const [first] = task.apps
+  return task.apps.length > 1 && first?.fleet ? FLEET_BUILT(first.fleet, task.apps.length, first.ms) : undefined
+}
+
+/**
+ * The rows of the apps that built print once the dist dir is linked, with their sizes as linked (the
+ * report's): each held task's apps, updated from the `link` event's reports
+ */
+const createHeldRows = () => {
+  let held: BuiltTask[] = []
+  return {
+    // A copy: the server adds the link step's findings to the same reports, and those print under the link
+    hold: (task: BuiltTask) =>
+      held.push({ ...task, apps: task.apps.map((app) => ({ ...app, warnings: [...app.warnings] })) }),
+    names: () => held.flatMap((task) => task.apps.map((app) => app.name)),
+    take: (linked: AppBuildReport[]) => {
+      const byName = new Map(linked.map((app) => [app.name, app]))
+      const sizes = ({ entry, files, bytes }: AppBuildReport) => ({ entry, files, bytes })
+      const tasks = held.map((task) => ({
+        ...task,
+        apps: task.apps.map((app) => {
+          const after = byName.get(app.name)
+          return after ? { ...app, ...sizes(after) } : app
+        }),
+      }))
+      held = []
+      return tasks
+    },
+  }
+}
 
 /**
  * A text's lines (an error's code frame, a multi-line warning), without colors: the first after `first`,
@@ -113,7 +157,14 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   let sharedWarnings: SourcedWarning[] = []
   let link: LinkReport | undefined
 
-  const footer = () => list.footer(waiting.length > 0 ? WAITING(waiting) : undefined)
+  const held = createHeldRows()
+  const footer = () => {
+    const parts = [
+      waiting.length > 0 ? WAITING(waiting) : '',
+      held.names().length > 0 ? BUILT_UNLINKED(held.names()) : '',
+    ]
+    list.footer(parts.filter(Boolean).join(' · ') || undefined)
+  }
   /** Warnings under a row (`│      message`), or on their own (`│  ▲ source: message`) */
   const warningLines = (warnings: BuildWarning[], source?: string) =>
     warnings.flatMap((warning) =>
@@ -128,13 +179,27 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
     ...indented(error, '      ').map((line) => `${bar}${s('red', line)}`),
   ]
 
-  const appRow = (app: AppBuildReport) => {
+  const appRow = (app: AppBuildReport, time = true) => {
     const name = app.name.padEnd(nameWidth)
     if (app.status === 'failed')
       return `${bar}  ${s('red', SYMBOLS.fail)} ${s('bold', name)}  ${s('red', appColumns(app))}`
     const symbol = app.warnings.length > 0 ? s('yellow', SYMBOLS.warn) : s('green', SYMBOLS.ok)
     const fleet = app.fleet ? `  ${s('dim', app.fleet)}` : ''
-    return `${bar}  ${symbol} ${s('bold', name)}  ${sizeColumns(app)}  ${s('dim', formatDuration(app.ms).padStart(7))}${fleet}`
+    const ms = (time ? formatDuration(app.ms) : '').padStart(TIME_WIDTH)
+    return `${bar}  ${symbol} ${s('bold', name)}  ${sizeColumns(app)}  ${s('dim', ms)}${fleet}`
+  }
+  /** A task's rows: its apps, each with its warnings, the fleet's time, then the task's own warnings */
+  const taskLines = (task: BuiltTask) => {
+    const fleet = fleetLine(task)
+    const lines = task.apps.flatMap((app) => [appRow(app, fleet === undefined), ...warningLines(app.warnings)])
+    if (fleet) lines.push(`${bar}    ${s('dim', fleet)}`)
+    for (const warning of task.warnings) lines.push(...warningLines([warning], warning.source))
+    return lines
+  }
+  const printHeld = (linked: AppBuildReport[]) => {
+    const lines = held.take(linked).flatMap(taskLines)
+    if (lines.length > 0) list.print(lines.join('\n'))
+    footer()
   }
 
   const event = (event: BuildEvent) => {
@@ -162,9 +227,14 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         return
       case 'task-end': {
         const kept = outputs.take(event.task)
-        const lines = event.apps.flatMap((app) => [appRow(app), ...warningLines(app.warnings)])
-        for (const warning of event.warnings) lines.push(...warningLines([warning], warning.source))
-        if (event.error !== undefined) lines.push(...failureLines(kept, event.error))
+        if (event.error === undefined) {
+          // Its rows wait for the link step, which may change the sizes
+          held.hold({ apps: event.apps, warnings: event.warnings })
+          list.end(event.task)
+          footer()
+          return
+        }
+        const lines = [...taskLines({ apps: event.apps, warnings: event.warnings }), ...failureLines(kept, event.error)]
         list.end(event.task, lines.join('\n'))
         return
       }
@@ -189,11 +259,14 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       }
       case 'link': {
         link = event.link
+        printHeld(event.apps)
         const lines: string[] = []
         const failure = `${s('red', SYMBOLS.fail)}  ${s('red', LINK_FAILED(event.link.error ?? ''))}`
         if (event.link.mode === 'pointer') {
-          // The import map's line follows; a failure cannot wait for it
-          if (event.link.status === 'failed') list.print(failure)
+          // The import map's line follows (with what it found); a failure, or missing files, cannot wait for it
+          if (event.link.status === 'failed') lines.push(failure)
+          for (const { app, warning } of event.warnings) lines.push(...warningLines([warning], app))
+          if (lines.length > 0) list.print(lines.join('\n'))
           return
         }
         if (shared?.status === 'skipped')
@@ -206,6 +279,17 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         for (const warning of sharedWarnings) lines.push(...warningLines([warning], warning.source))
         for (const { app, warning } of event.warnings) lines.push(...warningLines([warning], app))
         list.print(lines.join('\n'))
+        return
+      }
+      case 'releases': {
+        const { releases } = event
+        if (releases.status === 'failed') {
+          list.print(`${s('red', SYMBOLS.fail)}  ${s('red', RELEASES_FAILED(releases.error ?? ''))}`)
+        } else if (releases.status === 'skipped') {
+          list.print(`${s('yellow', SYMBOLS.warn)}  ${s('yellow', RELEASES_SKIPPED)}`)
+        } else if (releases.apps.length > 0) {
+          list.print(`${s('green', S_STEP_SUBMIT)}  ${RELEASES_RECORDED(releases)}`)
+        }
         return
       }
       case 'import-map': {
@@ -234,6 +318,7 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   return {
     event,
     finish: (report) => {
+      printHeld(report.apps)
       list.stop()
       const { failed, apps, warnings } = report.totals
       const summary = report.ok
@@ -258,8 +343,26 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   let nameWidth = 0
   let shared: SharedBuildReport | undefined
   let sharedWarnings: SourcedWarning[] = []
+  let sharedSaid = false
+  const held = createHeldRows()
   const warn = (who: string, warning: BuildWarning) =>
     complain(indented(warning.message, `warning: ${who}: `, '  ').join('\n'))
+  const sayTask = (task: BuiltTask) => {
+    const fleet = fleetLine(task)
+    for (const app of task.apps) {
+      const columns = appColumns(app, { time: fleet === undefined })
+      say(`${app.status === 'failed' ? 'failed' : 'built '}  ${app.name.padEnd(nameWidth)}  ${columns}`.trimEnd())
+      for (const warning of app.warnings) warn(app.name, warning)
+    }
+    if (fleet) say(`fleet   ${fleet}`)
+    for (const warning of task.warnings) warn(warning.source, warning)
+  }
+  /** The rows that waited for the link step, then the shared packages built before it */
+  const sayHeld = (linked: AppBuildReport[]) => {
+    for (const task of held.take(linked)) sayTask(task)
+    if (shared?.status === 'built' && !sharedSaid) say(SHARED_BUILT_VERSIONS(shared.packages, shared.ms))
+    sharedSaid = true
+  }
 
   const event = (event: BuildEvent) => {
     switch (event.type) {
@@ -277,15 +380,11 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         return
       case 'task-end': {
         const kept = outputs.take(event.task)
-        for (const app of event.apps) {
-          say(`${app.status === 'failed' ? 'failed' : 'built '}  ${app.name.padEnd(nameWidth)}  ${appColumns(app)}`)
-          for (const warning of app.warnings) warn(app.name, warning)
-        }
-        for (const warning of event.warnings) warn(warning.source, warning)
-        if (event.error !== undefined) {
-          for (const line of kept) complain(`  ${line}`)
-          complain(indented(event.error, `error: ${event.task}: `, '  ').join('\n'))
-        }
+        // Built: the line waits for the link step, which may change the sizes
+        if (event.error === undefined) return void held.hold({ apps: event.apps, warnings: event.warnings })
+        sayTask({ apps: event.apps, warnings: event.warnings })
+        for (const line of kept) complain(`  ${line}`)
+        complain(indented(event.error, `error: ${event.task}: `, '  ').join('\n'))
         return
       }
       case 'shared-end': {
@@ -295,21 +394,25 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         if (event.shared.status === 'failed') {
           for (const line of kept) complain(`  ${line}`)
           complain(`error: ${SHARED_BUILD_FAILED(event.shared.error ?? '')}`)
-        } else if (event.shared.status === 'built') {
-          say(SHARED_BUILT_VERSIONS(event.shared.packages, event.shared.ms))
         }
         return
       }
       case 'link': {
         const { link } = event
+        sayHeld(event.apps)
         if (link.mode === 'pinned' && shared?.status === 'skipped') complain(`warning: ${SHARED_SKIPPED_LINKED}`)
         if (link.status === 'failed') complain(`error: ${LINK_FAILED(link.error ?? '')}`)
         else if (link.mode === 'pinned') say(LINK_PINNED_IN(link.pinned, link.relinked, link.ms))
         else if (link.relinked > 0) say(LINK_UNPINNED(link.relinked))
-        if (link.mode === 'pinned') {
-          for (const warning of sharedWarnings) warn(warning.source, warning)
-          for (const { app, warning } of event.warnings) warn(app, warning)
-        }
+        if (link.mode === 'pinned') for (const warning of sharedWarnings) warn(warning.source, warning)
+        for (const { app, warning } of event.warnings) warn(app, warning)
+        return
+      }
+      case 'releases': {
+        const { releases } = event
+        if (releases.status === 'failed') complain(`error: ${RELEASES_FAILED(releases.error ?? '')}`)
+        else if (releases.status === 'skipped') complain(`warning: ${RELEASES_SKIPPED}`)
+        else if (releases.apps.length > 0) say(RELEASES_RECORDED_IN(releases))
         return
       }
       case 'import-map':
@@ -327,6 +430,7 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   return {
     event,
     finish: (report) => {
+      sayHeld(report.apps)
       const { failed, apps, warnings } = report.totals
       if (report.ok) say(BUILD_DONE(report.ms, warnings))
       else complain(BUILD_FAILED(failed, apps, report.ms, warnings))

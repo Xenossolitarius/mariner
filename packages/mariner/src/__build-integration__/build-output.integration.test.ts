@@ -163,6 +163,9 @@ describe('build output deep validation', () => {
       await buildNavigator(opts, project)
     }, 30000)
 
+    // Its own dir: removed when the tests are done, so dist/ is left as sail build writes it
+    afterAll(() => fs.rm(path.join(distDir, rootBase), { recursive: true, force: true }))
+
     it('outputs to dist/{rootBase}/{appname}/', async () => {
       const stat = await fs.stat(path.join(distDir, rootBase, 'app1'))
       expect(stat.isDirectory()).toBe(true)

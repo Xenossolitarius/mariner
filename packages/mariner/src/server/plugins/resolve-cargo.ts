@@ -24,6 +24,20 @@ export type ResolveCargoOptions = {
 /** One run of an app's cargo */
 export type CargoRun = { app: string; ms: number; error?: string }
 
+/** The last run of an app's cargo: its data (`null` when it failed), how long it took, when it ended */
+export type CargoResult = { data: unknown; ms: number; at: number; error?: string }
+
+/**
+ * The plugin's `api`: what it knows about each app's cargo, without running it (the dev server's preview
+ * pages show the data the last page load got)
+ */
+export type ResolveCargoApi = {
+  /** The app has a `cargo.ts`/`cargo.js` */
+  hasCargo: (app: string) => boolean
+  /** Its last run (dev: the last page load's); none before the first */
+  lastRun: (app: string) => CargoResult | undefined
+}
+
 /** `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform) */
 const CARGO_CALL = /useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/g
 const CARGO_IMPORT_NAME = '__mariner_cargo__'
@@ -40,7 +54,7 @@ const realFile = (file: string) => {
 /** The virtual module holding one app's cargo data */
 const cargoModuleId = (root: string) => `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(root)}`
 
-export function resolveCargo(options: ResolveCargoOptions): Plugin {
+export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoApi> {
   // Project root → its cargo file
   const cargoByRoot = new Map<string, string>()
   for (const project of options.projects) {
@@ -50,10 +64,18 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
   const appByRoot = new Map(options.projects.map((project) => [project.root, project.mariner]))
   // Project root → the files its cargo ran last time (the cargo file and what it imports)
   const filesByRoot = new Map<string, Set<string>>()
+  // App → its cargo's last run
+  const lastRuns = new Map<string, CargoResult>()
+  const appsWithCargo = new Set([...cargoByRoot.keys()].map((root) => appByRoot.get(root)))
   let mode = 'production'
 
   return {
     name: 'mariner-resolve-cargo',
+
+    api: {
+      hasCargo: (app) => appsWithCargo.has(app),
+      lastRun: (app) => lastRuns.get(app),
+    },
 
     configResolved(config) {
       mode = config.mode
@@ -95,6 +117,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
         const app = appByRoot.get(root) ?? ''
         // Not fatal: the app loads without its data, and in dev the next page load tries again
         const reason = !error ? undefined : error instanceof Error ? error.message : JSON.stringify(error)
+        lastRuns.set(app, { data, ms, at: Date.now(), ...(reason !== undefined && { error: reason }) })
         if (options.onRun) options.onRun(reason === undefined ? { app, ms } : { app, ms, error: reason })
         else if (reason !== undefined) this.warn(`cargo of ${app} failed, useCargo() returns null: ${reason}`)
         return `export default ${JSON.stringify(data)}`

@@ -1,6 +1,5 @@
 import { test, expect } from './setup'
-import path from 'node:path'
-import { VUE_IMPORTMAP, reactPreamble, mountPage, probePage, SCREENSHOT_STYLES } from './helpers'
+import { VUE_IMPORTMAP, devClient, mountPage, probePage, SCREENSHOT_STYLES, pageScreenshot } from './helpers'
 
 // E2E tests for the shared fleet mode — mirrors the dev-server and screenshot tests
 // but runs against a server where app1, tailwind-vue, shared are in a shared Vite instance.
@@ -12,8 +11,7 @@ import { VUE_IMPORTMAP, reactPreamble, mountPage, probePage, SCREENSHOT_STYLES }
 
 const DEV = 'http://localhost:3001'
 const FLEET_VITE = '/_fleet/shared-vue'
-const REACT_PREAMBLE = reactPreamble(DEV)
-const screenshotsDir = path.join(import.meta.dirname, 'screenshots')
+const DEV_CLIENT = devClient(DEV)
 
 test.describe('shared fleet — navigator serving', () => {
   test('serves shared navigator.js as ESM', async ({ request }) => {
@@ -151,7 +149,7 @@ test.describe('shared fleet — cross-app imports in browser', () => {
   })
 
   test('React app3 navigator loads and exports navigator object (isolated)', async ({ page }) => {
-    await page.setContent(probePage(REACT_PREAMBLE, `${DEV}/app3/navigator.js`, `typeof mod.navigator?.mount`))
+    await page.setContent(probePage(DEV_CLIENT, `${DEV}/app3/navigator.js`, `typeof mod.navigator?.mount`))
 
     await page.waitForSelector('#result:not(:empty)', { timeout: 15000 })
     const text = await page.textContent('#result')
@@ -195,7 +193,7 @@ test.describe('shared fleet — multi-app mounting', () => {
           { id: 'app1', url: `${DEV}/app1/navigator.js` },
           { id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' },
         ],
-        { reactDevUrl: DEV },
+        { devUrl: DEV },
       ),
     )
 
@@ -205,13 +203,12 @@ test.describe('shared fleet — multi-app mounting', () => {
 
   test('unmounting an app removes its DOM content', async ({ page }) => {
     await page.setContent(`
-      ${REACT_PREAMBLE}
+      ${DEV_CLIENT}
       <div id="app3"></div>
       <div id="status"></div>
       <script type="module">
         const { navigator } = await import('${DEV}/app3/navigator.js')
-        navigator.mount('app3')
-        window._testNavigator = navigator
+        window._testApp = navigator.mount('#app3')
         document.getElementById('status').textContent = 'MOUNTED'
       </script>
     `)
@@ -219,8 +216,9 @@ test.describe('shared fleet — multi-app mounting', () => {
     await expect(page.locator('#status')).toHaveText('MOUNTED', { timeout: 15000 })
     await expect(page.locator('text=Vite + React')).toBeVisible()
 
+    // The handle mount() returned (contract v2)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await page.evaluate(() => (window as any)._testNavigator.unmount())
+    await page.evaluate(() => (window as any)._testApp.unmount())
 
     await expect(page.locator('text=Vite + React')).not.toBeVisible()
   })
@@ -228,9 +226,7 @@ test.describe('shared fleet — multi-app mounting', () => {
 
 test.describe('shared fleet — app mounts in DOM', () => {
   test('app3 (React, isolated) mounts and renders into DOM', async ({ page }) => {
-    await page.setContent(
-      mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { reactDevUrl: DEV }),
-    )
+    await page.setContent(mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { devUrl: DEV }))
 
     const heading = page.locator('h1')
     await expect(heading).toContainText('Vite + React', { timeout: 15000 })
@@ -240,9 +236,7 @@ test.describe('shared fleet — app mounts in DOM', () => {
   })
 
   test('app3 (React) button click updates count', async ({ page }) => {
-    await page.setContent(
-      mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { reactDevUrl: DEV }),
-    )
+    await page.setContent(mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { devUrl: DEV }))
 
     const button = page.locator('button')
     await expect(button).toContainText('count is 0', { timeout: 15000 })
@@ -259,10 +253,10 @@ test.describe('shared fleet — screenshots', () => {
   test.use({ viewport: { width: 1024, height: 1024 } })
   test.setTimeout(60000)
 
-  test('full page with all apps mounted', async ({ page }) => {
+  test('full page with all apps mounted', async ({ page }, testInfo) => {
     await page.setContent(`
       ${VUE_IMPORTMAP}
-      ${REACT_PREAMBLE}
+      ${DEV_CLIENT}
       ${SCREENSHOT_STYLES}
       <div class="app-section">
         <div class="app-label">App 1 (Vue)</div>
@@ -284,7 +278,7 @@ test.describe('shared fleet — screenshots', () => {
         ])
         nav1.mount('#app1')
         navTw.mount('#tw-app')
-        nav3.mount('app3')
+        nav3.mount('#app3')
       </script>
     `)
 
@@ -292,10 +286,6 @@ test.describe('shared fleet — screenshots', () => {
     await expect(page.locator('[data-testid="tw-heading"]')).toContainText('Tailwind Vue', { timeout: 30000 })
     await expect(page.locator('#app3 h1')).toContainText('Vite + React', { timeout: 30000 })
 
-    await page.waitForTimeout(1000)
-    await page.evaluate(() => document.fonts.ready.catch(() => {}))
-    const buffer = await page.screenshot({ type: 'jpeg', quality: 90, fullPage: true })
-    const fs = await import('node:fs')
-    fs.writeFileSync(path.join(screenshotsDir, 'shared-fleet-page.jpeg'), buffer)
+    await pageScreenshot(page, testInfo, 'shared-fleet-page')
   })
 })

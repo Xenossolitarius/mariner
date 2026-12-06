@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import { createCertificate, startHTTPSServer } from './https'
 
@@ -82,42 +82,54 @@ describe('createCertificate', () => {
 })
 
 describe('startHTTPSServer', () => {
+  let cached: string
+
+  beforeAll(async () => {
+    cached = await createCertificate()
+  })
+
   it('creates an HTTPS server with the cached certificate and listens', async () => {
-    vi.mocked(fsp.stat).mockResolvedValue({ ctime: new Date() } as never)
-    vi.mocked(fsp.readFile).mockResolvedValue('FAKE_PEM')
+    vi.mocked(fsp.readFile).mockResolvedValue(cached)
 
     const handler = vi.fn()
 
     await startHTTPSServer(handler as never, { port: 443, hostname: 'localhost' })
 
     expect(fsp.readFile).toHaveBeenCalledWith('node_modules/.mariner/_pem.key', 'utf-8')
-    expect(https.createServer).toHaveBeenCalledWith({ key: 'FAKE_PEM', cert: 'FAKE_PEM' }, handler)
+    expect(fsp.writeFile).not.toHaveBeenCalled()
+    expect(https.createServer).toHaveBeenCalledWith({ key: cached, cert: cached }, handler)
 
-    const mockServer = vi.mocked(https.createServer).mock.results[0].value
+    const mockServer = vi.mocked(https.createServer).mock.results[0]!.value
     expect(mockServer.listen).toHaveBeenCalledWith(443, 'localhost', expect.any(Function))
   })
 
-  it('generates and caches a new certificate when the cached one is expired', async () => {
-    vi.mocked(fsp.stat).mockResolvedValue({ ctime: new Date(Date.now() - 60 * DAY) } as never)
+  it('replaces a cached certificate that expires within two days, by its own dates (not the file time)', async () => {
+    vi.mocked(fsp.readFile).mockResolvedValue(cached)
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined)
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined)
+    // 29 days on: the 30-day certificate has a day left
+    vi.useFakeTimers({ now: Date.now() + 29 * DAY, toFake: ['Date'] })
+    try {
+      await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
+    } finally {
+      vi.useRealTimers()
+    }
 
-    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
-
-    expect(fsp.readFile).not.toHaveBeenCalled()
     expect(fsp.mkdir).toHaveBeenCalledWith('node_modules/.mariner', { recursive: true })
     expect(fsp.writeFile).toHaveBeenCalledWith('node_modules/.mariner/_pem.key', expect.stringContaining('PRIVATE KEY'))
-    const pem = vi.mocked(fsp.writeFile).mock.calls[0][1] as string
+    const pem = vi.mocked(fsp.writeFile).mock.calls[0]![1] as string
+    expect(pem).not.toBe(cached)
     expect(https.createServer).toHaveBeenCalledWith({ key: pem, cert: pem }, expect.any(Function))
   })
 
-  it('generates a new certificate when no cache exists', async () => {
-    vi.mocked(fsp.stat).mockRejectedValue(new Error('ENOENT'))
+  it('generates a new certificate when no cache exists, or it holds no certificate', async () => {
+    vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT')).mockResolvedValueOnce('not a certificate')
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined)
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined)
 
     await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
+    await startHTTPSServer(vi.fn() as never, { port: 443, hostname: 'localhost' })
 
-    expect(fsp.writeFile).toHaveBeenCalled()
+    expect(fsp.writeFile).toHaveBeenCalledTimes(2)
   })
 })

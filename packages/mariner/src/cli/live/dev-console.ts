@@ -1,6 +1,8 @@
 import type { DevServer } from '../../server/dev/dev'
 import { SERVER_SOURCE } from '../../server/dev/events'
+import type { AppSelection } from '../../server/options'
 import {
+  APP_CHANGES,
   BUSY,
   DEV_READY,
   GENERATING_TYPES_FOR,
@@ -20,16 +22,24 @@ import { exit, onExit } from '../steps/exit'
 import { isInteractive } from '../ui'
 import type { LivePrinter } from './log'
 import { openBrowser, openTarget } from './open'
+import { appChanges, type Reselection } from './reselect'
 import { bindShortcuts, type KeyInput } from './shortcuts'
 
 export type DevConsoleOptions = {
   printer: LivePrinter
   /** `--open`: a URL or path, `true` for the dev index page; opened once the server is ready */
   open?: string | boolean
-  /** The TypeScript apps `t` generates types for */
-  typeApps: string[]
-  /** `sail generate` for those apps; `log` gets its own lines */
-  generateTypes: (log: (message: string) => void) => Promise<void>
+  /** The TypeScript apps `t` generates types for (the apps running now) */
+  typeApps: () => string[]
+  /** Generates those apps' types (the dev server's `generateTypes`, which reports the outcome as an event) */
+  generateTypes: () => Promise<unknown>
+  /**
+   * `r`: the apps to run, discovered and selected again (`--all`, `--fleet`, `-n` as `sail dev` started).
+   * Without it `r` reloads the configs of the same apps
+   */
+  reselect?: () => Promise<Reselection>
+  /** The restart with a new selection is done: the apps it runs now */
+  onRestarted?: (selection: AppSelection) => void
   interactive?: boolean
   input?: KeyInput
   /** Prints the ready box and the help (console.log) */
@@ -62,10 +72,10 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
   const print = options.print ?? ((text: string) => console.log(text))
   const interactive = options.interactive ?? isInteractive()
   const say = (text: string) => printer.line({ source: SERVER_SOURCE, level: 'info', text })
+  const warn = (text: string) => printer.line({ source: SERVER_SOURCE, level: 'warn', text })
   const fail = (text: string) => printer.line({ source: SERVER_SOURCE, level: 'error', text })
   const target = openTarget(options.open, server)
   let restarting = false
-  let generating = false
 
   return {
     help: () => print(SHORTCUTS_HELP(target, server.requestLog)),
@@ -74,12 +84,12 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
       say(OPENING(target))
       if (typeof options.open !== 'string') say(OPEN_HINT)
       if (!(await (options.openUrl ?? openBrowser)(target))) {
-        printer.line({ source: SERVER_SOURCE, level: 'warn', text: OPEN_FAILED(target) })
+        warn(OPEN_FAILED(target))
       }
     },
 
     urls: () => {
-      print(DEV_READY(server.url, server.apps, server.sharedPackages()))
+      print(DEV_READY(server.url, server.apps, server.sharedPackages(), server.previewUrl))
       if (interactive) print(SHORTCUTS_HINT)
     },
 
@@ -89,8 +99,17 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
       const started = performance.now()
       say(RESTARTING)
       try {
-        await server.restart()
+        const before = server.apps
+        if (options.reselect) {
+          const { selection, notes } = await options.reselect()
+          for (const note of notes) warn(note)
+          await server.restart(selection)
+          options.onRestarted?.(selection)
+        } else {
+          await server.restart()
+        }
         say(RESTARTED(elapsed(started)))
+        for (const change of APP_CHANGES(appChanges(before, server.apps))) say(change)
       } catch (error) {
         fail(RESTART_FAILED(messageOf(error)))
       } finally {
@@ -98,17 +117,15 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
       }
     },
 
+    // One generation at a time: pressed while one runs, it runs next (the outcome is the server's types line)
     types: async () => {
-      if (options.typeApps.length === 0) return say(NO_TYPESCRIPT_APPS)
-      if (generating) return say(BUSY('type generation'))
-      generating = true
-      say(GENERATING_TYPES_FOR(options.typeApps))
+      const apps = options.typeApps()
+      if (apps.length === 0) return say(NO_TYPESCRIPT_APPS)
+      say(GENERATING_TYPES_FOR(apps))
       try {
-        await options.generateTypes(say)
+        await options.generateTypes()
       } catch (error) {
         fail(TYPES_FAILED(messageOf(error)))
-      } finally {
-        generating = false
       }
     },
 

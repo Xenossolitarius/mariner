@@ -239,6 +239,48 @@ describe('createTypeGeneratorServer', () => {
     expect(generateMarinerTypeFile).not.toHaveBeenCalled()
   })
 
+  it("with keep (sail dev), writes the type file when any app succeeded: the others' blocks stay", async () => {
+    const { WorkerPool } = await import('../worker-pool')
+    const { generateMarinerTypeFile } = await import('./combine')
+    const failing = (name: string) =>
+      vi.mocked(WorkerPool).mockImplementationOnce(function () {
+        return {
+          run: vi.fn(async ({ project }: { project: MarinerProject }) => {
+            if (project.mariner === name) throw new Error(`${name}: UNRESOLVED_IMPORT`)
+          }),
+          close: vi.fn(),
+        } as never
+      })
+    vi.mocked(generateMarinerTypeFile).mockResolvedValueOnce({
+      file: path.join(process.cwd(), '.mariner', 'mariner.d.ts'),
+      apps: ['app1', 'app2', 'shared'],
+    })
+    const keep = ['app1', 'app2', 'shared']
+    const events: GenerateEvent[] = []
+
+    failing('app2')
+    const partly = await createTypeGeneratorServer({
+      ...makeOpts(),
+      projects: [makeProject('app1'), makeProject('app2')],
+      keep,
+      onEvent: (event) => events.push(event),
+    })
+    expect(generateMarinerTypeFile).toHaveBeenLastCalledWith(expect.any(Function), { keep })
+    expect(partly).toMatchObject({ ok: false, file: '.mariner/mariner.d.ts' })
+    expect(events.at(-1)).toMatchObject({ type: 'combined', file: '.mariner/mariner.d.ts' })
+
+    // Nothing generated: the file is left alone
+    failing('app2')
+    const none = await createTypeGeneratorServer({
+      ...makeOpts(),
+      projects: [makeProject('app2')],
+      keep,
+      onEvent: () => {},
+    })
+    expect(generateMarinerTypeFile).toHaveBeenCalledTimes(1)
+    expect(none).toMatchObject({ ok: false, file: null })
+  })
+
   it('with a listener, reports the type file it wrote', async () => {
     const { generateMarinerTypeFile } = await import('./combine')
     vi.mocked(generateMarinerTypeFile).mockResolvedValueOnce({

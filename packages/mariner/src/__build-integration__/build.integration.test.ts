@@ -8,7 +8,7 @@ import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { readAppManifest, readNavigatorCode } from './navigator-code'
+import { readAppManifest, readNavigatorCode, releaseEntries } from './navigator-code'
 import type { SharedManifest } from '../server/shared/types'
 
 // Calls buildNavigator directly (bypasses WorkerPool which needs built .mjs workers).
@@ -178,7 +178,10 @@ describe('build integration', () => {
         const files = await fs.readdir(path.join(distDir, app))
         const jsFiles = files.filter((f) => f.endsWith('.js'))
         expect(jsFiles).toContain('navigator.js')
-        expect(jsFiles.some((f) => /^navigator-[\w-]{8}\.js$/.test(f))).toBe(false)
+        // navigator-[hash].js: the releases' copies of navigator.js (what a rollback puts back), nothing else
+        expect(jsFiles.filter((f) => /^navigator-[\w-]{8}\.js$/.test(f)).sort()).toEqual(
+          await releaseEntries(path.join(distDir, app)),
+        )
         expect((await readAppManifest(path.join(distDir, app))).entry).toBe('navigator.js')
         const chunks = jsFiles.filter((f) => f !== 'navigator.js')
         for (const chunk of chunks) {

@@ -1,5 +1,5 @@
-import { createReactNavigator } from 'mariner-fe/navigator'
+import { createReactNavigator } from 'mariner-fe/navigator/react'
 import { NavigatorApp } from './src/main-navigator'
-import ReactDOM from 'react-dom/client'
 
-export const navigator = createReactNavigator(ReactDOM.createRoot, NavigatorApp())
+// The props are NavigatorApp's (AppProps): one React root per mount
+export const navigator = createReactNavigator(NavigatorApp)

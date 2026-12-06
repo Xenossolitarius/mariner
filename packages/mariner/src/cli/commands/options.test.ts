@@ -7,8 +7,10 @@ import {
   hostnameOption,
   normalizeRootBase,
   openOption,
+  originOption,
   parseNames,
   parseOpen,
+  parseOrigin,
   parsePort,
   parseThreads,
   portOption,
@@ -59,6 +61,17 @@ describe('parsers', () => {
     }
   })
 
+  it('parseOrigin takes an http(s) origin, without a trailing slash, and refuses anything more', () => {
+    expect(parseOrigin('http://192.168.1.20:3000')).toBe('http://192.168.1.20:3000')
+    expect(parseOrigin(' https://dev.example.test/ ')).toBe('https://dev.example.test')
+    expect(parseOrigin('http://[::1]:3000')).toBe('http://[::1]:3000')
+    expect(() => parseOrigin('192.168.1.20:3000')).toThrow('is not a URL')
+    expect(() => parseOrigin('ftp://192.168.1.20')).toThrow('not an http(s) origin')
+    expect(() => parseOrigin('nope')).toThrow('is not a URL')
+    expect(() => parseOrigin('http://192.168.1.20:3000/mfe')).toThrow('only the protocol, host and port')
+    expect(() => parseOrigin('http://x.test/?a=1')).toThrow('only the protocol, host and port')
+  })
+
   it('parseNames splits commas, and adds up repeated flags, each name once', () => {
     expect(parseNames('app1')).toEqual(['app1'])
     expect(parseNames('app1, app2,')).toEqual(['app1', 'app2'])
@@ -84,6 +97,7 @@ const parse = async (argv: string[]) => {
   publicUrlOption(command, 'Public URL')
   distOption(command)
   openOption(command)
+  originOption(command)
   await command.parseAsync(argv, { from: 'user' })
   return command
 }
@@ -106,6 +120,7 @@ describe('options', () => {
       SAIL_DIST: 'out',
       SAIL_THREADS: '2',
       SAIL_OPEN: 'http://localhost:8080',
+      SAIL_ORIGIN: 'http://192.168.1.20:4000/',
     })
 
     const fromEnv = await parse([])
@@ -119,6 +134,7 @@ describe('options', () => {
       dist: 'out',
       threads: 2,
       open: 'http://localhost:8080/',
+      origin: 'http://192.168.1.20:4000',
     })
     expect(fromEnv.getOptionValueSource('port')).toBe('env')
 

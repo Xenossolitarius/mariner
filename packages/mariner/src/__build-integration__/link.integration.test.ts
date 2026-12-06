@@ -16,7 +16,7 @@ import type { SharedPackageManifest } from '../server/shared/types'
 const pkgDir = path.resolve(__dirname, '../..')
 const monorepoRoot = path.resolve(pkgDir, '../..')
 const distDir = path.join(monorepoRoot, 'dist')
-const ROOT_BASES = ['it-linked', 'it-live', 'it-merge', 'it-merge-a', 'it-merge-b']
+const ROOT_BASES = ['it-linked', 'it-live', 'it-merge', 'it-merge-a', 'it-merge-b', 'it-moved']
 
 const sail = (args: string[]) =>
   spawnSync(process.execPath, [path.join(pkgDir, 'bin/index.mjs'), ...args], {
@@ -40,6 +40,10 @@ const filesOf = (dir: string) =>
     .sort()
 
 const readJson = <T>(file: string) => JSON.parse(fs.readFileSync(file, 'utf-8')) as T
+
+/** The `<mariner-island>` runtime as mariner-fe built it: what `sail build` copies to `{dist}/mariner-island.js` */
+const islandRuntime = () => fs.readFileSync(path.join(pkgDir, 'dist/island/index.mjs'), 'utf-8')
+const islandOf = (dir: string) => fs.readFileSync(path.join(dir, 'mariner-island.js'), 'utf-8')
 
 /** A content-hashed module name: `index-[hash].js` */
 const HASHED = /-[\w-]{8}\.js$/
@@ -75,7 +79,7 @@ describe('sail build (linked, the default)', () => {
     report = build(['--all', '--rootBase', 'it-linked'])
   }, 120_000)
 
-  it('reports the link step, and writes no import map', () => {
+  it('reports the link step, and writes only the names-only import map', () => {
     expect(report).toMatchObject({
       ok: true,
       links: 'pinned',
@@ -85,7 +89,10 @@ describe('sail build (linked, the default)', () => {
     expect(report.link.pinned).toBeGreaterThan(5)
     expect(report.link.packages).toBe(4)
     expect(fs.existsSync(path.join(dir, 'importmap.json'))).toBe(false)
-    expect(fs.existsSync(path.join(dir, 'importmap.js'))).toBe(false)
+    // navigator:<app> for host pages (no pointers, no integrity): nothing the code needs
+    const map = fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')
+    expect(map).toMatch(/^\/\/ mariner-import-map: names-only\n/)
+    expect(map).not.toContain('_shared')
   })
 
   it('no built module imports a stable _shared URL: every one names a hashed module the dir has', () => {
@@ -104,11 +111,23 @@ describe('sail build (linked, the default)', () => {
       expect(manifest).not.toHaveProperty('pointer')
       expect(manifest.files).not.toContain('navigator.js')
       expect(fs.readFileSync(path.join(dir, app, 'navigator.js'), 'utf-8')).not.toMatch(POINTER)
-      expect(filesOf(path.join(dir, app)).filter((file) => /^navigator-/.test(file))).toEqual([])
+      // The one navigator-[hash].js is the release's copy of navigator.js (what a rollback puts back)
+      const [release] = readJson<{ apps: Record<string, { releases: { entry: string }[] }> }>(
+        path.join(dir, '_releases/mariner-releases.json'),
+      ).apps[app].releases
+      expect(filesOf(path.join(dir, app)).filter((file) => /^navigator-/.test(file))).toEqual([release.entry])
+      expect(fs.readFileSync(path.join(dir, app, release.entry), 'utf-8')).toBe(
+        fs.readFileSync(path.join(dir, app, 'navigator.js'), 'utf-8'),
+      )
     }
     const sharedModules = filesOf(path.join(dir, '_shared')).filter((file) => file.endsWith('.js'))
     expect(sharedModules.length).toBeGreaterThan(4)
     for (const file of sharedModules) expect(file).toMatch(HASHED)
+  })
+
+  it('writes the <mariner-island> runtime next to the apps, as it is (the link step leaves it alone)', () => {
+    expect(islandOf(dir)).toBe(islandRuntime())
+    expect(importsOf(dir).filter(({ file }) => file === 'mariner-island.js')).toEqual([])
   })
 
   it('other apps are imported by their stable navigator.js, never pinned', () => {
@@ -185,10 +204,18 @@ describe('sail build --import-map (pointers, as before linking)', () => {
     expect(Object.keys(map.imports)).toHaveLength(report.importMap!.entries)
   })
 
-  it('sail map writes the map again', () => {
+  it('writes the <mariner-island> runtime too; the import map does not name it (its URL is stable)', () => {
+    expect(islandOf(dir)).toBe(islandRuntime())
+    const map = readJson<{ imports: Record<string, string> }>(path.join(dir, 'importmap.json'))
+    expect(Object.keys(map.imports).some((url) => url.includes('mariner-island'))).toBe(false)
+  })
+
+  it('sail map writes the map again, and leaves the island runtime there as it is', () => {
+    fs.writeFileSync(path.join(dir, 'mariner-island.js'), '// the deployed runtime\n')
     const { status, stdout, stderr } = sail(['map', '--rootBase', 'it-live'])
     expect(status, stderr).toBe(0)
     expect(stdout).toContain('Import map written to dist/it-live/importmap.json and importmap.js')
+    expect(islandOf(dir)).toBe('// the deployed runtime\n')
   })
 })
 
@@ -228,12 +255,19 @@ describe('sail link and sail map on a merged dist dir', () => {
     fs.renameSync(merged, path.join(distDir, 'it-merge-b'))
     fs.cpSync(path.join(distDir, 'it-merge-a'), merged, { recursive: true })
     fs.cpSync(path.join(distDir, 'it-merge-b'), merged, { recursive: true })
+    // Each job wrote the island runtime; a dir put together by hand may lack it
+    expect(islandOf(path.join(distDir, 'it-merge-a'))).toBe(islandRuntime())
+    fs.rmSync(path.join(merged, 'mariner-island.js'))
 
     const { status, stdout, stderr } = sail(['link', '--rootBase', 'it-merge'])
 
     expect(status, stderr).toBe(0)
     expect(stdout).toMatch(/Linked dist\/it-merge: \d+ imports pinned, \d+ modules rewritten/)
-    expect(stderr).toContain('removed importmap.json and importmap.js')
+    expect(`${stdout}${stderr}`).toContain('Wrote dist/it-merge/mariner-island.js')
+    expect(islandOf(merged)).toBe(islandRuntime())
+    expect(stderr).toContain(
+      'replaced the import map an --import-map build left (importmap.json, importmap.js) with the names-only importmap.js',
+    )
     const shared = importsOf(merged).filter(({ specifier }) => specifier.startsWith('/it-merge/_shared/'))
     for (const { file, specifier } of shared) expect(specifier, file).toMatch(HASHED)
     // app1 keeps the layout it was built with (a pointer and its hashed module), now linked
@@ -243,8 +277,33 @@ describe('sail link and sail map on a merged dist dir', () => {
     const index = readJson<{ packages: { name: string }[] }>(path.join(merged, '_shared/mariner-shared.json'))
     expect(index.packages.map((pkg) => pkg.name).sort()).toEqual(['pinia', 'vue'])
 
+    fs.writeFileSync(path.join(merged, 'mariner-island.js'), '// the deployed runtime\n')
     const again = sail(['link', '--rootBase', 'it-merge'])
     expect(again.status, again.stderr).toBe(0)
     expect(again.stdout).toContain('dist/it-merge is linked: nothing to change')
+    expect(islandOf(merged)).toBe('// the deployed runtime\n')
+  }, 120_000)
+
+  it('sail link names the imports of a linked dir copied under another root base, and writes nothing', () => {
+    // The dir sail build linked for /it-merge/, copied to be served at /it-moved/: its code still imports
+    // /it-merge/_shared/…, which the new base does not have
+    const moved = path.join(distDir, 'it-moved')
+    fs.rmSync(moved, { recursive: true, force: true })
+    fs.cpSync(merged, moved, { recursive: true })
+    const before = Object.fromEntries(filesOf(moved).map((file) => [file, fs.readFileSync(path.join(moved, file))]))
+
+    const { status, stderr } = sail(['link', '--rootBase', 'it-moved'])
+
+    expect(status).toBe(1)
+    expect(stderr).toContain('Nothing linked')
+    expect(stderr).toMatch(
+      /app1 loads \/it-merge\/_shared\/vue@3\/index-[\w-]{8}\.js, outside \/it-moved\/, where this dist dir is served: it was built for another --rootBase \(build it again with --rootBase it-moved\)/,
+    )
+    expect(stderr).not.toContain('loads the shared')
+    expect(stderr).not.toContain('is not in the shared dir')
+    expect(Object.fromEntries(filesOf(moved).map((file) => [file, fs.readFileSync(path.join(moved, file))]))).toEqual(
+      before,
+    )
+    fs.rmSync(moved, { recursive: true, force: true })
   }, 120_000)
 })

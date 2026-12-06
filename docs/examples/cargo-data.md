@@ -30,14 +30,13 @@ Call `useCargo()` anywhere — in your navigator entry, in components, in nested
 
 ```ts
 // navigator.ts
-import { createVueNavigator, useCargo } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { useCargo } from 'mariner-fe/navigator'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
 export const cargo = useCargo()
 
-const app = createApp(App)
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App)
 ```
 
 ```vue
@@ -81,14 +80,14 @@ Cargo runs once at build time. The data is frozen into the navigator bundle. Goo
 ## Step 3c: Production serve (live data)
 
 ```bash
-# Build with SSR flag — keeps cargo as a runtime reference
+# Build with SSR flag: the navigator imports its cargo at runtime
 sail build --all --ssr
 
 # Start the production server
 sail serve --port 4200
 ```
 
-The serve server runs your `cargo.ts` on every request and injects fresh data. Your users get up-to-date data without client-side loading spinners.
+The navigator imports its data from `/{appname}/cargo-data.js`, and the serve server answers that request by running your `cargo.ts` (`Cache-Control: no-store`). The navigator itself stays one cacheable file, and your users get up-to-date data without client-side loading spinners.
 
 ::: tip
 The SSR + serve mode is ideal for data that changes between requests: feature flags, user-specific config, A/B test variants, real-time pricing.
@@ -96,10 +95,10 @@ The SSR + serve mode is ideal for data that changes between requests: feature fl
 
 ## How the data flows
 
-| Mode                              | cargo.ts runs      | Data location                      |
-| --------------------------------- | ------------------ | ---------------------------------- |
-| `sail dev`                        | Per page reload    | Virtual module (Vite transform)    |
-| `sail build`                      | Once at build time | Baked into navigator.js            |
-| `sail build --ssr` + `sail serve` | Per HTTP request   | Prepended to navigator.js response |
+| Mode                              | cargo.ts runs      | Data location                            |
+| --------------------------------- | ------------------ | ---------------------------------------- |
+| `sail dev`                        | Per page reload    | Virtual module (Vite transform)          |
+| `sail build`                      | Once at build time | Baked into navigator.js                  |
+| `sail build --ssr` + `sail serve` | Per HTTP request   | Imported from `/{appname}/cargo-data.js` |
 
 In all three modes, `useCargo()` returns the same shape of data. Your app code doesn't need to change.

@@ -47,6 +47,7 @@ import {
 } from '../messages/create'
 import { saveChoices, readChoices } from '../prompt/choices'
 import { formatCommandLine } from '../prompt/command-line'
+import { fromGuidedFlow } from '../flow/handoff'
 import { Session } from '../prompt/session'
 import { didYouMean } from '../prompt/suggest'
 import { isInteractive, ui } from '../ui'
@@ -438,7 +439,8 @@ export const create = async (name: string | undefined, options: CreateOptions, c
       files: created.files,
       fleet: created.fleet,
       next: steps,
-      line: session.asked ? formatCommandLine(createArgs(answers, context)) : undefined,
+      // Once, at the end: from the guided flow too (it asked nothing of create's)
+      line: session.asked || fromGuidedFlow() ? formatCommandLine(createArgs(answers, context)) : undefined,
     }),
   )
 }

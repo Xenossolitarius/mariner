@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { generateMarinerTypeFile } from './combine'
+import path from 'node:path'
+import { exportsNavigator, generateMarinerTypeFile, readModuleBlocks } from './combine'
 
 vi.mock('node:fs/promises', () => ({
   default: {
@@ -15,6 +16,17 @@ import fs from 'node:fs/promises'
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+describe('exportsNavigator', () => {
+  it('finds an exported navigator, however the declarations export it', () => {
+    expect(exportsNavigator('export const navigator: Navigator<{ title?: string }>;')).toBe(true)
+    expect(exportsNavigator('export declare const navigator: Navigator;')).toBe(true)
+    expect(exportsNavigator('declare const navigator: Navigator;\nexport { cargo, navigator };')).toBe(true)
+    expect(exportsNavigator('declare const nav: Navigator;\nexport { nav as navigator };')).toBe(true)
+    expect(exportsNavigator('export const pinia: Pinia;\nexport { navigatorish, useCounter };')).toBe(false)
+    expect(exportsNavigator('declare const navigator: Navigator;\nexport { navigator as nav };')).toBe(false)
+  })
 })
 
 describe('generateMarinerTypeFile', () => {
@@ -72,6 +84,33 @@ describe('generateMarinerTypeFile', () => {
     expect(contentStr).toContain('  const foo: string;')
 
     logSpy.mockRestore()
+  })
+
+  it('types the islands of the apps exporting a navigator (MarinerIslands)', async () => {
+    vi.mocked(fs.readdir).mockResolvedValue([
+      { name: 'app1', isDirectory: () => true },
+      { name: 'shared', isDirectory: () => true },
+    ] as never)
+    vi.mocked(fs.access).mockResolvedValue(undefined)
+    vi.mocked(fs.readFile)
+      .mockResolvedValueOnce(
+        'export declare const navigator: import("mariner-fe/navigator").Navigator<{ title?: string }>;',
+      )
+      .mockResolvedValueOnce('export declare const pinia: import("pinia").Pinia;')
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await generateMarinerTypeFile()
+
+    const content = vi.mocked(fs.writeFile).mock.calls[0][1] as string
+    expect(content).toContain(
+      "interface MarinerIslands {\n  'app1': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:app1').navigator>\n}",
+    )
+    expect(content).not.toContain("'shared':")
+    // Outside the module blocks: the file stays a global script, so the interface merges with mariner-fe/island's
+    expect(content.indexOf('interface MarinerIslands')).toBeGreaterThan(
+      content.lastIndexOf("declare module 'navigator:"),
+    )
+    vi.restoreAllMocks()
   })
 
   it('cleans up intermediate folders after combining', async () => {
@@ -142,5 +181,95 @@ describe('generateMarinerTypeFile', () => {
     expect(logSpy).toHaveBeenCalledWith('Mariner type file generated successfully.')
 
     logSpy.mockRestore()
+  })
+})
+
+describe('generateMarinerTypeFile with keep (sail dev: only the apps that changed are generated)', () => {
+  const declarations: Record<string, string> = {
+    app1: 'type App1Props = {\n  title?: string;\n};\nexport declare const navigator: Navigator<App1Props>;\nexport {};',
+    app3: 'export declare const navigator: Navigator<{ title?: string }>;',
+    shared: 'export declare const pinia: Pinia;',
+  }
+
+  /** The type dir as the mocks show it: the app dirs a generation wrote, and the combined file as it is */
+  const typeDir = (generated: Record<string, string>, existing?: string) => {
+    vi.mocked(fs.readdir).mockResolvedValue(
+      Object.keys(generated).map((name) => ({ name, isDirectory: () => true })) as never,
+    )
+    vi.mocked(fs.access).mockResolvedValue(undefined)
+    vi.mocked(fs.readFile).mockImplementation(async (file) => {
+      const name = file as string
+      if (name.endsWith('mariner.d.ts')) {
+        if (existing === undefined) throw new Error('ENOENT')
+        return existing
+      }
+      const app = Object.keys(generated).find((candidate) => name.includes(`${candidate}/index.d.ts`))
+      if (!app) throw new Error(`unexpected read of ${name}`)
+      return generated[app]
+    })
+  }
+
+  const written = () => vi.mocked(fs.writeFile).mock.calls.at(-1)?.[1] as string
+
+  /** What `sail generate` writes for every app */
+  const full = async () => {
+    typeDir(declarations)
+    await generateMarinerTypeFile(() => {})
+    return written()
+  }
+
+  it("keeps the other apps' blocks as they were, byte for byte, and the islands of all of them", async () => {
+    const before = await full()
+    const blocks = await (async () => {
+      vi.mocked(fs.readFile).mockResolvedValueOnce(before)
+      return readModuleBlocks('/repo/.mariner/mariner.d.ts')
+    })()
+    expect([...blocks.keys()]).toEqual(['app1', 'app3', 'shared'])
+
+    vi.mocked(fs.rm).mockClear()
+    typeDir({ app3: 'export declare const navigator: Navigator<{ subtitle: string }>;' }, before)
+    const result = await generateMarinerTypeFile(() => {}, { keep: ['app1', 'app3', 'shared'] })
+
+    const after = written()
+    expect(result?.apps).toEqual(['app1', 'app3', 'shared'])
+    expect(after).toContain(blocks.get('app1'))
+    expect(after).toContain(blocks.get('shared'))
+    expect(after).not.toContain(blocks.get('app3'))
+    expect(after).toContain('export const navigator: Navigator<{ subtitle: string }>;')
+    expect(after).toContain("  'app1': ")
+    expect(after).toContain("  'app3': ")
+    // Only the generated app's dir is removed
+    expect(vi.mocked(fs.rm).mock.calls.map(([dir]) => path.basename(String(dir)))).toEqual(['app3'])
+  })
+
+  it('generating an app again with the same declarations writes the same file as sail generate', async () => {
+    const before = await full()
+    typeDir({ app1: declarations.app1 }, before)
+    await generateMarinerTypeFile(() => {}, { keep: ['app1', 'app3', 'shared'] })
+    expect(written()).toBe(before)
+  })
+
+  it('an app it does not keep (gone from the workspace) is dropped; a new one joins in name order', async () => {
+    const before = await full()
+    typeDir({ app2: 'export declare const navigator: Navigator;' }, before)
+    await generateMarinerTypeFile(() => {}, { keep: ['app1', 'app2', 'shared'] })
+    const after = written()
+    expect([...after.matchAll(/^declare module 'navigator:([^']+)'/gm)].map((match) => match[1])).toEqual([
+      'app1',
+      'app2',
+      'shared',
+    ])
+  })
+
+  it('without a file yet, writes the generated apps; with nothing generated, leaves the file alone', async () => {
+    typeDir({ app1: declarations.app1 })
+    await generateMarinerTypeFile(() => {}, { keep: ['app1', 'shared'] })
+    expect(written()).toContain("declare module 'navigator:app1'")
+    expect(written()).not.toContain('navigator:shared')
+
+    vi.mocked(fs.writeFile).mockClear()
+    vi.mocked(fs.readdir).mockRejectedValue(new Error('ENOENT'))
+    expect(await generateMarinerTypeFile(() => {}, { keep: ['app1'] })).toBeNull()
+    expect(fs.writeFile).not.toHaveBeenCalled()
   })
 })

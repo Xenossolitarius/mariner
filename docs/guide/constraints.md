@@ -63,20 +63,42 @@ Using the default fallback name `mariner-fe` will cause conflicts if multiple ap
 
 ### Name Uniqueness
 
-App names must be unique across the workspace. If two apps share the same slugified name, URL routing and virtual module resolution will be ambiguous. Mariner does not enforce uniqueness at discovery time — it's your responsibility to ensure names don't collide.
+App names must be unique across the workspace. If two apps share the same slugified name, URL routing and virtual module resolution will be ambiguous. Mariner does not enforce uniqueness at discovery time — it's your responsibility to ensure names don't collide (`sail doctor` fails a workspace where they do).
+
+### Reserved Names
+
+Mariner keeps these segments under `/{rootBase}/` for itself, so no app may be named after them (`sail doctor` fails one that is):
+
+| Name        | What it is                                                                          |
+| ----------- | ----------------------------------------------------------------------------------- |
+| `_shared`   | [Shared dependencies](./shared-dependencies), in dev and in a build                 |
+| `_fleet`    | A shared fleet's Vite server in `sail dev`                                          |
+| `_preview`  | The [preview pages](./preview)                                                      |
+| `_releases` | The [release records](./releases) of a build (never served by `sail serve`)         |
+| `_mariner`  | `sail serve`'s own endpoints, such as the [override endpoint](./releases#overrides) |
 
 ## Navigator Exports
 
 ### Required Export
 
-The navigator file **must** export a named `navigator` binding conforming to the `Navigator` type:
+An app that a page mounts exports a named `navigator` binding conforming to the `Navigator` type (contract v2, from `mariner-fe/navigator`):
 
 ```ts
-type Navigator = {
-  mount: (id: string) => void
-  unmount: () => void
+type Navigator<Props extends object = AnyProps> = {
+  mount(target: string | Element, props?: Props): MountedNavigator<Props>
+}
+
+type MountedNavigator<Props extends object = AnyProps> = {
+  update(props: Props): void
+  unmount(): void
 }
 ```
+
+- `target` is a CSS selector (`'#app1'`) or an element. A string is never a bare element id: `mount('app1')` looks for an `<app1>` element. A selector that matches nothing throws `mariner: no element matches the mount target "…"`
+- Each `mount` is a new instance of the app; `unmount` is on the handle it returns, not on the navigator
+- A hand-written navigator's `mount` must return `{ update, unmount }`. One that returns nothing (contract v1) still mounts in an [island](./islands#navigators-of-contract-v1), which then cannot update or unmount it
+
+An app that only shares code with the others (a store, utilities) may leave `navigator` out: nothing can mount it then. See [Navigators](./navigators).
 
 ### Additional Exports
 
@@ -86,7 +108,7 @@ Any other named exports from `navigator.ts` become available to other apps via `
 // shared/navigator.ts
 export const pinia = createPinia()       // ✅ importable via navigator:shared
 export const useCounter = defineStore()  // ✅ importable via navigator:shared
-export const navigator = ...             // ✅ required
+export const navigator = ...             // ✅ what a page mounts
 ```
 
 ### Star Re-exports
@@ -118,7 +140,7 @@ While Mariner doesn't explicitly detect circular dependencies between navigators
 
 ### Immutable Defaults
 
-The following build settings are applied by Mariner and **cannot be overridden**, even if you set them in your config:
+The following build settings are applied by Mariner and **cannot be overridden**, even if you set them in your config (`sail build` applies them whether or not the config uses `defineMarinerConfig()`):
 
 | Setting                                         | Value            | Why                                                 |
 | ----------------------------------------------- | ---------------- | --------------------------------------------------- |
@@ -126,6 +148,8 @@ The following build settings are applied by Mariner and **cannot be overridden**
 | `build.modulePreload.polyfill`                  | `false`          | Navigators are loaded dynamically, not via `<link>` |
 | `build.rolldownOptions.input`                   | `'navigator'`    | Entry point is always the navigator file            |
 | `build.rolldownOptions.preserveEntrySignatures` | `'exports-only'` | Preserves the export shape of navigator files       |
+
+A navigator must export something: an entry without exports fails the app's build, naming the app.
 
 ### Deep Merge Behavior
 
@@ -281,10 +305,14 @@ Builds always output to `dist/{rootBase}/{appname}/`:
 
 ```
 dist/
+  mariner-island.js         # The <mariner-island> runtime
+  importmap.js              # navigator:<app> names → navigator.js (names only)
   _shared/                  # Dependencies apps share by URL (only with `shared`)
+  _releases/                # Release records and index (never served)
   app1/
     navigator.js            # The navigator (main bundle), at a stable URL
-    mariner-manifest.json   # Entry, files, integrity, navigators, shared deps
+    navigator-[hash].js     # The same code, kept for its release (rollback)
+    mariner-manifest.json   # Entry, files, integrity, navigators, shared deps, release
     .vite/manifest.json     # Vite asset manifest
     cargo.js                # Only with --ssr
     logo-[hash].png         # Hashed static assets
@@ -293,7 +321,7 @@ dist/
     ...
 ```
 
-Import navigators by `/app1/navigator.js`, which every build keeps. With [`--import-map`](./import-maps), `navigator.js` is a pointer to a hashed `navigator-[hash].js`, and `importmap.json`/`importmap.js` are written next to the apps: still import `navigator.js`, never the hashed name, which changes with every build.
+Import navigators by `/app1/navigator.js`, which every build keeps, or mount them with [islands](./islands) (`/mariner-island.js`, a stable URL too). With [`--import-map`](./import-maps), `navigator.js` is a pointer to a hashed `navigator-[hash].js`, and `importmap.json`/`importmap.js` are written next to the apps: still import `navigator.js`, never the hashed name, which changes with every build. A linked build's `navigator-[hash].js` is its [release's](./releases) copy, there for a rollback: pages import `navigator.js`.
 
 ### CSS Handling
 

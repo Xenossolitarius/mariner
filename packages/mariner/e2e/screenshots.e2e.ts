@@ -1,18 +1,16 @@
 import { test, expect } from './setup'
-import path from 'node:path'
-import { VUE_IMPORTMAP, reactPreamble, SCREENSHOT_STYLES } from './helpers'
+import { VUE_IMPORTMAP, devClient, SCREENSHOT_STYLES, pageScreenshot } from './helpers'
 
 const DEV = 'http://localhost:3000'
-const REACT_PREAMBLE = reactPreamble(DEV)
-const screenshotsDir = path.join(import.meta.dirname, 'screenshots')
+const DEV_CLIENT = devClient(DEV)
 
 test.use({ viewport: { width: 1024, height: 1024 } })
 
 test.describe('screenshots', () => {
-  test('full page with all apps mounted', async ({ page }) => {
+  test('full page with all apps mounted', async ({ page }, testInfo) => {
     await page.setContent(`
       ${VUE_IMPORTMAP}
-      ${REACT_PREAMBLE}
+      ${DEV_CLIENT}
       ${SCREENSHOT_STYLES}
       <div class="app-section">
         <div class="app-label">App 1 (Vue)</div>
@@ -34,7 +32,7 @@ test.describe('screenshots', () => {
         ])
         nav1.mount('#app1')
         nav2.mount('#app2')
-        nav3.mount('app3')
+        nav3.mount('#app3')
       </script>
     `)
 
@@ -43,11 +41,6 @@ test.describe('screenshots', () => {
     await expect(page.locator('#app2')).not.toBeEmpty({ timeout: 30000 })
     await expect(page.locator('#app3 h1')).toContainText('Vite + React', { timeout: 30000 })
 
-    await page.screenshot({
-      path: path.join(screenshotsDir, 'main-page.jpeg'),
-      type: 'jpeg',
-      quality: 90,
-      fullPage: true,
-    })
+    await pageScreenshot(page, testInfo, 'main-page')
   })
 })

@@ -22,6 +22,7 @@ const fakeServer = (overrides: Partial<DevServer> = {}): DevServer => {
   return {
     url: 'http://localhost:3000',
     indexUrl: 'http://localhost:3000/',
+    previewUrl: 'http://localhost:3000/_preview',
     bases: ['/app1'],
     apps: [{ name: 'app1', base: '/app1', navigator: '/app1/navigator.js' }],
     sharedPackages: () => ['vue@3'],
@@ -32,6 +33,7 @@ const fakeServer = (overrides: Partial<DevServer> = {}): DevServer => {
       requestLog = on
     }),
     restart: vi.fn().mockResolvedValue(undefined),
+    generateTypes: vi.fn().mockResolvedValue({ apps: ['app1'], ms: 1, file: '.mariner/mariner.d.ts', failed: [] }),
     close: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   }
@@ -41,8 +43,8 @@ const setup = (options: Partial<DevConsoleOptions> = {}, server = fakeServer()) 
   const lines: LiveLine[] = []
   const printed: string[] = []
   const all: DevConsoleOptions = {
-    printer: { line: (line) => lines.push(line), event: vi.fn() },
-    typeApps: ['app1'],
+    printer: { line: (line) => lines.push(line), event: vi.fn(), setLabels: vi.fn() },
+    typeApps: () => ['app1'],
     generateTypes: vi.fn().mockResolvedValue(undefined),
     print: (text) => printed.push(stripVTControlCharacters(text)),
     openUrl: vi.fn().mockResolvedValue(true),
@@ -72,7 +74,7 @@ describe('devConsoleActions', () => {
     actions.urls()
 
     expect(printed).toEqual([
-      'Mariner Dev: http://localhost:3000\n  app1     isolated  /app1/navigator.js\n  _shared  vue@3',
+      'Mariner Dev: http://localhost:3000\n  app1      isolated  /app1/navigator.js\n  _shared   vue@3\n  _preview  /_preview',
     ])
   })
 
@@ -135,26 +137,90 @@ describe('devConsoleActions', () => {
     expect(texts(lines).at(-1)).toBe('error [mariner] restart failed: app1: Unexpected token')
   })
 
-  it("t generates the TypeScript apps' types, with their own lines; a failure is an error line", async () => {
-    const generateTypes = vi.fn(async (log: (message: string) => void) =>
-      log('Mariner type file generated successfully.'),
-    )
-    const { lines, actions } = setup({ typeApps: ['app1', 'shared'], generateTypes })
+  it('r with a new selection: its notes, the restart with it, then what changed in the apps', async () => {
+    const before = [
+      { name: 'app1', base: '/app1', navigator: '/app1/navigator.js' },
+      { name: 'old', base: '/old', navigator: '/old/navigator.js' },
+    ]
+    const after = [
+      { name: 'app1', base: '/app1', navigator: '/app1/navigator.js', fleet: 'shared-vue' },
+      { name: 'app9', base: '/app9', navigator: '/app9/navigator.js' },
+    ]
+    let apps = before
+    const server = fakeServer({
+      restart: vi.fn(async () => {
+        apps = after
+      }),
+    })
+    Object.defineProperty(server, 'apps', { get: () => apps })
+    const selection = { setup: { projects: [], global: { fleet: null } }, projects: [] }
+    const reselect = vi.fn().mockResolvedValue({ selection, notes: ['old is no longer in the workspace: not run'] })
+    const onRestarted = vi.fn()
+    const { lines, actions } = setup({ reselect, onRestarted }, server)
 
-    await actions.types()
-    generateTypes.mockRejectedValueOnce(new Error('app1: TS2307'))
-    await actions.types()
+    await actions.restart()
 
+    expect(server.restart).toHaveBeenCalledWith(selection)
+    expect(onRestarted).toHaveBeenCalledWith(selection)
     expect(texts(lines)).toEqual([
-      'info [mariner] generating types: app1, shared',
-      'info [mariner] Mariner type file generated successfully.',
-      'info [mariner] generating types: app1, shared',
-      'error [mariner] type generation failed: app1: TS2307',
+      'info [mariner] restarting the Vite servers...',
+      'warn [mariner] old is no longer in the workspace: not run',
+      expect.stringMatching(/^info \[mariner\] restarted in \d+ ms$/),
+      'info [mariner] added app9 (isolated) /app9/navigator.js',
+      'info [mariner] removed old',
+      'info [mariner] app1: isolated → fleet shared-vue',
     ])
   })
 
+  it('r keeps the running servers when selecting again fails, and says why', async () => {
+    const reselect = vi.fn().mockRejectedValue(new Error('fleet.config.json has no fleet shared-vue now'))
+    const onRestarted = vi.fn()
+    const { server, lines, actions } = setup({ reselect, onRestarted })
+
+    await actions.restart()
+
+    expect(server.restart).not.toHaveBeenCalled()
+    expect(onRestarted).not.toHaveBeenCalled()
+    expect(texts(lines).at(-1)).toBe('error [mariner] restart failed: fleet.config.json has no fleet shared-vue now')
+
+    // Started again, the same apps: nothing changed to report
+    reselect.mockResolvedValueOnce({ selection: {}, notes: [] })
+    await actions.restart()
+    expect(texts(lines).at(-1)).toMatch(/^info \[mariner\] restarted in \d+ ms$/)
+  })
+
+  it("t generates the TypeScript apps' types (the server's types event says how it went); a throw is an error line", async () => {
+    const generateTypes = vi.fn().mockResolvedValue(undefined)
+    const { lines, actions } = setup({ typeApps: () => ['app1', 'shared'], generateTypes })
+
+    await actions.types()
+    generateTypes.mockRejectedValueOnce(new Error('dist/server/generate-types/worker.mjs not found'))
+    await actions.types()
+
+    expect(generateTypes).toHaveBeenCalledTimes(2)
+    expect(texts(lines)).toEqual([
+      'info [mariner] generating types: app1, shared',
+      'info [mariner] generating types: app1, shared',
+      'error [mariner] type generation failed: dist/server/generate-types/worker.mjs not found',
+    ])
+  })
+
+  it('t while a generation runs asks for the next one, never says busy', async () => {
+    const finish: (() => void)[] = []
+    const generateTypes = vi.fn(() => new Promise<void>((resolve) => finish.push(resolve)))
+    const { lines, actions } = setup({ generateTypes })
+
+    const first = actions.types()
+    const second = actions.types()
+    for (const resolve of finish) resolve()
+    await Promise.all([first, second])
+
+    expect(generateTypes).toHaveBeenCalledTimes(2)
+    expect(texts(lines)).toEqual(['info [mariner] generating types: app1', 'info [mariner] generating types: app1'])
+  })
+
   it('t without TypeScript apps says so', async () => {
-    const { options, lines, actions } = setup({ typeApps: [] })
+    const { options, lines, actions } = setup({ typeApps: () => [] })
 
     await actions.types()
 

@@ -1,0 +1,18 @@
+/* The host site's layout, around the apps of a preview page (the E2E tests read these values) */
+.site-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: rgb(15, 76, 129);
+  color: rgb(255, 255, 255);
+}
+.site-main {
+  display: block;
+  min-height: 200px;
+  padding: 16px;
+}
+.site-footer {
+  padding: 12px 16px;
+  border-top: 1px solid rgb(200, 200, 200);
+}

@@ -172,12 +172,14 @@ const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): B
     links: 'pinned',
     link: { status: 'linked', mode: 'pinned', pinned: 21, relinked: 2, apps: 3, packages: 1, ms: 4 },
     importMap: null,
+    releases: null,
     warnings: [],
     totals: { apps: apps.length, built: apps.length - failed, failed, warnings, errors: failed },
     ...overrides,
   }
 }
 
+const LINKED_ENTRY = { file: 'navigator.js', bytes: 6612, gzip: 3091 }
 const cargoWarning = { code: 'cargo' as const, message: 'cargo failed in 12 ms, useCargo() returns null: API down' }
 const vue = { name: 'vue', line: '3', version: '3.5.47', apps: ['app1'] }
 
@@ -211,6 +213,12 @@ const failingBuild = (): BuildEvent[] => {
       type: 'link',
       link: { status: 'linked', mode: 'pinned', pinned: 4, relinked: 0, apps: 3, packages: 1, ms: 3 },
       warnings: [],
+      // As linked: app3's entry names hashed modules now, a little longer. The server adds the link's
+      // findings to the reports too (printed under the link line, not again under the row)
+      apps: [
+        app('app1', { warnings: [cargoWarning, { code: 'missing-file', message: 'lists app1/x.js' }] }),
+        app('app3', { ms: 1460, entry: LINKED_ENTRY }),
+      ],
     },
   ]
 }
@@ -265,6 +273,7 @@ const fleetBuild = (importMap = false): BuildEvent[] => {
             type: 'link',
             link: { ...linked, mode: 'pointer', pinned: 0, relinked: 0 },
             warnings: [],
+            apps,
           },
           {
             type: 'import-map',
@@ -272,7 +281,7 @@ const fleetBuild = (importMap = false): BuildEvent[] => {
             warnings: [{ app: 'app1', warning: range }],
           },
         ]
-      : [{ type: 'link', link: linked, warnings: [{ app: 'app1', warning: range }] }]) satisfies BuildEvent[]),
+      : [{ type: 'link', link: linked, warnings: [{ app: 'app1', warning: range }], apps }]) satisfies BuildEvent[]),
   ]
 }
 
@@ -332,7 +341,7 @@ describe('createBuildPrinter, live', () => {
         '│        at navigator.js:1:25',
         '│  ▲ app1     6.54 kB  gz  3.06 kB   181 ms',
         '│      cargo failed in 12 ms, useCargo() returns null: API down',
-        '│  ✔ app3     6.54 kB  gz  3.06 kB    1.5 s',
+        '│  ✔ app3     6.61 kB  gz  3.09 kB    1.5 s',
         '▲  Skipped _shared: an app failed (dist/ keeps the last one, and the apps that built are linked to it)',
         '◇  linked: 4 imports pinned',
         '│',
@@ -350,12 +359,17 @@ describe('createBuildPrinter, live', () => {
       '│  ◐ shared-vue  app1 · tailwind-vue  0 ms',
       '│    vite v8.4.1 building client environment for production...',
     ])
+    // The fleet built: its rows wait for the link step (their sizes as linked), the footer names its apps
     for (const event of events.slice(3, 6)) printer.event(event)
-    expect(screen().split('\n').at(-1)).toBe('│  ◐ _shared  building the shared dependencies  0 ms')
+    expect(screen().split('\n').slice(2)).toEqual([
+      '│  ◐ _shared  building the shared dependencies  0 ms',
+      '│  built: app1, tailwind-vue',
+    ])
     vi.advanceTimersByTime(80)
-    expect(screen().split('\n').slice(-2)).toEqual([
+    expect(screen().split('\n').slice(-3)).toEqual([
       '│  ◓ _shared  building the shared dependencies  0 ms',
       '│    building vue',
+      '│  built: app1, tailwind-vue',
     ])
     for (const event of events.slice(6)) printer.event(event)
     printer.finish(
@@ -365,8 +379,9 @@ describe('createBuildPrinter, live', () => {
       [
         '│',
         '◇  Building 2 apps',
-        '│  ✔ app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
-        '│  ✔ tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        '│  ✔ app1           6.54 kB  gz  3.06 kB           shared-vue',
+        '│  ✔ tailwind-vue   42.1 kB  gz  12.4 kB           shared-vue',
+        '│    shared-vue: one Vite build for 2 apps · 900 ms',
         '│  ▲ shared-vue: (!) a fleet-wide warning',
         '◇  _shared: vue@3   linked: 21 imports pinned · 2 modules rewritten',
         '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
@@ -380,7 +395,7 @@ describe('createBuildPrinter, live', () => {
     const { printer, screen } = live()
     for (const event of fleetBuild(true)) printer.event(event)
     printer.finish(report([app('app1'), app('tailwind-vue')]))
-    expect(screen().split('\n').slice(5, 7)).toEqual([
+    expect(screen().split('\n').slice(6, 8)).toEqual([
       '◇  _shared: vue@3   import map: 21 entries',
       '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
     ])
@@ -391,18 +406,33 @@ describe('createBuildPrinter, live', () => {
     if (link.type === 'link') link.link.relinked = 3
     for (const event of events) again.printer.event(event)
     again.printer.stop()
-    expect(again.screen().split('\n').slice(5, 8)).toEqual([
+    expect(again.screen().split('\n').slice(6, 9)).toEqual([
       '◇  _shared: vue@3   import map: 21 entries',
       '│  unpinned: 3 modules a pinned build left import the pointers again',
       '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
     ])
   })
 
+  it('prints the rows of a build that never linked with the summary, sizes from the report', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.event({ type: 'task-start', task: 'app1', apps: ['app1'] })
+    printer.event({ type: 'task-end', task: 'app1', apps: [app('app1')], warnings: [] })
+    expect(screen().split('\n').at(-1)).toBe('│  built: app1')
+    printer.finish(report([app('app1', { entry: LINKED_ENTRY })]))
+    expect(screen().split('\n').slice(2, 3)).toEqual(['│  ✔ app1   6.61 kB  gz  3.09 kB   181 ms'])
+  })
+
   it('shows a failed link step', () => {
     const { printer, screen } = live()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
     printer.event({ type: 'shared-end', shared: { status: 'built', ms: 1, packages: [vue] }, warnings: [] })
-    printer.event({ type: 'link', link: { ...linked, status: 'failed', error: 'Cannot parse a/x.js' }, warnings: [] })
+    printer.event({
+      type: 'link',
+      link: { ...linked, status: 'failed', error: 'Cannot parse a/x.js' },
+      warnings: [],
+      apps: [],
+    })
     printer.stop()
     expect(screen().split('\n').at(-1)).toBe('✖  link failed: Cannot parse a/x.js')
   })
@@ -436,7 +466,7 @@ describe('createBuildPrinter, plain', () => {
         'Building 3 apps on 2 threads',
         'failed  broken  failed in 87 ms',
         'built   app1     6.54 kB  gz  3.06 kB   181 ms',
-        'built   app3     6.54 kB  gz  3.06 kB    1.5 s',
+        'built   app3     6.61 kB  gz  3.09 kB    1.5 s',
         'linked: 4 imports pinned · 3 ms',
         '',
       ].join('\n'),
@@ -465,8 +495,9 @@ describe('createBuildPrinter, plain', () => {
     expect(out()).toBe(
       [
         'Building 2 apps',
-        'built   app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
-        'built   tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        'built   app1           6.54 kB  gz  3.06 kB           shared-vue',
+        'built   tailwind-vue   42.1 kB  gz  12.4 kB           shared-vue',
+        'fleet   shared-vue: one Vite build for 2 apps · 900 ms',
         '_shared: vue@3 (3.5.47) · 120 ms',
         'linked: 21 imports pinned · 2 modules rewritten · 4 ms',
         'Done in 1.2 s · 2 warnings',
@@ -491,8 +522,9 @@ describe('createBuildPrinter, plain', () => {
     expect(out()).toBe(
       [
         'Building 2 apps',
-        'built   app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
-        'built   tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        'built   app1           6.54 kB  gz  3.06 kB           shared-vue',
+        'built   tailwind-vue   42.1 kB  gz  12.4 kB           shared-vue',
+        'fleet   shared-vue: one Vite build for 2 apps · 900 ms',
         '_shared: vue@3 (3.5.47) · 120 ms',
         'import map: dist/importmap.json · 21 entries',
         'Done in 1.2 s · 2 warnings',
@@ -522,6 +554,7 @@ describe('createBuildPrinter, plain', () => {
       type: 'link',
       link: { ...linked, mode: 'pointer', status: 'failed', error: 'Cannot parse a/x.js' },
       warnings: [],
+      apps: [],
     })
     printer.event({
       type: 'import-map',

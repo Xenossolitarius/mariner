@@ -11,8 +11,12 @@ export const SHARED_TASK = '_shared'
  * app's cargo failed at build time, so `useCargo()` returns null; `shared-range`: the app's declared range
  * does not accept the shared version; `missing-navigator` / `missing-shared`: the app imports a navigator
  * or a shared package the dist dir does not have (its import cannot be linked, or mapped);
- * `link-cycle`: shared packages import each other, so those imports keep a pointer URL; `import-map-removed`:
- * a pinned build removed the import map an `--import-map` build left in the dist dir
+ * `link-cycle`: shared packages import each other, so those imports keep a pointer URL; `missing-file`: the
+ * app's (or package's) manifest lists a file the dist dir does not have; `import-map-removed`: a pinned
+ * build removed the import map an `--import-map` build left in the dist dir; `island`: `mariner-island.js`
+ * (the `<mariner-island>` runtime) could not be written into the dist dir; `import-map`: a linked build's
+ * names-only `importmap.js` could not be written; `breaking-export`: an app no longer exports a name another
+ * app of the dist dir (or its canary) imports, or imports one the other does not export (`sail check`)
  */
 export type BuildWarningCode =
   | 'vite'
@@ -21,7 +25,11 @@ export type BuildWarningCode =
   | 'missing-navigator'
   | 'missing-shared'
   | 'link-cycle'
+  | 'missing-file'
   | 'import-map-removed'
+  | 'island'
+  | 'import-map'
+  | 'breaking-export'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }
 
@@ -100,6 +108,31 @@ export type ImportMapReport = {
   error?: string
 }
 
+/** One app's release, recorded by the build */
+export type AppReleaseReport = {
+  name: string
+  id: string
+  /** A record was written (false: the app's output is the live release's, recorded before) */
+  recorded: boolean
+  /** It is the app's live release now (false: `--no-promote`) */
+  live: boolean
+  /** The release live before the build (null: none) */
+  previous: string | null
+}
+
+/**
+ * The releases the build recorded (`_releases/{app}/{id}/`), after the link step. `skipped`: the link step
+ * failed, so nothing was recorded
+ */
+export type ReleasesReport = {
+  status: 'recorded' | 'skipped' | 'failed'
+  /** The releases went live (false: `--no-promote`) */
+  promoted: boolean
+  apps: AppReleaseReport[]
+  ms: number
+  error?: string
+}
+
 /**
  * What `sail build` did, as `sail build --json` prints it (the same object `createBuildServer` resolves
  * with). `ok` is false when any app, the shared dependencies, the link step or the import map failed: the
@@ -127,6 +160,8 @@ export type BuildReport = {
   link: LinkReport
   /** The import map: `--import-map` only (null without it) */
   importMap: ImportMapReport | null
+  /** The releases recorded (null: `--no-release`) */
+  releases: ReleasesReport | null
   /** Warnings no single app of this build is responsible for (a shared fleet's own, the shared dependencies') */
   warnings: SourcedWarning[]
   totals: { apps: number; built: number; failed: number; warnings: number; errors: number }
@@ -161,9 +196,18 @@ export type BuildEvent =
   /**
    * The dist dir was linked (after the shared dependencies; also when an app failed: the dir must stay
    * consistent). `warnings` (pinned mode): what it found about the apps and packages (missing navigators
-   * or shared modules, range mismatches, cycles), by app or package; also in each app's report
+   * or shared modules, range mismatches, cycles), by app or package; also in each app's report. `apps`:
+   * the reports of the apps this build built, their sizes read again from the linked output (as the
+   * `BuildReport` has them)
    */
-  | { type: 'link'; link: LinkReport; warnings: { app: string; warning: BuildWarning }[] }
+  | {
+      type: 'link'
+      link: LinkReport
+      warnings: { app: string; warning: BuildWarning }[]
+      apps: AppBuildReport[]
+    }
+  /** After `link` (unless `--no-release`): the release each app built was recorded, live or not */
+  | { type: 'releases'; releases: ReleasesReport }
   /**
    * `--import-map` only, after `link`: the import map was written (or skipped, or failed). `warnings`: what
    * it found about the apps (range mismatches, missing navigators or shared packages), by app

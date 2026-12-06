@@ -441,11 +441,27 @@ describe('buildSharedDeps', () => {
     )
   })
 
-  it('removes the shared dir when no app shares anything', async () => {
+  it('indexes nothing when no app shares anything, and keeps the modules earlier builds wrote', async () => {
     const empty = path.join(root, 'dist-empty')
-    write(path.join(empty, '_shared/stale.js'), 'old')
+    write(path.join(empty, '_shared/old@1/index-AbCd1234.js'), 'old')
+    write(path.join(empty, '_shared/old@1/index.js'), "export * from './index-AbCd1234.js'\n")
+    write(path.join(empty, '_shared/old@1/mariner-package.json'), {
+      name: 'old',
+      line: '1',
+      version: '1.0.0',
+      pointers: { old: 'old@1/index.js' },
+      entries: { old: 'old@1/index-AbCd1234.js' },
+      apps: [],
+      files: ['old@1/index-AbCd1234.js'],
+      integrity: {},
+    })
+    write(path.join(empty, '_shared/mariner-shared.json'), { version: 1, packages: [], files: [], integrity: {} })
     write(path.join(empty, 'app-a/mariner-manifest.json'), { name: 'app-a', shared: {} })
     expect(await buildSharedDeps({ distRoot: empty, mode: 'production', projects })).toBeNull()
-    expect(fs.existsSync(path.join(empty, '_shared'))).toBe(false)
+    // The last build's description goes (its manifest, pointer, index); its module stays for `sail link --prune`
+    expect(fs.existsSync(path.join(empty, '_shared/old@1/index-AbCd1234.js'))).toBe(true)
+    for (const file of ['old@1/index.js', 'old@1/mariner-package.json', 'mariner-shared.json']) {
+      expect(fs.existsSync(path.join(empty, '_shared', file))).toBe(false)
+    }
   })
 })

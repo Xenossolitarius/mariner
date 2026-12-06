@@ -23,7 +23,7 @@ function defineMarinerConfig(options: MarinerUserConfig): ReturnType<typeof defi
 
 ### Mariner Defaults
 
-These are applied automatically and cannot be overridden:
+These are applied automatically and cannot be overridden. `sail build` applies them to each app's config itself, so a plain config object builds the same:
 
 - `build.manifest: true`
 - `build.modulePreload.polyfill: false`

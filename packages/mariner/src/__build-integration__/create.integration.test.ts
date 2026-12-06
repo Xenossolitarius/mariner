@@ -113,6 +113,31 @@ describe('sail create, built', () => {
     expect(entry('vue-js')).not.toMatch(/\/_shared\//)
   })
 
+  it('writes navigators of contract v2: the adapter of its framework, or defineNavigator', () => {
+    const navigator = (name: string, language: string) =>
+      fs.readFileSync(path.join(workspace, 'apps', name, `navigator.${language}`), 'utf-8')
+    expect(navigator('vue-ts', 'ts')).toContain("import { createVueNavigator } from 'mariner-fe/navigator/vue'")
+    expect(navigator('vue-ts', 'ts')).toContain('createVueNavigator<Props>(App)')
+    expect(navigator('vue-js', 'js')).toContain('createVueNavigator(App)')
+    expect(navigator('react-ts', 'ts')).toContain("import { createReactNavigator } from 'mariner-fe/navigator/react'")
+    expect(navigator('react-js', 'js')).toContain('createReactNavigator(App)')
+    for (const [name, language] of [
+      ['vanilla-ts', 'ts'],
+      ['vanilla-js', 'js'],
+    ]) {
+      const code = navigator(name, language)
+      expect(code, name).toContain('defineNavigator')
+      expect(code, name).toContain('resolveTarget(target)')
+      expect(code, name).toMatch(/return \{\s*update:/)
+    }
+  })
+
+  it('writes the <mariner-island> runtime next to the apps', () => {
+    expect(fs.readFileSync(path.join(workspace, 'dist', 'mariner-island.js'), 'utf-8')).toBe(
+      fs.readFileSync(path.join(pkgDir, 'dist/island/index.mjs'), 'utf-8'),
+    )
+  })
+
   it('bakes the cargo into the apps that have one', () => {
     for (const name of ['vue-ts', 'react-ts', 'vanilla-js']) {
       const app = report.apps.find((one) => one.name === name)!

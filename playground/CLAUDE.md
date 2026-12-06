@@ -4,9 +4,9 @@ Example microfrontend apps for testing and demonstrating Mariner.
 
 ## Apps
 
-- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue)
+- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue). Its navigator takes a `title` prop (`App1Props`, given explicitly to `createVueNavigator`: type generation cannot read `App.vue`), shown in place of 'APP 1'
 - `app2/` — Vue 3 SPA with env vars (`.env`, `.env.test`), imports `navigator:shared` and `navigator:js-test`
-- `app3/` — React 19 app with `createReactNavigator`
+- `app3/` — React 19 app with `createReactNavigator` (`main-navigator.tsx` wraps `App` in `<StrictMode>`); a `title` prop in place of 'Vite + React'
 - `shared/` — Pinia store consumed by other apps via `navigator:shared`. Exports only `pinia` and `useCounter` (no wildcard re-export).
 - `lazy/` — Lazy loading example (simple function export)
 - `global-env/` — Environment variable handling example (mariner name: `envs`)
@@ -23,10 +23,14 @@ pnpm client:index    # Serve the test client
 pnpm client:build    # Serve built output
 ```
 
+Without props both render what they always did (the E2E snapshots and screenshots rely on it). Every Vue navigator is `createVueNavigator(App, { setup: (app) => app.use(pinia) })`: one Vue app per mount.
+
+`client/index/index.html` mounts app2, app1 and app3 by selector (`mount('#app3')`, the handle on `window.app3`); `client/index/islands.html` loads `http://localhost:3000/mariner-island.js` and shows `<mariner-island>`s: two of app1 (a button renames the first through its `props` attribute), app3 (`loading="idle"`, a button removes it) and tailwind-vue (`loading="visible"`, below the fold).
+
 ## Every App Has
 
 - `mariner.config.ts/js` — Mariner config via `defineMarinerConfig()`
-- `navigator.ts/js` — Entry point exporting the navigator
+- `navigator.ts/js` — Entry point exporting the navigator (contract v2: `mount(target, props)` returns `{ update, unmount }`)
 - `package.json` — App dependencies (includes `mariner-fe: workspace:*`, `vite: ^8`) and a `typecheck` script (run for every app by the root `pnpm typecheck`)
 - `vite.config.ts` — leftover standalone Vite config; Mariner never reads it (it runs Vite with `configFile: false` and the `mariner.config` settings), so apps are built with the Mariner CLI, not `vite build`
 - `cargo.ts` (optional) — Server-side data loader, exports `cargo = async () => ({ ... })`

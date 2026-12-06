@@ -30,22 +30,24 @@ Or with pnpm:
 pnpm add mariner-fe
 ```
 
-::: info Peer Dependency
-Mariner requires Vite as a peer dependency. It supports Vite versions 5 through 8:
+::: info Peer Dependencies
+Mariner requires Vite 8 as a peer dependency:
 
 ```bash
 pnpm add vite
 ```
 
+A Vue app also installs `vue`, a React app `react` and `react-dom`: they are optional peer dependencies, each needed only by its own adapter.
 :::
 
 ## What You Get
 
 The `mariner-fe` package provides:
 
-- **A CLI** (`sail create`, `sail dev`, `sail build`, `sail serve`, `sail doctor`) for creating, developing, building, and serving microfrontends, and checking the workspace.
+- **A CLI** (`sail create`, `sail dev`, `sail build`, `sail serve`, `sail check`, `sail doctor`) for creating, developing, building, and serving microfrontends, checking that the apps' imports of each other still match before a deploy, and checking the workspace.
 - **Config helpers** like `defineMarinerConfig()` for type-safe app configuration.
-- **Navigator utilities** like `createVueNavigator()` and `createReactNavigator()` for bootstrapping framework-specific microfrontends.
+- **Navigator adapters**: `createVueNavigator()` (`mariner-fe/navigator/vue`) and `createReactNavigator()` (`mariner-fe/navigator/react`) turn a component into a navigator a page can mount, update and unmount, as many times as it likes. An app that fails shows its fallback and reports a `mariner:error` event instead of breaking the page.
+- **App islands**: `<mariner-island name="app1">` mounts an app from any HTML page, server-rendered or static, with one script tag. See [Islands](../guide/islands).
 - **Fleet mode** for orchestrating multiple apps together during development and builds.
 
 ## Next Steps

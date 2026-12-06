@@ -1,39 +1,93 @@
 # Vue Guide
 
-Mariner provides first-class support for Vue microfrontends through the `createVueNavigator` helper.
+Mariner provides first-class support for Vue microfrontends through the `createVueNavigator` adapter.
 
 ## Creating a Vue Navigator
 
-Use `createVueNavigator` from `mariner-fe/navigator` to wrap your Vue app and export it as a navigator.
+Import `createVueNavigator` from `mariner-fe/navigator/vue` and give it your root component:
 
 ```ts
 // navigator.ts
-import { createApp } from 'vue'
-import { createPinia } from 'pinia'
-import { createVueNavigator } from 'mariner-fe/navigator'
-import App from './App.vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import App from './src/App.vue'
 
-const app = createApp(App)
+export type Props = { title?: string }
+
+export const navigator = createVueNavigator<Props>(App)
+```
+
+Each `mount` creates its own Vue app (`createApp`) rendering the component, so a page can mount the app several times, each instance with its own state. `mount` returns the instance's `{ update, unmount }`:
+
+```ts
+const app = navigator.mount('#app1', { title: 'Hello' })
+app.update({ title: 'Hello again' })
+app.unmount()
+```
+
+`mariner-fe/navigator/vue` imports `vue`, which your app has installed: `vue` is an optional peer dependency of `mariner-fe`, needed only by Vue apps.
+
+## Props
+
+The component receives the navigator's props as Vue props:
+
+```vue
+<!-- src/App.vue -->
+<script setup lang="ts">
+import { ref } from 'vue'
+
+defineProps<{ title?: string }>()
+
+const count = ref(0)
+</script>
+
+<template>
+  <h1>{{ title ?? 'my-app' }}</h1>
+  <button type="button" @click="count++">count is {{ count }}</button>
+</template>
+```
+
+The props are a `shallowReactive` object: `update` replaces its keys, and the component re-renders with its state kept (`count` stays where it was). Props the component does not declare fall through as attributes, as with any Vue component.
+
+TypeScript infers the props from the component when it sees its type (`defineComponent`, or a `.vue` file checked with Golar or Volar). A `.vue` file typed by a `declare module '*.vue'` shim says nothing about its props, and [type generation](./type-generation) cannot read them either, so give them explicitly, as above: `createVueNavigator<Props>(App)`. See [Typing Props](./navigators#typing-props).
+
+## Plugins and App Config: `setup`
+
+`setup` runs on each Vue app before it mounts, once per mount. Install plugins and set app-level config there:
+
+```ts
+// navigator.ts
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import { createPinia } from 'pinia'
+import App from './src/App.vue'
 
 const pinia = createPinia()
-app.use(pinia)
 
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App, {
+  setup: (app) => {
+    app.use(pinia)
+    app.config.errorHandler = (error) => console.error(error)
+  },
+})
 export { pinia }
 ```
 
-The `createVueNavigator(app)` call takes your Vue app instance and returns a navigator object that Mariner uses to mount and unmount the microfrontend.
+A plugin instance created at the top of the module (like `pinia` above) is shared by every instance of the app; create it inside `setup` to give each instance its own.
+
+An `app.config.errorHandler` set in `setup` keeps running: the adapter calls it, and also reports each error as a `mariner:error` event on the target. When the first render throws, the adapter unmounts the app and puts back what the target held. See [Errors and Fallbacks](./navigators#errors-and-fallbacks).
 
 ## Cross-App Imports
 
-You can import exports from other microfrontends using the `navigator:` prefix. For example, to reuse a shared Pinia instance from a `shared` app:
+You can import exports from other microfrontends using the `navigator:` prefix. For example, to reuse a shared Pinia instance from a `shared` app, install it in each app the navigator creates:
 
 ```ts
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import { pinia } from 'navigator:shared'
+import App from './src/App.vue'
 
-const app = createApp(App)
-app.use(pinia)
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
+
+Every app that installs that pinia, in this microfrontend or another, shares its stores.
 
 This virtual module syntax is resolved by Mariner at build time and dev time. The imported values are whatever the other app exports from its `navigator.ts`.
 
@@ -57,11 +111,11 @@ const cargo = useCargo<{ userId: string }>()
 </template>
 ```
 
-`useCargo()` provides access to data passed to the microfrontend when it is mounted, enabling communication from the host page to the app.
+`useCargo()` gives the data the app's `cargo.ts` returned on the server (see [Cargo](./cargo)). It is read once for the module, so every instance of the app sees the same data. What the host page passes when it mounts the app are the props.
 
 ## CSS Handling
 
-In build mode, styles are automatically injected into the DOM by `vite-plugin-css-injected-by-js`. You do not need to manually link any CSS files -- built navigator bundles include their styles inline.
+In build mode, styles are automatically injected into the DOM by `vite-plugin-css-injected-by-js`. You do not need to manually link any CSS files -- built navigator bundles include their styles inline. The `<style>` element they add carries the page's nonce under a [Content Security Policy](./csp).
 
 ::: info
 In dev mode, Vite handles CSS via its standard HMR mechanism. No extra configuration is needed.

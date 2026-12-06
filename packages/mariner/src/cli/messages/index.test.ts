@@ -179,6 +179,17 @@ describe('CLI messages', () => {
         'Mariner Serve: http://localhost:3000\n  /app1/navigator.js',
       )
     })
+
+    it('with --preview: where the preview pages are, last', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(SERVE_READY('http://localhost:3000', ['/app1/navigator.js'], 'http://localhost:3000/_preview')).toBe(
+        'Mariner Serve: http://localhost:3000\n  /app1/navigator.js\n  preview: http://localhost:3000/_preview',
+      )
+      vi.mocked(isInteractive).mockReturnValue(true)
+      const box = SERVE_READY('http://localhost:3000', ['/app1/navigator.js'], 'http://localhost:3000/_preview')
+      expect(box).toContain('Preview pages:')
+      expect(box).toContain('http://localhost:3000/_preview')
+    })
   })
 
   describe('DEV_READY', () => {
@@ -220,6 +231,24 @@ describe('CLI messages', () => {
           '  app3  isolated          /app3/navigator.js',
         ].join('\n'),
       )
+    })
+
+    it('ends with the preview pages: their path, every app on one page (each app: /{app} after it)', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(DEV_READY('http://localhost:3000', apps, [], 'http://localhost:3000/cdn/_preview')).toBe(
+        [
+          'Mariner Dev: http://localhost:3000',
+          '  app1      fleet shared-vue  /app1/navigator.js',
+          '  app3      isolated          /app3/navigator.js',
+          '  _preview  /cdn/_preview',
+        ].join('\n'),
+      )
+      vi.mocked(isInteractive).mockReturnValue(true)
+      expect(
+        stripVTControlCharacters(DEV_READY('http://localhost:3000', apps, [], 'http://localhost:3000/_preview')),
+      ).toContain('_preview   /_preview/{app}')
+      // No apps: nothing to preview
+      expect(DEV_READY('http://localhost:3000', [], [], 'http://localhost:3000/_preview')).not.toContain('_preview')
     })
   })
 

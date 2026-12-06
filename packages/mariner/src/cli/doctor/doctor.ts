@@ -1,5 +1,7 @@
 import path from 'node:path'
 import { commandEnv } from '../commands/options'
+import { readChoices } from '../prompt/choices'
+import type { SelectionFlags } from '../prompt/selection'
 import { onExit } from '../steps/exit'
 import { isInteractive, writeStdout } from '../ui'
 import { cliPackage } from '../version'
@@ -51,6 +53,20 @@ export const runDoctor = async (
   return doctorReport(cwd, checks)
 }
 
+/** The selection `sail dev` remembered (prompts, the guided flow), as flags; undefined when there is none */
+export const rememberedDevSelection = (cwd: string): SelectionFlags | undefined => {
+  const values = readChoices(cwd).commands.dev
+  if (!values) return undefined
+  const flags: SelectionFlags = {
+    ...(typeof values.fleet === 'string' && { fleet: values.fleet }),
+    ...(values.all === true && { all: true as const }),
+    ...(Array.isArray(values.navigator) && {
+      navigator: values.navigator.filter((name): name is string => typeof name === 'string'),
+    }),
+  }
+  return flags.fleet || flags.all || flags.navigator?.length ? flags : undefined
+}
+
 /** `--json`: the report as one JSON document on stdout, with a newline */
 export const doctorJson = (report: DoctorReport) => `${JSON.stringify(report, null, 2)}\n`
 
@@ -75,6 +91,7 @@ export const doctor = async (options: DoctorOptions) => {
         distRoot: path.resolve(cwd, options.dist, options.rootBase),
         rootBase: options.rootBase,
         now: Date.now(),
+        devSelection: rememberedDevSelection(cwd),
       },
       printer,
     )

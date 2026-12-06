@@ -10,7 +10,7 @@ import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { readNavigatorCode } from './navigator-code'
+import { readNavigatorCode, releaseEntries } from './navigator-code'
 
 // Snapshot tests for generated files.
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -199,27 +199,31 @@ describe('snapshot tests', () => {
   })
 
   describe('dist file listing per app', () => {
-    it('shared file listing matches snapshot', async () => {
-      const files = (await fs.readdir(path.join(distDir, 'shared')))
+    // The app's files, without its releases' copies of navigator.js (`sail build` records them, a dist dir
+    // these tests built has none)
+    const listing = async (app: string) => {
+      const releases = await releaseEntries(path.join(distDir, app))
+      return (await fs.readdir(path.join(distDir, app)))
+        .filter((file) => !releases.includes(file))
         .sort()
         .map(normalizeHashes)
         .map(normalizeChunkHashes)
-      expect(files).toMatchSnapshot()
+    }
+
+    it('shared file listing matches snapshot', async () => {
+      expect(await listing('shared')).toMatchSnapshot()
     })
 
     it('app1 file listing matches snapshot', async () => {
-      const files = (await fs.readdir(path.join(distDir, 'app1'))).sort().map(normalizeHashes).map(normalizeChunkHashes)
-      expect(files).toMatchSnapshot()
+      expect(await listing('app1')).toMatchSnapshot()
     })
 
     it('app3 file listing matches snapshot', async () => {
-      const files = (await fs.readdir(path.join(distDir, 'app3'))).sort().map(normalizeHashes).map(normalizeChunkHashes)
-      expect(files).toMatchSnapshot()
+      expect(await listing('app3')).toMatchSnapshot()
     })
 
     it('lazy file listing matches snapshot', async () => {
-      const files = (await fs.readdir(path.join(distDir, 'lazy'))).sort().map(normalizeHashes).map(normalizeChunkHashes)
-      expect(files).toMatchSnapshot()
+      expect(await listing('lazy')).toMatchSnapshot()
     })
   })
 })

@@ -19,6 +19,9 @@ const FILES = {
   importMap: 'importmap', // Import map, written as importmap.json and importmap.js
   sharedDir: '_shared', // Directory of dependencies shared by URL
   sharedManifest: 'mariner-shared.json', // Manifest of the shared dependency builds
+  sharedPackageManifest: 'mariner-package.json', // Manifest of one shared package build, in its own dir
+  island: 'mariner-island.js', // The <mariner-island> runtime, at /{rootBase}/mariner-island.js
+  overlay: 'mariner-overlay.js', // The dev overlay, at /{rootBase}/mariner-overlay.js of sail dev (never in a build)
 }
 ```
 

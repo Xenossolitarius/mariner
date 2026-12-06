@@ -27,12 +27,26 @@ export type DevServerOptions = ServerOptions & {
   port?: number
   hostname?: string
   https?: boolean
+  /**
+   * Where browsers reach the dev server (`http://192.168.1.20:3000`): the origin of every dev URL (imports
+   * of other apps and shared packages, Vite's asset URLs). Default: from the hostname and port, with the
+   * machine's network address for a hostname that binds every interface (`0.0.0.0`, `::`)
+   */
+  origin?: string
   /** Reports every request the dev server answers as a `request` event, from the start (`setRequestLog` toggles it) */
   requestLog?: boolean
+  /** The preview pages' host template; default `mariner.host.html` in the working directory (read per page) */
+  previewTemplate?: string
+  /**
+   * Generates a TypeScript app's declarations into `.mariner/mariner.d.ts` (in the working directory) when
+   * its navigator or a file its declarations can come from changes, keeping the other apps' (`sail dev`
+   * turns it on, `--no-types` off). `generateTypes()` works either way
+   */
+  types?: boolean
   /**
    * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
-   * requests, cargo runs, cross-app reloads and shared dependency builds, each with its source (app,
-   * fleet, `_shared`, `mariner`). Without it, Vite logs as it does by default.
+   * requests, cargo runs, cross-app reloads, shared dependency builds and type generations, each with its
+   * source (app, fleet, `_shared`, `mariner`). Without it, Vite logs as it does by default.
    */
   onEvent?: DevEventListener
 }
@@ -49,6 +63,17 @@ export type BuildServerOptions = ServerOptions & {
   importMap?: boolean
   /** Origin the built files are served from, for absolute URLs in the import map */
   publicUrl?: string
+  /**
+   * `--overrides`: the built `importmap.js` carries the releases the dir keeps, so `?mariner=app1@pr-123` on a
+   * page picks one (a staging dir). Off by default: the map has no release list and ignores `?mariner=`
+   */
+  overrides?: boolean
+  /**
+   * The release each app built is recorded as (`_releases/{app}/{id}/`, on by default): `id` (`--release`;
+   * default the build's time and a hash of the app's code), `promote: false` (`--no-promote`: the release
+   * live before stays live). `false` (`--no-release`): nothing is recorded
+   */
+  release?: false | { id?: string; promote?: boolean }
   /** Build worker threads */
   threads?: number
   /**
@@ -66,6 +91,13 @@ export type GenerateTypesOptions = ServerOptions & {
    * With it, every app is generated even when one fails, and the outcome is in the resolved report
    */
   onEvent?: GenerateEventListener
+  /**
+   * The apps whose blocks in `.mariner/mariner.d.ts` stay when they are not generated now (`sail dev`
+   * generates the apps whose files changed): the file is written when any app succeeded, and an app that
+   * failed keeps its last declarations. Without it the file has the generated apps only, and is written
+   * only when every app succeeded
+   */
+  keep?: string[]
 }
 
 /** The selected apps by group: `fleetGroups`, or one isolated group per app */

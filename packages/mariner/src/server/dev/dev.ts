@@ -1,32 +1,48 @@
+import fs from 'node:fs'
 import http from 'node:http'
 import type https from 'node:https'
 import path from 'node:path'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
-import { MARINER_ENV_PREFIX } from '../../constants'
+import { FILES, MARINER_ENV_PREFIX, PREVIEW_DIR } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { loadMarinerConfigFile } from '../../setup/utils'
-import { resolveCargo } from '../plugins/resolve-cargo'
+import { exportsNavigator } from '../generate-types/combine'
+import { readIslandRuntime } from '../island'
+import { resolveCargo, type ResolveCargoApi } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
-import { type DevServerOptions, groupsOf, navigatorNames } from '../options'
+import { type AppSelection, type DevServerOptions, groupsOf, navigatorNames } from '../options'
+import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
+import { readOverlay, readPreviewPanel } from '../preview/panel-file'
+import { previewBase } from '../preview/routes'
+import { hostTemplateFile } from '../preview/template'
 import { createSharedDev, type SharedDev } from '../shared/dev-shared'
 import { normalizeShared } from '../shared/packages'
 import { handleCors, listen } from '../utils/http'
 import { urlBase } from '../utils/paths'
 import { DEV_SERVER_DEFAULTS, getHmrPortBase } from './defaults'
+import { createDevClientScript, devClientPath, refreshRuntimes, usesReactRefresh } from './dev-client'
 import { type DevEventListener, SERVER_SOURCE, SHARED_SOURCE } from './events'
 import { createFleetNavServers } from './fleet'
 import { setupCrossAppHmr } from './hmr-bridge'
 import { startHTTPSServer } from './https'
 import { type DevApp, renderDevIndex } from './index-page'
 import { createDevLogger } from './logger'
+import { devOrigin } from './origin'
+import { resolveSource } from './sources'
+import { createTypesWatch, type TypesRun } from './types-watch'
 
 export type { DevApp } from './index-page'
 
-export const getServerUrl = (options: DevServerOptions) => ({
-  hostname: options.hostname || DEV_SERVER_DEFAULTS.hostname,
-  port: options.port || DEV_SERVER_DEFAULTS.port,
-  secure: !!options.https,
-})
+/**
+ * Where the dev server listens (`hostname`, `port`, `secure`) and the `origin` browsers reach it at, which
+ * every dev URL is built on (`--origin`, else the hostname; `0.0.0.0`/`::` give the network address)
+ */
+export const getServerUrl = (options: DevServerOptions) => {
+  const hostname = options.hostname || DEV_SERVER_DEFAULTS.hostname
+  const port = options.port || DEV_SERVER_DEFAULTS.port
+  const secure = !!options.https
+  return { hostname, port, secure, origin: devOrigin({ hostname, port, secure, origin: options.origin }) }
+}
 
 export type AppRoute = {
   /** The app's name */
@@ -42,6 +58,10 @@ export type AppRoute = {
   viteBase: string
   /** Shared fleet apps: where the fleet's Vite server is mounted, for its own requests (`/@vite/client`, …) */
   fleetBase?: string
+  /** Its Vite server runs React Fast Refresh (`@vitejs/plugin-react`): `importmap.js` installs the preamble */
+  reactRefresh?: boolean
+  /** The cargo plugin of its Vite server: the app's last cargo run, for the preview panel */
+  cargo?: ResolveCargoApi
 }
 
 /** The Vite dev server of one isolated app, at `/{rootBase}/{app}/` */
@@ -52,9 +72,13 @@ export const createNavServer = async (
   sharedDev?: SharedDev,
 ): Promise<AppRoute> => {
   const config = project.configFile!.config
-  const { port, hostname, secure } = getServerUrl(options)
+  const { origin, secure } = getServerUrl(options)
   const base = `${urlBase(options.rootBase)}/${project.mariner}`
   const emit = options.onEvent
+  const cargo = resolveCargo({
+    projects: [project],
+    onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
+  })
 
   const vite = await createViteServer({
     ...config,
@@ -71,20 +95,25 @@ export const createNavServer = async (
       ...(config.plugins ?? []),
       ...(sharedDev?.enabled && config.shared ? [sharedDev.plugin([project], normalizeShared(config.shared))] : []),
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
-      resolveCargo({
-        projects: [project],
-        onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
-      }),
+      cargo,
     ],
     optimizeDeps: { entries: [path.join(project.root, project.navigator!)] },
     server: {
       middlewareMode: true,
-      origin: `${secure ? 'https' : 'http'}://${hostname}:${port}`,
+      origin,
       hmr: { port: hmrPort, protocol: secure ? 'wss' : 'ws' },
     },
   })
 
-  return { name: project.mariner!, base, navigator: project.navigator!, vite, viteBase: '' }
+  return {
+    name: project.mariner!,
+    base,
+    navigator: project.navigator!,
+    vite,
+    viteBase: '',
+    reactRefresh: usesReactRefresh(vite.config?.plugins),
+    cargo: cargo.api,
+  }
 }
 
 /** The URL is the base itself or below it (`/app1` takes `/app1/x`, not `/app10/x`) */
@@ -95,6 +124,23 @@ export type HandlerOptions = {
   sharedDev?: SharedDev
   /** The dev index page: answered for GET and HEAD at these paths (`/`, or `/{rootBase}/` and `/{rootBase}`) */
   index?: { paths: string[]; render: () => string }
+  /**
+   * The `<mariner-island>` runtime: answered for GET and HEAD at `path` (`/{rootBase}/mariner-island.js`, a
+   * file name no app route takes), `no-cache`, CORS like everything else; 404 when `read` fails
+   */
+  island?: { path: string; read: () => Promise<Buffer | string> }
+  /** The dev overlay's module (`/{rootBase}/mariner-overlay.js`), served as the island runtime is */
+  overlay?: { path: string; read: () => Promise<Buffer | string> }
+  /**
+   * `importmap.js`, the dev import map and client: answered for GET and HEAD at `path`
+   * (`/{rootBase}/importmap.js`, a file name no app route takes), `no-cache`
+   */
+  devClient?: { path: string; render: () => string }
+  /**
+   * The preview pages (`/{rootBase}/_preview/…`): asked after the apps and the fleet mounts, so an app
+   * named `_preview` keeps its URLs (and hides the previews)
+   */
+  preview?: Pick<PreviewHandler, 'handle'>
   /** Where `request` events go, while `requestLog()` is true */
   onEvent?: DevEventListener
   requestLog?: () => boolean
@@ -102,7 +148,9 @@ export type HandlerOptions = {
 
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
-  const { sharedDev, index, onEvent, requestLog } = options
+  const { sharedDev, index, island, overlay, devClient, preview, onEvent, requestLog } = options
+  // mariner-fe's own browser modules: before the apps, though none can take their URLs (app names have no dots)
+  const builtFiles = [island, overlay].filter((file) => file !== undefined)
   // Requests a shared fleet's Vite makes below its own mount (/@vite/, /node_modules/, app files, …)
   const fleetVites = new Map<string, { name: string; vite: ViteDevServer }>()
   for (const route of routes) {
@@ -132,6 +180,32 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
       return
     }
 
+    // The island runtime and the dev overlay
+    const built = builtFiles.find((file) => url.split('?')[0] === file.path)
+    if (built && (req.method === 'GET' || req.method === 'HEAD')) {
+      answeredBy(SERVER_SOURCE)
+      built.read().then(
+        (code) =>
+          res
+            .writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+            .end(req.method === 'HEAD' ? undefined : code),
+        () =>
+          res
+            .writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+            .end(`${path.basename(built.path)} is not built: build mariner-fe (pnpm build in packages/mariner)\n`),
+      )
+      return
+    }
+
+    // The dev import map and client: before the apps too, and no app takes it either
+    if (devClient && url.split('?')[0] === devClient.path && (req.method === 'GET' || req.method === 'HEAD')) {
+      answeredBy(SERVER_SOURCE)
+      res
+        .writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+        .end(req.method === 'HEAD' ? undefined : devClient.render())
+      return
+    }
+
     const route = routes.find((r) => isUnder(url, r.base))
     if (route) {
       const rest = url.slice(route.base.length) || '/'
@@ -157,9 +231,49 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
       return
     }
 
+    if (preview?.handle(req, res)) return
+
     res.writeHead(404).end()
   }
 }
+
+/**
+ * Whether a module's source exports `navigator`, following its `export * from './…'` re-exports. Only a
+ * definite no is false: a file it cannot read, a package it re-exports or a chain too deep may have one
+ */
+const sourceExportsNavigator = (file: string, seen = new Set<string>()): boolean => {
+  if (seen.has(file)) return false
+  if (seen.size > 8) return true
+  seen.add(file)
+  let source: string
+  try {
+    source = fs.readFileSync(file, 'utf8')
+  } catch {
+    return true
+  }
+  if (exportsNavigator(source)) return true
+  return [...source.matchAll(/\bexport\s*\*\s*from\s*['"]([^'"]+)['"]/g)].some(([, specifier]) => {
+    if (!specifier.startsWith('.')) return true
+    const resolved = resolveSource(file, specifier)
+    return resolved ? sourceExportsNavigator(resolved, seen) : true
+  })
+}
+
+/**
+ * Whether an app's navigator module has a navigator to mount: its source exports `navigator` (itself, or
+ * a module it re-exports with `export * from`). An app without one (shared code only, as the playground's
+ * `shared`) is left out of the preview page of every app
+ */
+export const mountsNavigator = (project: Pick<MarinerProject, 'root' | 'navigator'>) =>
+  !!project.navigator && sourceExportsNavigator(path.join(project.root, project.navigator))
+
+/** Each running app's version, from its package.json (the dev overlay shows it) */
+const appVersions = (options: DevServerOptions) =>
+  Object.fromEntries(
+    options.projects.flatMap((project) =>
+      typeof project.packageJson?.version === 'string' ? [[project.mariner!, project.packageJson.version]] : [],
+    ),
+  )
 
 /** The apps the routes serve, in order */
 const appsOf = (routes: AppRoute[]): DevApp[] =>
@@ -169,6 +283,27 @@ const appsOf = (routes: AppRoute[]): DevApp[] =>
     navigator: `${route.base}/navigator.js`,
     ...(route.fleetBase ? { fleet: route.fleet } : {}),
   }))
+
+/** The TypeScript apps of a selection: the ones running, or (`all`) every one in the workspace */
+const typeScriptApps = (options: DevServerOptions, all = false) =>
+  (all ? options.setup.projects : options.projects).filter((project) => !project.isJs && project.navigator)
+
+/**
+ * Generates the apps' declarations on a worker (type generation loads only now) into `.mariner/mariner.d.ts`,
+ * keeping the blocks of every other TypeScript app in the workspace; the workers' lines are dropped
+ */
+const generateKeeping = async (options: DevServerOptions, apps: string[]) => {
+  const { createTypeGeneratorServer } = await import('../generate-types')
+  const keep = [...new Set([...typeScriptApps(options, true), ...typeScriptApps(options)].map((p) => p.mariner!))]
+  return createTypeGeneratorServer({
+    setup: options.setup,
+    projects: typeScriptApps(options).filter((project) => apps.includes(project.mariner!)),
+    env: options.env,
+    rootBase: options.rootBase,
+    keep,
+    onEvent: () => {},
+  })
+}
 
 /** The Vite servers of one start (or restart) of the dev server, and the shared dependency builds */
 type Session = { routes: AppRoute[]; sharedDev: SharedDev }
@@ -245,25 +380,36 @@ const reloadConfigs = async (options: DevServerOptions): Promise<DevServerOption
 
 /** The running dev server, for the CLI to show and control */
 export type DevServer = {
-  /** `http://localhost:3000` */
+  /** `http://localhost:3000`: the origin every dev URL is built on (`--origin`, or the network address for `0.0.0.0`) */
   url: string
   /** The dev index page, `{url}/{rootBase}/`: the apps and their navigator URLs */
   indexUrl: string
-  /** The apps' URL prefixes */
-  bases: string[]
-  /** The apps, with their navigator URLs and modes */
-  apps: DevApp[]
+  /** The preview page of every app, `{url}/{rootBase}/_preview` (one app: `/_preview/{app}`) */
+  previewUrl: string
+  /** The apps' URL prefixes (after a restart, the apps it runs then) */
+  readonly bases: string[]
+  /** The apps, with their navigator URLs and modes (after a restart, the apps it runs then) */
+  readonly apps: DevApp[]
   /** The shared packages served, as `name@line` (`vue@3`); the list grows as apps import more */
   sharedPackages: () => string[]
   /** Whether requests are reported as `request` events */
   readonly requestLog: boolean
   setRequestLog: (on: boolean) => void
   /**
-   * Creates every Vite server again, with each app's `mariner.config` loaded again (plugins, `shared`,
-   * Vite options). Requests wait for it. A config that does not load leaves the running servers as they
-   * are; servers that do not start are replaced by ones with the previous configs. Rejects with the error
+   * Creates every Vite server again, on the same HTTP server and port. Without a selection, each app's
+   * `mariner.config` is loaded again (plugins, `shared`, Vite options); with one (the apps discovered and
+   * selected again, their configs loaded: added or removed apps, a changed `fleet.config.json`), its
+   * apps and fleet groups run from now on, with new routes. Requests wait for it. A config that does not
+   * load leaves the running servers as they are; servers that do not start are replaced by the previous
+   * ones. Rejects with the error
    */
-  restart: () => Promise<void>
+  restart: (selection?: AppSelection) => Promise<void>
+  /**
+   * `t`: generates the types of these apps (default every TypeScript app running) into `.mariner/mariner.d.ts`,
+   * keeping the other apps', after the generation running (the dev server generates an app's types when its
+   * files change, with `types`); reported as a `types` event too
+   */
+  generateTypes: (apps?: string[]) => Promise<TypesRun>
   /** Closes every Vite server and the HTTP server */
   close: () => Promise<void>
 }
@@ -273,14 +419,53 @@ export type DevServer = {
  * Resolves once it listens, with its URLs, its apps and the controls the CLI's shortcuts use.
  */
 export const createDevServer = async (options: DevServerOptions): Promise<DevServer> => {
-  const { port, hostname, secure } = getServerUrl(options)
-  const url = `${secure ? 'https' : 'http'}://${hostname}:${port}`
+  const { port, hostname, secure, origin: url } = getServerUrl(options)
   const root = urlBase(options.rootBase)
   const indexPaths = root ? [`${root}/`, root] : ['/']
+  const islandPath = `${root}/${FILES.island}`
+  const clientPath = devClientPath(root)
 
   let requestLog = !!options.requestLog
   let current = options
   let session = await startSession(current)
+
+  // Types follow the TypeScript apps' files: each Vite server's watcher reports the changes (a restart
+  // creates new ones), and one generation runs at a time across restarts
+  const types = createTypesWatch({
+    projects: () => typeScriptApps(current),
+    generate: (apps) => generateKeeping(current, apps),
+    file: path.join(process.cwd(), FILES.typeDir, FILES.typeFile),
+    onEvent: options.onEvent,
+  })
+  const watchTypes = ({ routes }: Session) => {
+    if (!options.types) return
+    for (const vite of new Set(routes.map((route) => route.vite))) {
+      for (const event of ['change', 'add', 'unlink'] as const) vite.watcher?.on(event, types.changed)
+    }
+  }
+  watchTypes(session)
+
+  // The preview pages: one for every start (their watchers and open event streams outlive a restart)
+  const preview = createPreviewHandler({
+    root,
+    mode: 'dev',
+    apps: () => session.routes.map((route) => route.name),
+    mounts: (app) => {
+      const project = current.projects.find((candidate) => candidate.mariner === app)
+      return project ? mountsNavigator(project) : true
+    },
+    importMap: () => true,
+    template: options.previewTemplate ?? hostTemplateFile(),
+    readPanel: readPreviewPanel,
+    cargo: (app) => {
+      const cargo = session.routes.find((route) => route.name === app)?.cargo
+      return cargo?.hasCargo(app) ? { cargo: true, run: cargo.lastRun(app) ?? null } : { cargo: false }
+    },
+    warn: (message) =>
+      options.onEvent
+        ? options.onEvent({ type: 'log', source: SERVER_SOURCE, level: 'warn', message })
+        : console.warn(`[mariner] ${message}`),
+  })
 
   const handlerOf = ({ routes, sharedDev }: Session) =>
     createHandler(routes, {
@@ -289,8 +474,29 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       requestLog: () => requestLog,
       index: {
         paths: indexPaths,
-        render: () => renderDevIndex({ url, apps: appsOf(routes), shared: sharedDev.packages() }),
+        render: () =>
+          renderDevIndex({
+            url,
+            apps: appsOf(routes),
+            shared: sharedDev.packages(),
+            island: islandPath,
+            devClient: clientPath,
+            preview: previewBase(root),
+          }),
       },
+      island: { path: islandPath, read: readIslandRuntime },
+      overlay: { path: `${root}/${FILES.overlay}`, read: readOverlay },
+      devClient: {
+        path: clientPath,
+        render: () =>
+          createDevClientScript({
+            apps: routes.map((route) => route.name),
+            refresh: refreshRuntimes(routes, root),
+            url: `${url}${clientPath}`,
+            overlay: { versions: appVersions(current), preview: PREVIEW_DIR },
+          }),
+      },
+      preview,
     })
   let handler = handlerOf(session)
 
@@ -310,9 +516,11 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     await listen(server, port, hostname)
   }
 
-  const restart = () => {
+  const restart = (selection?: AppSelection) => {
     restarting ??= (async () => {
-      const next = await reloadConfigs(current)
+      const next: DevServerOptions = selection
+        ? { ...current, setup: selection.setup, projects: selection.projects, fleetGroups: selection.fleetGroups }
+        : await reloadConfigs(current)
       await closeSession(session)
       try {
         session = await startSession(next)
@@ -322,6 +530,8 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
         throw error
       } finally {
         handler = handlerOf(session)
+        types.reset()
+        watchTypes(session)
       }
     })().finally(() => {
       restarting = null
@@ -332,7 +542,10 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
   return {
     url,
     indexUrl: `${url}${root}/`,
-    bases: session.routes.map((route) => route.base),
+    previewUrl: `${url}${previewBase(root)}`,
+    get bases() {
+      return session.routes.map((route) => route.base)
+    },
     get apps() {
       return appsOf(session.routes)
     },
@@ -344,8 +557,11 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       requestLog = on
     },
     restart,
+    generateTypes: (apps) => types.generate(apps),
     close: async () => {
       await restarting?.catch(() => {})
+      await types.close()
+      preview.close()
       await closeSession(session)
       await new Promise<void>((resolve) => {
         server.close(() => resolve())

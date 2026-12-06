@@ -12,6 +12,7 @@ import { type BuildServerOptions, navigatorNames } from '../options'
 import { mergeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { findCommonRoot } from '../utils/common-root'
+import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { navigatorOutput } from './navigator-output'
@@ -59,7 +60,7 @@ export const buildFleet = async (
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
       ...mergeFleetPlugins(configs),
-      cssInjectedByJs(),
+      cssInjectedByJs(CSS_INJECTION),
       shared,
       resolveVirtualNavigatorsFleet({
         navigators: navigatorNames(options),

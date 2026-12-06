@@ -39,19 +39,21 @@ export default defineMarinerConfig({
 })
 ```
 
-The `mariner` field is your app's unique name. It determines the URL path where your navigator module will be served. Keep `defineMarinerConfig()`: it keeps the navigator's exports in a build, where a plain object would build an empty module (`sail doctor` checks it).
+The `mariner` field is your app's unique name. It determines the URL path where your navigator module will be served. `defineMarinerConfig()` types the config; `sail build` applies Mariner's build options either way. A navigator that exports nothing fails its build.
 
 ## 3. The Navigator
 
-The navigator is the entry point of your microfrontend. It exports the components and functions that other apps (or the host page) can consume:
+The navigator is the entry point of your microfrontend. It exports the `navigator` a host page mounts, and anything else other apps can import:
 
 ```ts
 // navigator.ts
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
-export const navigator = createVueNavigator(createApp(App))
+// The props, given here: the declarations other apps get (sail generate) cannot read App.vue's
+export type Props = { title?: string }
+
+export const navigator = createVueNavigator<Props>(App)
 ```
 
 With a minimal component to go with it:
@@ -61,16 +63,20 @@ With a minimal component to go with it:
 <script setup lang="ts">
 import { ref } from 'vue'
 
+defineProps<{ title?: string }>()
+
 const count = ref(0)
 </script>
 
 <template>
-  <section>
-    <h1>my-app</h1>
+  <section class="my-app">
+    <h1>{{ title ?? 'my-app' }}</h1>
     <button type="button" @click="count++">count is {{ count }}</button>
   </section>
 </template>
 ```
+
+`navigator.mount(target, props)` renders one instance of the app and returns its `{ update, unmount }`. See [Navigators](../guide/navigators).
 
 ## 4. Start the Dev Server
 
@@ -94,7 +100,7 @@ The URL pattern is always `/{appname}/navigator.js`, derived from the `mariner` 
 
 ## 5. Mount in a Host Page
 
-To consume the microfrontend, import the navigator module from any HTML page:
+To consume the microfrontend, import the navigator module from any HTML page and mount it with a CSS selector:
 
 ```html
 <!DOCTYPE html>
@@ -105,13 +111,22 @@ To consume the microfrontend, import the navigator module from any HTML page:
     <script type="module">
       import { navigator } from 'http://localhost:3000/my-app/navigator.js'
 
-      navigator.mount('#app')
+      const app = navigator.mount('#app', { title: 'Hello' })
+      // Later: app.update({ title: 'Hi' }) keeps its state; app.unmount() removes it
     </script>
   </body>
 </html>
 ```
 
-In production, it is the same one script, pointed at the build. `sail build --all` writes `dist/my-app/navigator.js`, the app's code with every import linked; deploy `dist/` and import it from where it is served:
+Or with no script of your own, with an [island](../guide/islands): load the island runtime once, then put a tag where the app goes:
+
+```html
+<script type="module" src="http://localhost:3000/mariner-island.js"></script>
+
+<mariner-island name="my-app" props='{"title":"Hello"}'>Loading…</mariner-island>
+```
+
+In production, it is the same one script, pointed at the build. `sail build --all` writes `dist/my-app/navigator.js`, the app's code with every import linked, and `dist/mariner-island.js`; deploy `dist/` and import it from where it is served:
 
 ```html
 <div id="app"></div>
@@ -138,3 +153,4 @@ This allows explicit, type-safe cross-app communication without global variables
 
 - Learn about [Project Structure](./project-structure) to understand how Mariner organizes your code.
 - Check a workspace with [`sail doctor`](../api/cli#sail-doctor): Node, configs, fleets, shared dependencies, dev ports, types.
+- Before deploying some apps, check their imports of the others with [`sail check`](../guide/check).

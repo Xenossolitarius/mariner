@@ -21,11 +21,8 @@ const write = (file: string, content: string) => {
 
 const app = (folder: string, name: string, navigator: string) => {
   write(`${folder}/package.json`, JSON.stringify({ name, private: true, type: 'module' }))
-  // What defineMarinerConfig() sets (mariner-fe is not installed here): the navigator keeps its exports
-  write(
-    `${folder}/mariner.config.js`,
-    `export default { mariner: '${name}', build: { rolldownOptions: { preserveEntrySignatures: 'exports-only' } } }\n`,
-  )
+  // A plain config (mariner-fe is not installed here): the build applies Mariner's options itself
+  write(`${folder}/mariner.config.js`, `export default { mariner: '${name}' }\n`)
   write(`${folder}/navigator.js`, navigator)
 }
 
@@ -53,6 +50,10 @@ beforeAll(() => {
   app('broken', 'broken', "import { missing } from './src/missing.js'\nexport const value = missing\n")
   app('cargo', 'cargo-warn', 'export const data = useCargo()\n')
   write('cargo/cargo.js', "export default () => {\n  throw new Error('API down')\n}\n")
+  app('empty', 'empty', "import './src/side-effect.js'\n")
+  write('empty/src/side-effect.js', 'globalThis.loaded = true\n')
+  app('lazy', 'lazy', "export const load = () => import('./src/later.js')\n")
+  write('lazy/src/later.js', "export const later = 'later'\n")
   process.chdir(workspace)
 })
 
@@ -98,6 +99,8 @@ describe('createBuildServer events, from a real build', () => {
     expect(ok.entry!.gzip).toBeGreaterThan(0)
     expect(ok.entry!.gzip).toBeLessThan(ok.entry!.bytes)
     expect(ok.files).toBeGreaterThanOrEqual(1)
+    // A plain config keeps the navigator's exports: navigator.js exports what navigator.js does
+    expect(fs.readFileSync(path.join(workspace, 'dist', 'ok', 'navigator.js'), 'utf8')).toMatch(/export\s*\{/)
   })
 
   it('gives the app whose cargo failed a warning, and fails the one that does not build (with the error)', () => {
@@ -121,10 +124,52 @@ describe('createBuildServer events, from a real build', () => {
     expect(report.importMap).toBeNull()
     expect(fs.existsSync(path.join(workspace, 'dist', 'importmap.json'))).toBe(false)
     expect(report).toMatchObject({ ok: false, totals: { apps: 3, built: 2, failed: 1, warnings: 1, errors: 1 } })
-    expect(events.map((event) => event.type).slice(-2)).toEqual(['shared-end', 'link'])
+    // The apps that built are released: they are live, linked to what the dir has
+    expect(events.map((event) => event.type).slice(-3)).toEqual(['shared-end', 'link', 'releases'])
+    expect(report.releases).toMatchObject({ status: 'recorded', promoted: true })
+    expect(report.releases!.apps.map((one) => one.name).sort()).toEqual(['cargo-warn', 'ok'])
     // What --json prints
     expect(JSON.parse(JSON.stringify(report))).toEqual(report)
   })
+
+  it('fails an app whose navigator exports nothing, naming it', async () => {
+    const { report: empty } = await build(['empty'])
+
+    expect(empty.ok).toBe(false)
+    expect(empty.apps).toEqual([
+      expect.objectContaining({
+        name: 'empty',
+        status: 'failed',
+        error: expect.stringContaining(
+          'empty: navigator.js exports nothing, so its navigator.js would be an empty module',
+        ),
+      }),
+    ])
+  }, 120_000)
+
+  it("warns about a file another app's manifest lists that the dist dir lost, naming that app", async () => {
+    const { report: lazy } = await build(['lazy'])
+    expect(lazy.ok).toBe(true)
+    const manifest = JSON.parse(fs.readFileSync(path.join(workspace, 'dist', 'lazy', 'mariner-manifest.json'), 'utf8'))
+    const chunk = (manifest.files as string[]).find((file) => file.startsWith('later-'))!
+    fs.rmSync(path.join(workspace, 'dist', 'lazy', chunk))
+
+    const { report: other, events: otherEvents } = await build(['ok'])
+
+    const warning = {
+      source: 'lazy',
+      code: 'missing-file',
+      message: `its manifest lists lazy/${chunk}, which is not in the dist dir (build lazy again)`,
+    }
+    expect(other.warnings).toContainEqual(warning)
+    expect(other.ok).toBe(true)
+    const link = otherEvents.find((event) => event.type === 'link')
+    expect(link?.type === 'link' && link.warnings).toContainEqual({
+      app: 'lazy',
+      warning: { code: warning.code, message: warning.message },
+    })
+    fs.rmSync(path.join(workspace, 'dist', 'lazy'), { recursive: true, force: true })
+  }, 120_000)
 
   it('builds the shared dependencies and links when every app builds; --import-map writes the import map', async () => {
     const { report: clean, events: cleanEvents } = await build(['ok', 'cargo-warn'])
@@ -132,7 +177,7 @@ describe('createBuildServer events, from a real build', () => {
     expect(clean.ok).toBe(true)
     expect(clean.shared).toMatchObject({ status: 'built', packages: [] })
     expect(clean.link).toMatchObject({ status: 'linked', mode: 'pinned' })
-    expect(cleanEvents.map((event) => event.type).slice(-3)).toEqual(['shared-start', 'shared-end', 'link'])
+    expect(cleanEvents.map((event) => event.type).slice(-4)).toEqual(['shared-start', 'shared-end', 'link', 'releases'])
 
     const { report: mapped, events: mappedEvents } = await build(['ok', 'cargo-warn'], true)
 
@@ -142,10 +187,11 @@ describe('createBuildServer events, from a real build', () => {
     expect(mapped.importMap).toMatchObject({ status: 'written', path: 'dist/importmap.json', apps: 2 })
     expect(mapped.importMap!.entries).toBeGreaterThan(0)
     expect(fs.existsSync(path.join(workspace, 'dist', 'importmap.json'))).toBe(true)
-    expect(mappedEvents.map((event) => event.type).slice(-4)).toEqual([
+    expect(mappedEvents.map((event) => event.type).slice(-5)).toEqual([
       'shared-start',
       'shared-end',
       'link',
+      'releases',
       'import-map',
     ])
   }, 120_000)

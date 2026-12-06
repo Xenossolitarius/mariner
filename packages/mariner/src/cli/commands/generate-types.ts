@@ -1,5 +1,4 @@
 import { program, type Command } from 'commander'
-import { createTypeGeneratorServer } from '../../server/generate-types'
 import type { GenerateReport } from '../../server/generate-types/events'
 import { createSession, wrapUp } from '../prompt/session'
 import { configure } from '../steps/configure'
@@ -14,7 +13,10 @@ export const generate = async (options: SelectionOptions & { threads?: number },
   const apps = await configure(env, options, session)
   wrapUp(session, command)
 
-  const { createGeneratePrinter } = await import('../progress/generate')
+  const [{ createGeneratePrinter }, { createTypeGeneratorServer }] = await Promise.all([
+    import('../progress/generate'),
+    import('../../server/generate-types'),
+  ])
   const printer = createGeneratePrinter({ live: isInteractive() })
   const stopOnExit = onExit(() => printer.stop())
   let report: GenerateReport

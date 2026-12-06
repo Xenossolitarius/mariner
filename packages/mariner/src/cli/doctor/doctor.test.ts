@@ -11,7 +11,7 @@ vi.mock('../ui', async (importOriginal) => ({
 
 import { createTaskList } from '../progress/task-list'
 import type { DoctorSettings } from './checks'
-import { doctor, doctorJson, doctorReport, runDoctor } from './doctor'
+import { doctor, doctorJson, doctorReport, rememberedDevSelection, runDoctor } from './doctor'
 import { createDoctorPrinter } from './printer'
 import type { DoctorCheck, DoctorReport } from './types'
 
@@ -136,17 +136,12 @@ describe('runDoctor / doctor', () => {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true })
     fs.writeFileSync(path.join(cwd, file), content)
   }
-  /** An app whose config keeps the navigator's exports (what defineMarinerConfig() sets), or not */
-  const app = (name: string, keeps = true) => {
-    write(`apps/${name}/package.json`, JSON.stringify({ name, type: 'module' }))
-    write(
-      `apps/${name}/mariner.config.js`,
-      keeps
-        ? `export default { mariner: '${name}', build: { rolldownOptions: { preserveEntrySignatures: 'exports-only' } } }`
-        : `export default { mariner: '${name}' }`,
-    )
-    write(`apps/${name}/navigator.js`, 'export const navigator = {}')
-    write(`apps/${name}/node_modules/vite/package.json`, JSON.stringify({ name: 'vite', version: '8.4.1' }))
+  /** An app with a plain config (mariner-fe is not installed here), in `apps/{folder}` */
+  const app = (name: string, folder = name) => {
+    write(`apps/${folder}/package.json`, JSON.stringify({ name, type: 'module' }))
+    write(`apps/${folder}/mariner.config.js`, `export default { mariner: '${name}' }`)
+    write(`apps/${folder}/navigator.js`, 'export const navigator = {}')
+    write(`apps/${folder}/node_modules/vite/package.json`, JSON.stringify({ name: 'vite', version: '8.4.1' }))
   }
   const settings = (): DoctorSettings => ({
     node: '26.14.0',
@@ -170,7 +165,7 @@ describe('runDoctor / doctor', () => {
 
   it('loads every config on its own and runs the checks group by group', async () => {
     app('good')
-    app('plain', false)
+    app('plain')
     write('apps/broken/mariner.config.js', "throw new Error('boom')\nexport default {}")
     write('apps/broken/package.json', JSON.stringify({ name: 'broken', type: 'module' }))
     const groups: string[] = []
@@ -192,9 +187,9 @@ describe('runDoctor / doctor', () => {
       status: 'fail',
       details: [expect.stringMatching(/^apps\/broken\/mariner.config.js: .*boom/)],
     })
-    expect(byId['define-config']).toMatchObject({ status: 'fail', details: ['plain: apps/plain/mariner.config.js'] })
     expect(byId.navigators).toMatchObject({ status: 'warn', details: [expect.stringMatching(/^broken: no navigator/)] })
-    expect(report).toMatchObject({ ok: false, totals: { fail: 2 } })
+    // A plain config (no defineMarinerConfig()) is no problem: sail build applies Mariner's build options itself
+    expect(report).toMatchObject({ ok: false, totals: { fail: 1 } })
   }, 30_000)
 
   it('--json prints the report on stdout and the checklist on stderr; exit code 1 when a check fails', async () => {
@@ -209,16 +204,37 @@ describe('runDoctor / doctor', () => {
 
     const report = JSON.parse(stdout) as DoctorReport
     expect(report).toMatchObject({ version: 1, cwd })
-    expect(report.checks.find((check) => check.id === 'define-config')?.status).toBe('ok')
+    expect(report.checks.find((check) => check.id === 'names')?.status).toBe('ok')
     expect(stderr).toContain('Workspace\n')
     // A busy dev port is a warning: nothing fails here
     expect(report.checks.filter((check) => check.status === 'fail')).toEqual([])
     expect(process.exitCode).toBe(0)
 
-    app('plain', false)
+    // Two apps named good: one URL for both
+    app('good', 'good-copy')
     stdout = ''
     await doctor({ port: 3000, hostname: 'localhost', dist: 'dist', rootBase: '', json: true })
     expect((JSON.parse(stdout) as DoctorReport).ok).toBe(false)
     expect(process.exitCode).toBe(1)
   }, 30_000)
+})
+
+describe('rememberedDevSelection', () => {
+  it('reads the selection sail dev remembered: its fleet, --all and apps, nothing else', () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-doctor-choices-'))
+    try {
+      expect(rememberedDevSelection(cwd)).toBeUndefined()
+      const file = path.join(cwd, 'node_modules', '.mariner', 'sail-choices.json')
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const write = (dev: Record<string, unknown>) => fs.writeFileSync(file, JSON.stringify({ commands: { dev } }))
+      write({ fleet: 'vue', all: true, port: 3001 })
+      expect(rememberedDevSelection(cwd)).toEqual({ fleet: 'vue', all: true })
+      write({ navigator: ['a', 3, 'b'] })
+      expect(rememberedDevSelection(cwd)).toEqual({ navigator: ['a', 'b'] })
+      write({ port: 3001 })
+      expect(rememberedDevSelection(cwd)).toBeUndefined()
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
 })

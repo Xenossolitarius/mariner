@@ -82,14 +82,13 @@ export const SAME_NAME = (name: string, folders: string[]) => `${name}: ${folder
 
 export const NAMES_FIX = 'Give each app its own mariner name in its mariner.config'
 
-export const DEFINE_OK = 'Every mariner.config uses defineMarinerConfig()'
+export const NAMES_RESERVED = (names: string[]) =>
+  `Apps named like a URL segment of Mariner's own (${names.map((name) => `/${name}/`).join(', ')})`
 
-export const DEFINE_FAIL =
-  "mariner.config without defineMarinerConfig(): a build drops the navigator's exports (an empty entry)"
+export const RESERVED_NAME = (name: string, folder: string) => `${name}: ${folder}`
 
-export const NO_DEFINE = (app: string, folder: string, file: string) => `${app}: ${folder}/${file}`
-
-export const DEFINE_FIX = "Wrap the config: export default defineMarinerConfig({ … }), imported from 'mariner-fe'"
+export const NAMES_RESERVED_FIX = (names: string[]) =>
+  `Rename them in their mariner.config: ${names.join(', ')} are the URLs of shared packages, shared fleets and preview pages`
 
 export const FLEET_NONE = 'No fleet.config.json: every app runs on its own'
 
@@ -150,6 +149,10 @@ export const HMR_OK = (first: number, last: number) =>
 
 export const HMR_BUSY = (ports: number[]) => `HMR ports in use: ${ports.join(', ')}`
 
+/** What the HMR ports were counted for: one per Vite server */
+export const HMR_SERVERS = (servers: number, remembered: boolean, fleet?: string) =>
+  `${plural(servers, 'Vite server')} ${remembered ? "for sail dev's last selection" : 'for every app (sail dev --all)'}${fleet ? `, fleet ${fleet}'s apps on one` : ''}`
+
 export const HMR_FIX =
   'Stop what listens there, or move the whole block with another dev port (each port has its own 100 HMR ports)'
 
@@ -157,13 +160,19 @@ export const CERT_NONE = 'No HTTPS certificate yet (sail dev --https makes one)'
 
 export const CERT_OK = (date: string) => `HTTPS certificate valid until ${date}`
 
-export const CERT_RENEWS = (date: string) => `HTTPS certificate expired on ${date}: sail dev --https makes a new one`
+export const CERT_RENEWS = (date: string, expired: boolean) =>
+  `HTTPS certificate ${expired ? 'expired' : 'expires'} on ${date}: sail dev --https makes a new one`
 
-export const CERT_STUCK = (date: string) => `HTTPS certificate expired on ${date}, and sail dev --https still uses it`
+export const CERT_BROKEN = (file: string) => `${file} holds no certificate: sail dev --https makes a new one`
 
-export const CERT_BROKEN = (file: string) => `${file} holds no certificate`
+export const HOST_NONE = (file: string) => `No ${file}: preview pages show the apps on a plain page`
 
-export const CERT_FIX = (file: string) => `Delete ${file}: sail dev --https makes a new one`
+export const HOST_OK = (file: string) => `${file}: preview pages show the apps in it, at <!-- mariner -->`
+
+export const HOST_NO_PLACEHOLDER = (file: string) =>
+  `${file} has no <!-- mariner --> placeholder: preview pages put the apps at the end of <body>`
+
+export const HOST_FIX = "Put <!-- mariner --> where the apps go, in the page's main content"
 
 // Types
 
@@ -181,7 +190,7 @@ export const TYPES_GONE = (app: string) => `${app}: no such app any more`
 
 export const TYPES_OK = (file: string, apps: number) => `${file}: ${plural(apps, 'app')}, up to date`
 
-export const TYPES_FIX = 'sail generate --all (in sail dev, press t)'
+export const TYPES_FIX = 'sail generate --all (sail dev keeps them current as navigators change; t generates them all)'
 
 // Build
 
@@ -222,11 +231,63 @@ export const LINKS_REBUILD_FIX = 'sail build --all'
 export const MAP_MISSING = (dir: string, apps: number) =>
   `${dir}: ${plural(apps, 'built app')}, no import map (optional: pages load the pointers)`
 
-export const MAP_NOT_NEEDED = (dir: string) => `${dir}: linked, no import map needed`
+export const MAP_NOT_NEEDED = (dir: string) =>
+  `${dir}: linked, no importmap.js (optional: sail link writes the names-only one)`
 
-export const MAP_UNUSED = (file: string) => `${file}: linked code does not read it`
+export const MAP_UNUSED = (file: string) => `${file}: an --import-map build's map, which linked code does not read`
 
-export const MAP_UNUSED_FIX = 'Remove it (sail link does), or build with sail build --all --import-map'
+export const MAP_UNUSED_FIX =
+  'sail link (it replaces it with the names-only importmap.js), or build with sail build --all --import-map'
+
+export const MAP_NAMES_OK = (file: string, apps: number) => `${file}: the names-only map, naming ${plural(apps, 'app')}`
+
+/** The map was built with `--overrides`: said under its line */
+export const MAP_TAKES_OVERRIDES =
+  'it takes ?mariner= overrides (built with --overrides): anyone can pick any release the dir keeps; sail link --no-overrides turns them off'
+
+export const MAP_NAMES_STALE = (file: string) => `${file} (the names-only map) is out of date`
+
+export const MAP_NAMES_FIX = 'sail link (sail build writes it too)'
+
+export const MAP_NAMES_IN_POINTER_DIR = (file: string) =>
+  `${file} is a linked build's names-only map, in an --import-map dir`
+
+// Releases
+
+export const RELEASES_NONE = (dir: string) => `${dir}: no releases (sail build records one per app)`
+
+export const RELEASES_OK = (dir: string, releases: number, apps: number, canaries: string[]) =>
+  `${dir}: ${plural(releases, 'release')} of ${plural(apps, 'app')}` +
+  (canaries.length > 0 ? `, canary ${canaries.join(', ')}` : '')
+
+export const RELEASES_PROBLEMS = (dir: string) => `${dir}: releases that cannot go live, or an index out of date`
+
+export const RELEASES_INDEX_STALE = '_releases/mariner-releases.json does not match the records (a merged dir)'
+
+export const RELEASES_LIVE_UNRECORDED = (app: string, id: string) => `${app}: live release ${id} has no record`
+
+export const RELEASES_FILES_MISSING = (app: string, id: string, files: string[]) =>
+  `${app}@${id}: ${plural(files.length, 'file')} missing (${files.slice(0, 2).join(', ')}${files.length > 2 ? ', …' : ''})`
+
+export const RELEASES_CANARY_MISSING = (app: string, id: string) =>
+  `${app}: its canary names ${id}, which it does not have`
+
+export const RELEASES_FIX =
+  'sail link (indexes a merged dir); copy missing files back, or let sail link --prune remove releases nothing keeps'
+
+export const EXPORTS_UNRECORDED = (dir: string) =>
+  `${dir}: no app records its imports of the others (built before sail check: build again)`
+
+export const EXPORTS_OK = (dir: string, pairs: number) =>
+  `${dir}: every import of another app's navigator is exported (${plural(pairs, 'pair')})`
+
+export const EXPORTS_PROBLEMS = (dir: string, count: number) =>
+  `${dir}: ${plural(count, 'import')} of another app's navigator not exported`
+
+export const EXPORTS_PROBLEM = (consumer: string, missing: string[], provider: string, target: string) =>
+  `${consumer} imports ${missing.join(', ')} from navigator:${provider}, which ${target} does not export`
+
+export const EXPORTS_FIX = 'sail check lists them; export the names again, or rebuild the importing apps without them'
 
 export const MAP_STALE = (file: string) => `${file} is out of date`
 

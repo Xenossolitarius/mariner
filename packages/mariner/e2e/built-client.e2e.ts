@@ -1,5 +1,7 @@
 import { test, expect } from './setup'
 import { fetchNavigatorCode } from './helpers'
+import { islandTests } from './island-tests'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -319,6 +321,43 @@ test.describe('built output — linked: one script gives a page everything an ap
     await expectLinked(scripts)
     expect(errors).toEqual([])
   })
+
+  test("a page on another origin loads the build's names-only importmap.js and imports navigator:app1", async ({
+    page,
+    context,
+  }) => {
+    const host = 'http://localhost:4174/'
+    await context.grantPermissions(['local-network-access'])
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    const scripts = recordScripts(page)
+    await page.route(host, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html>
+          <script src="${BUILD}/importmap.js"></script>
+          <div id="app1"></div>
+          <script type="module">
+            import { navigator } from 'navigator:app1'
+            navigator.mount('#app1')
+          </script>`,
+      }),
+    )
+    await page.goto(host)
+
+    await useApp1(page)
+
+    await expectLinked(scripts)
+    // Names only: each app by its stable navigator.js on the build's origin (from the script's own URL); no
+    // pointers, no integrity (the code pins what it imports)
+    const map = await page.evaluate(() => JSON.parse(document.querySelector('script[type="importmap"]')!.textContent!))
+    expect(Object.keys(map)).toEqual(['imports'])
+    expect(map.imports['navigator:app1']).toBe(`${BUILD}/app1/navigator.js`)
+    for (const [name, url] of Object.entries(map.imports)) {
+      expect(url).toBe(`${BUILD}/${name.slice('navigator:'.length)}/navigator.js`)
+    }
+    expect(errors).toEqual([])
+  })
 })
 
 test.describe('built output — shared dependencies, no import map', () => {
@@ -380,7 +419,7 @@ test.describe('built output — shared dependencies, no import map', () => {
     await browser.setContent(
       page(`
         const { navigator } = await import('${BUILD}/app3/navigator.js')
-        navigator.mount('app3')
+        navigator.mount('#app3')
       `),
     )
 
@@ -487,4 +526,54 @@ test.describe('built output — --import-map: pointers and the import map (dist/
     // The map itself works (lazy loads); only the module whose bytes changed is refused
     await expect(page.locator('#result')).toHaveText('lazy:loaded|js-test:refused', { timeout: 15000 })
   })
+
+  // `Integrity-Policy: blocked-destinations=(script)` refuses every script without integrity: importmap.js has
+  // its own on the tag, and the map gives each module its own. WebKit bug 326340 (import map integrity and
+  // Safari, open when last checked) is why this runs in the opt-in browsers too; Playwright's WebKit is a
+  // WebKit build, not Safari, so its outcome is recorded rather than asserted
+  test('an Integrity-Policy page loads the modules by the import map’s integrity', async ({ page, browserName }) => {
+    const script = fs.readFileSync(path.join(distDir, 'live', 'importmap.js'))
+    const integrity = `sha384-${crypto.createHash('sha384').update(script).digest('base64')}`
+    const url = `${BUILD}/__integrity-policy.html`
+    await page.route(url, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        headers: { 'integrity-policy': 'blocked-destinations=(script)' },
+        body: `<!doctype html>
+          <script src="${LIVE}/importmap.js" integrity="${integrity}" crossorigin="anonymous"></script>
+          <div id="result"></div>
+          <script type="module">
+            const load = (specifier) => import(specifier).then(() => 'loaded', () => 'refused')
+            const [byMap, without] = await Promise.all([
+              load('navigator:app1'),
+              // Not in the map (a query): no integrity, so a page under the policy refuses it
+              load('${LIVE}/js-test/navigator.js?no-integrity'),
+            ])
+            const map = document.querySelector('script[type="importmap"]') ? 'map' : 'no-map'
+            document.getElementById('result').textContent = map + '|by-map:' + byMap + '|without:' + without
+          </script>`,
+      }),
+    )
+    await page.goto(url)
+    await expect(page.locator('#result')).not.toBeEmpty({ timeout: 15000 })
+    const outcome = await page.locator('#result').textContent()
+    test.info().annotations.push({ type: `integrity-policy (${browserName})`, description: outcome ?? '' })
+    console.log(`[${browserName}] Integrity-Policy + import map: ${outcome}`)
+
+    if (browserName === 'chromium') expect(outcome).toBe('map|by-map:loaded|without:refused')
+    else expect(outcome).toMatch(/^(no-)?map\|by-map:(loaded|refused)\|without:(loaded|refused)$/)
+  })
+})
+
+// <mariner-island> with the runtime `sail build` writes: dist/mariner-island.js (linked) and
+// dist/live/mariner-island.js (--import-map, rootBase live: its islands load /live/{name}/navigator.js)
+islandTests({
+  label: 'linked build (dist)',
+  origin: 'http://localhost:4173',
+  island: 'http://localhost:4173/mariner-island.js',
+})
+islandTests({
+  label: '--import-map build (dist/live)',
+  origin: 'http://localhost:4173',
+  island: 'http://localhost:4173/live/mariner-island.js',
 })

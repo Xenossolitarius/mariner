@@ -1,5 +1,5 @@
 import { test, expect } from './setup'
-import { VUE_IMPORTMAP, reactPreamble, mountPage, probePage } from './helpers'
+import { VUE_IMPORTMAP, devClient, mountPage, probePage } from './helpers'
 
 // Snapshot tests for the rendered HTML of each app.
 // Captures the DOM after mounting and compares against stored snapshots.
@@ -7,7 +7,7 @@ import { VUE_IMPORTMAP, reactPreamble, mountPage, probePage } from './helpers'
 
 const DEV = 'http://localhost:3000'
 const BUILD = 'http://localhost:4173'
-const REACT_PREAMBLE = reactPreamble(DEV)
+const DEV_CLIENT = devClient(DEV)
 
 /** Normalize dynamic content in rendered HTML for stable snapshots */
 function normalizeHtml(html: string): string {
@@ -44,9 +44,7 @@ const exportsProbe = (preamble: string, url: string) =>
 
 test.describe('HTML snapshots — dev server', () => {
   test('app3 (React) rendered HTML', async ({ page }) => {
-    await page.setContent(
-      mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { reactDevUrl: DEV }),
-    )
+    await page.setContent(mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { devUrl: DEV }))
 
     await expect(page.locator('h1')).toContainText('Vite + React', { timeout: 15000 })
 
@@ -75,7 +73,7 @@ test.describe('HTML snapshots — dev server', () => {
   test('multi-app rendered HTML (app1 + app3)', async ({ page }) => {
     await page.setContent(`
       ${VUE_IMPORTMAP}
-      ${REACT_PREAMBLE}
+      ${DEV_CLIENT}
       <div id="app1"></div>
       <hr id="separator" />
       <div id="app3"></div>
@@ -85,7 +83,7 @@ test.describe('HTML snapshots — dev server', () => {
           import('${DEV}/app3/navigator.js'),
         ])
         nav1.mount('#app1')
-        nav3.mount('app3')
+        nav3.mount('#app3')
       </script>
     `)
 

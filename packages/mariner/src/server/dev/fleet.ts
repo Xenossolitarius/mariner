@@ -12,6 +12,7 @@ import { findCommonRoot } from '../utils/common-root'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { urlBase } from '../utils/paths'
 import { getServerUrl, type AppRoute } from './dev'
+import { usesReactRefresh } from './dev-client'
 import { createDevLogger, fleetSource } from './logger'
 
 /** Where a shared fleet's Vite server is mounted: `/{rootBase}/_fleet/{fleet}` */
@@ -30,7 +31,7 @@ export const createFleetNavServers = async (
   hmrPort: number,
   sharedDev?: SharedDev,
 ): Promise<AppRoute[]> => {
-  const { port, hostname, secure } = getServerUrl(options)
+  const { origin, secure } = getServerUrl(options)
   const commonRoot = findCommonRoot(group.projects.map((p) => p.root))
   const configs = await loadFleetConfigs(options.env, group.projects)
   const postcssDir = findPostcssConfigDir(group.projects)
@@ -42,6 +43,10 @@ export const createFleetNavServers = async (
     commonRoot,
     group.projects.map((project) => ({ name: project.mariner!, root: project.root })),
   )
+  const cargo = resolveCargo({
+    projects: group.projects,
+    onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
+  })
 
   const vite = await createViteServer({
     appType: 'custom',
@@ -64,19 +69,17 @@ export const createFleetNavServers = async (
         rootBase: options.rootBase,
       }),
       resolveFleetPublicAssets(group.projects),
-      resolveCargo({
-        projects: group.projects,
-        onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
-      }),
+      cargo,
     ],
     optimizeDeps: { entries: group.projects.map((p) => path.join(p.root, p.navigator!)) },
     server: {
       middlewareMode: true,
-      origin: `${secure ? 'https' : 'http'}://${hostname}:${port}`,
+      origin,
       hmr: { port: hmrPort, protocol: secure ? 'wss' : 'ws' },
     },
   })
 
+  const reactRefresh = usesReactRefresh(vite.config?.plugins)
   return group.projects.map((project) => {
     const relativeRoot = path.relative(commonRoot, project.root).split(path.sep).join('/')
     return {
@@ -88,6 +91,8 @@ export const createFleetNavServers = async (
       // The app's files on the fleet's server
       viteBase: relativeRoot ? `${fleetBase}/${relativeRoot}` : fleetBase,
       fleetBase,
+      reactRefresh,
+      cargo: cargo.api,
     }
   })
 }

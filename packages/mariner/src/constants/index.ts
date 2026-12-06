@@ -17,6 +17,32 @@ export const FILES = {
   sharedManifest: 'mariner-shared.json',
   /** Manifest of one shared package build, inside its own dir in the shared dir */
   sharedPackageManifest: 'mariner-package.json',
+  /**
+   * The `<mariner-island>` runtime, at the root of the dev server and of a build (`/{rootBase}/mariner-island.js`):
+   * a file name, so it never takes an app's URL (app names have no dots)
+   */
+  island: 'mariner-island.js',
+  /**
+   * The dev overlay's module, at the root of the dev server only (`/{rootBase}/mariner-overlay.js`): the dev
+   * `importmap.js` loads it when the overlay opens. Never in a build
+   */
+  overlay: 'mariner-overlay.js',
+  /**
+   * The preview pages' shell: the host site's layout (header, footer, global CSS) the apps render in,
+   * next to `fleet.config.json` in the directory `sail` runs from
+   */
+  hostTemplate: 'mariner.host.html',
+  /**
+   * Directory (inside dist, under rootBase) holding the release history: a dir per app with a dir per
+   * release (`_releases/{app}/{id}/release.json`), each app's `canary.json`, and the index
+   */
+  releasesDir: '_releases',
+  /** The index of the release history, rebuilt from the records (`_releases/mariner-releases.json`) */
+  releasesIndex: 'mariner-releases.json',
+  /** One release's record, in its own dir (`_releases/{app}/{id}/release.json`) */
+  releaseRecord: 'release.json',
+  /** An app's canary, next to its releases (`_releases/{app}/canary.json`): which release, for what share */
+  canary: 'canary.json',
 }
 
 /** The files that mark an app's root (`mariner.config.{js,ts}`), and what discovery skips */
@@ -44,5 +70,24 @@ export const NAVIGATOR_MODULE_PREFIX = 'navigator:'
  * (`/{rootBase}/_fleet/{fleet}/…`); the fleet's apps keep their own `/{rootBase}/{app}/` URLs
  */
 export const FLEET_DEV_DIR = '_fleet'
+
+/**
+ * The preview pages' URL segment (`/{rootBase}/_preview/{app}`, `/{rootBase}/_preview?apps=…`), in
+ * `sail dev` and `sail serve --preview`. Its own files are below it, under `@` segments (`@panel.js`,
+ * `@host/…`): `@` is never in an app's name
+ */
+export const PREVIEW_DIR = '_preview'
+
+/**
+ * `sail serve`'s own endpoints, at `/{rootBase}/_mariner/…`: the override endpoint
+ * (`/_mariner/override?app1=pr-123`)
+ */
+export const MARINER_DIR = '_mariner'
+
+/**
+ * The URL segments Mariner's own routes and files take at `/{rootBase}/`: an app by one of these names would
+ * shadow them, or be shadowed (`sail doctor` fails it)
+ */
+export const RESERVED_APP_NAMES = [FILES.sharedDir, FLEET_DEV_DIR, PREVIEW_DIR, FILES.releasesDir, MARINER_DIR]
 
 export const MARINER_PROJ_DEFAULT_NAME = 'mariner-fe'

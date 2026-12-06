@@ -23,8 +23,11 @@ program
         'plain sail runs the dev server, and no command ever prompts (pass --yes to take the last choices).',
       ]),
       helpSection('Environment', [
-        `${Object.values(ENV).join(', ')}`,
+        `${Object.values(ENV)
+          .filter((name) => name !== ENV.overrideSecret)
+          .join(', ')}`,
         'set option defaults (a flag wins); NO_COLOR and FORCE_COLOR control colors.',
+        `${ENV.overrideSecret}: the secret sail serve --overrides checks overrides with (sail releases sign).`,
       ]),
       helpSection('Examples', [
         'sail                     guided setup',

@@ -1,0 +1,253 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import {
+  createPreviewHandler,
+  PREVIEW_NO_PLACEHOLDER,
+  templateVersion,
+  type PreviewHandler,
+  type PreviewHandlerOptions,
+} from './handler'
+
+let dir: string
+let server: http.Server
+let handler: PreviewHandler
+let origin: string
+
+const template = () => path.join(dir, 'mariner.host.html')
+
+const start = async (overrides: Partial<PreviewHandlerOptions> = {}) => {
+  handler = createPreviewHandler({
+    root: '',
+    mode: 'dev',
+    apps: () => ['app1', 'app2'],
+    importMap: () => true,
+    template: template(),
+    readPanel: async () => 'export const panel = 1',
+    cargo: (app) => (app === 'app1' ? { cargo: true, run: { data: { n: 1 }, ms: 3, at: 1 } } : { cargo: false }),
+    interval: 20,
+    ...overrides,
+  })
+  server = http.createServer((req, res) => {
+    if (!handler.handle(req, res)) res.writeHead(418).end('not mine')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-preview-')))
+})
+afterEach(async () => {
+  handler.close()
+  server.closeAllConnections()
+  await new Promise((resolve) => server.close(resolve))
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+/** The first `data:` line of an event stream, or `null` when none comes in time */
+const nextEvent = async (response: Response, ms = 3000) => {
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
+  const read = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return null
+      text += decoder.decode(value)
+      const match = /^data: (.*)$/m.exec(text)
+      if (match) return match[1]
+    }
+  })()
+  const result = await Promise.race([read, timeout])
+  await reader.cancel()
+  return result
+}
+
+describe('createPreviewHandler', () => {
+  it('answers the page of every app, of some, and of one; 404 naming the apps there are for unknown ones', async () => {
+    await start()
+    const all = await fetch(`${origin}/_preview`)
+    expect(all.status).toBe(200)
+    expect(all.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    const html = await all.text()
+    expect(html).toContain('name="app1"')
+    expect(html).toContain('name="app2"')
+    expect(html).toContain('<script src="/importmap.js"></script>')
+
+    const some = await (await fetch(`${origin}/_preview?apps=app2`)).text()
+    expect(some).toContain('name="app2"')
+    expect(some).not.toContain('name="app1"')
+
+    const unknown = await fetch(`${origin}/_preview?apps=app1,nope`)
+    expect(unknown.status).toBe(404)
+    expect(await unknown.text()).toContain('<code>nope</code>')
+    expect((await fetch(`${origin}/_preview/nope`)).status).toBe(404)
+  })
+
+  it('leaves an app with no navigator to mount out of the page of every app, not out of its own', async () => {
+    await start({ mounts: (app) => app !== 'app2' })
+    const all = await (await fetch(`${origin}/_preview`)).text()
+    expect(all).toContain('name="app1"')
+    expect(all).not.toContain('name="app2"')
+    // The panel still links it
+    expect(all).toContain('&#34;available&#34;:[&#34;app1&#34;,&#34;app2&#34;]')
+    expect(await (await fetch(`${origin}/_preview/app2`)).text()).toContain('name="app2"')
+  })
+
+  it('leaves other URLs and methods to the server', async () => {
+    await start()
+    expect((await fetch(`${origin}/app1/navigator.js`)).status).toBe(418)
+    expect((await fetch(`${origin}/_preview`, { method: 'POST' })).status).toBe(418)
+    const head = await fetch(`${origin}/_preview/app1`, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(await head.text()).toBe('')
+  })
+
+  it('renders the template, read per request, and warns once per version of one without a placeholder', async () => {
+    const warn = vi.fn()
+    await start({ warn, watch: false })
+    fs.writeFileSync(template(), '<html><head></head><body><nav>Site</nav></body></html>')
+    expect(await (await fetch(`${origin}/_preview`)).text()).toContain('<nav>Site</nav>\n<mariner-island')
+    await fetch(`${origin}/_preview/app1`)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(PREVIEW_NO_PLACEHOLDER(template()))
+    expect(PREVIEW_NO_PLACEHOLDER(template())).toBe(
+      'mariner.host.html has no <!-- mariner --> placeholder: the islands go at the end of <body>',
+    )
+
+    fs.writeFileSync(template(), '<html><head></head><body><nav>Site</nav><main><!-- mariner --></main></body></html>')
+    expect(await (await fetch(`${origin}/_preview`)).text()).toContain('<main>\n<mariner-island')
+    expect(warn).toHaveBeenCalledTimes(1)
+    // Another version without one: said again
+    fs.writeFileSync(template(), '<html><body>Other</body></html>')
+    await fetch(`${origin}/_preview`)
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
+  it("serves the template folder's files under @host, and nothing else of the folder", async () => {
+    await start({ watch: false })
+    fs.mkdirSync(path.join(dir, 'css'))
+    fs.writeFileSync(path.join(dir, 'css', 'site.css'), 'body { color: red }')
+    fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1')
+    fs.writeFileSync(path.join(dir, 'server.ts'), 'secret')
+
+    const css = await fetch(`${origin}/_preview/@host/css/site.css`)
+    expect(css.status).toBe(200)
+    expect(css.headers.get('content-type')).toMatch(/^text\/css/)
+    expect(css.headers.get('cache-control')).toBe('no-cache')
+    expect(await css.text()).toBe('body { color: red }')
+
+    fs.writeFileSync(path.join(dir, 'config.json'), '{ "SECRET": 1 }')
+    fs.writeFileSync(path.join(dir, 'site.js'), 'console.log("site")')
+
+    for (const file of ['.env', 'server.ts', 'missing.css', '..%2Fx.css', 'config.json', 'site.js']) {
+      const response = await fetch(`${origin}/_preview/@host/${file}`)
+      expect(response.status, file).toBe(404)
+      expect(await response.text()).not.toContain('SECRET')
+    }
+
+    // A script the template names is served
+    fs.writeFileSync(
+      template(),
+      '<html><head><script src="site.js"></script></head><body><!-- mariner --></body></html>',
+    )
+    const script = await fetch(`${origin}/_preview/@host/site.js`)
+    expect(script.headers.get('content-type')).toBe('application/javascript; charset=utf-8')
+    expect(await script.text()).toBe('console.log("site")')
+    expect((await fetch(`${origin}/_preview/@host/config.json`)).status).toBe(404)
+  })
+
+  it('serves the panel module, or a 404 naming the build when it is not built', async () => {
+    await start()
+    const panel = await fetch(`${origin}/_preview/@panel.js`)
+    expect(panel.headers.get('content-type')).toBe('application/javascript; charset=utf-8')
+    expect(await panel.text()).toBe('export const panel = 1')
+    handler.close()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+
+    await start({ readPanel: () => Promise.reject(new Error('ENOENT')) })
+    const missing = await fetch(`${origin}/_preview/@panel.js`)
+    expect(missing.status).toBe(404)
+    expect(await missing.text()).toContain('pnpm build in packages/mariner')
+  })
+
+  it("answers an app's cargo as JSON, never cached", async () => {
+    await start()
+    const response = await fetch(`${origin}/_preview/@cargo/app1`)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ cargo: true, run: { data: { n: 1 }, ms: 3, at: 1 } })
+    expect(await (await fetch(`${origin}/_preview/@cargo/app2`)).json()).toEqual({ cargo: false })
+  })
+
+  it('tells open previews to reload: on reload(), and when the template or a file it served changes', async () => {
+    await start()
+    const first = await fetch(`${origin}/_preview/@events`)
+    expect(first.headers.get('content-type')).toBe('text/event-stream')
+    const event = nextEvent(first)
+    // The stream is open once its first bytes (`retry:`) came: then reload
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    handler.reload()
+    expect(await event).toBe('reload')
+
+    // The template appears (it was watched before it existed)
+    const second = nextEvent(await fetch(`${origin}/_preview/@events`))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    fs.writeFileSync(template(), '<!-- mariner -->')
+    expect(await second).toBe('reload')
+
+    // A file served from its folder changes
+    fs.writeFileSync(path.join(dir, 'site.css'), 'a {}')
+    await fetch(`${origin}/_preview/@host/site.css`)
+    const third = nextEvent(await fetch(`${origin}/_preview/@events`))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const later = new Date(Date.now() + 5000)
+    fs.writeFileSync(path.join(dir, 'site.css'), 'b {}')
+    fs.utimesSync(path.join(dir, 'site.css'), later, later)
+    expect(await third).toBe('reload')
+  })
+
+  it('reloads no page rendered from the template as it is now: only those with another version', async () => {
+    await start()
+    // A preview watches the template (it does not exist yet), as the first page of a dev server does
+    await fetch(`${origin}/_preview/app1`)
+    fs.writeFileSync(template(), '<p>v1</p><!-- mariner -->')
+    // A page rendered after the save, before the watcher's next poll: it has v1 already
+    const html = await (await fetch(`${origin}/_preview/app1`)).text()
+    const version = templateVersion('<p>v1</p><!-- mariner -->')
+    expect(html).toContain(`&#34;template&#34;:&#34;${version}&#34;`)
+    const current = nextEvent(await fetch(`${origin}/_preview/@events?v=${version}`), 400)
+    const older = nextEvent(await fetch(`${origin}/_preview/@events?v=${templateVersion(null)}`))
+    expect(await older).toBe('reload')
+    expect(await current).toBeNull()
+
+    // Written again as it was: nothing to reload; changed: the page reloads
+    const same = nextEvent(await fetch(`${origin}/_preview/@events?v=${version}`), 3000)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const later = new Date(Date.now() + 5000)
+    fs.writeFileSync(template(), '<p>v2</p><!-- mariner -->')
+    fs.utimesSync(template(), later, later)
+    expect(await same).toBe('reload')
+  })
+
+  it('watches nothing with watch: false', async () => {
+    await start({ watch: false })
+    const events = nextEvent(await fetch(`${origin}/_preview/@events`), 400)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    fs.writeFileSync(template(), '<!-- mariner -->')
+    expect(await events).toBeNull()
+  })
+
+  it('is under /{rootBase}, and in serve mode leaves importmap.js out without one', async () => {
+    await start({ root: '/live', mode: 'serve', importMap: () => false })
+    expect((await fetch(`${origin}/_preview`)).status).toBe(418)
+    const html = await (await fetch(`${origin}/live/_preview/app1`)).text()
+    expect(html).not.toContain('importmap.js')
+    expect(html).toContain('<script type="module" src="/live/mariner-island.js"></script>')
+  })
+})

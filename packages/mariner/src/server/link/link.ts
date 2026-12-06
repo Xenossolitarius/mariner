@@ -7,11 +7,23 @@ import { type AppManifest, contentHash, createPointerSource, subresourceIntegrit
 import { parseSpecifier, sharedPointerPath } from '../shared/packages'
 import { findRangeMismatches, rangeMismatchMessage, type RangeMismatch } from '../shared/ranges'
 import { indexSharedDir, readSharedPackageManifests } from '../shared/shared-dir'
+import { readRecords, recordFile } from '../releases/records'
+import type { ReleaseRecord } from '../releases/types'
 import type { SharedManifest, SharedPackageManifest } from '../shared/types'
 import { urlBase } from '../utils/paths'
 import { stronglyConnected } from './graph'
+import {
+  type Edit,
+  inlineSourceMap,
+  type RawSourceMap,
+  relinkSourceMap,
+  SOURCEMAP_COMMENT,
+  withInlineSourceMap,
+} from './sourcemap'
 import { hasDefaultExport, importSpecifiers, loadParser, stringLiterals, type SpecifierRef } from './specifiers'
+import { outsideBaseText } from './outside-base'
 import type { LinkMode } from './types'
+import { isNamesOnlyImportMap } from '../import-map/names-only'
 
 export type LinkOptions = {
   /** `dist/{rootBase}`: the app dirs and `_shared/` */
@@ -24,6 +36,14 @@ export type LinkOptions = {
   mode?: LinkMode
   /** Work out what would change, and write nothing (`sail doctor`, `sail link`'s checks) */
   dryRun?: boolean
+  /**
+   * The files pages may have loaded (relative to `distRoot`): what the manifests and records listed before
+   * the build or the merge. A module the link renames stays when it is one of them and still loads (a page
+   * loaded before may still import it; `sail link --prune` removes it once nothing needs it); any other
+   * renamed module (one this build wrote, never served, or one importing a pointer that is gone) is removed,
+   * with its sourcemap. Default: none
+   */
+  served?: ReadonlySet<string>
 }
 
 export type LinkResult = {
@@ -47,22 +67,40 @@ export type LinkResult = {
    * has: `react@19/jsx-dev-runtime.js`) → the apps and packages importing them. Their imports keep the URL
    */
   missingShared: Record<string, string[]>
+  /**
+   * Root-relative URLs the code imports that are outside the dist dir's base (`/_shared/vue@3/index-x.js` in
+   * a dir linked with `--rootBase mfe`: code built, or linked, for another root base and copied here) → the
+   * apps and packages importing them. Their imports keep the URL
+   */
+  outsideBase: Record<string, string[]>
   /** Apps whose declared range does not accept the shared version */
   rangeMismatches: RangeMismatch[]
   /** Files a manifest lists that are not in the dir, relative to the dist dir */
   missingFiles: string[]
+  /** Each missing file → the apps and packages whose manifest lists it */
+  missingFileOwners: Record<string, string[]>
   /** Pointers written into `_shared/` (pinned: for an import a cycle keeps on its pointer), relative to the dist dir */
   pointersWritten: string[]
   /** Pointers removed from `_shared/` (pinned: nothing imports them), relative to the dist dir */
   pointersRemoved: string[]
-  /** Pinned: `importmap.json`/`importmap.js` were removed (an `--import-map` build left them; they no longer match) */
+  /**
+   * Pinned: the import map an `--import-map` build left (`importmap.json`, and an `importmap.js` that is not
+   * the names-only map) was removed: it no longer matches the code
+   */
   removedImportMap: boolean
+  /** The releases linked with the dir (`_releases/{app}/{id}/`): `app@id` */
+  releases: string[]
+  /** The URL path the dir is served at, `/{rootBase}/`: every root-relative import must be under it */
+  base: string
 }
 
-/** An app (`{app}/`) or a shared package (`_shared/{name}@{line}/`) of the dist dir */
+/**
+ * An app (`{app}/`), a shared package (`_shared/{name}@{line}/`) or a release of an app the dist dir keeps
+ * (its modules are in the app's dir; its manifest is in `_releases/{app}/{id}/release.json`)
+ */
 type Unit = {
-  kind: 'app' | 'shared'
-  /** `app1`, or `vue@3` */
+  kind: 'app' | 'shared' | 'release'
+  /** `app1`, `vue@3`, or `app1@20261206-101500-3fa94c1e` */
   name: string
   /** Its directory, relative to the dist dir */
   dir: string
@@ -72,6 +110,8 @@ type Unit = {
   hashed: string[]
   /** Its stable modules: `navigator.js` (the code, or a pointer), the pointers in `_shared/` */
   stable: string[]
+  /** A release's record (its manifest is `manifest`) */
+  record?: ReleaseRecord
 }
 
 /** A stable `_shared` URL and the module it stands for */
@@ -88,7 +128,6 @@ type Ref = SpecifierRef & {
 
 type Module = { file: string; stable: boolean; owners: Unit[]; code: string; refs: Ref[] }
 
-const SOURCEMAP_COMMENT = /\n?\/\/# sourceMappingURL=[^\n]*\s*$/
 /** `name-[hash].js`, as Rolldown and Mariner name content-hashed modules (8 base64url characters) */
 const HASHED_NAME = /^(.*)-[\w-]{8}\.js$/
 
@@ -97,12 +136,12 @@ const sortKeys = <T>(record: Record<string, T>) =>
   Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)))
 const exists = (file: string) => fs.existsSync(file)
 
-/** The apps and shared packages of a dist dir, with their manifests */
-const readUnits = (distRoot: string): Unit[] => {
+/** The apps and shared packages of a dist dir, with their manifests (and with `releases`, the releases it keeps) */
+const readUnits = (distRoot: string, releases = false): Unit[] => {
   const units: Unit[] = []
   if (!fs.existsSync(distRoot)) return units
   for (const entry of fs.readdirSync(distRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === FILES.sharedDir) continue
+    if (!entry.isDirectory() || entry.name === FILES.sharedDir || entry.name === FILES.releasesDir) continue
     const manifestFile = path.join(distRoot, entry.name, FILES.manifest)
     const manifest = readJsonSync<AppManifest>(manifestFile)
     if (!manifest?.name || !manifest.entry) continue // not an app dir
@@ -138,8 +177,27 @@ const readUnits = (distRoot: string): Unit[] => {
       stable: pointers.filter((file) => exists(path.join(distRoot, file))),
     })
   }
-  return units.sort((a, b) => a.dir.localeCompare(b.dir))
+  if (releases) units.push(...readReleaseUnits(distRoot))
+  return units.sort((a, b) => a.dir.localeCompare(b.dir) || a.name.localeCompare(b.name))
 }
+
+/** Each release the dist dir keeps: its modules are the app dir's files its record lists (the entry among them) */
+const readReleaseUnits = (distRoot: string): Unit[] =>
+  [...readRecords(distRoot).values()].flat().map((record) => {
+    const dir = record.app
+    return {
+      kind: 'release' as const,
+      name: `${record.app}@${record.id}`,
+      dir,
+      manifestFile: recordFile(distRoot, record.app, record.id),
+      manifest: record.manifest,
+      hashed: [...new Set([record.manifest.entry, ...record.manifest.files])]
+        .filter((file) => file.endsWith('.js'))
+        .map((file) => posix.normalize(`${dir}/${file}`)),
+      stable: [],
+      record,
+    }
+  })
 
 const subpathOf = (specifier: string) => parseSpecifier(specifier)?.subpath ?? ''
 
@@ -178,9 +236,9 @@ const hashedFileName = (file: string, hash: string) => {
   return posix.join(posix.dirname(file), `${stem}-${hash}.js`)
 }
 
-/** The code of a renamed module points its sourcemap comment at the renamed map */
+/** The code of a renamed module points its sourcemap comment at the renamed map (an inline map stays) */
 const renameSourceMap = (code: string, file: string) =>
-  SOURCEMAP_COMMENT.test(code)
+  SOURCEMAP_COMMENT.test(code) && !inlineSourceMap(code)
     ? code.replace(SOURCEMAP_COMMENT, `\n//# sourceMappingURL=${posix.basename(file)}.map\n`)
     : code
 
@@ -197,9 +255,14 @@ const renameSourceMap = (code: string, file: string) =>
  *
  * A module whose content changes gets a new content hash, so modules are linked in dependency order (a
  * module after the ones it imports), renamed (`name-[hash].js`), and their manifests (`entry`, `files`,
- * `integrity`, `pins`, `links`), pointers and the shared index are updated; the files they replace are
- * removed. `navigator.js` keeps its name. Modules that import each other within one build are hashed
- * together; shared packages that import each other keep the pointer URL on those imports (a cycle).
+ * `integrity`, `pins`, `links`), pointers and the shared index are updated; the files they replace stay (a
+ * page loaded before may import them; `sail link --prune` removes them). `navigator.js` keeps its name.
+ * Modules that import each other within one build are hashed together; shared packages that import each
+ * other keep the pointer URL on those imports (a cycle).
+ *
+ * The releases the dir keeps (`_releases/{app}/{id}/release.json`) are linked with it: their modules are in
+ * the app dirs, so an earlier release a page is given loads the same shared modules as the live apps, and
+ * its record follows what the link renamed.
  *
  * Each manifest records what its modules pin (`pins`: stable URL → hashed URL), so a later link finds a
  * pinned import again after its target was rebuilt. Linking a linked dir changes nothing.
@@ -211,11 +274,16 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   const base = urlBase(options.rootBase)
   const sharedBase = `${base}/${FILES.sharedDir}/`
   const urlOf = (file: string) => `${base}/${file}`
-  const fileOfUrl = (url: string) => url.slice(base.length + 1)
+  /** The file of the dist dir a root-relative URL names; undefined when it is not under the base */
+  const fileOfUrl = (url: string) => (url.startsWith(`${base}/`) ? url.slice(base.length + 1) : undefined)
 
-  const units = readUnits(distRoot)
+  const units = readUnits(distRoot, true)
   const apps = units.filter((unit) => unit.kind === 'app')
   const packages = units.filter((unit) => unit.kind === 'shared')
+  const releases = units.filter((unit) => unit.kind === 'release')
+  // A module only releases list (an app's earlier code) is linked with the dir, but what it lacks is no
+  // problem of the dir's: `sail doctor` and `sail rollback` check a release's own files
+  const releaseOnly = (module: Module) => module.owners.every((owner) => owner.kind === 'release')
 
   // What a `_shared` URL stands for: its stable URL (a pointer, or the identity of the entry when there is
   // no pointer file), the entry's current hashed URL, and what earlier links pinned
@@ -247,6 +315,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   // merged dir, one may name a module another build's manifest replaced)
   const modules = new Map<string, Module>()
   const missingFiles: string[] = []
+  const missingFileOwners: Record<string, string[]> = {}
   for (const unit of units) {
     const stableFiles = mode === 'pinned' && unit.kind === 'shared' ? [] : unit.stable
     for (const [files, stable] of [
@@ -259,8 +328,9 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
           if (!known.owners.includes(unit)) known.owners.push(unit)
         } else if (exists(path.join(distRoot, file))) {
           modules.set(file, { file, stable, owners: [unit], code: '', refs: [] })
-        } else if (!missingFiles.includes(file)) {
-          missingFiles.push(file)
+        } else if (unit.kind !== 'release') {
+          if (!missingFiles.includes(file)) missingFiles.push(file)
+          missingFileOwners[file] = [...new Set([...(missingFileOwners[file] ?? []), unit.name])].sort()
         }
       }
     }
@@ -274,11 +344,28 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
     [...modules.values()].filter((module) => !module.stable).map((module) => [urlOf(module.file), module.file]),
   )
 
+  // Root-relative imports outside the base (code built for another root base): they stay as they are, and
+  // so do the pins that name them
+  const outsideBase: Record<string, string[]> = {}
+  const outsideOf = new Map<Unit, Set<string>>()
+  const importedBy = (record: Record<string, string[]>, key: string, module: Module) => {
+    const importers = (record[key] ??= [])
+    for (const owner of module.owners) {
+      if (owner.kind !== 'release' && !importers.includes(owner.name)) importers.push(owner.name)
+    }
+  }
+
   // What each module's import specifiers (and the file names its strings list) point at
   const classify = (module: Module, ref: SpecifierRef, literal: boolean): Ref | null => {
     const resolved = resolveText(urlOf(module.file), ref.value)
     if (!resolved) return null
     const { url } = resolved
+    if (fileOfUrl(url) === undefined) {
+      if (literal) return null
+      if (!releaseOnly(module)) importedBy(outsideBase, url, module)
+      for (const owner of module.owners) outsideOf.set(owner, (outsideOf.get(owner) ?? new Set()).add(url))
+      return null
+    }
     const stable = literal ? undefined : sharedByStable.has(url) ? url : stableOfUrl.get(url)
     if (stable !== undefined) {
       const target = sharedByStable.get(stable)
@@ -354,8 +441,11 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   const finalName = new Map<string, string>()
   const finalCode = new Map<string, string>()
   const nameOf = (file: string) => finalName.get(file) ?? file
-  const rewrite = (module: Module, fileName: (file: string) => string) => {
+  const finalEdits = new Map<string, Edit[]>()
+  /** The module's code with its imports naming `fileName`'s files, and the edits that made it */
+  const rewriteWithEdits = (module: Module, fileName: (file: string) => string) => {
     let code = module.code
+    const edits: Edit[] = []
     const moduleUrl = urlOf(module.file)
     for (let i = module.refs.length - 1; i >= 0; i--) {
       const ref = module.refs[i]
@@ -363,12 +453,25 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
       if (ref.to.kind === 'file') url = urlOf(fileName(ref.to.file))
       else {
         const target = kept.has(ref) ? undefined : pinTarget(ref)
+        // A release's import of a package the dir no longer has stays as it is (its file may still be there)
+        if (target === undefined && !ref.to.target && releaseOnly(module)) continue
         url = target === undefined ? ref.to.stable : urlOf(fileName(target))
       }
       if (url === ref.url) continue
-      code = code.slice(0, ref.start) + textFor(ref.style, moduleUrl, url) + code.slice(ref.end)
+      const text = textFor(ref.style, moduleUrl, url)
+      code = code.slice(0, ref.start) + text + code.slice(ref.end)
+      edits.push({ start: ref.start, end: ref.end, text })
     }
-    return code
+    return { code, edits }
+  }
+  const rewrite = (module: Module, fileName: (file: string) => string) => rewriteWithEdits(module, fileName).code
+  /** The module's final code (its sourcemap comment naming its final file), and the edits for its map */
+  const finish = (module: Module, file: string) => {
+    const { code, edits } = rewriteWithEdits(module, nameOf)
+    const named = file === module.file ? code : renameSourceMap(code, file)
+    // An inline map changes with the code, before the integrity is taken (the hash leaves the map out)
+    finalCode.set(module.file, relinkInlineSourceMap(named, module.code, edits))
+    finalEdits.set(module.file, edits)
   }
 
   for (const component of stronglyConnected(modules.keys(), edges(kept))) {
@@ -381,7 +484,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
       if (code === module.code) continue
       const file = module.stable ? module.file : hashedFileName(module.file, contentHash(withoutSourceMap(code)))
       finalName.set(module.file, file)
-      finalCode.set(module.file, file === module.file ? code : renameSourceMap(code, file))
+      finish(module, file)
       continue
     }
     // Modules of one build that import each other: unchanged unless what they import from outside changed
@@ -399,10 +502,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
     })
     for (const module of members) {
       const file = nameOf(module.file)
-      const code = rewrite(module, nameOf)
-      if (code !== module.code || file !== module.file) {
-        finalCode.set(module.file, file === module.file ? code : renameSourceMap(code, file))
-      }
+      if (rewrite(module, nameOf) !== module.code || file !== module.file) finish(module, file)
     }
   }
 
@@ -416,7 +516,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
       if (ref.to.kind !== 'shared') continue
       const target = pinTarget(ref)
       if (target !== undefined && !kept.has(ref)) {
-        pinned++
+        if (!releaseOnly(module)) pinned++
         for (const owner of module.owners) pins.get(owner)![ref.to.stable] = urlOf(nameOf(target))
       } else if (
         ref.to.target &&
@@ -425,10 +525,10 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
       ) {
         // Pinned: a cycle keeps this import on the pointer, which must then exist
         if (mode === 'pinned') neededPointers.set(ref.to.target.pointerFile, ref.to.target)
-      } else {
-        const key = missingSharedKey(fileOfUrl(ref.to.stable), packages)
-        const importers = (missingShared[key] ??= [])
-        for (const owner of module.owners) if (!importers.includes(owner.name)) importers.push(owner.name)
+      } else if (!releaseOnly(module)) {
+        const file = fileOfUrl(ref.to.stable)
+        if (file === undefined) importedBy(outsideBase, ref.to.stable, module)
+        else importedBy(missingShared, missingSharedKey(file, packages), module)
       }
     }
   }
@@ -465,9 +565,15 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
         return [relativeTo(dir, nameOf(file)), code === undefined ? value : subresourceIntegrity(code)]
       }),
     )
+  /** What the unit's code pins now, and the pins of its imports outside the base, kept as they were */
+  const pinsOf = (unit: Unit) => {
+    const outside = outsideOf.get(unit)
+    const kept = Object.entries(unit.manifest.pins ?? {}).filter(([, hashed]) => outside?.has(hashed))
+    return { ...Object.fromEntries(kept), ...pins.get(unit)! }
+  }
   const manifests = new Map<Unit, AppManifest | SharedPackageManifest>()
   for (const unit of units) {
-    if (unit.kind === 'app') {
+    if (unit.kind !== 'shared') {
       const manifest = unit.manifest as AppManifest
       manifests.set(unit, {
         ...manifest,
@@ -475,7 +581,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
         files: remap(unit.dir, manifest.files),
         integrity: remapIntegrity(unit.dir, manifest.integrity),
         links: mode,
-        pins: sortKeys(pins.get(unit)!),
+        pins: sortKeys(pinsOf(unit)),
       })
     } else {
       const manifest = unit.manifest as SharedPackageManifest
@@ -500,7 +606,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
         links: mode,
         files: remap(sharedDir, manifest.files).sort(),
         integrity: remapIntegrity(sharedDir, manifest.integrity),
-        pins: sortKeys(pins.get(unit)!),
+        pins: sortKeys(pinsOf(unit)),
       })
     }
   }
@@ -519,8 +625,9 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
     files: [],
     integrity: {},
   }
-  const importMapFiles = ['json', 'js'].map((extension) => path.join(distRoot, `${FILES.importMap}.${extension}`))
-  const removedImportMap = mode === 'pinned' && importMapFiles.some(exists)
+  // The names-only importmap.js is a linked dir's own (its caller writes it again)
+  const importMapFiles = fullImportMapFiles(distRoot)
+  const removedImportMap = mode === 'pinned' && importMapFiles.length > 0
   const renamed = Object.fromEntries(
     [...finalName].filter(([file, final]) => file !== final).sort(([a], [b]) => a.localeCompare(b)),
   )
@@ -535,11 +642,15 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
     cycles: cycles.sort((a, b) => a.join().localeCompare(b.join())),
     missingNavigators,
     missingShared,
+    outsideBase: sortKeys(outsideBase),
+    base: `${base}/`,
     rangeMismatches: findRangeMismatches(appManifests, sharedIndex),
     missingFiles: missingFiles.sort(),
+    missingFileOwners: sortKeys(missingFileOwners),
     pointersWritten: [...pointerCode.keys()].sort(),
     pointersRemoved: pointersRemoved.sort(),
     removedImportMap,
+    releases: releases.map((unit) => unit.name).sort(),
   }
   if (options.dryRun) return result
 
@@ -547,18 +658,32 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   for (const [file, code] of finalCode) {
     const final = nameOf(file)
     await fsp.writeFile(path.join(distRoot, final), code)
-    if (final !== file) await moveSourceMap(distRoot, file, final)
+    await relinkSourceMapFile(distRoot, file, final, modules.get(file)!.code, finalEdits.get(file) ?? [])
   }
   for (const [file, code] of pointerCode) await fsp.writeFile(path.join(distRoot, file), code)
-  for (const [unit, manifest] of manifests) await writeIfChanged(unit.manifestFile, json(manifest))
+  for (const [unit, manifest] of manifests) {
+    const text = unit.record ? json({ ...unit.record, manifest }) : json(manifest)
+    await writeIfChanged(unit.manifestFile, text)
+  }
   await relinkViteManifests(distRoot, apps, nameOf)
   if (packages.length > 0) await indexSharedDir(distRoot)
-  const finalFiles = new Set(finalName.values())
-  for (const file of Object.keys(renamed)) {
-    if (!finalFiles.has(file)) await fsp.rm(path.join(distRoot, file), { force: true })
-  }
   for (const file of pointersRemoved) await fsp.rm(path.join(distRoot, file), { force: true })
   if (removedImportMap) for (const file of importMapFiles) await fsp.rm(file, { force: true })
+  // A renamed module's old file goes, unless a page may have loaded it (`served`) and it still loads (every
+  // shared module it imports is there: not a pointer this link removed, or one a pinned dir never had); then
+  // it stays until `sail link --prune` finds nothing needs it
+  const finalFiles = new Set(finalName.values())
+  const loads = (module: Module) =>
+    module.refs.every((ref) => {
+      if (ref.literal || ref.to.kind !== 'shared') return true
+      const file = fileOfUrl(ref.url)
+      return file !== undefined && exists(path.join(distRoot, file))
+    })
+  for (const file of Object.keys(renamed)) {
+    if (finalFiles.has(file) || (options.served?.has(file) && loads(modules.get(file)!))) continue
+    await fsp.rm(path.join(distRoot, file), { force: true })
+    await fsp.rm(path.join(distRoot, `${file}.map`), { force: true })
+  }
   return result
 }
 
@@ -572,18 +697,43 @@ const missingSharedKey = (file: string, packages: Unit[]) => {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
+/**
+ * The import map files an `--import-map` build writes, as the dir has them: `importmap.json`, and an
+ * `importmap.js` that is not the names-only map of a linked dir
+ */
+export const fullImportMapFiles = (distRoot: string) => {
+  const files: string[] = []
+  const jsonFile = path.join(distRoot, `${FILES.importMap}.json`)
+  const script = path.join(distRoot, `${FILES.importMap}.js`)
+  if (exists(jsonFile)) files.push(jsonFile)
+  if (exists(script) && !isNamesOnlyImportMap(fs.readFileSync(script, 'utf8'))) files.push(script)
+  return files
+}
+
 const writeIfChanged = async (file: string, text: string) => {
   if ((await fsp.readFile(file, 'utf8').catch(() => null)) !== text) await fsp.writeFile(file, text)
 }
 
-/** A renamed module's sourcemap moves with it (`file` names the module) */
-const moveSourceMap = async (distRoot: string, from: string, to: string) => {
+/**
+ * A rewritten module's sourcemap file (`{file}.map`, named by its comment or hidden): its mappings follow
+ * the edits, and it moves with a renamed module (`file` names the module). One that is not JSON moves
+ * as it is
+ */
+const relinkSourceMapFile = async (distRoot: string, from: string, to: string, code: string, edits: Edit[]) => {
   const map = path.join(distRoot, `${from}.map`)
   if (!exists(map)) return
-  const source = readJsonSync<Record<string, unknown>>(map)
-  const text = source ? json({ ...source, file: posix.basename(to) }) : await fsp.readFile(map, 'utf8')
-  await fsp.writeFile(path.join(distRoot, `${to}.map`), text)
-  await fsp.rm(map, { force: true })
+  const source = readJsonSync<RawSourceMap>(map)
+  const valid = source && typeof source.mappings === 'string'
+  const text = valid ? json(relinkSourceMap(source, code, edits, posix.basename(to))) : await fsp.readFile(map, 'utf8')
+  await writeIfChanged(path.join(distRoot, `${to}.map`), text)
+}
+
+/** A module with an inline sourcemap (`data:` URL) gets it with mappings that follow the edits */
+const relinkInlineSourceMap = (code: string, original: string, edits: Edit[]) => {
+  const map = edits.length > 0 ? inlineSourceMap(code) : undefined
+  return map && typeof map.mappings === 'string'
+    ? withInlineSourceMap(code, relinkSourceMap(map, original, edits))
+    : code
 }
 
 /** Vite's own `.vite/manifest.json` (an app's, a shared fleet's at the dist dir) names the renamed modules */
@@ -614,6 +764,9 @@ export const linkProblems = (result: LinkResult) => [
   ...Object.entries(result.missingShared).map(
     ([key, importers]) => `shared "${key}" is loaded by ${importers.join(', ')} but is not in the shared dir`,
   ),
+  ...Object.entries(result.outsideBase).map(
+    ([url, importers]) => `${importers.join(', ')} ${outsideBaseText(url, result.base)}`,
+  ),
   ...result.missingFiles.map((file) => `${file} is listed in a manifest but is not in the dist dir`),
 ]
 
@@ -625,6 +778,8 @@ export const linkWarnings = (result: LinkResult) => [
   ...result.rangeMismatches.map(rangeMismatchMessage),
   ...result.cycles.map((cycle) => `${cycle.join(', ')} import each other: those imports keep the pointer URL`),
   ...(result.removedImportMap
-    ? ['removed importmap.json and importmap.js, left by an --import-map build: they no longer match the code']
+    ? [
+        'replaced the import map an --import-map build left (importmap.json, importmap.js) with the names-only importmap.js: it no longer matched the code',
+      ]
     : []),
 ]

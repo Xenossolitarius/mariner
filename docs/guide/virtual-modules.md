@@ -91,15 +91,11 @@ Another app consumes it:
 
 ```ts
 // app1/navigator.ts
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import { pinia } from 'navigator:shared'
 import App from './src/App.vue'
 
-const app = createApp(App)
-app.use(pinia)
-
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
 ::: tip
@@ -140,7 +136,7 @@ Lazy imports are useful for optional features or rarely-used microfrontends. The
 
 When you import from `navigator:appname`, you receive whatever that app exports from its `navigator.ts` file. This includes:
 
-- The `navigator` object (mount/unmount interface)
+- The `navigator` object: `mount(target, props)`, which returns `{ update, unmount }` (see [Navigators](./navigators))
 - Any additional named exports (stores, utilities, constants)
 - Cargo data if exported via `export const cargo = useCargo()`
 
@@ -148,7 +144,7 @@ When you import from `navigator:appname`, you receive whatever that app exports 
 // shared/navigator.ts
 export const pinia = createPinia()           // ✅ importable
 export const useCounter = defineStore(...)    // ✅ importable
-export const navigator = createVueNavigator() // ✅ importable
+export const navigator = createVueNavigator(App) // ✅ importable
 
 // shared/src/utils.ts
 export const helper = () => {}               // ❌ NOT importable cross-app

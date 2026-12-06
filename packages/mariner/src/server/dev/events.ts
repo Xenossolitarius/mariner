@@ -27,6 +27,20 @@ export type DevEvent =
   | { type: 'shared-build'; source: string; package: string; added: string[]; ms: number; reload: boolean }
   /** A shared dependency could not be built */
   | { type: 'shared-error'; source: string; package: string; message: string }
+  /**
+   * Types were generated for `apps` (a TypeScript app's file `changed`, or `t` asked for them all), keeping
+   * the other apps' declarations. `file`: `.mariner/mariner.d.ts`, null when nothing was written; `failed`:
+   * the apps that kept their last declarations. `source`: the one app, else `mariner`
+   */
+  | {
+      type: 'types'
+      source: string
+      apps: string[]
+      ms: number
+      file: string | null
+      changed?: string
+      failed: { app: string; error: string }[]
+    }
 
 /** Receives the dev server's events */
 export type DevEventListener = (event: DevEvent) => void

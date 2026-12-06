@@ -3,7 +3,10 @@ import reactLogo from './assets/react.svg'
 import viteLogo from '/vite.svg'
 import './App.css'
 
-function App() {
+/** What a host page (or an island's props) gives app3: a title in place of "Vite + React" */
+export type AppProps = { title?: string }
+
+function App({ title }: AppProps) {
   const [count, setCount] = useState(0)
 
   const increase = () => {
@@ -20,7 +23,7 @@ function App() {
           <img src={reactLogo} className="logo react" alt="React logo" />
         </a>
       </div>
-      <h1>Vite + React</h1>
+      <h1>{title ?? 'Vite + React'}</h1>
       <div className="card">
         <button onClick={increase}>count is {count}</button>
         <p>

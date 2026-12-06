@@ -1,9 +1,9 @@
-import React from 'react'
-import App from './App.tsx'
+import { StrictMode } from 'react'
+import App, { type AppProps } from './App.tsx'
 import './index.css'
 
-export const NavigatorApp = () => (
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
+export const NavigatorApp = (props: AppProps) => (
+  <StrictMode>
+    <App {...props} />
+  </StrictMode>
 )

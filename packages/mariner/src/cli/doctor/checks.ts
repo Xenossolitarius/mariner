@@ -1,12 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { X509Certificate } from 'node:crypto'
 import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
-import { FILES } from '../../constants'
+import { FILES, RESERVED_APP_NAMES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
-import { CERTIFICATE_DAYS, CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
-import { linkDist, linkModes, linkProblems } from '../../server/link/link'
+import { certificateValidity, reusableCertificate } from '../../server/dev/certificate'
+import { CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
+import { compareImports, versionName } from '../../server/check/compare'
+import { distVersions } from '../../server/check/sources'
+import { namesOnlyMapApps, takesOverrides } from '../../server/import-map/names-only'
+import { fullImportMapFiles, linkDist, linkModes, linkProblems } from '../../server/link/link'
+import { releaseMissingFiles } from '../../server/releases/files'
+import { readCanary as readCanaryFile, readIndexFile, readRecords, releaseIndex } from '../../server/releases/records'
 import { checkableRange, rangeMismatchMessage } from '../../server/shared/ranges'
 import {
   compareVersions,
@@ -16,7 +21,10 @@ import {
   normalizeShared,
 } from '../../server/shared/packages'
 import { readAppManifests } from '../../server/shared/shared-dir'
+// The template helpers only (node:path): not the preview handler
+import { hasPlaceholder, hostTemplateFile } from '../../server/preview/template'
 import * as M from '../messages/doctor'
+import type { SelectionFlags } from '../prompt/selection'
 import { fleetAppProblems } from '../steps/setup'
 import { isPortFree } from '../steps/port'
 import { addCommand, packageManager } from '../utils/package-manager'
@@ -41,6 +49,8 @@ export type DoctorContext = DoctorWorkspace & {
   now: number
   /** Whether a port is free (tests pass their own) */
   portFree?: (port: number, hostname: string) => Promise<boolean>
+  /** The apps `sail dev` ran last (its remembered choices), for the HMR ports; none: every app */
+  devSelection?: SelectionFlags
 }
 
 /** What the doctor is told rather than finds: the checks' context without the workspace */
@@ -151,48 +161,33 @@ export const namesCheck = (context: DoctorContext): DoctorCheck => {
   const folders = new Map<string, string[]>()
   for (const app of context.apps) folders.set(app.name, [...(folders.get(app.name) ?? []), app.folder])
   const same = [...folders].filter(([, list]) => list.length > 1)
+  // `_shared`, `_fleet`, `_preview`: an app with one of these names would share its URLs with Mariner's own
+  const reserved = context.apps.filter((app) => RESERVED_APP_NAMES.includes(app.name))
   if (context.apps.length === 0) return check('names', 'workspace', 'skip', M.NAMES_OK)
-  return same.length === 0
-    ? check('names', 'workspace', 'ok', M.NAMES_OK)
-    : check(
-        'names',
-        'workspace',
-        'fail',
-        M.NAMES_FAIL,
-        same.map(([name, list]) => M.SAME_NAME(name, list)),
-        M.NAMES_FIX,
-      )
-}
-
-/**
- * Whether a build keeps the navigator's exports. `defineMarinerConfig()` sets
- * `build.rolldownOptions.preserveEntrySignatures` (`exports-only`, and the app cannot override it); a plain
- * config leaves Vite's app default, under which Rolldown drops the entry's exports: the navigator builds
- * as an empty module. Read from the loaded config, so a config that wraps defineMarinerConfig() in a
- * helper passes, and so does a hand-written one that sets the option itself.
- */
-export const keepsExports = (config: MarinerUserConfig) => {
-  const signatures =
-    config.build?.rolldownOptions?.preserveEntrySignatures ??
-    (config.build as { rollupOptions?: { preserveEntrySignatures?: unknown } } | undefined)?.rollupOptions
-      ?.preserveEntrySignatures
-  return signatures !== undefined && signatures !== false
-}
-
-export const defineConfigCheck = (context: DoctorContext): DoctorCheck => {
-  const apps = loaded(context)
-  if (apps.length === 0) return check('define-config', 'workspace', 'skip', M.DEFINE_OK)
-  const plain = apps.filter((app) => !keepsExports(app.config))
-  return plain.length === 0
-    ? check('define-config', 'workspace', 'ok', M.DEFINE_OK)
-    : check(
-        'define-config',
-        'workspace',
-        'fail',
-        M.DEFINE_FAIL,
-        plain.map((app) => M.NO_DEFINE(app.name, app.folder, app.configFile)),
-        M.DEFINE_FIX,
-      )
+  if (same.length > 0) {
+    return check(
+      'names',
+      'workspace',
+      'fail',
+      M.NAMES_FAIL,
+      [
+        ...same.map(([name, list]) => M.SAME_NAME(name, list)),
+        ...reserved.map((app) => M.RESERVED_NAME(app.name, app.folder)),
+      ],
+      M.NAMES_FIX,
+    )
+  }
+  if (reserved.length > 0) {
+    return check(
+      'names',
+      'workspace',
+      'fail',
+      M.NAMES_RESERVED(reserved.map((app) => app.name)),
+      reserved.map((app) => M.RESERVED_NAME(app.name, app.folder)),
+      M.NAMES_RESERVED_FIX(RESERVED_APP_NAMES),
+    )
+  }
+  return check('names', 'workspace', 'ok', M.NAMES_OK)
 }
 
 export const fleetConfigCheck = (context: DoctorContext): DoctorCheck => {
@@ -311,53 +306,80 @@ export const portCheck = async (context: DoctorContext): Promise<DoctorCheck> =>
     : check('dev-port', 'dev', 'warn', M.PORT_BUSY(context.port, context.hostname), [], M.PORT_FIX)
 }
 
-/** sail dev gives each app (or shared fleet) a Vite server with an HMR port, from its port's block of 100 */
-export const hmrCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
-  const count = selectable(context).length
-  if (count === 0) return check('hmr-ports', 'dev', 'skip', M.NO_HMR)
-  const first = getHmrPortBase(context.port)
-  const ports = Array.from({ length: Math.min(count, 100) }, (_, i) => first + i)
-  const free = await Promise.all(ports.map((port) => (context.portFree ?? isPortFree)(port, context.hostname)))
-  const busy = ports.filter((_, i) => !free[i])
-  return busy.length === 0
-    ? check('hmr-ports', 'dev', 'ok', M.HMR_OK(first, ports.at(-1)!))
-    : check('hmr-ports', 'dev', 'warn', M.HMR_BUSY(busy), [], M.HMR_FIX)
+/**
+ * How many Vite servers `sail dev` starts, each with an HMR port: one per isolated app, one for a shared
+ * fleet's apps. For the selection `sail dev` ran last (`--all`, `-n`, `--fleet`, as remembered), else every
+ * app on its own (`sail dev --all`). `fleet`: the shared fleet whose apps share a server
+ */
+export const devViteServers = (context: DoctorContext) => {
+  const names = selectable(context).map((app) => app.name)
+  const flags = context.devSelection ?? {}
+  const entry = flags.fleet ? context.fleets?.[flags.fleet] : undefined
+  const apps = flags.all
+    ? names
+    : flags.navigator?.length
+      ? names.filter((name) => flags.navigator!.includes(name))
+      : entry
+        ? names.filter((name) => entry.apps.includes(name))
+        : names
+  const inFleet = entry?.mode === 'shared' ? apps.filter((name) => entry.apps.includes(name)) : []
+  return {
+    servers: apps.length - inFleet.length + (inFleet.length > 0 ? 1 : 0),
+    ...(inFleet.length > 0 && { fleet: flags.fleet }),
+    remembered: context.devSelection !== undefined,
+  }
 }
 
-const DAY = 24 * 60 * 60 * 1000
+/** sail dev gives each Vite server (an app, or a shared fleet's apps) an HMR port, from its port's block of 100 */
+export const hmrCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
+  const { servers, fleet, remembered } = devViteServers(context)
+  if (servers === 0) return check('hmr-ports', 'dev', 'skip', M.NO_HMR)
+  const first = getHmrPortBase(context.port)
+  const ports = Array.from({ length: Math.min(servers, 100) }, (_, i) => first + i)
+  const free = await Promise.all(ports.map((port) => (context.portFree ?? isPortFree)(port, context.hostname)))
+  const busy = ports.filter((_, i) => !free[i])
+  const details = [M.HMR_SERVERS(servers, remembered, fleet)]
+  return busy.length === 0
+    ? check('hmr-ports', 'dev', 'ok', M.HMR_OK(first, ports.at(-1)!), details)
+    : check('hmr-ports', 'dev', 'warn', M.HMR_BUSY(busy), details, M.HMR_FIX)
+}
 
 const isoDate = (time: number) => new Date(time).toISOString().slice(0, 10)
 
 /**
- * `sail dev --https`'s cached certificate: when its file is younger than 30 days it is used as it is (by
- * the file's ctime, not the certificate's own dates), else replaced. An expired certificate in a file
- * younger than that would be served, and browsers refuse it.
+ * `sail dev --https`'s cached certificate: until when it is valid, or that the next `sail dev --https`
+ * replaces it (it expires within `CERTIFICATE_RENEW_DAYS`, has expired, or the file holds none). Never a
+ * problem: the dev server reuses a certificate by its own dates, so it never serves an expired one
  */
 export const certificateCheck = (context: DoctorContext): DoctorCheck => {
   const file = path.join(context.cwd, CERTIFICATE_PATH)
   const name = relative(context, file)
   let text: string
-  let changed: number
   try {
     text = fs.readFileSync(file, 'utf8')
-    changed = fs.statSync(file).ctimeMs
   } catch {
     return check('https-cert', 'dev', 'skip', M.CERT_NONE)
   }
-  let validTo: number
+  // sail dev --https replaces what it cannot reuse: by the certificate's own dates
+  const validity = certificateValidity(text)
+  if (!validity) return check('https-cert', 'dev', 'ok', M.CERT_BROKEN(name))
+  if (reusableCertificate(text, context.now)) return check('https-cert', 'dev', 'ok', M.CERT_OK(isoDate(validity.to)))
+  return check('https-cert', 'dev', 'ok', M.CERT_RENEWS(isoDate(validity.to), validity.to <= context.now))
+}
+
+/** `mariner.host.html` (in the working directory): the layout preview pages show the apps in */
+export const hostTemplateCheck = (context: DoctorContext): DoctorCheck => {
+  const file = hostTemplateFile(context.cwd)
+  const name = relative(context, file)
+  let text: string
   try {
-    const pem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(text)?.[0]
-    if (!pem) throw new Error('no certificate')
-    validTo = new Date(new X509Certificate(pem).validTo).getTime()
-    if (Number.isNaN(validTo)) throw new Error('no expiry date')
+    text = fs.readFileSync(file, 'utf8')
   } catch {
-    return check('https-cert', 'dev', 'warn', M.CERT_BROKEN(name), [], M.CERT_FIX(name))
+    return check('host-template', 'dev', 'skip', M.HOST_NONE(name))
   }
-  if (validTo > context.now) return check('https-cert', 'dev', 'ok', M.CERT_OK(isoDate(validTo)))
-  const reused = context.now - changed <= CERTIFICATE_DAYS * DAY
-  return reused
-    ? check('https-cert', 'dev', 'warn', M.CERT_STUCK(isoDate(validTo)), [], M.CERT_FIX(name))
-    : check('https-cert', 'dev', 'ok', M.CERT_RENEWS(isoDate(validTo)))
+  return hasPlaceholder(text)
+    ? check('host-template', 'dev', 'ok', M.HOST_OK(name))
+    : check('host-template', 'dev', 'warn', M.HOST_NO_PLACEHOLDER(name), [], M.HOST_FIX)
 }
 
 // Types
@@ -445,8 +467,10 @@ export const linksCheck = async (context: DoctorContext): Promise<DoctorCheck> =
 }
 
 /**
- * The import map of `{dist}/{rootBase}` against the apps built there. Only `--import-map` builds have one,
- * and it is optional there; a stale one misleads, and linked code does not read one
+ * The import map of `{dist}/{rootBase}` against the apps built there. A linked dir's is the names-only
+ * `importmap.js` (`navigator:<app>`, overrides): it should name each app with a live release, and a full
+ * map an `--import-map` build left there misleads. An `--import-map` dir's map is optional, and a stale one
+ * misleads
  */
 export const importMapCheck = (context: DoctorContext): DoctorCheck => {
   const dir = relative(context, context.distRoot)
@@ -454,17 +478,38 @@ export const importMapCheck = (context: DoctorContext): DoctorCheck => {
   const manifests = readAppManifests(context.distRoot)
   if (manifests.length === 0) return check('import-map', 'build', 'skip', M.BUILD_NO_APPS(dir))
   const file = path.join(context.distRoot, `${FILES.importMap}.json`)
+  const script = path.join(context.distRoot, `${FILES.importMap}.js`)
   const name = relative(context, file)
+  const scriptName = relative(context, script)
+  const source = fs.existsSync(script) ? fs.readFileSync(script, 'utf8') : null
+  const namesOnly = source === null ? null : namesOnlyMapApps(source)
+  // A map built with --overrides: fine for staging, said so for production
+  const overrides = source !== null && takesOverrides(source) ? [M.MAP_TAKES_OVERRIDES] : []
   const pinned = manifests.filter((manifest) => manifest.links === 'pinned').map((manifest) => manifest.name)
   if (pinned.length === manifests.length) {
-    return fs.existsSync(file)
-      ? check('import-map', 'build', 'warn', M.MAP_UNUSED(name), [], M.MAP_UNUSED_FIX)
-      : check('import-map', 'build', 'skip', M.MAP_NOT_NEEDED(dir))
+    const full = fullImportMapFiles(context.distRoot)
+    if (full.length > 0) {
+      return check('import-map', 'build', 'warn', M.MAP_UNUSED(relative(context, full[0])), [], M.MAP_UNUSED_FIX)
+    }
+    if (namesOnly === null) return check('import-map', 'build', 'skip', M.MAP_NOT_NEEDED(dir))
+    const written = mtime(script) ?? 0
+    const live = manifests.filter((manifest) => manifest.entry)
+    const problems = live.flatMap((manifest) => {
+      if (!namesOnly.includes(manifest.name)) return [M.MAP_LACKS(manifest.name)]
+      const built = mtime(path.join(context.distRoot, manifest.name, FILES.manifest)) ?? 0
+      return built > written ? [M.MAP_OLDER(manifest.name)] : []
+    })
+    return problems.length === 0
+      ? check('import-map', 'build', 'ok', M.MAP_NAMES_OK(scriptName, namesOnly.length), overrides)
+      : check('import-map', 'build', 'warn', M.MAP_NAMES_STALE(scriptName), problems, M.MAP_NAMES_FIX)
   }
   let imports: Record<string, unknown>
   try {
     imports = (JSON.parse(fs.readFileSync(file, 'utf8')) as { imports?: Record<string, unknown> }).imports ?? {}
   } catch {
+    if (namesOnly !== null) {
+      return check('import-map', 'build', 'warn', M.MAP_NAMES_IN_POINTER_DIR(scriptName), [], M.MAP_FIX)
+    }
     return check('import-map', 'build', 'ok', M.MAP_MISSING(dir, manifests.length))
   }
   const written = mtime(file) ?? 0
@@ -474,8 +519,68 @@ export const importMapCheck = (context: DoctorContext): DoctorCheck => {
     return built > written ? [M.MAP_OLDER(manifest.name)] : []
   })
   return problems.length === 0
-    ? check('import-map', 'build', 'ok', M.MAP_OK(dir, manifests.length))
+    ? check('import-map', 'build', 'ok', M.MAP_OK(dir, manifests.length), overrides)
     : check('import-map', 'build', 'warn', M.MAP_STALE(name), problems, M.MAP_FIX)
+}
+
+/**
+ * The releases of `{dist}/{rootBase}` (`_releases/`): each can go live (every file it needs is there), the live
+ * one of each app has its record, a canary names a release there is, and the index matches the records
+ */
+export const releasesCheck = (context: DoctorContext): DoctorCheck => {
+  const dir = relative(context, context.distRoot)
+  if (!fs.existsSync(context.distRoot)) return check('releases', 'build', 'skip', M.BUILD_NONE(dir))
+  const index = releaseIndex(context.distRoot)
+  const apps = Object.keys(index.apps)
+  if (apps.length === 0) return check('releases', 'build', 'skip', M.RELEASES_NONE(dir))
+  const problems: string[] = []
+  const stored = readIndexFile(context.distRoot)
+  if (JSON.stringify(stored) !== JSON.stringify(index)) problems.push(M.RELEASES_INDEX_STALE)
+  for (const manifest of readAppManifests(context.distRoot)) {
+    const live = manifest.release?.id
+    if (live && !index.apps[manifest.name]?.releases.some((release) => release.id === live)) {
+      problems.push(M.RELEASES_LIVE_UNRECORDED(manifest.name, live))
+    }
+  }
+  for (const [app, records] of readRecords(context.distRoot)) {
+    for (const record of records) {
+      const missing = releaseMissingFiles(context.distRoot, record, context.rootBase || undefined)
+      if (missing.length > 0) problems.push(M.RELEASES_FILES_MISSING(app, record.id, missing))
+    }
+    const canary = readCanaryFile(context.distRoot, app)
+    if (canary && !records.some((record) => record.id === canary.release)) {
+      problems.push(M.RELEASES_CANARY_MISSING(app, canary.release))
+    }
+  }
+  if (problems.length > 0) return check('releases', 'build', 'warn', M.RELEASES_PROBLEMS(dir), problems, M.RELEASES_FIX)
+  const count = Object.values(index.apps).reduce((sum, app) => sum + app.releases.length, 0)
+  const canaries = Object.entries(index.apps)
+    .filter(([, app]) => app.canary)
+    .map(([name, app]) => `${name}@${app.canary!.release} ${app.canary!.share}%`)
+  return check('releases', 'build', 'ok', M.RELEASES_OK(dir, count, apps.length, canaries))
+}
+
+/** `sail check` over the build: each app's imports of the others (and their canaries') against their exports */
+export const exportsCheck = (context: DoctorContext): DoctorCheck => {
+  const dir = relative(context, context.distRoot)
+  if (!fs.existsSync(context.distRoot)) return check('exports', 'build', 'skip', M.BUILD_NONE(dir))
+  const versions = distVersions(context.distRoot)
+  if (versions.length === 0 || versions.every((version) => !version.imports)) {
+    return check('exports', 'build', 'skip', M.EXPORTS_UNRECORDED(dir))
+  }
+  const report = compareImports(versions)
+  if (!report.ok) {
+    const problems = report.problems.map((problem) =>
+      M.EXPORTS_PROBLEM(
+        versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin),
+        problem.missing,
+        problem.provider,
+        versionName(problem.provider, problem.providerVersion, problem.providerOrigin),
+      ),
+    )
+    return check('exports', 'build', 'fail', M.EXPORTS_PROBLEMS(dir, report.problems.length), problems, M.EXPORTS_FIX)
+  }
+  return check('exports', 'build', 'ok', M.EXPORTS_OK(dir, report.checked))
 }
 
 type GroupChecks = (context: DoctorContext) => DoctorCheck[] | Promise<DoctorCheck[]>
@@ -490,14 +595,29 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
       configsCheck(context),
       navigatorsCheck(context),
       namesCheck(context),
-      defineConfigCheck(context),
       fleetConfigCheck(context),
       fleetAppsCheck(context),
       viteCheck(context),
     ],
   ],
   ['shared', (context) => [sharedInstalledCheck(context), sharedRangesCheck(context)]],
-  ['dev', async (context) => [await portCheck(context), await hmrCheck(context), certificateCheck(context)]],
+  [
+    'dev',
+    async (context) => [
+      await portCheck(context),
+      await hmrCheck(context),
+      certificateCheck(context),
+      hostTemplateCheck(context),
+    ],
+  ],
   ['types', (context) => [typesCheck(context)]],
-  ['build', async (context) => [await linksCheck(context), importMapCheck(context)]],
+  [
+    'build',
+    async (context) => [
+      await linksCheck(context),
+      importMapCheck(context),
+      releasesCheck(context),
+      exportsCheck(context),
+    ],
+  ],
 ]

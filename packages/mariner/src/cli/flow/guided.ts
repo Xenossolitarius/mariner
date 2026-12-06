@@ -1,33 +1,44 @@
 import type { Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizePublicUrl } from '../../server/import-map/import-map'
+import { normalizePublicUrl } from '../../server/import-map/public-url'
 import { commandEnv, normalizeRootBase, parsePort } from '../commands/options'
 import {
   DIST_QUESTION,
   HTTPS_QUESTION,
   IMPORT_MAP_QUESTION,
-  NEXT_TIME,
   NO_BUILD,
   PORT_IN_USE,
   PORT_INVALID,
   PORT_QUESTION,
   PORT_QUESTION_BUSY,
+  PREVIEW_QUESTION,
   PUBLIC_URL_QUESTION,
   SSR_QUESTION,
   WHAT_TO_DO,
   WORKING_IN,
 } from '../messages'
 import { readChoices, saveChoices } from '../prompt/choices'
-import { formatCommandLine, toArgv, type Values } from '../prompt/command-line'
+import { toArgv, type Values } from '../prompt/command-line'
 import { answerOf, askSelection, rememberedSelection, runnableNames } from '../prompt/selection'
 import { Session } from '../prompt/session'
 import { findFreePort, isPortFree } from '../steps/port'
 import { setup } from '../steps/setup'
 import { start } from '../steps/start'
 import { ui } from '../ui'
+import { handOff } from './handoff'
 
-export type FlowCommand = 'create' | 'dev' | 'build' | 'serve' | 'generate' | 'link' | 'map' | 'doctor'
+export type FlowCommand =
+  | 'create'
+  | 'dev'
+  | 'build'
+  | 'serve'
+  | 'generate'
+  | 'link'
+  | 'map'
+  | 'releases'
+  | 'check'
+  | 'doctor'
 
 /** What plain `sail` offers, in order */
 export const FLOW_COMMANDS: { value: FlowCommand; label: string; hint: string }[] = [
@@ -38,14 +49,16 @@ export const FLOW_COMMANDS: { value: FlowCommand; label: string; hint: string }[
   { value: 'generate', label: 'Generate types', hint: 'sail generate' },
   { value: 'link', label: 'Link a merged build', hint: 'sail link' },
   { value: 'map', label: 'Write import map', hint: 'sail map' },
+  { value: 'releases', label: 'List releases', hint: 'sail releases (then sail rollback, sail promote)' },
+  { value: 'check', label: "Check the apps' imports of each other", hint: 'sail check' },
   { value: 'doctor', label: 'Check the workspace', hint: 'sail doctor' },
 ]
 
 /**
  * Commands run once in a while, not the one to preselect next time: `sail create` asks its own questions,
- * `sail doctor` has none
+ * `sail releases`, `sail check` and `sail doctor` only look
  */
-const ONE_OFF = new Set<FlowCommand>(['create', 'doctor'])
+const ONE_OFF = new Set<FlowCommand>(['create', 'releases', 'check', 'doctor'])
 
 const isFlowCommand = (name?: string): name is FlowCommand => FLOW_COMMANDS.some(({ value }) => value === name)
 
@@ -113,6 +126,9 @@ const askHttps: Ask = ({ session, remembered }) =>
 const askSsr: Ask = ({ session, remembered }) =>
   session.confirm({ message: SSR_QUESTION, initialValue: remembered.ssr === true })
 
+const askPreview: Ask = ({ session, remembered }) =>
+  session.confirm({ message: PREVIEW_QUESTION, initialValue: remembered.preview === true })
+
 const askImportMap: Ask = ({ session, remembered }) =>
   session.confirm({ message: IMPORT_MAP_QUESTION, initialValue: remembered.importMap === true })
 
@@ -164,6 +180,7 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
   serve: [
     ['dist', askDist],
     ['port', askPort],
+    ['preview', askPreview],
   ],
   generate: [],
   link: [['dist', askDist]],
@@ -171,14 +188,16 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
     ['dist', askDist],
     ['publicUrl', askPublicUrl],
   ],
+  releases: [['dist', askDist]],
+  check: [['dist', askDist]],
   doctor: [],
 }
 
 /**
  * Plain `sail` in an interactive terminal: asks what to do, which apps (for dev, build and generate)
  * and the command's main options, each preselected from the last run; skips what an environment
- * variable already sets. Remembers the answers and returns the arguments of the command to run, after
- * printing them as the command line for next time.
+ * variable already sets. Remembers the answers and returns the arguments of the command to run, which
+ * runs in this frame and prints the command line for next time, with its own answers too (`handOff`).
  */
 export const guidedFlow = async (program: Command): Promise<string[]> => {
   start()
@@ -210,6 +229,7 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
 
   const argv = [name, ...toArgv(command, values)]
   if (!ONE_OFF.has(name)) saveChoices(name, values, { last: true })
-  ui.outro(NEXT_TIME(formatCommandLine(argv)))
+  // One frame: the command continues this one, and prints the command line once its own questions are over
+  handOff()
   return argv
 }

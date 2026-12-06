@@ -19,6 +19,40 @@ describe('renderDevIndex', () => {
     expect(html).toContain('Shared: <code>vue@3 · react@19</code>')
     expect(html).toContain('2 apps')
     expect(html).toContain('import { navigator } from &#39;http://localhost:3000/app1/navigator.js&#39;')
+    expect(html).not.toContain('mariner-island')
+  })
+
+  it("shows each app's island tag and the runtime's script tag", () => {
+    const html = renderDevIndex({ url: 'http://localhost:3000', apps, shared: [], island: '/mariner-island.js' })
+
+    expect(html).toContain('<th>Island</th>')
+    expect(html).toContain(
+      '<td><code>&#60;mariner-island name=&#34;app3&#34;&#62;&#60;/mariner-island&#62;</code></td>',
+    )
+    expect(html).toContain(
+      '&#60;script type=&#34;module&#34; src=&#34;http://localhost:3000/mariner-island.js&#34;&#62;&#60;/script&#62;',
+    )
+  })
+
+  it("links each app's preview page and all of them together, and shows the dev import map's tag", () => {
+    const html = renderDevIndex({
+      url: 'http://localhost:3000',
+      apps,
+      shared: [],
+      devClient: '/importmap.js',
+      preview: '/_preview',
+    })
+
+    expect(html).toContain('<th>Preview</th>')
+    expect(html).toContain('<td><a class="preview" href="/_preview/app3">preview</a></td></tr>')
+    expect(html).toContain('2 apps · <a class="preview-all" href="/_preview">preview all together</a>')
+    expect(html).toContain('&#60;script src=&#34;http://localhost:3000/importmap.js&#34;&#62;&#60;/script&#62;')
+
+    const one = renderDevIndex({ url: 'http://localhost:3000', apps: [apps[0]], shared: [], preview: '/_preview' })
+    expect(one).toContain('<a class="preview-all" href="/_preview">preview it</a>')
+    expect(renderDevIndex({ url: 'http://localhost:3000', apps: [], shared: [], preview: '/_preview' })).not.toContain(
+      'preview-all',
+    )
   })
 
   it('leaves the shared line out without shared packages, and escapes names', () => {

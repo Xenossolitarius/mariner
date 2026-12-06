@@ -7,6 +7,8 @@ import { FILES } from '../../constants'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
 import type { MarinerProject } from '../../setup/setup'
+import { collectNavigatorImports, type NavigatorImports, recordedImports } from '../check/imports'
+import { loadParser } from '../link/specifiers'
 import type { LinkMode } from '../link/types'
 import type { SharedUsage } from '../shared/types'
 
@@ -40,6 +42,12 @@ export type AppManifest = {
   integrity: Record<string, string>
   /** Other navigators this one imports (statically or lazily) */
   navigators: string[]
+  /**
+   * What the app imports from each of them: app → the names (`*`: a namespace import, `export *` or
+   * `import()`, every name). `sail check` and `sail build` compare them with the other apps' `exports`.
+   * Absent in a manifest of a build before Mariner recorded them
+   */
+  imports?: NavigatorImports
   /** Dependencies this app loads from `/_shared/` instead of bundling */
   shared: Record<string, SharedUsage>
   /** How cargo is delivered: baked into the build, loaded per request (SSR), or not used */
@@ -48,6 +56,11 @@ export type AppManifest = {
   links?: LinkMode
   /** What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead */
   pins?: Record<string, string>
+  /**
+   * The release this is (`_releases/{app}/{id}/`): what `sail build` recorded, or `sail rollback`/`sail
+   * promote` put back. Absent: not recorded (`--no-release`, or a build that is not the CLI's)
+   */
+  release?: { id: string; at: string }
 }
 
 export type NavigatorOutputOptions = {
@@ -140,6 +153,13 @@ const entryChunks = (bundle: Rolldown.OutputBundle, projects: MarinerProject[]) 
   return entries
 }
 
+/**
+ * An app whose entry exports nothing: `navigator.js` would be an empty module, so a page or an app
+ * importing it would get nothing. The build fails with this message
+ */
+export const NO_EXPORTS = (app: string, navigator: string) =>
+  `${app}: ${navigator} exports nothing, so its navigator.js would be an empty module. Export what pages and other apps import from it, such as \`export const navigator = createVueNavigator(app)\``
+
 const exists = (file: string) =>
   fs.stat(file).then(
     () => true,
@@ -147,7 +167,7 @@ const exists = (file: string) =>
   )
 
 /**
- * Writes each app's manifest. With `links: 'pointer'` (`--import-map`) it first turns the navigator
+ * Fails an app whose entry exports nothing, then writes each app's manifest. With `links: 'pointer'` (`--import-map`) it first turns the navigator
  * entry into a stable pointer + an immutable content-hashed module; by default `navigator.js` stays the
  * code. Runs after the files are written, so hashes cover the final bytes (vite-plugin-css-injected-by-js
  * rewrites the entry after Rolldown has hashed it).
@@ -160,6 +180,15 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
     name: 'mariner-navigator-output',
     apply: 'build',
     enforce: 'post',
+
+    // Before anything is written: an entry without exports fails its app's build
+    generateBundle(_outputOptions, bundle) {
+      for (const { project, chunk } of entryChunks(bundle, options.projects)) {
+        if (chunk.exports.length > 0) continue
+        // No stack: Rolldown would print it under the message, and the message says all there is
+        this.error(Object.assign(new Error(NO_EXPORTS(project.mariner!, project.navigator!)), { stack: undefined }))
+      }
+    },
 
     async writeBundle(outputOptions, bundle) {
       const outDir = outputOptions.dir
@@ -193,8 +222,11 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
         }
 
         const integrity: Record<string, string> = { [entry]: subresourceIntegrity(code) }
+        const chunkCode = new Map<string, Buffer>()
         for (const fileName of chunks) {
-          integrity[relative(fileName)] = subresourceIntegrity(await fs.readFile(path.join(outDir, fileName)))
+          const content = await fs.readFile(path.join(outDir, fileName))
+          chunkCode.set(fileName, content)
+          integrity[relative(fileName)] = subresourceIntegrity(content)
         }
 
         const assets = Object.values(bundle)
@@ -204,6 +236,21 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
         const navigators = [...externals.map((id) => ownNavigator.exec(id)?.[1]), ...inBuild].filter(
           (other): other is string => !!other && other !== name,
         )
+
+        // The names it imports from them, in the code of every module it loads
+        const parser = await loadParser()
+        const found = new Map<string, Set<string>>()
+        const navigatorOf = (from: string) => (specifier: string) => {
+          const app = ownNavigator.exec(specifier)?.[1]
+          if (app !== undefined) return app === name ? undefined : app
+          if (!specifier.startsWith('.')) return undefined
+          // A shared fleet's other entries: relative URLs of their navigator.js
+          return otherEntries.get(path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier)))
+        }
+        collectNavigatorImports(parser, chunk.fileName, code, navigatorOf(chunk.fileName), found)
+        for (const [fileName, content] of chunkCode) {
+          collectNavigatorImports(parser, fileName, content.toString('utf8'), navigatorOf(fileName), found)
+        }
 
         const manifest: AppManifest = {
           version: 1,
@@ -215,6 +262,7 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           files: [...(links === 'pointer' ? [entry] : []), ...chunks.map(relative), ...assets],
           integrity,
           navigators: [...new Set(navigators)].sort(),
+          imports: recordedImports(found),
           shared: options.sharedUsage?.(name) ?? {},
           cargo: hasCargo(project.root) ? (options.ssr ? 'runtime' : 'baked') : null,
           links,

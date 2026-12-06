@@ -3,6 +3,7 @@ import https from 'node:https'
 import type http from 'node:http'
 import path from 'node:path'
 import { listen } from '../utils/http'
+import { reusableCertificate } from './certificate'
 import { CERTIFICATE_DAYS, CERTIFICATE_PATH } from './defaults'
 
 const KEY_SIZE = 2048
@@ -61,16 +62,13 @@ export async function createCertificate(name = 'example.org', domains: string[] 
   return privateKey + cert
 }
 
-/** The cached certificate, or a new one when there is none or it is about to expire */
+/**
+ * The cached certificate while it is valid for more than `CERTIFICATE_RENEW_DAYS` days, by its own dates;
+ * a new one when there is none, it expires soon or has expired, or the file holds no key and certificate
+ */
 const getCertificate = async () => {
-  try {
-    const stat = await fsp.stat(CERTIFICATE_PATH)
-    if (Date.now() - stat.ctime.valueOf() <= CERTIFICATE_DAYS * 24 * 60 * 60 * 1000) {
-      return await fsp.readFile(CERTIFICATE_PATH, 'utf-8')
-    }
-  } catch {
-    // No cached certificate
-  }
+  const cached = await fsp.readFile(CERTIFICATE_PATH, 'utf-8').catch(() => undefined)
+  if (cached !== undefined && reusableCertificate(cached)) return cached
 
   const certificate = await createCertificate()
   await fsp.mkdir(path.dirname(CERTIFICATE_PATH), { recursive: true })

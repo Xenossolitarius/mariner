@@ -2,12 +2,39 @@ import { defineBuildConfig } from 'obuild/config'
 
 // license: obuild now strips comments from bundled code, so THIRD-PARTY-LICENSES.md is where the
 // bundled dependencies' licenses ship; keep it a plain, readable file instead of the default .gz
+
+/**
+ * The bundles are built one after the other into the same dist/, and obuild names every chunk
+ * `_chunks/[name].mjs`: a chunk of a later bundle with the name of an earlier one's (both have a
+ * `worker-pool` chunk once the CLI loads the build lazily) would overwrite it. The library's and the
+ * workers' chunks (and the preview panel's and the dev overlay's, which have none) get folders of their own; the CLI's stay in
+ * `_chunks/` (and its libraries in `_chunks/libs/`)
+ */
+let bundle: 'library' | 'workers' | 'preview' | 'overlay' | 'cli' = 'library'
+const bundleOf = (input: unknown) => {
+  const files = JSON.stringify(input)
+  if (/cli[\\/]+index\.ts/.test(files)) return 'cli'
+  if (/preview[\\/]+index\.ts/.test(files)) return 'preview'
+  if (/overlay[\\/]+index\.ts/.test(files)) return 'overlay'
+  return /worker\.ts/.test(files) ? 'workers' : 'library'
+}
+
 export default defineBuildConfig({
   entries: [
-    // Library entries (consumed by user code) — with declarations
+    // Library entries (consumed by user code) — with declarations. The navigator adapters are entries of
+    // their own (`mariner-fe/navigator/vue`, `/react`), each importing its framework: `mariner-fe/navigator`,
+    // bundled into every app, imports none. The island (`mariner-fe/island`, also served as
+    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries
     {
       type: 'bundle',
-      input: ['src/index.ts', 'src/navigator/index.ts', 'src/server/plugins/index.ts'],
+      input: [
+        'src/index.ts',
+        'src/navigator/index.ts',
+        'src/navigator/vue.ts',
+        'src/navigator/react.ts',
+        'src/island/index.ts',
+        'src/server/plugins/index.ts',
+      ],
       dts: true,
       license: { gzip: false },
       rolldown: {
@@ -23,6 +50,23 @@ export default defineBuildConfig({
       rolldown: {
         external: ['vite', 'rolldown', 'rolldown-plugin-dts', 'defu', 'vue', 'react', 'react-dom/client'],
       },
+    },
+    // The preview panel (internal): a browser module importing nothing, served by `sail dev` and
+    // `sail serve --preview` at `/{rootBase}/_preview/@panel.js`
+    {
+      type: 'bundle',
+      input: ['src/preview/index.ts'],
+      dts: false,
+      license: { gzip: false },
+    },
+    // The dev overlay (internal): a browser module importing nothing, served by `sail dev` only at
+    // `/{rootBase}/mariner-overlay.js` (its importmap.js loads it when the overlay opens). A bundle of its
+    // own: it shares helpers with the preview panel, and a shared chunk would be an import
+    {
+      type: 'bundle',
+      input: ['src/overlay/index.ts'],
+      dts: false,
+      license: { gzip: false },
     },
     // CLI (standalone bundle, inline deps)
     {
@@ -61,6 +105,10 @@ export default defineBuildConfig({
       if (Array.isArray(config.external)) {
         config.external = config.external.filter((rule) => !(rule instanceof RegExp && rule.source === '^#'))
       }
+      bundle = bundleOf(config.input)
+    },
+    rolldownOutput(config) {
+      if (bundle !== 'cli') config.chunkFileNames = `_chunks/${bundle}/[name].mjs`
     },
   },
 })

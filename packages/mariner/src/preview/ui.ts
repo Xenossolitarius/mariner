@@ -1,0 +1,32 @@
+// What the preview panel and the dev overlay render with: each bundles its own copy (browser modules with
+// no imports)
+import type { PanelCargo } from './shared'
+
+/** An error's message, or the value as text */
+export const describeError = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** `document.createElement` with attributes, text and children */
+export const element = <K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K,
+  attributes: Record<string, string> = {},
+  ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] => {
+  const node = doc.createElement(tag)
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value)
+  node.append(...children)
+  return node
+}
+
+/** What an app's cargo is, as `{preview}/@cargo/{app}` answers it */
+export const cargoText = (cargo: PanelCargo) => {
+  if (cargo.cargo === false) return 'No cargo'
+  if (cargo.cargo === 'baked') return 'Baked into navigator.js by the build'
+  if (!cargo.run) return 'Not run yet'
+  const time = new Date(cargo.run.at).toLocaleTimeString()
+  return cargo.run.error ? `Failed at ${time}: ${cargo.run.error}` : `Ran at ${time} in ${cargo.run.ms} ms`
+}
+
+/** The cargo's data, as the panels show it: none before a run, or for cargo baked into a build */
+export const cargoData = (cargo: PanelCargo) =>
+  cargo.cargo === true && cargo.run ? JSON.stringify(cargo.run.data, null, 2) : ''

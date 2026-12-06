@@ -59,14 +59,13 @@ Import `useCargo` from `mariner-fe/navigator` and call it anywhere in your app:
 
 ```ts
 // navigator.ts
-import { createVueNavigator, useCargo } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { useCargo } from 'mariner-fe/navigator'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
 export const cargo = useCargo()
 
-const app = createApp(App)
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App)
 ```
 
 `useCargo()` works in any file within the project — `navigator.ts`, Vue components, React components, nested utility modules. The Mariner build plugin detects the call and transforms it.
@@ -89,7 +88,7 @@ This gives you full type safety when accessing cargo properties. The generic par
 
 ### Singleton Behavior
 
-`useCargo()` is a **singleton per app**. No matter how many times or in how many files you call it, every call returns the same data. The cargo function only executes once per request (dev/serve) or once per build.
+`useCargo()` is a **singleton per app**. No matter how many times or in how many files you call it, every call returns the same data. The cargo function only executes once per request (dev/serve) or once per build. The data belongs to the app's module, not to a mount: every instance of the app on a page (each `mount`, each [island](./islands)) sees the same cargo. Per-instance input goes in the [props](./navigators#mounting-updating-and-unmounting).
 
 ```ts
 // navigator.ts

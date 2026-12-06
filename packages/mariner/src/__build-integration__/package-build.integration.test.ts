@@ -42,6 +42,12 @@ function relativeImports(file: string): { static: string[]; dynamic: string[] } 
   }
 }
 
+/** The packages a dist module imports statically (bare specifiers: externals and `node:` modules) */
+function packageImports(file: string): string[] {
+  const code = fileContent(file)
+  return [...code.matchAll(/^import\s(?:[^;]*?from\s*)?["']([^."'][^"']*)["']/gm)].map((match) => match[1])
+}
+
 /** Every dist file a module loads at startup (its static imports, transitively), itself included */
 function staticGraph(entry: string): string[] {
   const seen = new Set<string>()
@@ -80,7 +86,18 @@ describe('package build — file structure', () => {
   it('produces navigator entry files', () => {
     expect(fileExists('navigator/index.mjs')).toBe(true)
     expect(fileExists('navigator/index.d.mts')).toBe(true)
-    expect(fileExists('navigator/index.d.mts')).toBe(true)
+  })
+
+  it('produces the framework adapters as entries of their own (mariner-fe/navigator/vue, /react)', () => {
+    for (const adapter of ['vue', 'react']) {
+      expect(fileExists(`navigator/${adapter}.mjs`), adapter).toBe(true)
+      expect(fileExists(`navigator/${adapter}.d.mts`), adapter).toBe(true)
+    }
+  })
+
+  it('produces the <mariner-island> runtime entry (mariner-fe/island)', () => {
+    expect(fileExists('island/index.mjs')).toBe(true)
+    expect(fileExists('island/index.d.mts')).toBe(true)
   })
 
   it('produces plugins entry files', () => {
@@ -146,11 +163,10 @@ describe('package build — bundle sizes', () => {
   it('CLI bundle is self-contained but reasonable', () => {
     const size = fileSize('cli/index.mjs')
     console.log(`    📄 cli/index.mjs: ${formatKB(size)}`)
-    // First-party code only: bundled libraries go to _chunks/libs/. ~136 KB with the dev, build and
-    // serve servers, shared dependencies, the import map, the CLI's prompts and guided flow, and the
-    // dev console (labeled logs, shortcuts, restart, the dev index page). The build and generate task
-    // lists and shell completion are chunks of their own (see below)
-    expect(size).toBeLessThan(160 * 1024)
+    // First-party code only: bundled libraries go to _chunks/libs/. ~38 KB: the commands' options and
+    // the guided flow. The dev, build and serve servers (with Vite), the dev console, the build and
+    // generate task lists and shell completion are chunks the commands load when they run (see below)
+    expect(size).toBeLessThan(80 * 1024)
     expect(size).toBeGreaterThan(10 * 1024) // should have real code
   })
 
@@ -159,8 +175,9 @@ describe('package build — bundle sizes', () => {
     const firstParty = graph.filter((file) => !file.startsWith('_chunks/libs/'))
     const size = firstParty.reduce((sum, file) => sum + fileSize(file), 0)
     console.log(`    📄 CLI first-party code at startup: ${formatKB(size)} (${firstParty.join(', ')})`)
-    // ~160 KB: cli/index.mjs, plus the UI and messages Rolldown puts in a chunk it shares with the lazy ones
-    expect(size).toBeLessThan(180 * 1024)
+    // ~91 KB: cli/index.mjs, plus the UI, messages, prompts and discovery's parts Rolldown puts in chunks
+    // it shares with the lazy ones
+    expect(size).toBeLessThan(120 * 1024)
 
     const lazy = {
       'build task list': chunkWith('createBuildPrinter'),
@@ -180,6 +197,19 @@ describe('package build — bundle sizes', () => {
     for (const file of tab) expect(graph).not.toContain(file)
   })
 
+  it('the CLI starts without Vite or Rolldown: the commands load them when they run (completion runs on every Tab)', () => {
+    const packages = new Set(staticGraph('cli/index.mjs').flatMap(packageImports))
+    console.log(`    📄 CLI startup imports: ${[...packages].filter((name) => !name.startsWith('node:')).join(', ')}`)
+    for (const heavy of ['vite', 'rolldown', 'rolldown/utils', 'rolldown-plugin-dts', 'typescript']) {
+      expect(packages, heavy).not.toContain(heavy)
+    }
+    // The dev, build and serve servers and discovery are chunks the commands import when they run
+    const graph = staticGraph('cli/index.mjs')
+    for (const marker of ['createDevServer', 'createBuildServer', 'createServeServer', 'getMarinerSetup']) {
+      expect(graph, marker).not.toContain(chunkWith(`const ${marker} =`))
+    }
+  })
+
   it('workers are small', () => {
     const buildWorker = fileSize('server/build/worker.mjs')
     const typesWorker = fileSize('server/generate-types/worker.mjs')
@@ -187,9 +217,10 @@ describe('package build — bundle sizes', () => {
     console.log(`    📄 build/worker.mjs: ${formatKB(buildWorker)}`)
     console.log(`    📄 generate-types/worker.mjs: ${formatKB(typesWorker)}`)
 
-    // The build worker holds the build plugins: navigators, cargo, assets, output hashing and shared
-    // dependency resolution (~22 KB)
-    expect(buildWorker).toBeLessThan(30 * 1024)
+    // The build worker holds the build plugins: navigators, cargo, assets, output hashing, the imports each
+    // app makes of the others (sail check), the CSS injection with the page's CSP nonce and shared
+    // dependency resolution (~31 KB)
+    expect(buildWorker).toBeLessThan(36 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
   })
 })
@@ -201,11 +232,26 @@ describe('package build — library exports', () => {
     expect(code).toContain('getMarinerSetup')
   })
 
-  it('navigator/index.mjs exports framework adapters', () => {
+  it('navigator/index.mjs exports what every navigator uses, and no framework adapter', () => {
     const code = fileContent('navigator/index.mjs')
-    expect(code).toContain('createVueNavigator')
-    expect(code).toContain('createReactNavigator')
     expect(code).toContain('defineNavigator')
+    expect(code).toContain('resolveTarget')
+    expect(code).toContain('useCargo')
+    expect(code).not.toContain('createVueNavigator')
+    expect(code).not.toContain('createReactNavigator')
+  })
+
+  it('navigator/vue.mjs and navigator/react.mjs export their adapter', () => {
+    expect(fileContent('navigator/vue.mjs')).toContain('createVueNavigator')
+    expect(fileContent('navigator/react.mjs')).toContain('createReactNavigator')
+  })
+
+  it('island/index.mjs defines <mariner-island> when imported', () => {
+    const code = fileContent('island/index.mjs')
+    expect(code).toContain('mariner-island')
+    expect(code).toContain('customElements.define')
+    expect(code).toMatch(/export\s*\{[^}]*setIslandBase/)
+    expect(code).toMatch(/export\s*\{[^}]*mountIsland/)
   })
 
   it('plugins/index.mjs exports Vite plugins', () => {
@@ -228,16 +274,62 @@ describe('package build — externals', () => {
     expect(code).toMatch(/from ['"]defu['"]/)
   })
 
-  it('navigator entry externalizes vue and react', () => {
-    // navigator has no runtime imports — just type references
+  it('navigator entry imports no framework: an app of one framework never loads the other', () => {
     const code = fileContent('navigator/index.mjs')
     expect(code).not.toContain('createApp')
     expect(code).not.toContain('createElement')
+    for (const file of staticGraph('navigator/index.mjs')) expect(packageImports(file), file).toEqual([])
+  })
+
+  it("each adapter imports only its own framework, external (the app's own copy, or the shared one)", () => {
+    const graphImports = (entry: string) => staticGraph(entry).flatMap((file) => packageImports(file))
+    expect(graphImports('navigator/vue.mjs')).toEqual(['vue'])
+    expect(graphImports('navigator/react.mjs').sort()).toEqual(['react', 'react-dom/client'])
+    // Not bundled: the adapters are a few kilobytes (their error handling and measures included)
+    expect(fileSize('navigator/vue.mjs')).toBeLessThan(4 * 1024)
+    expect(fileSize('navigator/react.mjs')).toBeLessThan(4 * 1024)
+  })
+
+  it('the island runtime is self-contained: no import of any file or package, so it is served as one file', () => {
+    const code = fileContent('island/index.mjs')
+    expect(packageImports('island/index.mjs')).toEqual([])
+    expect(relativeImports('island/index.mjs')).toEqual({ static: [], dynamic: [] })
+    expect(code).not.toMatch(/^\s*import\s/m)
+    expect(code).not.toMatch(/\bfrom\s*["']/)
+    // Its one import() is of a navigator's URL, which bundlers must leave alone
+    expect(code).toContain('/* @vite-ignore */')
+    expect(fileSize('island/index.mjs')).toBeLessThan(12 * 1024)
+  })
+
+  it('the preview panel is self-contained too: sail dev and sail serve --preview serve it as one file', () => {
+    const code = fileContent('preview/index.mjs')
+    expect(packageImports('preview/index.mjs')).toEqual([])
+    expect(relativeImports('preview/index.mjs')).toEqual({ static: [], dynamic: [] })
+    expect(code).not.toMatch(/^\s*import\s/m)
+    expect(code).toContain('mariner-preview-panel')
+    // Not an entry of the package: no declarations, not in exports
+    expect(fileExists('preview/index.d.mts')).toBe(false)
+    expect(fileSize('preview/index.mjs')).toBeLessThan(16 * 1024)
+  })
+
+  it('the dev overlay is self-contained as well, and sail dev only serves it: no build writes it', () => {
+    const code = fileContent('overlay/index.mjs')
+    expect(packageImports('overlay/index.mjs')).toEqual([])
+    expect(relativeImports('overlay/index.mjs')).toEqual({ static: [], dynamic: [] })
+    expect(code).not.toMatch(/^\s*import\s/m)
+    expect(code).toContain('mariner-dev-overlay')
+    expect(fileExists('overlay/index.d.mts')).toBe(false)
+    expect(fileSize('overlay/index.mjs')).toBeLessThan(16 * 1024)
+    // The library and the build's code never name it: a built importmap.js has no overlay
+    for (const file of ['index.mjs', 'island/index.mjs', 'navigator/index.mjs', 'server/build/worker.mjs']) {
+      expect(fileContent(file)).not.toContain('mariner-overlay')
+    }
   })
 
   it('CLI externalizes vite (peer dep)', () => {
-    const code = fileContent('cli/index.mjs')
-    expect(code).toMatch(/from ['"]vite['"]/)
+    // The dev server's chunk imports it; no chunk bundles it
+    expect(fileContent(chunkWith('const createDevServer ='))).toMatch(/from ['"]vite['"]/)
+    expect(fs.readdirSync(path.join(distDir, '_chunks/libs')).some((lib) => lib.startsWith('vite.'))).toBe(false)
   })
 
   it('CLI does NOT bundle removed deps (koa, connect)', () => {
@@ -253,8 +345,10 @@ describe('package build — externals', () => {
     // Bundled, loaded at startup (from a chunk the lazy commands share: the prompts, the UI)
     expect(staticGraph('cli/index.mjs')).toContain('_chunks/libs/@clack/prompts.mjs')
     expect(code).not.toMatch(/from ['"]@clack\/prompts['"]/)
-    expect(code).toMatch(/import\(['"]\.\.\/_chunks\/libs\/selfsigned\.mjs['"]\)/)
-    expect(code).not.toMatch(/from ['"][^'"]*selfsigned[^'"]*['"]/)
+    // The dev server's chunk imports selfsigned with import(), for --https only
+    const dev = fileContent(chunkWith('const createDevServer ='))
+    expect(dev).toMatch(/import\(['"]\.\/libs\/selfsigned\.mjs['"]\)/)
+    expect(dev).not.toMatch(/from ['"][^'"]*selfsigned[^'"]*['"]/)
   })
 
   it('CLI no longer bundles chalk, boxen, ora, inquirer or node-forge', () => {
@@ -270,7 +364,7 @@ describe('package build — externals', () => {
   })
 
   it('CLI uses node:http and node:https (not http2)', () => {
-    const code = fileContent('cli/index.mjs')
+    const code = fileContent(chunkWith('const createDevServer ='))
     expect(code).toMatch(/from ['"]node:http['"]/)
     expect(code).toMatch(/from ['"]node:https['"]/)
     expect(code).not.toMatch(/from ['"]node:http2['"]/)
@@ -390,7 +484,8 @@ describe('package build — shell completion and --json', () => {
       fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'solo', type: 'module' }))
       fs.writeFileSync(
         path.join(workspace, 'mariner.config.js'),
-        "export default { mariner: 'solo', build: { rolldownOptions: { preserveEntrySignatures: 'exports-only' } } }\n",
+        // A plain config: sail build keeps the navigator's exports without defineMarinerConfig()
+        "export default { mariner: 'solo' }\n",
       )
       fs.writeFileSync(path.join(workspace, 'navigator.js'), "export const hello = 'world'\n")
 
@@ -470,19 +565,22 @@ describe('package build — sail create and sail doctor', () => {
   it('sail doctor --json prints one JSON report on stdout, the checklist on stderr, exit 1 on a failed check', () => {
     const workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'mariner-doctor-cli-')))
     try {
-      fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'solo', type: 'module' }))
-      // A plain config: its build would drop the navigator's exports
-      fs.writeFileSync(path.join(workspace, 'mariner.config.js'), "export default { mariner: 'solo' }\n")
-      fs.writeFileSync(path.join(workspace, 'navigator.js'), "export const hello = 'world'\n")
+      fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'ws', type: 'module' }))
+      // Two apps with the same name: one URL for both
+      for (const folder of ['solo', 'solo-copy']) {
+        fs.mkdirSync(path.join(workspace, folder))
+        fs.writeFileSync(path.join(workspace, folder, 'mariner.config.js'), "export default { mariner: 'solo' }\n")
+        fs.writeFileSync(path.join(workspace, folder, 'navigator.js'), "export const hello = 'world'\n")
+      }
 
       const { status, stdout, stderr } = sail(['doctor', '--json', '--port', '45123'], workspace)
 
       expect(status, stderr).toBe(1)
       const report = JSON.parse(stdout)
       expect(report).toMatchObject({ version: 1, ok: false, cwd: workspace })
-      expect(report.checks.find((check: { id: string }) => check.id === 'define-config')).toMatchObject({
+      expect(report.checks.find((check: { id: string }) => check.id === 'names')).toMatchObject({
         status: 'fail',
-        details: ['solo: ./mariner.config.js'],
+        details: ['solo: solo, solo-copy'],
       })
       expect(stderr).toContain('Workspace')
       expect(stderr).toMatch(/\d+ problems?/)
@@ -490,7 +588,7 @@ describe('package build — sail create and sail doctor', () => {
       // Plain output without --json, on stdout
       const plain = sail(['doctor', '--port', '45123'], workspace)
       expect(plain.status).toBe(1)
-      expect(plain.stdout).toContain('  fail  mariner.config without defineMarinerConfig()')
+      expect(plain.stdout).toContain('  fail  Apps with the same name')
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true })
     }
@@ -511,11 +609,39 @@ describe('package build — type declarations', () => {
     }
   })
 
-  it('navigator types export Navigator type and adapters', () => {
+  it('navigator types export the contract types and defineNavigator; the adapters have their own', () => {
     const dts = fileContent('navigator/index.d.mts')
-    expect(dts).toContain('Navigator')
-    expect(dts).toContain('createVueNavigator')
-    expect(dts).toContain('createReactNavigator')
+    for (const name of [
+      'Navigator',
+      'MountedNavigator',
+      'NavigatorProps',
+      'defineNavigator',
+      'resolveTarget',
+      'useCargo',
+    ]) {
+      expect(dts, name).toMatch(new RegExp(`\\b${name}\\b`))
+    }
+    expect(fileContent('navigator/vue.d.mts')).toContain('createVueNavigator')
+    expect(fileContent('navigator/react.d.mts')).toContain('createReactNavigator')
+  })
+
+  it('island types declare the element, its events and the MarinerIslands map', () => {
+    const dts = fileContent('island/index.d.mts')
+    for (const name of [
+      'MarinerIslandElement',
+      'MarinerIslands',
+      'HTMLElementTagNameMap',
+      "'mariner-island'",
+      'setIslandBase',
+      'mountIsland',
+      'MountedIsland',
+    ]) {
+      expect(dts, name).toContain(name)
+    }
+    expect(dts).toContain("'mariner-island:mount'")
+    expect(dts).toContain("'mariner-island:error'")
+    // What the adapters dispatch (`mariner:error`), which the island relays
+    expect(dts).toContain('NavigatorErrorDetail')
   })
 
   it('plugins types export plugin functions', () => {
@@ -527,6 +653,9 @@ describe('package build — type declarations', () => {
   it('.d.mts declaration files exist for all entries', () => {
     expect(fileExists('index.d.mts')).toBe(true)
     expect(fileExists('navigator/index.d.mts')).toBe(true)
+    expect(fileExists('navigator/vue.d.mts')).toBe(true)
+    expect(fileExists('navigator/react.d.mts')).toBe(true)
+    expect(fileExists('island/index.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
   })
 })
@@ -543,6 +672,26 @@ describe('package build — package.json consistency', () => {
         const fullPath = path.join(pkgDir, filePath)
         expect(fs.existsSync(fullPath), `exports["${key}"].${condition} → ${filePath} should exist`).toBe(true)
       }
+    }
+  })
+
+  it('exports the adapters and the island runtime as entries of their own', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(Object.keys(pkg.exports)).toEqual(
+      expect.arrayContaining(['./navigator', './navigator/vue', './navigator/react', './island']),
+    )
+  })
+
+  it("keeps `import 'mariner-fe/island'` (it defines the element): the one module with side effects", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(pkg.sideEffects).toEqual(['./dist/island/index.mjs'])
+  })
+
+  it('the frameworks are optional peers: an app installs only its own', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    for (const name of ['vue', 'react', 'react-dom']) {
+      expect(pkg.peerDependencies[name], name).toBeDefined()
+      expect(pkg.peerDependenciesMeta[name], name).toEqual({ optional: true })
     }
   })
 

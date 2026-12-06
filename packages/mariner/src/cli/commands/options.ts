@@ -1,5 +1,7 @@
 import { InvalidArgumentError, Option, type Command } from 'commander'
 import type { ConfigEnv } from 'vite'
+import { normalizeOrigin } from '../../server/dev/origin'
+import { releaseIdProblem } from '../../server/releases/ids'
 
 /**
  * Environment variables for option defaults (a flag still wins). `SAIL_`, not `MARINER_`: `MARINER_` is
@@ -17,6 +19,10 @@ export const ENV = {
   dist: 'SAIL_DIST',
   threads: 'SAIL_THREADS',
   open: 'SAIL_OPEN',
+  origin: 'SAIL_ORIGIN',
+  release: 'SAIL_RELEASE',
+  /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
+  overrideSecret: 'SAIL_OVERRIDE_SECRET',
 } as const
 
 /**
@@ -24,6 +30,14 @@ export const ENV = {
  * (`/cdn/` → `cdn`), since URLs are built as `/${rootBase}/…` and files go to `dist/${rootBase}`
  */
 export const normalizeRootBase = (value: string) => value.trim().replace(/^\/+|\/+$/g, '')
+
+/** `--release <id>` (and `SAIL_RELEASE`): letters, digits, `.`, `_` and `-` (a git sha, `pr-123`, `v1.4.0`) */
+export const parseReleaseId = (value: string) => {
+  const id = value.trim()
+  const problem = releaseIdProblem(id)
+  if (problem) throw new InvalidArgumentError(`${problem}.`)
+  return id
+}
 
 /** `--port`: a whole number from 1 to 65535 */
 export const parsePort = (value: string) => {
@@ -70,6 +84,15 @@ export const parseOpen = (value: string): string | boolean => {
   throw new InvalidArgumentError('A URL (http://localhost:8080/) or a path on the dev server (/), or none.')
 }
 
+/** `--origin` (and `SAIL_ORIGIN`): an http(s) origin, without a path (`http://192.168.1.20:3000`) */
+export const parseOrigin = (value: string) => {
+  try {
+    return normalizeOrigin(value)
+  } catch (error) {
+    throw new InvalidArgumentError((error as Error).message)
+  }
+}
+
 /** Which apps a server command runs, and how: the options dev, build and generate share */
 export type SelectionOptions = {
   fleet?: string | true
@@ -111,6 +134,17 @@ export const portOption = (command: Command, defaultPort: number) =>
 
 export const hostnameOption = (command: Command, defaultHostname: string) =>
   command.addOption(new Option('-h, --hostname <hostname>', 'Hostname').env(ENV.hostname).default(defaultHostname))
+
+/** `--origin` (dev): where browsers reach the dev server, when the hostname is not it */
+export const originOption = (command: Command) =>
+  command.addOption(
+    new Option(
+      '--origin <url>',
+      'Where browsers reach the dev server, for its URLs (default: the hostname; 0.0.0.0 and :: give the network address)',
+    )
+      .env(ENV.origin)
+      .argParser(parseOrigin),
+  )
 
 export const threadsOption = (command: Command) =>
   command.addOption(

@@ -1,34 +1,48 @@
 # Navigators
 
-A **navigator** is the entry point of a microfrontend. It exposes a standard `{ mount, unmount }` interface that the host page (or other microfrontends) use to render and tear down the app.
+A **navigator** is the entry point of a microfrontend. It exports a `navigator` object whose `mount(target, props)` renders the app into an element and returns a handle to update or unmount that instance. Host pages (or other microfrontends) mount it with a script, or with a [`<mariner-island>`](./islands) tag and no script of their own.
 
-## The Navigator Type
+## The Navigator Contract
 
-Every navigator must conform to this shape:
+Every navigator has this shape (contract v2):
 
 ```ts
-type Navigator = {
-  mount: (id: string) => void
-  unmount: () => void
+type Navigator<Props extends object = AnyProps> = {
+  mount(target: string | Element, props?: Props): MountedNavigator<Props>
 }
+
+type MountedNavigator<Props extends object = AnyProps> = {
+  update(props: Props): void
+  unmount(): void
+  /** Optional: settles once the first render is on the page (see below) */
+  ready?: Promise<void>
+}
+
+type AnyProps = Record<string, unknown>
 ```
 
-- `mount(id)` — attaches the app to a DOM element.
-- `unmount()` — removes the app and cleans up.
+- `mount(target, props)` renders one instance of the app into `target` and returns that instance's handle. `target` is a CSS selector (`'#app1'`, `'.sidebar [data-app]'`) or an element. A string is always a selector: `'app1'` looks for an `<app1>` element, not for `id="app1"`. When nothing matches, `mount` throws `mariner: no element matches the mount target "#app1"`.
+- `update(props)` gives that instance new props. They replace the current props as a whole (a key left out is gone, as with a React re-render), and the app keeps its state: it is never mounted again.
+- `unmount()` removes that instance from its element and releases it. Calling it again does nothing, and so does `update` after it.
+
+Mounting again renders another instance: one page can show the same app several times, each with its own state.
+
+### When the First Render Is on the Page
+
+`mount` returns its handle at once, and a framework may render after that: React does, Vue does not. A handle can say when its first render is on the page with an optional `ready` promise: it resolves once the first render is committed (or the instance was unmounted first) and rejects with the error when the first render failed. `createReactNavigator` gives one; `createVueNavigator` needs none (its first render runs inside `mount`); a hand-written navigator may leave it out. A [`<mariner-island>`](./islands#events-and-errors) waits for `ready` before it dispatches `mariner-island:mount`, so an app whose first render fails never says it mounted.
+
+All the types come from `mariner-fe/navigator`, along with [`NavigatorProps`](#typing-props), [`defineNavigator`](#plain-javascript-and-other-frameworks) and [`resolveTarget`](#plain-javascript-and-other-frameworks). See the [Navigator API](../api/navigator).
 
 ## Creating a Navigator File
 
-Place a `navigator.ts` (or `navigator.js`) at the root of your microfrontend, as a sibling of `mariner.config.ts`. It must export a named `navigator` binding:
+Place a `navigator.ts` (or `navigator.js`) at the root of your microfrontend, as a sibling of `mariner.config.ts`. It exports a named `navigator` binding:
 
 ```ts
 // navigator.ts
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
-const app = createApp(App)
-
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App)
 ```
 
 ::: warning
@@ -37,109 +51,160 @@ The navigator file **must** be in the same directory as `mariner.config.ts`. Mar
 
 ## Framework Adapters
 
-Mariner ships two adapters that wrap framework-specific lifecycle into the standard navigator interface.
+Mariner ships two adapters that turn a component into a navigator, each in its own entry:
 
-### Vue — `createVueNavigator`
+| Adapter                | Import                       | Needs                              |
+| ---------------------- | ---------------------------- | ---------------------------------- |
+| `createVueNavigator`   | `mariner-fe/navigator/vue`   | `vue` (3.3 or newer)               |
+| `createReactNavigator` | `mariner-fe/navigator/react` | `react`, `react-dom` (18 or newer) |
+
+The adapters create the framework's app themselves (Vue's `createApp`, React's `createRoot`), so each imports its framework. Keeping them out of `mariner-fe/navigator` means a React app never resolves `vue` and a Vue app never resolves `react`, and the base entry, which every app bundles, stays free of any framework. `vue`, `react` and `react-dom` are optional peer dependencies of `mariner-fe`: an app installs only its own framework. Both adapter entries also export the contract's types (`Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`).
+
+### Vue: `createVueNavigator`
 
 ```ts
-import { createVueNavigator } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import { pinia } from 'navigator:shared'
 import App from './src/App.vue'
 
-const app = createApp(App)
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
-`createVueNavigator(app)` delegates directly to Vue's `app.mount` and `app.unmount` methods. The `mount` argument is a **CSS selector**:
+`createVueNavigator(component, { setup, name })` creates one Vue app per mount (`createApp` with a render function), so every mount has its own component tree and state. `setup` runs on each app before it mounts: install plugins and set app-level config there. A Pinia instance from another app (`navigator:shared`), installed in each app, shares its stores across all of them.
+
+The component gets the props as Vue props. `update` replaces them, and the component re-renders with its state kept:
+
+```vue
+<!-- src/App.vue -->
+<script setup lang="ts">
+defineProps<{ title?: string }>()
+</script>
+
+<template>
+  <h1>{{ title ?? 'app1' }}</h1>
+</template>
+```
+
+See the [Vue guide](./vue).
+
+### React: `createReactNavigator`
 
 ```ts
-navigator.mount('#app1')
+import { createReactNavigator } from 'mariner-fe/navigator/react'
+import { App } from './src/App'
+
+export const navigator = createReactNavigator(App)
 ```
 
-### React — `createReactNavigator`
+`createReactNavigator(component, { root, name })` creates one React root per mount (`createRoot`) and renders `createElement(component, props)` into it; `update` renders it again with the new props, and the component keeps its state. `root` is passed to every `createRoot` (`identifierPrefix`, `onRecoverableError`, …). For `<StrictMode>` or providers, wrap the component in one of your own:
 
-```ts
-import { createReactNavigator } from 'mariner-fe/navigator'
-import { createRoot } from 'react-dom/client'
-import App from './src/App'
+```tsx
+// src/main-navigator.tsx
+import { StrictMode } from 'react'
+import App, { type AppProps } from './App'
 
-export const navigator = createReactNavigator(createRoot, <App />)
+export const NavigatorApp = (props: AppProps) => (
+  <StrictMode>
+    <App {...props} />
+  </StrictMode>
+)
 ```
 
-`createReactNavigator(createRoot, component)` manages a `ReactDOM.Root` internally. The `mount` argument is an **element ID** (not a selector):
+See the [React guide](./react).
 
-```ts
-navigator.mount('app3')
-```
+### Plain JavaScript and Other Frameworks
 
-It uses `document.getElementById(id)` internally, so the `#` prefix must be omitted.
-
-::: warning
-Vue uses a CSS selector (`'#app1'`), while React uses a plain element ID (`'app3'`). Passing the wrong format will cause a silent failure.
-:::
-
-### Plain JavaScript — Custom Navigator
-
-For vanilla JavaScript or other frameworks, create a custom navigator object:
+For vanilla JavaScript, or any framework without an adapter, write the navigator by hand with `defineNavigator`. `mount` resolves its target with `resolveTarget` (a selector or an element → the element; it throws the same error as the adapters), renders, and returns the instance's `{ update, unmount }`:
 
 ```ts
 // navigator.ts
-export const navigator = {
-  mount(id: string) {
-    const el = document.querySelector(id) ?? document.getElementById(id)
-    if (el) {
-      el.innerHTML = '<h1>Hello from vanilla JS</h1>'
+import { defineNavigator, resolveTarget } from 'mariner-fe/navigator'
+
+type Props = { title?: string }
+
+export const navigator = defineNavigator<Props>({
+  // Each mount is one instance of the app: a page may mount it several times
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    const title = document.createElement('h1')
+    const render = (next: Props) => {
+      title.textContent = next.title ?? 'Hello from vanilla JS'
     }
-  },
-  unmount() {
-    // cleanup logic
-  },
-}
-```
-
-As long as the object has `mount(id: string)` and `unmount()` methods, it's a valid navigator. You can use any rendering approach — DOM manipulation, lit-html, Svelte, Solid, or anything else.
-
-### `defineNavigator` Helper
-
-For custom navigators, you can use `defineNavigator` for type-safe definitions:
-
-```ts
-import { defineNavigator } from 'mariner-fe/navigator'
-
-export const navigator = defineNavigator({
-  mount(id) {
-    // id is typed as string
-    document.getElementById(id)!.innerHTML = '<h1>Hello</h1>'
-  },
-  unmount() {
-    // cleanup
+    element.replaceChildren(title)
+    render(props)
+    return {
+      update: render,
+      unmount: () => element.replaceChildren(),
+    }
   },
 })
 ```
 
-`defineNavigator` is a simple passthrough that provides TypeScript type inference without any runtime overhead.
+`defineNavigator` returns the object unchanged and only types it: `defineNavigator<Props>({ … })` types the props, and `defineNavigator({ mount(target, props) { … } })` keeps the object's own type (members beyond `mount` included). This is what `sail create --framework vanilla` writes.
 
-## Mounting and Unmounting
+## Typing Props
 
-The host page provides a container element, then calls `mount`:
+A navigator's props are typed by its adapter:
+
+- **React**: the component's props (`function App({ title }: { title?: string })` gives `Navigator<{ title?: string }>`), or explicitly: `createReactNavigator<{ title?: string }>(App)`.
+- **Vue**: the component's props when TypeScript sees its type (`defineComponent`, or a `.vue` file type-checked with Golar or Volar). A `.vue` file typed by a `declare module '*.vue'` shim says nothing about its props (and `sail generate` cannot read them either), so give them explicitly:
+
+```ts
+// app1/navigator.ts
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import App from './src/App.vue'
+
+export type App1Props = { title?: string }
+
+export const navigator = createVueNavigator<App1Props>(App)
+```
+
+- **Hand-written**: `defineNavigator<Props>({ … })`, or what `mount` annotates.
+
+`NavigatorProps<typeof navigator>` extracts them. [`sail generate`](./type-generation) puts them into `.mariner/mariner.d.ts` (`navigator: Navigator<App1Props>` for `navigator:app1`), which also types [islands](./islands#typed-islands).
+
+## Mounting, Updating and Unmounting
+
+The host page provides a container element, then calls `mount` with a selector and the props:
 
 ```html
 <div id="app1"></div>
 <script type="module">
   import { navigator } from '/app1/navigator.js'
-  navigator.mount('#app1')
+
+  const app1 = navigator.mount('#app1', { title: 'Hello' })
+
+  // Later: new props (the app keeps its state)
+  app1.update({ title: 'Hello again' })
+
+  // When the app is no longer needed: remove it and release it
+  app1.unmount()
 </script>
 ```
 
-When the microfrontend is no longer needed, call `unmount()` to clean up the DOM and release resources:
+Or let a tag do it, with no script of your own: `<mariner-island name="app1" props='{"title":"Hello"}'></mariner-island>`. See [Islands](./islands).
 
-```ts
-navigator.unmount()
+### Several Instances
+
+Each mount is its own app instance. Mount one navigator twice and the two instances keep their own state:
+
+```html
+<div id="first"></div>
+<div id="second"></div>
+
+<script type="module">
+  import { navigator } from '/app1/navigator.js'
+
+  const first = navigator.mount('#first', { title: 'First' })
+  const second = navigator.mount('#second', { title: 'Second' })
+</script>
 ```
 
-### Multiple Mounts
+What the app's module holds is shared by its instances: module-level state, a Pinia store from `navigator:shared`, and the [cargo](./cargo) data, which `useCargo()` reads once for the module.
 
-You can mount multiple navigators on the same page:
+### Multiple Apps
+
+Mount several navigators on the same page:
 
 ```html
 <div id="app1"></div>
@@ -155,9 +220,99 @@ You can mount multiple navigators on the same page:
 
   nav1.mount('#app1')
   nav2.mount('#app2')
-  nav3.mount('app3') // React uses ID without #
+  nav3.mount('#app3') // a selector for every adapter, React included
 </script>
 ```
+
+### From Another App
+
+An app can mount another one through its [virtual module](./virtual-modules), with the props [type generation](./type-generation) gives it:
+
+```ts
+import { navigator as app3 } from 'navigator:app3'
+
+const widget = app3.mount('#widget', { title: 'Embedded' })
+```
+
+## Errors and Fallbacks
+
+An app that fails should cost the page that app, not the page. The adapters see to it:
+
+- What the target holds when `mount` is called (a skeleton, a "Loading…" line, server-rendered HTML) is its fallback. When the app's first render throws (or Vue's `setup` does), the adapter unmounts what it started and puts that content back. A React app whose render throws later goes the same way
+- Every error is reported as a `mariner:error` event on the target, which bubbles: one listener on `document` sees every app's
+- `mount` throws only when the target matches nothing; the handle of a failed mount does nothing
+
+```html
+<div id="app1"><p>The offers are loading…</p></div>
+
+<script type="module">
+  import { navigator } from '/app1/navigator.js'
+
+  document.addEventListener('mariner:error', (event) => {
+    const { app, instance, phase, error } = event.detail
+    console.warn(`${app} #${instance} failed (${phase})`, error)
+  })
+
+  navigator.mount('#app1', { title: 'Offers' }) // if App throws, #app1 shows the paragraph again
+</script>
+```
+
+| `phase`   | What failed                                                                                                                                                                  |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mount`   | The first render (or `setup`): the target shows its fallback again                                                                                                           |
+| `render`  | A later render or lifecycle hook (Vue: also a watcher or an event handler). A Vue app keeps running, as Vue does; a React app is unmounted and the target shows its fallback |
+| `update`  | The handle's `update` threw                                                                                                                                                  |
+| `unmount` | The handle's `unmount` threw                                                                                                                                                 |
+
+The detail also has `instance` (the page's first mount of the app is 1, the next 2, …) and `info` (Vue's error info, React's component stack). The framework still logs as it does: a Vue app's own `app.config.errorHandler` (set in `setup`) keeps running, else the adapter logs `[mariner] app1: …`; React logs what its root caught.
+
+React renders after `mount` returns, so its `mariner:error` comes later too, and the handle's [`ready`](#when-the-first-render-is-on-the-page) rejects with it. In an [island](./islands#events-and-errors), both adapters' errors become `mariner-island:error` with the same phase, and `mountIsland` (`mariner-fe/island`) mounts an app from a script without ever throwing.
+
+When the page's `importmap.js` names the [release](./releases) each app runs (a build's does, and `sail serve`'s choice per request), the detail has it too: `release`, so error reports can tell a canary from live.
+
+### The App's Name
+
+`app` is the name the adapter is given, else the `name` of the `<mariner-island>` it mounts in, else `navigator`. Give it when the app is mounted with `mount` directly:
+
+```ts
+// app1/navigator.ts
+export const navigator = createVueNavigator(App, { name: 'app1', setup: (app) => app.use(pinia) })
+```
+
+```ts
+// app3/navigator.ts
+export const navigator = createReactNavigator(App, { name: 'app3' })
+```
+
+## Performance Measures
+
+The adapters measure every mount, update and unmount with `performance.measure()`, and an island measures loading its navigator. The browser's Performance panel shows them under **Timings**, one row per app:
+
+| Name                   | Measures                                                                  |
+| ---------------------- | ------------------------------------------------------------------------- |
+| `mariner:app1:import`  | An island loading `app1/navigator.js` (`detail`: `{ app, src }`)          |
+| `mariner:app1:mount`   | `mount`, until Vue mounted or React committed the first render            |
+| `mariner:app1:update`  | `update`, until the new props are rendered (Vue: the updates of one tick) |
+| `mariner:app1:unmount` | `unmount`                                                                 |
+
+The adapters' measures carry `{ app, instance }` as their `detail`, and `release` when the page knows it (below). A `PerformanceObserver` sends them wherever the page reports its metrics:
+
+```js
+new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) {
+    if (!entry.name.startsWith('mariner:')) continue
+    const [, app, phase] = entry.name.split(':')
+    const { instance, release } = entry.detail ?? {}
+    sendMetric({ app, phase, ms: Math.round(entry.duration), instance, release })
+  }
+}).observe({ type: 'measure', buffered: true })
+```
+
+A failed mount is not measured (it is a `mariner:error`), and measuring never throws: where `performance.measure` is missing, nothing is measured.
+
+### The Release
+
+A build's `importmap.js` notes the [release](./releases) each app runs on the page, as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): the live release of the dir, the release `sail serve` chose for the request (a canary, an override), or the one `?mariner=app1@pr-123` picked. The adapters' measures and `mariner:error`, and an island's `import` measure and events, add it as `release`, so monitoring can split numbers by release: a canary against live. Without the script (a page that imports `navigator.js` by URL alone), or in `sail dev`, there is none, and the detail has no `release`.
 
 ## Exporting Additional Values
 
@@ -177,8 +332,6 @@ export const useCounter = defineStore('counter', {
     },
   },
 })
-
-export const navigator = createVueNavigator(app)
 ```
 
 Other apps can then import these exports:
@@ -187,9 +340,9 @@ Other apps can then import these exports:
 import { pinia, useCounter } from 'navigator:shared'
 ```
 
-### Headless Navigators
+### Headless Apps
 
-Not every navigator needs to render UI. A "shared" or "utility" app can export only data, stores, or utilities without a meaningful mount/unmount:
+Not every app renders UI. An app that exists only to share stores, data or utilities with the others can leave `navigator` out, as the `shared` app above does: it only needs to export something. Nothing can mount it then (an island naming it reports a `navigator` error).
 
 ```ts
 // shared/navigator.ts
@@ -197,15 +350,7 @@ import { createPinia } from 'pinia'
 
 export const pinia = createPinia()
 export const API_BASE = 'https://api.example.com'
-
-// Minimal navigator (required but doesn't render anything)
-export const navigator = {
-  mount() {},
-  unmount() {},
-}
 ```
-
-This pattern is common for apps that exist solely to share dependencies across other microfrontends.
 
 ### Cargo Exports
 
@@ -213,10 +358,12 @@ You can also export cargo data for other apps to consume:
 
 ```ts
 // app1/navigator.ts
-import { useCargo, createVueNavigator } from 'mariner-fe/navigator'
+import { useCargo } from 'mariner-fe/navigator'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import App from './src/App.vue'
 
 export const cargo = useCargo<{ apiUrl: string }>()
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App)
 ```
 
 ```ts
@@ -232,13 +379,13 @@ Using `export * from './src'` works but exposes your entire module surface:
 ```ts
 // navigator.ts
 export * from './src'
-export const navigator = createVueNavigator(app)
+export const navigator = createVueNavigator(App)
 ```
 
 While convenient, this makes every export from `src/index.ts` part of your public API. Prefer explicit named exports for a cleaner, more intentional API contract. Star re-exports also reduce tree-shaking effectiveness in shared builds.
 
 ::: tip
-Keep navigator files lean. Heavy initialization logic should live in your app's components, not at the module top level. Code at the top level of `navigator.ts` runs when the module is imported — even if `mount()` is never called.
+Keep navigator files lean. Heavy initialization logic should live in your app's components, not at the module top level. Code at the top level of `navigator.ts` runs once, when the module is imported, even if `mount()` is never called; code in the component runs for each instance.
 :::
 
 ## Navigator File Formats
@@ -251,3 +398,56 @@ Keep navigator files lean. Heavy initialization logic should live in your app's 
 | `navigator.mts` | —          | —               | Not supported                      |
 
 Only `.ts` and `.js` extensions are recognized by Mariner's project scanner.
+
+## Migrating from 1.x/2.x (contract v1)
+
+Contract v1 navigators took a Vue app or a React root factory, had `unmount()` on the navigator itself and held one instance; React's `mount` took an element id without `#`. In contract v2:
+
+**Vue**: pass the component, and install plugins in `setup`:
+
+```ts
+// Before
+import { createVueNavigator } from 'mariner-fe/navigator'
+import { createApp } from 'vue'
+
+const app = createApp(App)
+app.use(pinia)
+export const navigator = createVueNavigator(app)
+
+// After
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
+```
+
+**React**: pass the component, without `createRoot`:
+
+```ts
+// Before
+import { createReactNavigator } from 'mariner-fe/navigator'
+import { createRoot } from 'react-dom/client'
+
+export const navigator = createReactNavigator(createRoot, App)
+
+// After
+import { createReactNavigator } from 'mariner-fe/navigator/react'
+
+export const navigator = createReactNavigator(App)
+```
+
+**Host pages**: a selector for every app, and the handle `mount` returns to update or unmount it:
+
+```ts
+// Before
+navigator.mount('app3')
+navigator.unmount()
+
+// After
+const app3 = navigator.mount('#app3')
+app3.update({ title: 'Hi' }) // new
+app3.unmount()
+```
+
+**Hand-written navigators**: `mount(target, props)` returns `{ update, unmount }` (use `resolveTarget(target)` for the element), and `unmount` moves from the navigator to that handle.
+
+`useCargo` stays in `mariner-fe/navigator`. Run `sail generate` again to get the typed props in `.mariner/mariner.d.ts`.

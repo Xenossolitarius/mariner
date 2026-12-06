@@ -81,6 +81,42 @@ export default defineConfig({
         baseURL: 'http://localhost:3001',
       },
     },
+    {
+      // The dev server's preview pages; its host template tests write mariner.host.html at the root
+      name: 'preview',
+      testMatch: 'preview.e2e.ts',
+      use: {
+        baseURL: 'http://localhost:3000',
+      },
+    },
+    {
+      // sail serve --preview against dist/ (sail build --all first)
+      name: 'serve-preview',
+      testMatch: 'serve-preview.e2e.ts',
+      use: {
+        baseURL: 'http://localhost:4300',
+      },
+    },
+    {
+      // A strict Content Security Policy over the builds (dist/, dist/live) and the dev server
+      name: 'csp',
+      testMatch: 'csp.e2e.ts',
+    },
+    {
+      // Releases, canaries and overrides: sail serve's server over builds of their own (e2e/releases-entry.ts)
+      name: 'releases',
+      testMatch: 'releases.e2e.ts',
+    },
+    {
+      // The dev overlay (sail dev's importmap.js) on a host page of another origin, and none in a build
+      name: 'dev-overlay',
+      testMatch: 'dev-overlay.e2e.ts',
+    },
+    {
+      // es-module-shims in shim mode and as a polyfill over the builds' importmap.js (dist/, dist/live)
+      name: 'es-module-shims',
+      testMatch: 'es-module-shims.e2e.ts',
+    },
     ...otherBrowsers,
   ],
   webServer: [
@@ -104,6 +140,24 @@ export default defineConfig({
       url: 'http://localhost:3001/shared/navigator.js',
       reuseExistingServer: true,
       timeout: 30000,
+    },
+    {
+      // From the fixture's folder: its mariner.host.html is the preview pages' template
+      command: `npx tsx ${cli} serve --preview --port 4300 --dist ${path.join(monorepoRoot, 'dist')}`,
+      cwd: path.join(import.meta.dirname, 'e2e/fixtures/preview-host'),
+      port: 4300,
+      reuseExistingServer: true,
+      timeout: 30000,
+    },
+    {
+      // Builds the envs app into dist/e2e-releases and dist/e2e-releases-map, serves them on 4400 and 4401;
+      // SIGTERM removes the dirs
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/releases-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4401,
+      reuseExistingServer: true,
+      timeout: 60000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/serve-entry.ts')}`,

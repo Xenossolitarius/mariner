@@ -24,18 +24,20 @@ export default defineMarinerConfig({
 
 ```ts
 // navigator.ts
-import { createVueNavigator, useCargo } from 'mariner-fe/navigator'
-import { createApp } from 'vue'
+import { useCargo } from 'mariner-fe/navigator'
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import './src/style.css'
 import App from './src/App.vue'
 import { pinia } from 'navigator:shared'
 
 export const cargo = useCargo()
 
-const app = createApp(App)
-app.use(pinia)
+/** app1's props: a title in place of "APP 1" */
+export type App1Props = { title?: string }
 
-export const navigator = createVueNavigator(app)
+// Given explicitly: type generation cannot read App.vue's props. One Vue app per mount, each with the
+// shared pinia installed
+export const navigator = createVueNavigator<App1Props>(App, { setup: (app) => app.use(pinia) })
 ```
 
 ## Cargo
@@ -51,7 +53,7 @@ export const cargo = async () => {
 }
 ```
 
-## Component using cargo
+## Component with props and cargo
 
 ```vue
 <!-- src/App.vue -->
@@ -59,10 +61,14 @@ export const cargo = async () => {
 import { useCargo } from 'mariner-fe/navigator'
 
 const cargo = useCargo<{ greeting: string; features: { darkMode: boolean } }>()
+
+// The navigator's props (App1Props): a title in place of "APP 1"
+defineProps<{ title?: string }>()
 </script>
 
 <template>
   <div>
+    <div>{{ title ?? 'APP 1' }}</div>
     <div>{{ cargo?.greeting }}</div>
     <div>darkMode: {{ cargo?.features?.darkMode }}</div>
   </div>
@@ -75,6 +81,18 @@ const cargo = useCargo<{ greeting: string; features: { darkMode: boolean } }>()
 <div id="app1"></div>
 <script type="module">
   const { navigator } = await import('http://localhost:3000/app1/navigator.js')
-  navigator.mount('#app1')
+  const app1 = navigator.mount('#app1', { title: 'Hello' })
+
+  // New props, state kept: app1.update({ title: 'Hello again' })
+  // Remove it: app1.unmount()
 </script>
+```
+
+Or as [islands](../guide/islands), two instances each with its own state:
+
+```html
+<script type="module" src="http://localhost:3000/mariner-island.js"></script>
+
+<mariner-island name="app1" props='{"title":"First"}'>Loading app1…</mariner-island>
+<mariner-island name="app1" props='{"title":"Second"}'>Loading app1…</mariner-island>
 ```

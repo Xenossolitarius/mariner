@@ -107,22 +107,40 @@ const cargoFile = () =>
     '',
   ].join('\n')
 
-const vueNavigator = (plan: AppPlan) =>
-  [
-    "import { createVueNavigator } from 'mariner-fe/navigator'",
-    "import { createApp } from 'vue'",
+/** How a host page mounts the app, said once at the top of every navigator */
+const mountHint = (plan: AppPlan) => [
+  `// A host page mounts it with <mariner-island name="${plan.name}"></mariner-island> (and the island runtime,`,
+  `// mariner-island.js), or imports /${plan.name}/navigator.js: navigator.mount('#${plan.name}', { title: 'Hi' })`,
+]
+
+const vueNavigator = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    "import { createVueNavigator } from 'mariner-fe/navigator/vue'",
     "import App from './src/App.vue'",
     '',
-    `// A host page imports /${plan.name}/navigator.js and mounts it: navigator.mount('#${plan.name}') (a selector)`,
-    'export const navigator = createVueNavigator(createApp(App))',
+    ...mountHint(plan),
+    ...(ts
+      ? [
+          "// The props, given here: the declarations other apps get (sail generate) cannot read App.vue's",
+          'export type Props = { title?: string }',
+          '',
+          'export const navigator = createVueNavigator<Props>(App)',
+        ]
+      : ['export const navigator = createVueNavigator(App)']),
     '',
   ].join('\n')
+}
 
-const vueComponent = (plan: AppPlan) =>
-  [
-    `<script setup${plan.language === 'ts' ? ' lang="ts"' : ''}>`,
+const vueComponent = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    `<script setup${ts ? ' lang="ts"' : ''}>`,
     ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
     "import { ref } from 'vue'",
+    '',
+    // The navigator's props: update() gives new ones, and the count stays
+    ts ? 'defineProps<{ title?: string }>()' : 'defineProps({ title: String })',
     '',
     ...(plan.cargo ? cargoUse(plan) : []),
     'const count = ref(0)',
@@ -130,23 +148,23 @@ const vueComponent = (plan: AppPlan) =>
     '',
     '<template>',
     `  <section class="${plan.name}">`,
-    `    <h1>${plan.name}</h1>`,
+    `    <h1>{{ title ?? '${plan.name}' }}</h1>`,
     ...(plan.cargo ? ['    <p v-if="cargo">{{ cargo.greeting }} at {{ cargo.time }}</p>'] : []),
     '    <button type="button" @click="count++">count is {{ count }}</button>',
     '  </section>',
     '</template>',
     '',
   ].join('\n')
+}
 
 const reactNavigator = (plan: AppPlan) =>
   [
-    "import { createReactNavigator } from 'mariner-fe/navigator'",
-    "import { createElement } from 'react'",
-    "import { createRoot } from 'react-dom/client'",
+    "import { createReactNavigator } from 'mariner-fe/navigator/react'",
     "import { App } from './src/App'",
     '',
-    `// A host page imports /${plan.name}/navigator.js and mounts it: navigator.mount('${plan.name}') (an element id)`,
-    'export const navigator = createReactNavigator(createRoot, createElement(App))',
+    ...mountHint(plan),
+    ...(plan.language === 'ts' ? ["// The props are App's: { title?: string }"] : []),
+    'export const navigator = createReactNavigator(App)',
     '',
   ].join('\n')
 
@@ -156,12 +174,12 @@ const reactComponent = (plan: AppPlan) =>
     "import { useState } from 'react'",
     '',
     ...(plan.cargo ? [...cargoUse(plan), ''] : []),
-    'export function App() {',
+    `export function App({ title = '${plan.name}' }${plan.language === 'ts' ? ': { title?: string }' : ''}) {`,
     '  const [count, setCount] = useState(0)',
     '',
     '  return (',
     `    <section className="${plan.name}">`,
-    `      <h1>${plan.name}</h1>`,
+    '      <h1>{title}</h1>',
     ...(plan.cargo
       ? ['      {cargo && (', '        <p>', '          {cargo.greeting} at {cargo.time}', '        </p>', '      )}']
       : []),
@@ -177,20 +195,20 @@ const reactComponent = (plan: AppPlan) =>
 const vanillaNavigator = (plan: AppPlan) => {
   const ts = plan.language === 'ts'
   return [
-    "import { defineNavigator } from 'mariner-fe/navigator'",
-    "import { render } from './src/app'",
+    "import { defineNavigator, resolveTarget } from 'mariner-fe/navigator'",
+    `import { render${ts ? ', type Props' : ''} } from './src/app'`,
     '',
-    `let target${ts ? ': HTMLElement | null' : ''} = null`,
-    '',
-    `// A host page imports /${plan.name}/navigator.js and mounts it: navigator.mount('${plan.name}') (an id or a selector)`,
-    'export const navigator = defineNavigator({',
-    '  mount(id) {',
-    `    target = document.getElementById(id) ?? document.querySelector${ts ? '<HTMLElement>' : ''}(id)`,
-    '    if (target) render(target)',
-    '  },',
-    '  unmount() {',
-    '    target?.replaceChildren()',
-    '    target = null',
+    ...(ts ? ['export type { Props }', ''] : []),
+    ...mountHint(plan),
+    `export const navigator = defineNavigator${ts ? '<Props>' : ''}({`,
+    '  // Each mount is one instance of the app: a page may mount it several times',
+    '  mount(target, props = {}) {',
+    '    const element = resolveTarget(target)',
+    '    const app = render(element, props)',
+    '    return {',
+    '      update: (next) => app.update(next),',
+    '      unmount: () => element.replaceChildren(),',
+    '    }',
     '  },',
     '})',
     '',
@@ -201,10 +219,10 @@ const vanillaApp = (plan: AppPlan) => {
   const ts = plan.language === 'ts'
   return [
     ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'", '', ...cargoUse(plan), ''] : []),
-    '/** Renders the app into its element */',
-    `export const render = (target${ts ? ': HTMLElement' : ''}) => {`,
+    ...(ts ? ['export type Props = { title?: string }', ''] : []),
+    '/** Renders the app into its element; `update` shows new props and keeps the count */',
+    `export const render = (target${ts ? ': Element' : ''}, props${ts ? ': Props' : ''}) => {`,
     "  const title = document.createElement('h1')",
-    `  title.textContent = '${plan.name}'`,
     '',
     '  let count = 0',
     "  const button = document.createElement('button')",
@@ -223,6 +241,11 @@ const vanillaApp = (plan: AppPlan) => {
           '  target.replaceChildren(title, greeting, button)',
         ]
       : ['  target.replaceChildren(title, button)']),
+    `  const update = (next${ts ? ': Props' : ''}) => {`,
+    `    title.textContent = next.title ?? '${plan.name}'`,
+    '  }',
+    '  update(props)',
+    '  return { update }',
     '}',
     '',
   ].join('\n')

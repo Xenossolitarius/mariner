@@ -6,20 +6,22 @@ import type { MarinerUserConfig } from '../../config'
 import {
   appsCheck,
   certificateCheck,
+  devViteServers,
   configsCheck,
-  defineConfigCheck,
   DOCTOR_GROUPS,
   type DoctorContext,
   fleetAppsCheck,
   fleetConfigCheck,
   hmrCheck,
+  hostTemplateCheck,
   importMapCheck,
-  keepsExports,
   linksCheck,
   namesCheck,
   navigatorsCheck,
   nodeCheck,
   portCheck,
+  releasesCheck,
+  exportsCheck,
   sharedInstalledCheck,
   sharedRangesCheck,
   typescriptCheck,
@@ -27,6 +29,7 @@ import {
   viteCheck,
 } from './checks'
 import type { DoctorApp } from './workspace'
+import { createNamesOnlyImportMapScript } from '../../server/import-map/names-only'
 
 let cwd: string
 const at = (...parts: string[]) => path.join(cwd, ...parts)
@@ -43,16 +46,13 @@ const touch = (file: string, seconds: number) => {
   fs.utimesSync(at(file), time, time)
 }
 
-/** What defineMarinerConfig() adds: the setting the define-config check looks for */
-const DEFINED = { build: { rolldownOptions: { preserveEntrySignatures: 'exports-only' } } } as MarinerUserConfig
-
 const app = (name: string, options: Partial<DoctorApp> = {}): DoctorApp => ({
   name,
   folder: `apps/${name}`,
   root: at('apps', name),
   configFile: 'mariner.config.ts',
   navigator: 'navigator.ts',
-  config: { ...DEFINED, mariner: name },
+  config: { mariner: name },
   ...options,
 })
 
@@ -145,22 +145,20 @@ describe('workspace', () => {
     })
   })
 
-  it("fails on a config without defineMarinerConfig(): its build would drop the navigator's exports", () => {
-    expect(keepsExports(DEFINED)).toBe(true)
-    expect(keepsExports({ mariner: 'x' })).toBe(false)
-    expect(keepsExports({ build: { rolldownOptions: { preserveEntrySignatures: false } } } as MarinerUserConfig)).toBe(
-      false,
-    )
-    expect(defineConfigCheck(context({ apps: [app('a')] })).status).toBe('ok')
-    expect(
-      defineConfigCheck(context({ apps: [app('a'), app('plain', { config: { mariner: 'plain' } })] })),
-    ).toMatchObject({
+  it("fails on an app named like one of Mariner's own URL segments", () => {
+    expect(namesCheck(context({ apps: [app('a'), app('_preview'), app('_shared')] }))).toMatchObject({
       status: 'fail',
-      details: ['plain: apps/plain/mariner.config.ts'],
-      fix: expect.stringContaining('defineMarinerConfig'),
+      title: "Apps named like a URL segment of Mariner's own (/_preview/, /_shared/)",
+      details: ['_preview: apps/_preview', '_shared: apps/_shared'],
+      fix: expect.stringContaining('_shared, _fleet, _preview, _releases, _mariner'),
     })
-    // A config that did not load is the configs check's
-    expect(defineConfigCheck(context({ apps: [app('a', { config: undefined })] })).status).toBe('skip')
+    // Another name starting with _ is an app's like any other
+    expect(namesCheck(context({ apps: [app('_admin')] })).status).toBe('ok')
+    // With two apps of one name too, every problem is listed
+    expect(namesCheck(context({ apps: [app('a'), app('a', { folder: 'other/a' }), app('_fleet')] })).details).toEqual([
+      'a: apps/a, other/a',
+      '_fleet: apps/_fleet',
+    ])
   })
 
   it('checks fleet.config.json and the apps its fleets name', () => {
@@ -197,7 +195,7 @@ describe('workspace', () => {
 
 describe('shared dependencies', () => {
   const sharing = (name: string, shared: MarinerUserConfig['shared']) =>
-    app(name, { config: { ...DEFINED, mariner: name, shared } })
+    app(name, { config: { mariner: name, shared } })
 
   it('skips without shared packages', () => {
     expect(sharedInstalledCheck(context({ apps: [app('a')] })).status).toBe('skip')
@@ -255,6 +253,58 @@ describe('dev server', () => {
     expect((await hmrCheck(context())).status).toBe('skip')
   })
 
+  it("counts one HMR port per Vite server: a shared fleet's apps share one, for sail dev's last selection", async () => {
+    const apps = [app('a'), app('b'), app('c'), app('d')]
+    const fleets = {
+      vue: { mode: 'shared' as const, apps: ['a', 'b', 'c'] },
+      legacy: { mode: 'isolated' as const, apps: ['c', 'd'] },
+    }
+    // No selection remembered: every app on its own server
+    expect(await hmrCheck(context({ apps, fleets }))).toMatchObject({
+      title: 'HMR ports 10001–10004 are free',
+      details: ['4 Vite servers for every app (sail dev --all)'],
+    })
+    // --all --fleet vue: a, b and c on one server, d on its own
+    expect(await hmrCheck(context({ apps, fleets, devSelection: { all: true, fleet: 'vue' } }))).toMatchObject({
+      title: 'HMR ports 10001–10002 are free',
+      details: ["2 Vite servers for sail dev's last selection, fleet vue's apps on one"],
+    })
+    // --fleet vue alone: its apps, one server
+    expect(await hmrCheck(context({ apps, fleets, devSelection: { fleet: 'vue' } }))).toMatchObject({
+      title: 'HMR port 10001 is free',
+    })
+    // An isolated fleet, or named apps: one each
+    expect(devViteServers(context({ apps, fleets, devSelection: { fleet: 'legacy' } })).servers).toBe(2)
+    expect(devViteServers(context({ apps, fleets, devSelection: { navigator: ['a', 'd'] } })).servers).toBe(2)
+    expect(
+      devViteServers(context({ apps, fleets, devSelection: { navigator: ['a', 'b', 'd'], fleet: 'vue' } })),
+    ).toEqual({
+      servers: 2,
+      fleet: 'vue',
+      remembered: true,
+    })
+  })
+
+  it('reads mariner.host.html: none, with the <!-- mariner --> placeholder, without one', () => {
+    expect(hostTemplateCheck(context())).toMatchObject({
+      id: 'host-template',
+      group: 'dev',
+      status: 'skip',
+      title: 'No mariner.host.html: preview pages show the apps on a plain page',
+    })
+    write('mariner.host.html', '<html><body><header>Site</header><!--  Mariner --></body></html>')
+    expect(hostTemplateCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'mariner.host.html: preview pages show the apps in it, at <!-- mariner -->',
+    })
+    write('mariner.host.html', '<html><body><header>Site</header></body></html>')
+    expect(hostTemplateCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'mariner.host.html has no <!-- mariner --> placeholder: preview pages put the apps at the end of <body>',
+      fix: expect.stringContaining('<!-- mariner -->'),
+    })
+  })
+
   describe('certificateCheck', () => {
     const FILE = 'node_modules/.mariner/_pem.key'
     const DAY = 24 * 60 * 60 * 1000
@@ -274,30 +324,36 @@ describe('dev server', () => {
       expired = { pem: key + cert, validTo: notAfterDate.getTime() }
     })
 
-    it('skips without one, and tells a valid, a renewed and a stuck one apart', () => {
+    it('skips without one, and tells a valid one from one the next sail dev --https replaces, by its dates', () => {
       expect(certificateCheck(context()).status).toBe('skip')
       write(FILE, expired.pem)
-      // Before it expired
-      expect(certificateCheck(context({ now: expired.validTo - 2 * DAY }))).toMatchObject({
+      // Valid for more than two days
+      expect(certificateCheck(context({ now: expired.validTo - 5 * DAY }))).toMatchObject({
         status: 'ok',
         title: expect.stringMatching(/^HTTPS certificate valid until \d{4}-\d\d-\d\d$/),
       })
-      // Expired in a file sail dev --https still reuses (younger than 30 days): browsers refuse it
-      expect(certificateCheck(context())).toMatchObject({
-        status: 'warn',
-        title: expect.stringMatching(/and sail dev --https still uses it$/),
-        fix: `Delete ${FILE}: sail dev --https makes a new one`,
-      })
-      // Expired in an old file: replaced on the next start
-      expect(certificateCheck(context({ now: Date.now() + 31 * DAY }))).toMatchObject({
+      // Expires within two days: replaced on the next start
+      expect(certificateCheck(context({ now: expired.validTo - DAY }))).toMatchObject({
         status: 'ok',
-        title: expect.stringMatching(/sail dev --https makes a new one$/),
+        title: expect.stringMatching(
+          /^HTTPS certificate expires on \d{4}-\d\d-\d\d: sail dev --https makes a new one$/,
+        ),
+      })
+      // Expired, whatever the file's age: replaced on the next start
+      expect(certificateCheck(context())).toMatchObject({
+        status: 'ok',
+        title: expect.stringMatching(
+          /^HTTPS certificate expired on \d{4}-\d\d-\d\d: sail dev --https makes a new one$/,
+        ),
       })
     })
 
-    it('warns about a file without a certificate', () => {
+    it('says a file without a certificate is replaced', () => {
       write(FILE, 'not a certificate')
-      expect(certificateCheck(context())).toMatchObject({ status: 'warn', title: `${FILE} holds no certificate` })
+      expect(certificateCheck(context())).toMatchObject({
+        status: 'ok',
+        title: `${FILE} holds no certificate: sail dev --https makes a new one`,
+      })
     })
   })
 })
@@ -329,7 +385,7 @@ describe('types', () => {
       status: 'warn',
       title: '.mariner/mariner.d.ts is out of date',
       details: ['b: not in it', 'gone: no such app any more'],
-      fix: 'sail generate --all (in sail dev, press t)',
+      fix: 'sail generate --all (sail dev keeps them current as navigators change; t generates them all)',
     })
     write('.mariner/mariner.d.ts', declaring('a', 'b'))
     touch('.mariner/mariner.d.ts', 0)
@@ -373,13 +429,124 @@ describe('build', () => {
     })
   })
 
-  it('a linked build needs no import map, and does not read one', () => {
-    write('dist/a/mariner-manifest.json', { name: 'a', links: 'pinned' })
-    expect(importMapCheck(context())).toMatchObject({ status: 'skip', title: 'dist: linked, no import map needed' })
+  it('a linked build has the names-only importmap.js, naming each live app; a full map left there is flagged', () => {
+    write('dist/a/mariner-manifest.json', { name: 'a', entry: 'navigator.js', links: 'pinned' })
+    touch('dist/a/mariner-manifest.json', -60)
+    expect(importMapCheck(context())).toMatchObject({
+      status: 'skip',
+      title: 'dist: linked, no importmap.js (optional: sail link writes the names-only one)',
+    })
+    write('dist/importmap.js', createNamesOnlyImportMapScript({ apps: ['a'], releases: {}, fallback: '/' }))
+    expect(importMapCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist/importmap.js: the names-only map, naming 1 app',
+    })
+    write('dist/b/mariner-manifest.json', { name: 'b', entry: 'navigator.js', links: 'pinned' })
+    expect(importMapCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist/importmap.js (the names-only map) is out of date',
+      details: ['b: not in it'],
+      fix: 'sail link (sail build writes it too)',
+    })
     write('dist/importmap.json', { imports: {} })
     expect(importMapCheck(context())).toMatchObject({
       status: 'warn',
-      title: 'dist/importmap.json: linked code does not read it',
+      title: "dist/importmap.json: an --import-map build's map, which linked code does not read",
+    })
+    // An --import-map build's importmap.js, without its json: the full map's script is told apart by its content
+    fs.rmSync(at('dist/importmap.json'))
+    write('dist/importmap.js', '// Generated by Mariner: adds the import map to this page.')
+    expect(importMapCheck(context()).title).toBe(
+      "dist/importmap.js: an --import-map build's map, which linked code does not read",
+    )
+  })
+
+  it('checks the releases: each can go live, the live ones are recorded, the index and canaries match', async () => {
+    expect(releasesCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
+    write('dist/a/navigator.js', 'export const navigator = 1')
+    write('dist/a/navigator-Aaaaaaaa.js', 'export const navigator = 1')
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'skip',
+      title: 'dist: no releases (sail build records one per app)',
+    })
+    const manifest = {
+      version: 1,
+      name: 'a',
+      entry: 'navigator-Aaaaaaaa.js',
+      exports: ['navigator'],
+      files: ['navigator-Aaaaaaaa.js'],
+      integrity: {},
+      navigators: [],
+      shared: {},
+      cargo: null,
+      links: 'pinned',
+    }
+    const record = (id: string, extra: object = {}) =>
+      write(`dist/_releases/a/${id}/release.json`, {
+        version: 1,
+        app: 'a',
+        id,
+        at: '2026-12-01T10:00:00.000Z',
+        manifest,
+        ...extra,
+      })
+    record('v1')
+    record('v2', { manifest: { ...manifest, entry: 'navigator-Bbbbbbbb.js', files: ['navigator-Bbbbbbbb.js'] } })
+    write('dist/a/mariner-manifest.json', {
+      ...manifest,
+      entry: 'navigator.js',
+      files: [],
+      release: { id: 'v1', at: '' },
+    })
+    write('dist/_releases/a/canary.json', { release: 'v9', share: 10 })
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist: releases that cannot go live, or an index out of date',
+      details: [
+        '_releases/mariner-releases.json does not match the records (a merged dir)',
+        'a@v2: 1 file missing (a/navigator-Bbbbbbbb.js)',
+        'a: its canary names v9, which it does not have',
+      ],
+    })
+    write('dist/_releases/a/canary.json', { release: 'v2', share: 10 })
+    write('dist/a/navigator-Bbbbbbbb.js', 'export const navigator = 2')
+    const { indexReleases } = await import('../../server/releases/records')
+    await indexReleases(at('dist'))
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 2 releases of 1 app, canary a@v2 10%',
+    })
+  })
+
+  it("checks each app's imports of the others against their exports, as sail check does", () => {
+    expect(exportsCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
+    const manifest = (name: string, exports: string[], imports?: Record<string, string[]>) =>
+      write(`dist/${name}/mariner-manifest.json`, {
+        version: 1,
+        name,
+        entry: 'navigator.js',
+        exports,
+        files: [],
+        integrity: {},
+        navigators: [],
+        shared: {},
+        cargo: null,
+        ...(imports && { imports }),
+      })
+    manifest('shared', ['pinia'])
+    expect(exportsCheck(context())).toMatchObject({ status: 'skip', title: expect.stringContaining('built before') })
+
+    manifest('app1', ['navigator'], { shared: ['pinia', 'useCounter'] })
+    expect(exportsCheck(context())).toMatchObject({
+      status: 'fail',
+      title: "dist: 1 import of another app's navigator not exported",
+      details: ['app1 imports useCounter from navigator:shared, which shared does not export'],
+      fix: expect.stringContaining('sail check'),
+    })
+    manifest('shared', ['pinia', 'useCounter'])
+    expect(exportsCheck(context())).toMatchObject({
+      status: 'ok',
+      title: "dist: every import of another app's navigator is exported (1 pair)",
     })
   })
 
@@ -521,7 +688,6 @@ describe('DOCTOR_GROUPS', () => {
       'configs',
       'navigators',
       'names',
-      'define-config',
       'fleet-config',
       'fleet-apps',
       'vite',
@@ -530,9 +696,12 @@ describe('DOCTOR_GROUPS', () => {
       'dev-port',
       'hmr-ports',
       'https-cert',
+      'host-template',
       'types',
       'links',
       'import-map',
+      'releases',
+      'exports',
     ])
   })
 })

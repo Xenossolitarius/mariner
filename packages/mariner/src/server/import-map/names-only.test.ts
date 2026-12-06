@@ -1,0 +1,263 @@
+import { describe, it, expect, vi } from 'vitest'
+import vm from 'node:vm'
+import {
+  appDirsOf,
+  createFullImportMapScript,
+  createNamesOnlyImportMapScript,
+  isNamesOnlyImportMap,
+  namesOnlyMapApps,
+  OVERRIDES_MARKER,
+  takesOverrides,
+  withChosenReleases,
+} from './names-only'
+
+/**
+ * Runs an import map script as a page would: loaded from `src`, on a page at `href`. Resolves with the map
+ * it inserted, what it kept for the tab, and what it logged
+ */
+const run = (
+  source: string,
+  options: {
+    src?: string
+    href?: string
+    stored?: string
+    nonce?: string
+    metaNonce?: string
+    /** es-module-shims' options on the page (`window.esmsInitOptions`) */
+    esms?: { shimMode?: boolean }
+    /** A `module-shim` or `importmap-shim` script on the page before this one */
+    shimScript?: boolean
+  } = {},
+) => {
+  const href = options.href ?? 'https://www.example.com/page'
+  const inserted: { type?: string; textContent?: string; nonce?: string }[] = []
+  const storage = new Map<string, string>(options.stored ? [['mariner-releases', options.stored]] : [])
+  const read = vi.fn((key: string) => storage.get(key) ?? null)
+  const console = { info: vi.fn(), warn: vi.fn() }
+  const window: { __MARINER__?: { releases?: Record<string, string> }; esmsInitOptions?: object } = {
+    ...(options.esms ? { esmsInitOptions: options.esms } : {}),
+  }
+  vm.runInNewContext(source, {
+    window,
+    document: {
+      currentScript:
+        options.src === undefined
+          ? null
+          : {
+              src: options.src,
+              nonce: options.nonce ?? '',
+              parentNode: {},
+              after: (node: object) => inserted.push(node),
+            },
+      // <meta property="csp-nonce" nonce="…">: the nonce property (the attribute is hidden once a policy applies)
+      querySelector: (selector: string) => {
+        if (selector.startsWith('meta') && options.metaNonce) {
+          return { nonce: options.metaNonce, getAttribute: () => '', content: '' }
+        }
+        return selector.includes('module-shim') && options.shimScript ? {} : null
+      },
+      createElement: () => ({
+        setAttribute(this: Record<string, string>, name: string, value: string) {
+          this[name] = value
+        },
+      }),
+      head: { appendChild: (node: object) => inserted.push(node) },
+    },
+    location: { href, search: new URL(href).search },
+    URL,
+    URLSearchParams,
+    sessionStorage: {
+      getItem: read,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+    console,
+  })
+  const [map] = inserted
+  return {
+    map: JSON.parse(map.textContent!) as { imports: Record<string, string>; integrity?: Record<string, string> },
+    type: map.type,
+    nonce: map.nonce,
+    storage,
+    read,
+    console,
+    /** What it noted for the page: the release each app runs */
+    releases: window.__MARINER__?.releases,
+  }
+}
+
+const SRC = 'https://mfe.example.com/cdn/importmap.js'
+const releases = { app1: { v1: 'navigator-11111111.js', 'pr-123': 'navigator-pr123pr1.js' } }
+const namesOnly = (chosen?: Record<string, string>) =>
+  createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], releases, chosen, fallback: '/cdn/' })
+/** Without releases: overrides off (the default of a build) */
+const closed = (chosen?: Record<string, string>) =>
+  createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], chosen, fallback: '/cdn/' })
+
+describe('the names-only importmap.js', () => {
+  it("maps navigator:<app> to each app's navigator.js, from its own URL (no pointers, no integrity)", () => {
+    const { map, type } = run(namesOnly(), { src: SRC })
+    expect(type).toBe('importmap')
+    expect(map).toEqual({
+      imports: {
+        'navigator:app1': 'https://mfe.example.com/cdn/app1/navigator.js',
+        'navigator:app2': 'https://mfe.example.com/cdn/app2/navigator.js',
+      },
+    })
+    // Without currentScript (a module, run by hand): the dir's path on the page's origin
+    expect(run(namesOnly()).map.imports['navigator:app1']).toBe('https://www.example.com/cdn/app1/navigator.js')
+  })
+
+  it('without releases (overrides off) has no release list and never reads ?mariner= or the tab', () => {
+    const source = closed()
+    expect(takesOverrides(source)).toBe(false)
+    expect(source).not.toContain('var releases')
+    expect(source).not.toContain('sessionStorage')
+    const { map, read, console } = run(source, {
+      src: SRC,
+      stored: '{"app1":"v1"}',
+      href: 'https://www.example.com/?mariner=app1@pr-123',
+    })
+    expect(map.imports['navigator:app1']).toBe('https://mfe.example.com/cdn/app1/navigator.js')
+    expect(read).not.toHaveBeenCalled()
+    expect(console.info).not.toHaveBeenCalled()
+    // sail serve's choice still applies (a canary)
+    expect(run(closed({ app1: 'navigator-11111111.js' }), { src: SRC }).map.imports['navigator:app1']).toMatch(
+      /navigator-11111111\.js$/,
+    )
+    // With releases it says so in its first lines: what sail link and sail map keep
+    expect(namesOnly().split('\n').slice(0, 2)).toEqual(['// mariner-import-map: names-only', OVERRIDES_MARKER])
+    expect(takesOverrides(namesOnly())).toBe(true)
+  })
+
+  it("puts the page's CSP nonce on the import map: the csp-nonce meta, else its own script's", () => {
+    expect(run(namesOnly(), { src: SRC }).nonce).toBeUndefined()
+    expect(run(namesOnly(), { src: SRC, nonce: 'from-script' }).nonce).toBe('from-script')
+    expect(run(namesOnly(), { src: SRC, nonce: 'from-script', metaNonce: 'from-meta' }).nonce).toBe('from-meta')
+    expect(run(createFullImportMapScript({ imports: {}, integrity: {} }), { src: SRC, nonce: 'n1' }).nonce).toBe('n1')
+  })
+
+  it('is told apart from a full map by its first line', () => {
+    expect(isNamesOnlyImportMap(namesOnly())).toBe(true)
+    expect(namesOnlyMapApps(namesOnly())).toEqual(['app1', 'app2'])
+    const full = createFullImportMapScript({ imports: {}, integrity: {} })
+    expect(isNamesOnlyImportMap(full)).toBe(false)
+    expect(namesOnlyMapApps(full)).toBeNull()
+  })
+
+  it('?mariner=app1@pr-123 on the page picks a release: the name and the stable URL (cross-app imports) both', () => {
+    const { map, storage, console } = run(namesOnly(), {
+      src: SRC,
+      href: 'https://www.example.com/page?mariner=app1@pr-123',
+    })
+    const release = 'https://mfe.example.com/cdn/app1/navigator-pr123pr1.js'
+    expect(map.imports['navigator:app1']).toBe(release)
+    expect(map.imports['https://mfe.example.com/cdn/app1/navigator.js']).toBe(release)
+    expect(map.imports['navigator:app2']).toBe('https://mfe.example.com/cdn/app2/navigator.js')
+    // Kept for the tab, and said in the console
+    expect(storage.get('mariner-releases')).toBe('{"app1":"pr-123"}')
+    expect(console.info).toHaveBeenCalledWith(expect.stringContaining('app1 runs release pr-123'))
+  })
+
+  it('keeps the override for the tab; app@current drops one, an empty ?mariner= all; an unknown release warns', () => {
+    const stored = '{"app1":"v1"}'
+    expect(run(namesOnly(), { src: SRC, stored }).map.imports['navigator:app1']).toMatch(/navigator-11111111\.js$/)
+    const dropped = run(namesOnly(), { src: SRC, stored, href: 'https://www.example.com/?mariner=app1@current' })
+    expect(dropped.map.imports['navigator:app1']).toMatch(/app1\/navigator\.js$/)
+    expect(dropped.storage.has('mariner-releases')).toBe(false)
+    expect(run(namesOnly(), { src: SRC, stored, href: 'https://www.example.com/?mariner=' }).storage.size).toBe(0)
+    const unknown = run(namesOnly(), { src: SRC, href: 'https://www.example.com/?mariner=app1@nope' })
+    expect(unknown.map.imports['navigator:app1']).toMatch(/app1\/navigator\.js$/)
+    expect(unknown.console.warn).toHaveBeenCalledWith(expect.stringContaining('app1 has no release nope'))
+  })
+
+  it("takes sail serve's choice for the request, which an override on the page still wins over", () => {
+    const chosen = namesOnly({ app1: 'navigator-11111111.js' })
+    expect(run(chosen, { src: SRC }).map.imports['navigator:app1']).toMatch(/navigator-11111111\.js$/)
+    const overridden = run(chosen, { src: SRC, href: 'https://www.example.com/?mariner=app1@pr-123' })
+    expect(overridden.map.imports['navigator:app1']).toMatch(/navigator-pr123pr1\.js$/)
+  })
+
+  it('notes the release each app runs for the page (window.__MARINER__.releases): live, chosen, overridden', () => {
+    const live = createNamesOnlyImportMapScript({
+      apps: ['app1', 'app2'],
+      releases,
+      running: { app1: 'v1', app2: 'v7' },
+      fallback: '/cdn/',
+    })
+    expect(run(live, { src: SRC }).releases).toEqual({ app1: 'v1', app2: 'v7' })
+    // ?mariner= replaces its app's; an unknown release leaves it as it was
+    expect(run(live, { src: SRC, href: 'https://www.example.com/?mariner=app1@pr-123' }).releases).toEqual({
+      app1: 'pr-123',
+      app2: 'v7',
+    })
+    expect(run(live, { src: SRC, href: 'https://www.example.com/?mariner=app2@nope' }).releases).toEqual({
+      app1: 'v1',
+      app2: 'v7',
+    })
+    // None known: an empty record, nothing invented
+    expect(run(closed(), { src: SRC }).releases).toEqual({})
+    // The full map's script too
+    const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, { app1: 'canary-1' })
+    expect(run(full, { src: SRC }).releases).toEqual({ app1: 'canary-1' })
+  })
+})
+
+describe('the full importmap.js (--import-map)', () => {
+  const map = {
+    imports: {
+      '/cdn/app1/navigator.js': '/cdn/app1/navigator-Hhhhhhhh.js',
+      'navigator:app1': '/cdn/app1/navigator-Hhhhhhhh.js',
+    },
+    integrity: { '/cdn/app1/navigator-Hhhhhhhh.js': 'sha384-live' },
+  }
+
+  it('carries the releases, with their integrity, for ?mariner=', () => {
+    const dirs = appDirsOf(map.imports, ['app1', 'app2'])
+    expect(dirs).toEqual({ app1: '/cdn/app1/' })
+    const script = createFullImportMapScript(map, { app1: { 'pr-1': ['navigator-Pppppppp.js', 'sha384-pr'] } }, dirs)
+    expect(run(script, { src: SRC }).map).toEqual(map)
+    const { map: overridden } = run(script, { src: SRC, href: 'https://www.example.com/?mariner=app1@pr-1' })
+    expect(overridden.imports).toEqual({
+      '/cdn/app1/navigator.js': '/cdn/app1/navigator-Pppppppp.js',
+      'navigator:app1': '/cdn/app1/navigator-Pppppppp.js',
+    })
+    expect(overridden.integrity!['/cdn/app1/navigator-Pppppppp.js']).toBe('sha384-pr')
+    expect(takesOverrides(script)).toBe(true)
+    // Without releases: ?mariner= is ignored
+    const closedFull = createFullImportMapScript(map, undefined, dirs)
+    expect(takesOverrides(closedFull)).toBe(false)
+    expect(run(closedFull, { src: SRC, href: 'https://www.example.com/?mariner=app1@pr-1' }).map).toEqual(map)
+  })
+
+  it('withChosenReleases maps the releases sail serve chose into a copy of the map', () => {
+    const chosen = withChosenReleases(
+      map,
+      { app1: '/cdn/app1/' },
+      { app1: { entry: 'navigator-Pppppppp.js', integrity: 'sha384-pr' } },
+    )
+    expect(chosen.imports['navigator:app1']).toBe('/cdn/app1/navigator-Pppppppp.js')
+    expect(chosen.imports['/cdn/app1/navigator.js']).toBe('/cdn/app1/navigator-Pppppppp.js')
+    expect(chosen.integrity['/cdn/app1/navigator-Pppppppp.js']).toBe('sha384-pr')
+    expect(map.imports['navigator:app1']).toBe('/cdn/app1/navigator-Hhhhhhhh.js')
+  })
+})
+
+describe('es-module-shims in shim mode', () => {
+  const full = createFullImportMapScript({ imports: { 'navigator:app1': '/cdn/app1/navigator-1.js' }, integrity: {} })
+
+  it('both scripts insert an importmap-shim when the page asked for shim mode before them', () => {
+    for (const source of [namesOnly(), full]) {
+      expect(run(source, { src: SRC, esms: { shimMode: true } }).type).toBe('importmap-shim')
+      expect(run(source, { src: SRC, shimScript: true }).type).toBe('importmap-shim')
+    }
+  })
+
+  it('never otherwise: an importmap-shim would turn es-module-shims as a polyfill into shim mode', () => {
+    for (const source of [namesOnly(), full]) {
+      expect(run(source, { src: SRC }).type).toBe('importmap')
+      expect(run(source, { src: SRC, esms: {} }).type).toBe('importmap')
+      expect(run(source, { src: SRC, esms: { shimMode: false } }).type).toBe('importmap')
+    }
+  })
+})

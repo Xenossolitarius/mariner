@@ -8,7 +8,7 @@ Mariner builds each microfrontend into a standalone navigator that can be deploy
 sail build --all
 ```
 
-This builds every discovered app into `dist/{appname}/` and the [shared dependencies](./shared-dependencies) into `dist/_shared/`, then links them: every import of a shared package names its content-hashed module.
+This builds every discovered app into `dist/{appname}/` and the [shared dependencies](./shared-dependencies) into `dist/_shared/`, then links them: every import of a shared package names its content-hashed module. It also writes `dist/mariner-island.js`, the [`<mariner-island>`](./islands) runtime.
 
 ## One Script Tag
 
@@ -26,7 +26,7 @@ That one import loads everything app1 links: its chunks, the shared packages it 
 
 ## Progress and Summary
 
-In a terminal, `sail build` shows a live task list: each running build with a spinner, its time and the last lines of its Vite output, the apps still waiting for a thread, and a row per app as it ends:
+In a terminal, `sail build` shows a live task list: each running build with a spinner, its time and the last lines of its Vite output, the apps still waiting for a thread and the ones built, then a row per app once the link step has run (so the sizes are the linked ones, as `--json` reports them; an app that fails gets its row at once):
 
 ```
 ◇  Building 8 apps on 4 threads
@@ -39,14 +39,23 @@ In a terminal, `sail build` shows a live task list: each running build with a sp
 │  ✔ app1           6.54 kB  gz  3.06 kB    74 ms
 │  ✔ app2           9.14 kB  gz  3.66 kB   247 ms
 ◇  _shared: pinia@4 · react-dom@19 · react@19 · vue@3   linked: 9 imports pinned · 7 modules rewritten
+◇  released: 8 apps (sail releases lists them)
 │
 └  Done in 458 ms
 ```
 
-A row gives the size of the app's entry module (`navigator.js`, what a page loads first; `navigator-[hash].js` with `--import-map`) and its gzip size, then how long its build took (without the time it waited for a thread). An app of a [shared fleet](#shared-fleet-build) names its fleet after the time; the fleet's apps are one build, shown as one task while it runs.
+The last step records a [release](./releases) of each app built (`--release <id>` names it, `--no-promote` keeps the live one live, `--no-release` records none): `released: v1.4.0 of 8 apps`, or `3 apps unchanged` for apps whose output is the same as the live release's.
+
+A row gives the size of the app's entry module (`navigator.js`, what a page loads first, as linked; `navigator-[hash].js` with `--import-map`) and its gzip size, then how long its build took (without the time it waited for a thread). The apps of a [shared fleet](#shared-fleet-build) are one build, shown as one task while it runs: their rows name the fleet, and the fleet's build time is on a line under them, once:
+
+```
+│  ✔ app1           6.54 kB  gz  3.06 kB            shared-vue
+│  ✔ app2           9.14 kB  gz  3.66 kB            shared-vue
+│    shared-vue: one Vite build for 2 apps · 412 ms
+```
 
 - **✔** built
-- **▲** built with warnings, listed under the row: a Vite or plugin warning naming the app, a [cargo](./cargo) that failed (so `useCargo()` returns `null`), a navigator or shared package the dist dir does not have, a shared version the app's declared range does not accept. Warnings no single app is responsible for (a shared fleet's own, the shared dependencies', shared packages that import each other in a cycle) get a row of their own: `▲ shared-vue: …`
+- **▲** built with warnings, listed under the row: a Vite or plugin warning naming the app, a [cargo](./cargo) that failed (so `useCargo()` returns `null`), a navigator or shared package the dist dir does not have, a file the app's `mariner-manifest.json` lists that the dist dir lost (build that app again), a shared version the app's declared range does not accept. Warnings no single app is responsible for (a shared fleet's own, the shared dependencies', shared packages that import each other in a cycle) get a row of their own: `▲ shared-vue: …`
 - **✖** failed: the row keeps the build's output and its error
 
 ```
@@ -79,10 +88,11 @@ built   tailwind-vue   12.9 kB  gz  4.08 kB    88 ms  shared-vue
 built   app1           6.62 kB  gz  3.02 kB    88 ms  shared-vue
 _shared: pinia@4 (4.1.0) · react-dom@19 (19.3.1) · react@19 (19.3.1) · vue@3 (3.5.47) · 86 ms
 linked: 9 imports pinned · 7 modules rewritten · 25 ms
+released: 8 apps (sail releases lists them) · 4 ms
 Done in 444 ms
 ```
 
-With `--import-map`, the last lines are `import map: dist/importmap.json · 21 entries` instead of `linked: …`.
+With `--import-map`, the line after the releases is `import map: dist/importmap.json · 21 entries`, and there is no `linked: …` line.
 
 On stderr: `warning: app2: cargo failed in 13 ms, …`, `error: checkout: …` after the failed build's output, and `Build failed: 1 of 3 apps · …`.
 
@@ -127,26 +137,35 @@ sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
   "links": "pinned",
   "link": { "status": "linked", "mode": "pinned", "pinned": 9, "relinked": 7, "apps": 8, "packages": 4, "ms": 25 },
   "importMap": null,
+  "releases": {
+    "status": "recorded",
+    "promoted": true,
+    "apps": [{ "name": "app1", "id": "20261206-101500-3fa94c1e", "recorded": true, "live": true, "previous": null }],
+    "ms": 4
+  },
   "warnings": [],
   "totals": { "apps": 8, "built": 8, "failed": 0, "warnings": 0, "errors": 0 }
 }
 ```
 
-| Field                          | Meaning                                                                                                                                                                                              |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`                      | The report's shape (`1`)                                                                                                                                                                             |
-| `ok`                           | `false` when an app, the shared dependencies, the link step or the import map failed (the exit code is then `1`)                                                                                     |
-| `threads`                      | Worker threads (`0` when only shared fleets were built)                                                                                                                                              |
-| `apps[]`                       | In build order. `fleet`: the shared fleet it was built with. `status`: `built` or `failed` (with `error`)                                                                                            |
-| `apps[].entry`                 | The entry module, as linked: `file`, `bytes`, `gzip` (level 9, as Vite measures). `null` for a failed app                                                                                            |
-| `apps[].files`, `apps[].bytes` | The app's files (entry, chunks, assets) and their total size                                                                                                                                         |
-| `apps[].warnings[]`            | `{ code, message }`; `code`: `vite`, `cargo`, `shared-range`, `missing-navigator` or `missing-shared`                                                                                                |
-| `shared`                       | `status`: `built`, `failed` (with `error`) or `skipped` (an app failed); `packages`: each built `name@line` with its `version` and the apps that share it                                            |
-| `links`                        | `pinned` (the default) or `pointer` (`--import-map`)                                                                                                                                                 |
-| `link`                         | The link step over the dist dir: `status` (`linked` or `failed`, with `error`), `pinned` (imports of shared packages that name a hashed module), `relinked` (modules it rewrote), `apps`, `packages` |
-| `importMap`                    | `null` without `--import-map`. Else `status`: `written`, `failed` or `skipped`; `path` (relative to the working directory), `entries` (its `imports`), `apps` (every built app of the dist dir)      |
-| `warnings[]`                   | Warnings no app of this build is responsible for: `{ source, code, message }`, `source` being a shared fleet, `_shared`, a shared package (`link-cycle`), or an app of the dist dir not built now    |
-| `totals`                       | `apps`, `built`, `failed`, `warnings` (every warning, the apps' included), `errors`                                                                                                                  |
+| Field                          | Meaning                                                                                                                                                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                      | The report's shape (`1`)                                                                                                                                                                                                         |
+| `ok`                           | `false` when an app, the shared dependencies, the link step, the import map or the releases failed (the exit code is then `1`)                                                                                                   |
+| `threads`                      | Worker threads (`0` when only shared fleets were built)                                                                                                                                                                          |
+| `apps[]`                       | In build order. `fleet`: the shared fleet it was built with. `status`: `built` or `failed` (with `error`)                                                                                                                        |
+| `apps[].entry`                 | The entry module, as linked: `file`, `bytes`, `gzip` (level 9, as Vite measures). `null` for a failed app                                                                                                                        |
+| `apps[].files`, `apps[].bytes` | The app's files (entry, chunks, assets) and their total size                                                                                                                                                                     |
+| `apps[].warnings[]`            | `{ code, message }`; `code`: `vite`, `cargo`, `shared-range`, `missing-navigator`, `missing-shared`, `missing-file` (a file its manifest lists that the dist dir does not have) or `breaking-export` ([below](#breaking-export)) |
+| `shared`                       | `status`: `built`, `failed` (with `error`) or `skipped` (an app failed); `packages`: each built `name@line` with its `version` and the apps that share it                                                                        |
+| `links`                        | `pinned` (the default) or `pointer` (`--import-map`)                                                                                                                                                                             |
+| `link`                         | The link step over the dist dir: `status` (`linked` or `failed`, with `error`), `pinned` (imports of shared packages that name a hashed module), `relinked` (modules it rewrote), `apps`, `packages`                             |
+| `importMap`                    | `null` without `--import-map`. Else `status`: `written`, `failed` or `skipped`; `path` (relative to the working directory), `entries` (its `imports`), `apps` (every built app of the dist dir)                                  |
+| `releases`                     | `null` with `--no-release`. Else `status`: `recorded`, `failed` (with `error`) or `skipped`; `promoted`; `apps[]`: `name`, `id`, `recorded` (`false`: the output is the live release's), `live`, `previous`                      |
+| `warnings[]`                   | Warnings no app of this build is responsible for: `{ source, code, message }`, `source` being a shared fleet, `_shared`, a shared package (`link-cycle`), or an app of the dist dir not built now                                |
+| `totals`                       | `apps`, `built`, `failed`, `warnings` (every warning, the apps' included), `errors`                                                                                                                                              |
+
+An island runtime that could not be written is a warning too: `source` `mariner-island.js`, `code` `island`.
 
 Paths and times are relative and in milliseconds. The types ship with `mariner-fe`:
 
@@ -171,6 +190,7 @@ sail build --fleet test
 
 ```
 dist/
+  mariner-island.js           # the <mariner-island> runtime
   _shared/                    # dependencies apps share by URL
     vue@3/index-muxI2Ppv.js   # content-hashed
   app1/
@@ -190,6 +210,7 @@ dist/
 5. Output lands in `dist/{appname}/`
 6. Shared dependencies are built into `dist/_shared/`
 7. The [link step](#navigator-js-and-the-link-step) points every import of a shared package, in the whole dist dir, at its hashed module (with `--import-map`: the import map is written instead)
+8. The [island](./islands) runtime is written as `dist/mariner-island.js`, in both modes (a failure is a warning: the apps work without it)
 
 **Plugins applied per app:**
 
@@ -309,19 +330,20 @@ sail build --all --threads 8
 // dist/app1/navigator.js (simplified)
 import { ref } from '/_shared/vue@3/index-muxI2Ppv.js' // a shared dependency, by its hashed module
 import { pinia } from '/shared/navigator.js' // another app, by its navigator.js
-export const navigator = { mount(id) { ... }, unmount() { ... } }
+export const navigator = { mount(target, props) { ... } } // returns { update, unmount }
 export const cargo = { greeting: 'Hello' } // baked cargo data (non-SSR)
 ```
 
 The app is built importing the shared packages by their stable URLs (`/_shared/vue@3/index.js`). Once the shared dependencies are built, `sail build` links the whole dist dir, not only the apps it built: Rolldown's parser finds every import in every app module, shared fleet chunk and shared package (static imports, re-exports, `import()` of a string), and each import of a shared package is rewritten to name its content-hashed module. Shared packages are linked to each other the same way (pinia → vue, react-dom → react), each after the ones it imports: a module whose imports changed gets a new hash, and the modules that import it name the new one. Each manifest records what was pinned (`pins`), so linking again after a package was rebuilt finds those imports; linking a linked dir changes nothing.
 
-Apps are never pinned to each other: `/shared/navigator.js` stays as it is. A page has one instance of each app whichever apps import it, and a new build of an app reaches every app that imports it.
+Apps are never pinned to each other: `/shared/navigator.js` stays as it is. A page loads one copy of each app's module whichever apps import it, and a new build of an app reaches every app that imports it.
 
-Caching follows: `navigator.js` changes with every build of its app, so serve it with `no-cache`. Everything else the build writes is content-hashed (chunks, assets, every module of `_shared/`): cache it forever. [`sail serve`](./serve-mode#caching) does both.
+Caching follows: `navigator.js` changes with every build of its app, so serve it with `no-cache`, and so is `mariner-island.js`, the island runtime, whose URL stays the same too. Everything else the build writes is content-hashed (chunks, assets, every module of `_shared/`): cache it forever. [`sail serve`](./serve-mode#caching) does both.
 
 ### What Linking Means for Deployments
 
-- **An app goes live by its `navigator.js`.** Deploying a new build of an app changes its `navigator.js`; host pages and the apps that import it load the new one on their next load, without a change.
+- **An app goes live by its `navigator.js`.** Deploying a new build of an app changes its `navigator.js`; host pages and the apps that import it load the new one on their next load, without a change. The build before stays in the dir as a [release](./releases): `sail rollback` puts it back.
+- **Content-hashed files stay.** A build no longer deletes what an earlier one wrote (a page or a release may still load it); `sail link --prune` deletes what nothing kept needs.
 - **Shared packages are pinned.** Rebuilding `_shared/` (a new version installed, an app that starts sharing a package or a subpath) gives its modules new hashes, and every module that imports them must name the new ones. `sail build` relinks the whole dist dir every time, including the apps it did not build. For a dist dir merged from separate builds, run [`sail link`](#sail-link).
 - **Apps on one page should come from one linked dir.** Two apps share a package's instance (one Vue, one React, one store) only when they import the same hashed module. Apps built and linked separately, then put on one page, can load two copies of a singleton: link them together.
 - **Packages that import each other** in a cycle keep the stable URL on those imports (a hash cannot name its own); the link step writes the pointers those imports need and warns (`link-cycle`).
@@ -334,7 +356,11 @@ Caching follows: `navigator.js` changes with every build of its app, so serve it
 sail link --dist dist --rootBase mfe
 ```
 
-It indexes `_shared/` again from each package's `mariner-package.json` (merging overwrote `_shared/mariner-shared.json`), then links everything in it. It fails (exit code 1) and writes nothing when an app imports a navigator or a shared module the directory does not have; it warns on a shared version an app's declared range does not accept. A second run says `nothing to change`.
+It indexes `_shared/` again from each package's `mariner-package.json` (merging overwrote `_shared/mariner-shared.json`), then links everything in it, the [releases](./releases) the directory keeps included, and writes the release index and the names-only `importmap.js` again. It fails (exit code 1) and writes nothing when an app imports a navigator or a shared module the directory does not have; it warns on a shared version an app's declared range does not accept. A second run says `nothing to change`.
+
+`sail link --prune` then deletes what nothing kept needs: old releases (past `--keep`, default 5 per app, and `--grace`, default `7d`) and the files only they or earlier builds loaded. `--dry-run` lists it; `--json` prints the plan. It never touches host pages, static files or anything Mariner did not write. See [Pruning](./releases#pruning).
+
+The island runtime is not linked (no app imports it): a `mariner-island.js` one of the merged builds brought is kept as it is, and when none did, `sail link` writes the running `mariner-fe`'s.
 
 ### Import Map Mode
 
@@ -350,7 +376,7 @@ Pick it when you want:
 - **Live pointers everywhere**: a new build of a shared package reaches every app on the next load, with no relinking
 - **The map's names and integrity**: `import('navigator:app1')`, and the browser checking every module against its sha384
 
-The cost is a pointer request per app and per shared entry on pages without the map. There is no environment variable for `--import-map`: it changes what the build writes. A dist dir holds one mode: a linked build removes the import map an `--import-map` build left (with a warning), and an `--import-map` build points what a linked build pinned back at the pointers.
+The cost is a pointer request per app and per shared entry on pages without the map. There is no environment variable for `--import-map`: it changes what the build writes. A dist dir holds one mode: a linked build replaces the import map an `--import-map` build left with its [names-only map](./import-maps#the-names-only-map-of-a-linked-build) (with a warning), and an `--import-map` build points what a linked build pinned back at the pointers.
 
 ### App Manifest
 
@@ -365,6 +391,7 @@ The cost is a pointer request per app and per shared entry on pages without the 
   "files": ["Mariner-XCk9mTBU.png"],
   "integrity": { "navigator.js": "sha384-…" },
   "navigators": ["envs", "js-test", "shared"],
+  "imports": { "envs": ["MARINER_GLOBAL_VARIABLE"], "js-test": [], "shared": ["pinia", "useCounter"] },
   "shared": {
     "vue@3": { "name": "vue", "range": "^3.5.47", "version": "3.5.47", "line": "3", "specifiers": ["vue"] }
   },
@@ -374,18 +401,20 @@ The cost is a pointer request per app and per shared entry on pages without the 
 }
 ```
 
-| Field        | Meaning                                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------------------- |
-| `entry`      | The navigator module: `navigator.js`, or `navigator-[hash].js` with `--import-map`                          |
-| `pointer`    | `--import-map` only: the stable `navigator.js` that re-exports `entry`                                      |
-| `exports`    | Names the navigator exports                                                                                 |
-| `files`      | Every immutable (content-hashed) file of the app: chunks and assets, and `entry` when it is hashed          |
-| `integrity`  | sha384 of every JavaScript module: `entry` and the modules in `files`                                       |
-| `navigators` | Other apps this one imports, statically or lazily                                                           |
-| `shared`     | Dependencies loaded from `/_shared/`, with the range declared and version built                             |
-| `cargo`      | `baked` (regular build), `runtime` (`--ssr`) or `null` (no `cargo.ts`)                                      |
-| `links`      | `pinned` (linked, the default) or `pointer` (`--import-map`)                                                |
-| `pins`       | What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead |
+| Field        | Meaning                                                                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry`      | The navigator module: `navigator.js`, or `navigator-[hash].js` with `--import-map`                                                                             |
+| `pointer`    | `--import-map` only: the stable `navigator.js` that re-exports `entry`                                                                                         |
+| `exports`    | Names the navigator exports                                                                                                                                    |
+| `files`      | Every immutable (content-hashed) file of the app: chunks and assets, and `entry` when it is hashed                                                             |
+| `integrity`  | sha384 of every JavaScript module: `entry` and the modules in `files`                                                                                          |
+| `navigators` | Other apps this one imports, statically or lazily                                                                                                              |
+| `imports`    | What it imports from each of them: app → names (`*`: a namespace import, `export *` or `import()`), what [`sail check`](./check) compares with their `exports` |
+| `shared`     | Dependencies loaded from `/_shared/`, with the range declared and version built                                                                                |
+| `cargo`      | `baked` (regular build), `runtime` (`--ssr`) or `null` (no `cargo.ts`)                                                                                         |
+| `links`      | `pinned` (linked, the default) or `pointer` (`--import-map`)                                                                                                   |
+| `pins`       | What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead                                                    |
+| `release`    | The [release](./releases) that is live: `{ id, at }` (none with `--no-release`)                                                                                |
 
 Paths are relative to the app's directory; chunks of a shared fleet start with `../chunks/`.
 
@@ -393,7 +422,7 @@ Every build also produces Vite's standard `.vite/manifest.json`.
 
 ### CSS Injection
 
-Mariner uses `vite-plugin-css-injected-by-js` to inline all CSS into the navigator bundle. There are **no separate CSS files** in the build output. When the navigator loads, it creates `<style>` elements and appends them to the document.
+Mariner uses `vite-plugin-css-injected-by-js` to inline all CSS into the navigator bundle. There are **no separate CSS files** in the build output. When the navigator loads, it creates `<style>` elements and appends them to the document, with the page's nonce under a [Content Security Policy](./csp) (an error adding them is logged, never thrown).
 
 This design ensures:
 
@@ -434,6 +463,10 @@ This is useful for:
 
 The shared dependencies are rebuilt, and the whole dist dir linked, for every app in `dist/`, not just the one built: see [Building Some Apps](./shared-dependencies#building-some-apps). When apps are built in separate jobs and merged afterwards, run [`sail link`](#sail-link) on the merged directory ([`sail map`](./import-maps#sail-map) with `--import-map`).
 
+### `breaking-export`
+
+A build of some apps compares, after the link step, what every app of the dist dir imports from the others with what they export (as [`sail check`](./check) does). When an app it built no longer exports a name another app imports, that app gets a `breaking-export` warning (`no longer exports useCounter, which app1 imports (sail check)`); when an app it built imports a name another app does not export, the importer gets it. It is a warning, not a failure: the other app may be rebuilt next. Before a deploy, run `sail check --against` the deployed apps.
+
 ## Root Base Path
 
 Use `--rootBase` to serve everything under a path:
@@ -447,6 +480,7 @@ This affects:
 - Output directory: `dist/microfrontends/{appname}/`
 - Cross-app import URLs: `/microfrontends/shared/navigator.js`
 - Shared dependency URLs: `/microfrontends/_shared/vue@3/index-muxI2Ppv.js`
+- The island runtime: `dist/microfrontends/mariner-island.js`, whose islands find the apps under `/microfrontends/`
 - Asset paths in the built output
 
 Slashes around the value are ignored: `/microfrontends/` is the same as `microfrontends`. Pass the same `--rootBase` to `sail serve`, `sail link` and `sail map`.

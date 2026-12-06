@@ -187,6 +187,8 @@ describe('createDevServer: events, index page, request log, restart', () => {
       env: { command: 'serve', mode: 'development' },
       port: await freePort(),
       onEvent: (event) => events.push(event),
+      // The workspace's template, not one in the directory the tests run from
+      previewTemplate: path.join(workspace, 'mariner.host.html'),
       ...overrides,
     })
     return { server, events }
@@ -253,6 +255,43 @@ describe('createDevServer: events, index page, request log, restart', () => {
       expect(runs.every((run) => run.source === 'app-a' || run.source === 'app-b')).toBe(true)
     })
 
+    it('serves the dev import map: every app by navigator: name, no React preamble without React apps', async () => {
+      const response = await fetch(`${dev.server.url}/importmap.js`)
+      expect(response.headers.get('content-type')).toBe('application/javascript; charset=utf-8')
+      const script = await response.text()
+      expect(script).toContain('var apps = ["app-a","app-b"]')
+      expect(script).not.toContain('$RefreshReg$')
+    })
+
+    it('serves the preview pages, in the host template when there is one, with the last cargo run', async () => {
+      const all = await (await fetch(dev.server.previewUrl)).text()
+      expect(all).toContain('<script src="/importmap.js"></script>')
+      expect(all).toContain('name="app-a"')
+      expect(all).toContain('name="app-b"')
+      expect(all).toContain('<script type="module" src="/_preview/@panel.js"></script>')
+
+      write(
+        path.join(workspace, 'mariner.host.html'),
+        '<!doctype html><html><head><link rel="stylesheet" href="site.css"></head><body><header>Site</header><main><!-- mariner --></main></body></html>',
+      )
+      write(path.join(workspace, 'site.css'), 'header { color: red }')
+      const one = await (await fetch(`${dev.server.previewUrl}/app-b`)).text()
+      expect(one).toContain('<link rel="stylesheet" href="/_preview/@host/site.css">')
+      expect(one).toContain('<header>Site</header><main>\n<mariner-island id="mariner-preview-app-b-1" name="app-b"')
+      expect(one).not.toContain('name="app-a"')
+      expect(await (await fetch(`${dev.server.previewUrl}/@host/site.css`)).text()).toBe('header { color: red }')
+      fs.rmSync(path.join(workspace, 'mariner.host.html'))
+
+      // app-a's cargo ran in the test before: the panel reads that run, without running it again
+      const runs = dev.events.filter((event) => event.type === 'cargo').length
+      expect(await (await fetch(`${dev.server.previewUrl}/@cargo/app-a`)).json()).toEqual({
+        cargo: true,
+        run: { data: { app: 'app-a' }, ms: expect.any(Number), at: expect.any(Number) },
+      })
+      expect(dev.events.filter((event) => event.type === 'cargo')).toHaveLength(runs)
+      expect((await fetch(`${dev.server.previewUrl}/nope`)).status).toBe(404)
+    })
+
     it('restarts every Vite server with each mariner.config loaded again', async () => {
       // Vite defines `define` values for the browser in its env module
       const env = async () => (await fetch(`${dev.server.url}/app-a/@vite/env`)).text()
@@ -305,4 +344,131 @@ describe('createDevServer: events, index page, request log, restart', () => {
       }
     }, 30000)
   })
+})
+
+// Types that follow the files, for real: two TypeScript apps in a temp workspace, the dev server's
+// Vite watchers, the built type worker. The workspace is the working directory meanwhile (the type file
+// is `.mariner/mariner.d.ts` there): never the repository's own
+describe("createDevServer: types follow a TypeScript app's files", () => {
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'mariner-dev-types-')))
+  const typeFile = path.join(workspace, '.mariner', 'mariner.d.ts')
+  const write = (relative: string, content: string) => {
+    const file = path.join(workspace, relative)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, content)
+  }
+
+  const makeApp = (name: string): MarinerProject => {
+    write(`${name}/package.json`, `{ "name": "${name}", "type": "module" }\n`)
+    write(`${name}/mariner.config.js`, `export default { mariner: '${name}' }\n`)
+    write(
+      `${name}/tsconfig.json`,
+      '{ "compilerOptions": { "target": "ESNext", "module": "ESNext", "moduleResolution": "Bundler", "strict": true, "noEmit": true }, "include": ["navigator.ts", "src"] }\n',
+    )
+    write(
+      `${name}/navigator.ts`,
+      "import type { Props } from './src/props'\nexport const navigator = {\n  mount: (_target: string, _props?: Props) => ({ update() {}, unmount() {} }),\n}\n",
+    )
+    write(`${name}/src/props.ts`, `export type Props = { ${name.replace('-', '')}Title?: string }\n`)
+    const root = path.join(workspace, name)
+    return {
+      root,
+      mariner: name,
+      navigator: 'navigator.ts',
+      isJs: false,
+      isValid: true,
+      packageJson: null,
+      configFile: { path: path.join(root, 'mariner.config.js'), config: { mariner: name }, dependencies: [] },
+    }
+  }
+
+  const apps = [makeApp('app-t'), makeApp('app-u')]
+  let cwd: string
+  let dev: DevServer
+  const events: DevEvent[] = []
+  const typeEvents = () => events.filter((event) => event.type === 'types')
+
+  const until = async (check: () => boolean, ms = 15000) => {
+    const end = Date.now() + ms
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+  }
+
+  beforeAll(async () => {
+    cwd = process.cwd()
+    process.chdir(workspace)
+    dev = await createDevServer({
+      setup: { projects: apps, global: { fleet: null } },
+      projects: apps,
+      env: { command: 'serve', mode: 'development' },
+      port: await new Promise<number>((resolve) => {
+        const probe = net.createServer().listen(0, 'localhost', () => {
+          const { port } = probe.address() as net.AddressInfo
+          probe.close(() => resolve(port))
+        })
+      }),
+      types: true,
+      onEvent: (event) => events.push(event),
+      previewTemplate: path.join(workspace, 'mariner.host.html'),
+    })
+  }, 30000)
+
+  afterAll(async () => {
+    await dev?.close()
+    process.chdir(cwd)
+    fs.rmSync(workspace, { recursive: true, force: true })
+  })
+
+  it('t writes every app; a change to a file the navigator imports regenerates that app only, the other block kept', async () => {
+    const all = await dev.generateTypes()
+    expect(all).toMatchObject({ apps: ['app-t', 'app-u'], file: '.mariner/mariner.d.ts', failed: [] })
+    const before = fs.readFileSync(typeFile, 'utf8')
+    const blockOf = (text: string, app: string) =>
+      new RegExp(`^declare module 'navigator:${app}' \\{\\n[\\s\\S]*?\\n\\}$`, 'm').exec(text)?.[0]
+    expect(blockOf(before, 'app-t')).toContain('apptTitle?: string')
+    expect(before).toContain("'app-u': import('mariner-fe/navigator')")
+
+    write('app-t/src/props.ts', 'export type Props = { apptTitle?: string; subtitle: string }\n')
+    await until(() => typeEvents().length === 2)
+
+    const after = fs.readFileSync(typeFile, 'utf8')
+    expect(typeEvents()[1]).toMatchObject({
+      source: 'app-t',
+      apps: ['app-t'],
+      file: '.mariner/mariner.d.ts',
+      changed: path.join(workspace, 'app-t/src/props.ts'),
+      failed: [],
+    })
+    expect(blockOf(after, 'app-t')).toContain('subtitle: string')
+    expect(blockOf(after, 'app-u')).toBe(blockOf(before, 'app-u'))
+    // The apps' dirs are gone again: only the combined file
+    expect(fs.readdirSync(path.join(workspace, '.mariner'))).toEqual(['mariner.d.ts'])
+  }, 30000)
+
+  it('an import that does not resolve keeps the last types and says why; fixing it writes them', async () => {
+    const before = fs.readFileSync(typeFile, 'utf8')
+    write(
+      'app-u/navigator.ts',
+      "import type { Props } from './src/missing'\nexport const navigator = { mount: (_t: string, _p?: Props) => ({ update() {}, unmount() {} }) }\n",
+    )
+    await until(() => typeEvents().length === 3)
+
+    expect(typeEvents()[2]).toMatchObject({
+      source: 'app-u',
+      file: null,
+      failed: [{ app: 'app-u', error: expect.stringContaining("Could not resolve './src/missing'") }],
+    })
+    expect(fs.readFileSync(typeFile, 'utf8')).toBe(before)
+
+    write('app-u/src/missing.ts', 'export type Props = { found: true }\n')
+    write(
+      'app-u/navigator.ts',
+      "import type { Props } from './src/missing'\nexport const navigator = { mount: (_t: string, _p?: Props) => ({ update() {}, unmount() {} }) }\n",
+    )
+    await until(() => typeEvents().length === 4)
+    expect(typeEvents()[3]).toMatchObject({ source: 'app-u', failed: [] })
+    expect(fs.readFileSync(typeFile, 'utf8')).toContain('found: true')
+  }, 30000)
 })

@@ -3,11 +3,14 @@ import HelloWorld from './components/HelloWorld.vue'
 import { useCargo } from 'mariner-fe/navigator'
 
 const cargo = useCargo<{ greeting: string; features: { darkMode: boolean } }>()
+
+// The navigator's props (App1Props): a title in place of "APP 1"
+defineProps<{ title?: string }>()
 </script>
 
 <template>
   <div>
-    <div>APP 1</div>
+    <div>{{ title ?? 'APP 1' }}</div>
     <div>APP 11111</div>
     <div data-testid="cargo-greeting">{{ cargo?.greeting }}</div>
     <div data-testid="cargo-features">darkMode: {{ cargo?.features?.darkMode }}</div>

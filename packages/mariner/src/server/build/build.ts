@@ -1,11 +1,14 @@
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { format } from 'node:util'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
+import { withMarinerBuildOptions } from '../../config/build-options'
 import { FILES, MARINER_ENV_PREFIX } from '../../constants'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { createDevLogger, fleetSource } from '../dev/logger'
+import { writeIslandRuntime } from '../island'
 import { composeImportMap, normalizePublicUrl, writeImportMap } from '../import-map/import-map'
 import { resolveCargo } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
@@ -15,6 +18,7 @@ import { buildSharedDeps } from '../shared/build-shared'
 import { normalizeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { findCommonRoot } from '../utils/common-root'
+import { CSS_INJECTION } from '../utils/csp'
 import type { LinkMode } from '../link/types'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
@@ -28,6 +32,7 @@ import {
   type BuildWorkerEvent,
   type ImportMapReport,
   type LinkReport,
+  type ReleasesReport,
   type SharedBuildReport,
   type SourcedWarning,
   SHARED_TASK,
@@ -36,6 +41,7 @@ import { buildFleet } from './fleet'
 import { navigatorOutput } from './navigator-output'
 import {
   appOutputStats,
+  missingFileWarnings,
   cargoWarning,
   errorMessage,
   importMapAppWarnings,
@@ -63,7 +69,8 @@ export const buildNavigator = async (
   const config = (await loadMarinerConfigFile(options.env, project.root))?.config
   if (!config) return
 
-  config.build ??= {}
+  // What defineMarinerConfig() sets (the navigator's exports kept, Vite's manifest), whatever the config is
+  config.build = withMarinerBuildOptions(config.build)
   config.build.rolldownOptions ??= {}
   config.build.rolldownOptions.input = path.join(project.root, project.navigator!)
   config.build.rolldownOptions.output = {
@@ -72,7 +79,9 @@ export const buildNavigator = async (
     assetFileNames: `[name]-[hash].[ext]`,
   }
   config.build.outDir = path.join(buildDistRoot(options.rootBase), project.mariner!)
-  config.build.emptyOutDir = true
+  // The files of earlier builds stay: a page loaded before, or a release of the app, may load them
+  // (`navigator.js` and the manifest are written again; `sail link --prune` deletes what nothing needs)
+  config.build.emptyOutDir = false
 
   const appsInBuild = { projects: [project], ssr: !!options.ssr, rootBase: options.rootBase }
   const shared = resolveShared({
@@ -98,7 +107,7 @@ export const buildNavigator = async (
     root: project.root,
     plugins: [
       ...(config.plugins ?? []),
-      cssInjectedByJs(),
+      cssInjectedByJs(CSS_INJECTION),
       shared,
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       resolveCargo({ ...appsInBuild, onRun: emit && ((run) => emit({ type: 'cargo', ...run })) }),
@@ -210,6 +219,7 @@ const buildIsolated = async (
     )
     // SSR: the serve server runs the cargo per request
     if (context.options.ssr) await buildCargo(project, appDir, cargoLogger(app, log))
+    else await removeStaleCargo(appDir)
     const report: AppBuildReport = {
       name: app,
       status: 'built',
@@ -225,6 +235,9 @@ const buildIsolated = async (
     return report
   }
 }
+
+/** An SSR build's `cargo.js`, left in an app dir a build without `--ssr` writes again (its release keeps a copy) */
+const removeStaleCargo = (appDir: string) => fsp.rm(path.join(appDir, `${FILES.cargo}.js`), { force: true })
 
 /** The Vite logger of an SSR cargo build: its lines are its app's */
 const cargoLogger = (app: string, log: (level: BuildLogLevel, message: string) => void): Logger =>
@@ -266,10 +279,10 @@ const buildSharedFleet = async (
         if (run.error !== undefined) warn(cargoWarning(run.ms, run.error), run.app)
       },
     })
-    if (context.options.ssr) {
-      for (const project of group.projects) {
-        await buildCargo(project, path.join(context.distRoot, project.mariner!), customLogger)
-      }
+    for (const project of group.projects) {
+      const appDir = path.join(context.distRoot, project.mariner!)
+      if (context.options.ssr) await buildCargo(project, appDir, customLogger)
+      else await removeStaleCargo(appDir)
     }
     const ms = since(started)
     reports = []
@@ -333,14 +346,15 @@ const buildShared = async (
  * package at its content-hashed module; `--import-map` points them at the pointers again (what a pinned
  * build left). Its findings are warnings in the pinned mode (the import map reports them otherwise).
  */
-const linkStep = async (context: BuildContext) => {
+const linkStep = async (context: BuildContext, served: ReadonlySet<string>) => {
   const { options, distRoot } = context
   const mode = linkMode(options)
   const started = performance.now()
   try {
     // On demand: the parser and the link step load at the end of a build, not with the CLI
     const { linkDist } = await import('../link/link')
-    const result = await linkDist({ distRoot, rootBase: options.rootBase, mode })
+    // A module this build wrote that the link renames was never served: it goes (what pages had stays)
+    const result = await linkDist({ distRoot, rootBase: options.rootBase, mode, served })
     const link: LinkReport = {
       status: 'linked',
       mode,
@@ -350,7 +364,8 @@ const linkStep = async (context: BuildContext) => {
       packages: result.packages.length,
       ms: since(started),
     }
-    if (mode !== 'pinned') return { link, warnings: [] }
+    // --import-map: the import map reports what the code imports that the dir lacks; files are the link's
+    if (mode !== 'pinned') return { link, warnings: missingFileWarnings(result) }
     const warnings = linkAppWarnings(result)
     if (result.removedImportMap) {
       warnings.push({
@@ -377,9 +392,102 @@ const linkStep = async (context: BuildContext) => {
   }
 }
 
+/**
+ * What the apps built now change for the others in the dir (`sail check` over the dir): a name another app
+ * (or its canary) imports that a built app no longer exports, or one a built app imports that the other does
+ * not export. Warnings: the apps build all the same
+ */
+const exportsStep = async (context: BuildContext, built: string[]) => {
+  if (built.length === 0) return []
+  try {
+    const { compareImports, exportWarnings } = await import('../check/compare')
+    const { distVersions } = await import('../check/sources')
+    return exportWarnings(compareImports(distVersions(context.distRoot)), new Set(built))
+  } catch {
+    // A manifest that cannot be read is the link step's to report: no check, no warning
+    return []
+  }
+}
+
+/**
+ * Writes `dist/{rootBase}/mariner-island.js`, the `<mariner-island>` runtime (a stable URL: `sail serve` sends
+ * it `no-cache`), in either link mode. Not a module of any app, so the link step never touches it. A failure
+ * is a warning: the apps work without it
+ */
+const islandStep = async (context: BuildContext): Promise<{ app: string; warning: BuildWarning }[]> => {
+  try {
+    await writeIslandRuntime(context.distRoot)
+    return []
+  } catch (error) {
+    return [{ app: FILES.island, warning: { code: 'island', message: `not written: ${errorMessage(error)}` } }]
+  }
+}
+
+/** The releases of a build: what the dir had live before it, and the files its manifests listed */
+type ReleaseContext = { previous: Map<string, string | null>; listed: Set<string>; now: Date }
+
+/**
+ * Before the apps build: an app live without a record is recorded as it is (so it can come back), and
+ * what the manifests list is noted (what the build stops listing is marked for `sail link --prune`)
+ */
+const beforeBuild = async (context: BuildContext, apps: string[]): Promise<ReleaseContext> => {
+  const { listedFiles } = await import('../releases/files')
+  const listed = listedFiles(context.distRoot)
+  const now = new Date()
+  if (context.options.release === false) return { previous: new Map(), listed, now }
+  const { adoptLiveReleases } = await import('../releases/record')
+  return { previous: await adoptLiveReleases(context.distRoot, apps), listed, now }
+}
+
+/**
+ * After the link step: records the release of each app built (live, unless `--no-promote`: the release
+ * live before goes back), and indexes the releases. Skipped when the link step failed
+ */
+const releaseStep = async (
+  context: BuildContext,
+  releases: ReleaseContext,
+  built: string[],
+  linked: boolean,
+): Promise<ReleasesReport> => {
+  const option = context.options.release || {}
+  const promoted = option.promote !== false
+  const started = performance.now()
+  if (!linked) return { status: 'skipped', promoted, apps: [], ms: 0 }
+  try {
+    const { recordReleases } = await import('../releases/record')
+    const { indexReleases } = await import('../releases/records')
+    const apps = await recordReleases(
+      { distRoot: context.distRoot, id: option.id, promote: promoted, now: releases.now },
+      built,
+      releases.previous,
+    )
+    await indexReleases(context.distRoot)
+    return { status: 'recorded', promoted, apps, ms: since(started) }
+  } catch (error) {
+    return { status: 'failed', promoted, apps: [], ms: since(started), error: errorMessage(error) }
+  }
+}
+
+/**
+ * A linked build's `importmap.js`: the names-only map (`navigator:<app>`, and with `--overrides` the releases
+ * `?mariner=` can pick). A failure is a warning: the apps work without it
+ */
+const namesOnlyMapStep = async (context: BuildContext): Promise<{ app: string; warning: BuildWarning }[]> => {
+  try {
+    const { writeNamesOnlyImportMap } = await import('../import-map/names-only')
+    await writeNamesOnlyImportMap(context.distRoot, context.options.rootBase, {
+      overrides: context.options.overrides === true,
+    })
+    return []
+  } catch (error) {
+    const app = `${FILES.importMap}.js`
+    return [{ app, warning: { code: 'import-map', message: `not written: ${errorMessage(error)}` } }]
+  }
+}
+
 /** What a pinned build says when it removes an import map an `--import-map` build left */
 export const IMPORT_MAP_REMOVED =
-  'removed importmap.json and importmap.js, left by an --import-map build: the code now imports hashed URLs (build with --import-map to keep a map)'
+  'replaced the import map an --import-map build left (importmap.json, importmap.js) with the names-only importmap.js: the code now imports hashed URLs (build with --import-map to keep a full map)'
 
 /** `--import-map`: the import map, for pages that want it (apps work without it); what it finds about the apps */
 const writeMap = async (context: BuildContext) => {
@@ -387,7 +495,7 @@ const writeMap = async (context: BuildContext) => {
   const file = relativePath(path.join(distRoot, `${FILES.importMap}.json`))
   try {
     const result = composeImportMap({ distRoot, rootBase: options.rootBase, publicUrl: options.publicUrl })
-    await writeImportMap(distRoot, result.map)
+    await writeImportMap(distRoot, result.map, { overrides: options.overrides === true })
     const importMap: ImportMapReport = {
       status: 'written',
       path: file,
@@ -445,6 +553,10 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
 
   const apps: AppBuildReport[] = []
   const warnings: SourcedWarning[] = []
+  const releaseContext = await beforeBuild(context, [
+    ...isolated.map((project) => project.mariner!),
+    ...fleets.flatMap((group) => group.projects.map((project) => project.mariner!)),
+  ])
 
   if (isolated.length > 0) {
     // A line a worker prints is its app's: the pool knows which app the worker builds (or built last)
@@ -491,14 +603,25 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
   }
 
   // Always, whatever failed: the apps that did build must link to what the dir has
-  const linked = await linkStep(context)
+  const linked = await linkStep(context, releaseContext.listed)
   const link = linked.link
+  // Reported with the link step's findings: its line is where the build's last warnings show
+  linked.warnings.push(...(await islandStep(context)))
+  const builtApps = apps.filter((report) => report.status === 'built').map((report) => report.name)
+  linked.warnings.push(...(await exportsStep(context, builtApps)))
   attribute(linked.warnings)
-  emit({ type: 'link', link, warnings: linked.warnings })
   // What the report says of each app built now: its output as linked
   for (const report of apps) {
     if (report.status === 'built') Object.assign(report, await appOutputStats(path.join(distRoot, report.name)))
   }
+  emit({ type: 'link', link, warnings: linked.warnings, apps: apps.filter((report) => report.status === 'built') })
+
+  let releases: ReleasesReport | null = null
+  if (options.release !== false) {
+    releases = await releaseStep(context, releaseContext, builtApps, link.status === 'linked')
+    emit({ type: 'releases', releases })
+  }
+  if (!options.importMap) attribute(await namesOnlyMapStep(context))
 
   let importMap: ImportMapReport | null = null
   if (options.importMap) {
@@ -519,7 +642,13 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     }
   }
 
-  const stepErrors = [shared.status, link.status, importMap?.status].filter((status) => status === 'failed').length
+  // What the build stopped listing (renamed modules, a rebuilt package's), marked for `sail link --prune`
+  const { touchUnlisted } = await import('../releases/files')
+  await touchUnlisted(distRoot, releaseContext.listed, new Date()).catch(() => [])
+
+  const stepErrors = [shared.status, link.status, importMap?.status, releases?.status].filter(
+    (status) => status === 'failed',
+  ).length
   const totals = reportTotals(apps, warnings, stepErrors)
   return {
     version: 1,
@@ -535,6 +664,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     links: linkMode(options),
     link,
     importMap,
+    releases,
     warnings,
     totals,
   }

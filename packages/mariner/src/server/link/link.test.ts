@@ -1,12 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
+import { SourceMap } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { type AppManifest, contentHash, createPointerSource, subresourceIntegrity } from '../build/navigator-output'
 import { sharedEntryName, sharedPointerPath } from '../shared/packages'
 import { indexSharedDir } from '../shared/shared-dir'
 import type { SharedManifest, SharedPackageManifest } from '../shared/types'
-import { linkDist, linkModes, linkProblems, linkWarnings } from './link'
+import { writeNamesOnlyImportMap } from '../import-map/names-only'
+import { fullImportMapFiles, linkDist, linkModes, linkProblems, linkWarnings } from './link'
+import { inlineSourceMap, mapGeneratedColumns, type RawSourceMap } from './sourcemap'
 import type { LinkMode } from './types'
 
 // Synthetic dist dirs, laid out as `sail build` writes them: apps with their manifests (navigator.js the
@@ -206,6 +209,7 @@ describe('linkDist (pinned, the default)', () => {
     expect(result.renamed).toEqual({ [`_shared/${pinia}`]: `_shared/${renamed}` })
     expect(result.changed).toEqual([`_shared/${pinia}`, 'app1/navigator.js'])
     expect(read(`_shared/${renamed}`)).toBe(piniaCode)
+    // The module it replaces goes: this build wrote it, no page loaded it
     expect(exists(`_shared/${pinia}`)).toBe(false)
     expect(read('app1/navigator.js')).toContain(`from "/_shared/${renamed}"`)
     expect(packageManifest('pinia@3')).toMatchObject({
@@ -299,11 +303,63 @@ describe('linkDist (pinned, the default)', () => {
     expect(navigator).toContain(`import("./${renamed}")`)
     expect(read(`app1/${renamed}`)).toBe(`${linkedLazy}//# sourceMappingURL=${renamed}.map\n`)
     expect(json<{ file: string }>(`app1/${renamed}.map`).file).toBe(renamed)
-    expect(exists(`app1/${lazyFile}.map`)).toBe(false)
+    // The renamed module's old file and map go (never served)
+    expect(exists(`app1/${lazyFile}`) || exists(`app1/${lazyFile}.map`)).toBe(false)
     expect(json<Record<string, { file: string }>>('app1/.vite/manifest.json')).toEqual({
       'lazy.ts': { file: renamed },
       'navigator.ts': { file: 'navigator.js' },
     })
+  })
+
+  it('moves the mappings after a rewritten import, in a map file and in an inline map', async () => {
+    const vue = sharedPackage('vue', '3', { vue: VUE }).vue
+    // Minified: the import and the code after it on one line; `r(2)` comes from line 2, column 0 of lazy.ts
+    const lazy = 'import{ref as r}from"/_shared/vue@3/index.js";export const lazy=r(2)'
+    const lazyFile = hashed('lazy', lazy)
+    const mappingAt = (code: string, token: string) =>
+      mapGeneratedColumns('AAAA,CACA', (_line, column) => (column === 1 ? code.indexOf(token) : column))
+    const sourceMap = (code: string, file: string): RawSourceMap => ({
+      version: 3,
+      file,
+      sources: ['../src/lazy.ts'],
+      names: [],
+      mappings: mappingAt(code, 'r(2)'),
+    })
+    const inline = (map: RawSourceMap) =>
+      `//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}`
+    const navigator = 'import{ref as r}from"/_shared/vue@3/index.js";export const navigator=r(1)'
+    const navigatorMap = { ...sourceMap(navigator, 'navigator.js'), mappings: mappingAt(navigator, 'r(1)') }
+    app('app1', `${navigator}\n${inline(navigatorMap)}\n`, {
+      chunks: { [lazyFile]: `${lazy}\n//# sourceMappingURL=${lazyFile}.map\n` },
+    })
+    write(`app1/${lazyFile}.map`, sourceMap(lazy, lazyFile))
+
+    await linkDist({ distRoot: dist })
+
+    // The mapping is at the token's new column: there it maps to its source, just before it not yet
+    const origin = (code: string, map: RawSourceMap, token: string) => {
+      const at = (column: number) => {
+        const entry = new SourceMap(map as never).findEntry(0, column)
+        return 'originalLine' in entry ? [entry.originalLine, entry.originalColumn] : undefined
+      }
+      expect(at(code.indexOf(token) - 1)).toEqual([0, 0])
+      return at(code.indexOf(token))
+    }
+    const renamed = hashed('lazy', lazy.replace('/_shared/vue@3/index.js', `/_shared/${vue}`))
+    const linkedLazy = read(`app1/${renamed}`)
+    expect(linkedLazy).toContain(`from"/_shared/${vue}";export const lazy=r(2)`)
+    const lazyMap = json<RawSourceMap>(`app1/${renamed}.map`)
+    expect(lazyMap.file).toBe(renamed)
+    expect(lazyMap.sources).toEqual(['../src/lazy.ts'])
+    expect(origin(linkedLazy, lazyMap, 'r(2)')).toEqual([1, 0])
+
+    // navigator.js keeps its name and its inline map, which follows the code; its integrity is of those bytes
+    const linkedNavigator = read('app1/navigator.js')
+    expect(linkedNavigator).toContain(`from"/_shared/${vue}";export const navigator=r(1)`)
+    const map = inlineSourceMap(linkedNavigator)!
+    expect(map.file).toBe('navigator.js')
+    expect(origin(linkedNavigator, map, 'r(1)')).toEqual([1, 0])
+    expect(appManifest('app1').integrity['navigator.js']).toBe(subresourceIntegrity(linkedNavigator))
   })
 
   it('hashes modules of one build that import each other together, and links them to nothing new again', async () => {
@@ -374,6 +430,7 @@ describe('linkDist (pinned, the default)', () => {
       missingShared: { 'pinia@3': ['app1'], 'vue@3/server-renderer.js': ['app1'] },
       missingNavigators: { gone: ['app1'] },
       missingFiles: ['app1/lost-Ll00Ll00.js'],
+      missingFileOwners: { 'app1/lost-Ll00Ll00.js': ['app1'] },
     })
     expect(linkProblems(result)).toEqual([
       'navigator "gone" is imported by app1 but is not in the dist dir',
@@ -426,7 +483,7 @@ describe('linkDist (pinned, the default)', () => {
     const vue = sharedPackage('vue', '3', { vue: VUE }, { links: 'pointer' }).vue
     app('app1', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n', { links: 'pointer' })
     write('importmap.json', { imports: {} })
-    write('importmap.js', '')
+    write('importmap.js', '// Generated by Mariner: adds the import map to this page.')
     await indexSharedDir(dist)
 
     const result = await linkDist({ distRoot: dist })
@@ -442,8 +499,26 @@ describe('linkDist (pinned, the default)', () => {
     expect(read('app1/navigator.js')).toBe(createPointerSource(manifest.entry, ['navigator']))
     expect(manifest).toMatchObject({ pointer: 'navigator.js', links: 'pinned', files: [manifest.entry] })
     expect(linkWarnings(result)).toEqual([
-      'removed importmap.json and importmap.js, left by an --import-map build: they no longer match the code',
+      'replaced the import map an --import-map build left (importmap.json, importmap.js) with the names-only importmap.js: it no longer matched the code',
     ])
+  })
+
+  it("keeps a linked dir's names-only importmap.js: it is the dir's own map", async () => {
+    sharedPackage('vue', '3', { vue: VUE })
+    app('app1', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n')
+    await indexSharedDir(dist)
+    await writeNamesOnlyImportMap(dist)
+
+    const result = await linkDist({ distRoot: dist })
+
+    expect(result.removedImportMap).toBe(false)
+    expect(exists('importmap.js')).toBe(true)
+    expect(fullImportMapFiles(dist)).toEqual([])
+    // An importmap.json beside it is a full map's: it goes
+    write('importmap.json', { imports: {} })
+    expect(fullImportMapFiles(dist)).toEqual([at('importmap.json')])
+    expect((await linkDist({ distRoot: dist })).removedImportMap).toBe(true)
+    expect(exists('importmap.json')).toBe(false)
   })
 
   it("ignores a pointer another build left that names a module the dir's manifest replaced", async () => {
@@ -461,6 +536,56 @@ describe('linkDist (pinned, the default)', () => {
     expect(exists('_shared/vue@3/index.js')).toBe(false)
   })
 
+  it('links the releases the dir keeps with it, and rewrites their records', async () => {
+    sharedPackage('vue', '3', { vue: VUE })
+    app('app1', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n')
+    await indexSharedDir(dist)
+    await linkDist({ distRoot: dist })
+    // Release v1 is a copy of the linked navigator.js, under its content hash, with its record
+    const code = read('app1/navigator.js')
+    const entry = hashed('navigator', code)
+    write(`app1/${entry}`, code)
+    const live = appManifest('app1')
+    write('_releases/app1/v1/release.json', {
+      version: 1,
+      app: 'app1',
+      id: 'v1',
+      at: '2026-12-01T00:00:00.000Z',
+      manifest: { ...live, entry, files: [entry], integrity: { [entry]: subresourceIntegrity(code) } },
+    })
+    // An older release whose package the dir no longer has: its import stays, and is no problem of the dir's
+    const gone = 'import "/_shared/gone@1/index-Gg00Gg00.js"\nexport const navigator = 0\n'
+    const goneEntry = hashed('navigator', gone)
+    write(`app1/${goneEntry}`, gone)
+    write('_releases/app1/v0/release.json', {
+      version: 1,
+      app: 'app1',
+      id: 'v0',
+      at: '2026-11-01T00:00:00.000Z',
+      manifest: { ...live, entry: goneEntry, files: [goneEntry], integrity: {}, pins: {} },
+    })
+
+    // vue is rebuilt (its old module stays, as a build leaves it): the live app and release v1 load the new one
+    const newVue = sharedPackage('vue', '3', { vue: `${VUE}export const version = '3.6'\n` }).vue
+    await indexSharedDir(dist)
+    // Release v1's module was served (a page may still load it)
+    const result = await linkDist({ distRoot: dist, served: new Set([`app1/${entry}`]) })
+
+    expect(result.releases).toEqual(['app1@v0', 'app1@v1'])
+    expect(linkProblems(result)).toEqual([])
+    expect(result.missingShared).toEqual({})
+    const record = json<{ manifest: AppManifest }>('_releases/app1/v1/release.json').manifest
+    expect(record.entry).not.toBe(entry)
+    expect(result.renamed[`app1/${entry}`]).toBe(`app1/${record.entry}`)
+    expect(read(`app1/${record.entry}`)).toContain(`from "/_shared/${newVue}"`)
+    expect(record).toMatchObject({ files: [record.entry], pins: { '/_shared/vue@3/index.js': `/_shared/${newVue}` } })
+    expect(record.integrity[record.entry]).toBe(subresourceIntegrity(read(`app1/${record.entry}`)))
+    // The old module stays (served: a page may still load it; a prune takes it), and so does v0's import
+    expect(exists(`app1/${entry}`)).toBe(true)
+    expect(read(`app1/${goneEntry}`)).toBe(gone)
+    expect(json<{ manifest: AppManifest }>('_releases/app1/v0/release.json').manifest.entry).toBe(goneEntry)
+  })
+
   it('reads URLs under the root base', async () => {
     const vue = sharedPackage('vue', '3', { vue: VUE }).vue
     app('app1', 'import { ref } from "/mfe/_shared/vue@3/index.js"\nexport const navigator = ref\n')
@@ -470,6 +595,27 @@ describe('linkDist (pinned, the default)', () => {
     expect(read('app1/navigator.js')).toContain(`from "/mfe/_shared/${vue}"`)
     expect(appManifest('app1').pins).toEqual({ '/mfe/_shared/vue@3/index.js': `/mfe/_shared/${vue}` })
     expect(result.pinned).toBe(1)
+  })
+
+  it('reports imports outside the root base (a linked dir copied under another one) by their URL', async () => {
+    const vue = sharedPackage('vue', '3', { vue: VUE }).vue
+    sharedPackage('pinia', '3', { pinia: PINIA })
+    app('app1', 'import { defineStore } from "/_shared/pinia@3/index.js"\nexport const navigator = defineStore\n')
+    await linkDist({ distRoot: dist })
+    const linked = snapshot()
+    const pinia = entryUrl('pinia@3', 'pinia')
+
+    // The same files, served at /mfe/ now: their imports still name /_shared/…
+    const result = await linkDist({ distRoot: dist, rootBase: 'mfe' })
+
+    expect(snapshot()).toEqual(linked)
+    expect(result.missingShared).toEqual({})
+    expect(result.base).toBe('/mfe/')
+    expect(result.outsideBase).toEqual({ [`/_shared/${vue}`]: ['pinia@3'], [pinia]: ['app1'] })
+    expect(linkProblems(result)).toEqual([
+      `app1 loads ${pinia}, outside /mfe/, where this dist dir is served: it was built for another --rootBase (build it again with --rootBase mfe)`,
+      `pinia@3 loads /_shared/${vue}, outside /mfe/, where this dist dir is served: it was built for another --rootBase (build it again with --rootBase mfe)`,
+    ])
   })
 })
 

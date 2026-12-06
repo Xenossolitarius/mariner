@@ -6,6 +6,7 @@ import { FILES } from '../../constants'
 import { getJSON } from '../../utils/json'
 import type { ImportMapResult } from '../import-map/import-map'
 import type { LinkResult } from '../link/link'
+import { outsideBaseText } from '../link/outside-base'
 import { rangeMismatchMessage } from '../shared/ranges'
 import type { AppBuildReport, BuildReport, BuildWarning, EntryReport } from './events'
 import type { AppManifest } from './navigator-output'
@@ -106,12 +107,32 @@ export const reportTotals = (
   }
 }
 
+/** The files a manifest lists that the dist dir does not have, by the app or package whose manifest lists them */
+export const missingFileWarnings = (result: Pick<LinkResult, 'missingFileOwners'>) =>
+  Object.entries(result.missingFileOwners).flatMap(([file, owners]) =>
+    owners.map((owner) => ({
+      app: owner,
+      warning: {
+        code: 'missing-file' as const,
+        message: `its manifest lists ${file}, which is not in the dist dir (build ${owner} again)`,
+      },
+    })),
+  )
+
 /**
  * What the link step found, by app or shared package: the import map's findings (missing navigators and
- * shared modules, range mismatches), shared packages that import each other (those imports keep a pointer)
+ * shared modules, range mismatches), imports outside the dir's base, files a manifest lists that the dir
+ * lacks, shared packages that import each other (those imports keep a pointer)
  */
 export const linkAppWarnings = (result: LinkResult): { app: string; warning: BuildWarning }[] => [
   ...importMapAppWarnings(result),
+  ...Object.entries(result.outsideBase).flatMap(([url, importers]) =>
+    importers.map((app) => ({
+      app,
+      warning: { code: 'missing-shared' as const, message: outsideBaseText(url, result.base) },
+    })),
+  ),
+  ...missingFileWarnings(result),
   ...result.cycles.flatMap((cycle) =>
     cycle.map((unit) => ({
       app: unit,

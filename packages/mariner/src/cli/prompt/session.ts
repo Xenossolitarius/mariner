@@ -2,6 +2,7 @@ import * as prompts from '@clack/prompts'
 import type { Command } from 'commander'
 import { CANCELED, NEXT_TIME, YES_TOOK } from '../messages'
 import { isInteractive, ui } from '../ui'
+import { fromGuidedFlow } from '../flow/handoff'
 import { readChoices, saveChoices } from './choices'
 import { commandLine, typedValues, type Values } from './command-line'
 
@@ -106,17 +107,15 @@ export const createSession = (command: Command, options: { yes?: boolean }) =>
 /**
  * After the prompts, before the command's work starts: prints the command line that does the same
  * without prompts (`↳ next time: sail dev -f shared-vue`) and remembers the choices for next time.
- * After `--yes` took remembered choices, prints what it ran. Returns the line, if any.
+ * After `--yes` took remembered choices, prints what it ran. From the guided flow, the line holds its
+ * answers (they are the typed arguments) and the command's own. Returns the line, if any.
  */
 export const wrapUp = (session: Session, command: Command): string | undefined => {
-  if (!session.asked && !session.assumed) return undefined
+  const guided = fromGuidedFlow()
+  if (!session.asked && !session.assumed && !guided) return undefined
   const line = commandLine(command, { ...typedValues(command), ...session.answers })
-  if (session.asked) {
-    saveChoices(session.command, session.answers)
-    ui.info(NEXT_TIME(line))
-  } else {
-    ui.info(YES_TOOK(line))
-  }
+  if (session.asked) saveChoices(session.command, session.answers)
+  ui.info(session.asked || guided ? NEXT_TIME(line) : YES_TOOK(line))
   return line
 }
 

@@ -20,8 +20,11 @@ export const getHmrPortBase = (serverPort: number) => {
   return HMR_PORT_START + block * HMR_PORTS_PER_SERVER
 }
 
-/** How long a `--https` certificate is valid, and how long its cached file is used */
+/** How long a `--https` certificate is valid */
 export const CERTIFICATE_DAYS = 30
+
+/** A cached certificate this close to its expiry date (or past it) is replaced by a new one */
+export const CERTIFICATE_RENEW_DAYS = 2
 
 /** The cached key and certificate (one PEM file), relative to the working directory */
 export const CERTIFICATE_PATH = path.join('node_modules/.mariner', '_pem.key')

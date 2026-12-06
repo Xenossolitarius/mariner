@@ -73,7 +73,7 @@ Commonly used Vite options:
 
 ## Mariner Defaults (Immutable)
 
-These settings are applied by Mariner and **cannot be overridden**, even if you set them explicitly:
+These settings are applied by Mariner and **cannot be overridden**, even if you set them explicitly. `sail build` applies them to every app's config itself, so a `mariner.config` that exports a plain object instead of using `defineMarinerConfig()` builds the same:
 
 | Setting                                         | Value            | Purpose                                                                 |
 | ----------------------------------------------- | ---------------- | ----------------------------------------------------------------------- |
@@ -82,7 +82,7 @@ These settings are applied by Mariner and **cannot be overridden**, even if you 
 | `build.rolldownOptions.input`                   | `'navigator'`    | Entry point is always the navigator file                                |
 | `build.rolldownOptions.preserveEntrySignatures` | `'exports-only'` | Preserves the export shape of navigator files                           |
 
-These defaults ensure that the built output is always a standalone navigator module with a predictable structure.
+These defaults ensure that the built output is always a standalone navigator module with a predictable structure. A navigator that exports nothing fails its app's build (`app1: navigator.ts exports nothing, so its navigator.js would be an empty module`): pages and other apps import what it exports.
 
 ## Deep Merging Behavior
 

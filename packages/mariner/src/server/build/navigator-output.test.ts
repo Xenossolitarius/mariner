@@ -6,6 +6,7 @@ import type { MarinerProject } from '../../setup/setup'
 import type { SharedUsage } from '../shared/types'
 import {
   navigatorOutput,
+  NO_EXPORTS,
   createPointerSource,
   contentHash,
   subresourceIntegrity,
@@ -195,6 +196,57 @@ describe('navigatorOutput (isolated app)', () => {
   })
 })
 
+describe('navigatorOutput (entry exports)', () => {
+  /** Runs generateBundle as Rolldown would: `this.error` throws */
+  const runGenerateBundle = (options: NavigatorOutputOptions, bundle: Record<string, unknown>) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const plugin = navigatorOutput(options) as any
+    const context = {
+      error: (error: Error) => {
+        throw error
+      },
+    }
+    plugin.generateBundle.call(context, {}, bundle)
+  }
+
+  it('fails the build, naming the app and its navigator, when an entry exports nothing', () => {
+    const app1 = project('app1')
+    expect(() => runGenerateBundle({ projects: [app1] }, { 'navigator.js': entry('navigator.js', app1) })).toThrow(
+      NO_EXPORTS('app1', 'navigator.ts'),
+    )
+    expect(NO_EXPORTS('app1', 'navigator.ts')).toMatch(/^app1: navigator\.ts exports nothing/)
+  })
+
+  it('passes entries with any export (a navigator, a store, a default)', () => {
+    const app1 = project('app1')
+    const shared = project('shared')
+    expect(() =>
+      runGenerateBundle(
+        { projects: [app1, shared] },
+        {
+          'app1/navigator.js': entry('app1/navigator.js', app1, { exports: ['navigator'] }),
+          'shared/navigator.js': entry('shared/navigator.js', shared, { exports: ['pinia', 'useCounter'] }),
+          'chunks/common-Zz.js': chunk('chunks/common-Zz.js'),
+        },
+      ),
+    ).not.toThrow()
+  })
+
+  it("names the fleet's app whose entry exports nothing", () => {
+    const app1 = project('app1')
+    const empty = project('empty')
+    expect(() =>
+      runGenerateBundle(
+        { projects: [app1, empty] },
+        {
+          'app1/navigator.js': entry('app1/navigator.js', app1, { exports: ['navigator'] }),
+          'empty/navigator.js': entry('empty/navigator.js', empty),
+        },
+      ),
+    ).toThrow(/^empty: navigator\.ts exports nothing/)
+  })
+})
+
 describe('navigatorOutput (details)', () => {
   it('--import-map: renames the sourcemap with the module and points the comment at it', async () => {
     write('navigator.js', 'export const navigator = {}\n//# sourceMappingURL=navigator.js.map\n')
@@ -254,6 +306,61 @@ describe('navigatorOutput (details)', () => {
     expect(manifest.integrity['../chunks/common-Zz.js']).toBe(subresourceIntegrity('export {}'))
     expect(manifest.shared['vue@3'].version).toBe('3.5.47')
     expect(manifestOf('shared').exports).toEqual(['pinia'])
+    // Imported for its side effects only: the app, no name
+    expect(manifest.imports).toEqual({ shared: [] })
+  })
+
+  it("records the names each app imports from other navigators, in every module it loads, '*' where it cannot tell", async () => {
+    const app1Code = [
+      'import { pinia as p, useCounter } from "/shared/navigator.js"',
+      'import theme from "/theme/navigator.js"',
+      'import * as all from "/everything/navigator.js"',
+      'export { format } from "/text/navigator.js"',
+      'export * from "/reexported/navigator.js"',
+      'import { self } from "/app1/navigator.js"',
+      'import "./chunk-Aa.js"',
+      'export const navigator = [p, useCounter, theme, all, self]',
+    ].join('\n')
+    write('navigator.js', app1Code)
+    write(
+      'chunk-Aa.js',
+      'export const lazy = () => import("/lazy/navigator.js"); import { pinia } from "/shared/navigator.js"',
+    )
+    const app1 = project('app1')
+    await runWriteBundle(
+      { projects: [app1] },
+      {
+        'navigator.js': entry('navigator.js', app1, { exports: ['navigator', 'format'], imports: ['chunk-Aa.js'] }),
+        'chunk-Aa.js': chunk('chunk-Aa.js'),
+      },
+    )
+    expect(manifestOf('.').imports).toEqual({
+      everything: ['*'],
+      lazy: ['*'],
+      reexported: ['*'],
+      shared: ['pinia', 'useCounter'],
+      text: ['format'],
+      theme: ['default'],
+    })
+  })
+
+  it('records the imports of a shared fleet app from another app of the fleet (a relative URL)', async () => {
+    write('app1/navigator.js', 'import { pinia } from "../shared/navigator.js"; export const navigator = pinia')
+    write('shared/navigator.js', 'export const pinia = 1')
+    const app1 = project('app1')
+    const shared = project('shared')
+    await runWriteBundle(
+      { projects: [app1, shared] },
+      {
+        'app1/navigator.js': entry('app1/navigator.js', app1, {
+          exports: ['navigator'],
+          imports: ['shared/navigator.js'],
+        }),
+        'shared/navigator.js': entry('shared/navigator.js', shared, { exports: ['pinia'] }),
+      },
+    )
+    expect(manifestOf('app1').imports).toEqual({ shared: ['pinia'] })
+    expect(manifestOf('shared').imports).toEqual({})
   })
 
   it('skips projects whose entry is not in the bundle, and entries of other modules', async () => {

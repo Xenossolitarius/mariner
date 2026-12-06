@@ -29,6 +29,7 @@ import { isPortFree, findFreePort } from '../steps/port'
 import { setup } from '../steps/setup'
 import { ui } from '../ui'
 import { guidedFlow } from './guided'
+import { fromGuidedFlow, resetHandOff } from './handoff'
 
 const project = (name: string, isValid = true) =>
   ({ mariner: name, isValid, root: `${process.cwd()}/apps/${name}` }) as MarinerProject
@@ -63,10 +64,9 @@ type Check = (value: string | undefined) => string | Error | undefined | Promise
 /** The validation of the nth text prompt */
 const validatorOf = (call: number) => vi.mocked(clack.text).mock.calls[call][0].validate as Check
 
-const nextTime = () => vi.mocked(ui.outro).mock.calls.at(-1)?.[0]
-
 beforeEach(() => {
   vi.clearAllMocks()
+  resetHandOff()
   remember({ commands: {} })
   vi.mocked(setup).mockResolvedValue(workspace)
   vi.mocked(isPortFree).mockResolvedValue(true)
@@ -84,7 +84,10 @@ describe('guidedFlow', () => {
     const argv = await guidedFlow(program)
 
     expect(argv).toEqual(['dev', '-n', 'app1,app2', '-p', '3001', '--https'])
-    expect(nextTime()).toContain('next time: sail dev -n app1,app2 -p 3001 --https')
+    // One frame: the command continues it, and prints the command line once its own questions are over
+    expect(fromGuidedFlow()).toBe(true)
+    expect(ui.outro).not.toHaveBeenCalled()
+    expect(ui.info).not.toHaveBeenCalled()
     expect(saveChoices).toHaveBeenCalledWith(
       'dev',
       { fleet: undefined, all: undefined, navigator: ['app1', 'app2'], port: 3001, https: true },
@@ -160,6 +163,18 @@ describe('guidedFlow', () => {
     expect(setup).not.toHaveBeenCalled()
   })
 
+  it('serve asks about the preview pages, remembering the last answer', async () => {
+    remember({ commands: { serve: { preview: true } } })
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+    answers({ select: ['serve'], text: ['dist', '3000'], confirm: [true] })
+
+    expect(await guidedFlow(program)).toEqual(['serve', '--preview'])
+    expect(vi.mocked(clack.confirm).mock.calls[0][0]).toMatchObject({
+      message: 'Also serve preview pages of the apps (/_preview)?',
+      initialValue: true,
+    })
+  })
+
   it('serve, link and map need an existing build directory', async () => {
     const exists = vi.spyOn(fs, 'existsSync').mockReturnValue(false)
     answers({ select: ['map'], text: ['out', ''] })
@@ -173,6 +188,12 @@ describe('guidedFlow', () => {
 
     answers({ select: ['link'], text: ['merged'] })
     expect(await guidedFlow(program)).toEqual(['link', '--dist', 'merged'])
+
+    answers({ select: ['releases'], text: ['merged'] })
+    expect(await guidedFlow(program)).toEqual(['releases', '--dist', 'merged'])
+
+    answers({ select: ['check'], text: ['merged'] })
+    expect(await guidedFlow(program)).toEqual(['check', '--dist', 'merged'])
     expect(setup).not.toHaveBeenCalled()
   })
 
@@ -209,6 +230,8 @@ describe('guidedFlow', () => {
       'generate',
       'link',
       'map',
+      'releases',
+      'check',
       'doctor',
     ])
     expect(offered.initialValue).toBe('dev')
@@ -219,6 +242,14 @@ describe('guidedFlow', () => {
     answers({ select: ['doctor'] })
     expect(await guidedFlow(program)).toEqual(['doctor'])
     expect(saveChoices).not.toHaveBeenCalled()
+  })
+
+  it('hands over only once every question is answered', async () => {
+    vi.mocked(clack.select).mockResolvedValueOnce('dev')
+    vi.mocked(clack.select).mockRejectedValueOnce(new Error('broken terminal'))
+
+    await expect(guidedFlow(program)).rejects.toThrow('broken terminal')
+    expect(fromGuidedFlow()).toBe(false)
   })
 
   it('a canceled prompt exits with 130, remembering nothing', async () => {

@@ -67,6 +67,16 @@ describe('createLivePrinter', () => {
     )
   })
 
+  it('pads to the labels it is given later (the apps of a restart)', () => {
+    const { out, print } = printer(false, ['app1', 'mariner'])
+
+    print.line({ source: 'app1', level: 'info', text: 'a' })
+    print.setLabels(['app1', 'a-longer-app', 'mariner'])
+    print.line({ source: 'app1', level: 'info', text: 'b' })
+
+    expect(out.text()).toBe('12:01:03 [app1]    a\n12:01:03 [app1]         b\n')
+  })
+
   it('without colors: warnings and errors go to stderr, and say what they are', () => {
     const { out, err, print } = printer(false, ['app1'])
 
@@ -165,6 +175,56 @@ describe('describeEvent', () => {
       source: 'app1',
       level: 'info',
       text: 'GET /app1/navigator.js → /navigator.ts 200 4 ms',
+    })
+  })
+
+  it('says what a types generation did in one line, labeled with its app; failures keep the last types', () => {
+    const file = '.mariner/mariner.d.ts'
+    expect(
+      describeEvent({
+        type: 'types',
+        source: 'app1',
+        apps: ['app1'],
+        ms: 180,
+        file,
+        changed: '/repo/playground/app1/navigator.ts',
+        failed: [],
+      }),
+    ).toEqual({ source: 'app1', level: 'info', text: 'navigator.ts changed → .mariner/mariner.d.ts updated in 180 ms' })
+
+    // Only the line that says what went wrong: no "Build failed" header, no code frame
+    const error =
+      "Build failed with 1 error:\n\n[UNRESOLVED_IMPORT] Could not resolve './missing' in navigator.d.ts\n   ╭─[ navigator.d.ts:5:25 ]\n 5 │ import"
+    expect(
+      describeEvent({
+        type: 'types',
+        source: 'app1',
+        apps: ['app1'],
+        ms: 40,
+        file: null,
+        changed: '/repo/playground/app1/src/props.ts',
+        failed: [{ app: 'app1', error }],
+      }),
+    ).toEqual({
+      source: 'app1',
+      level: 'warn',
+      text: "props.ts changed → types not generated, the last ones kept: [UNRESOLVED_IMPORT] Could not resolve './missing' in navigator.d.ts",
+    })
+
+    // Several apps (t, or apps behind the file): the server's label, the apps named
+    expect(
+      describeEvent({
+        type: 'types',
+        source: 'mariner',
+        apps: ['app1', 'app3', 'shared'],
+        ms: 420,
+        file,
+        failed: [{ app: 'app3', error: 'TS2307' }],
+      }),
+    ).toEqual({
+      source: 'mariner',
+      level: 'warn',
+      text: '.mariner/mariner.d.ts updated in 420 ms: app1, shared\napp3: types not generated, the last ones kept: TS2307',
     })
   })
 })
