@@ -21,6 +21,7 @@ import {
   nodeCheck,
   portCheck,
   releasesCheck,
+  cargoCheck,
   exportsCheck,
   sharedInstalledCheck,
   sharedRangesCheck,
@@ -29,6 +30,7 @@ import {
   viteCheck,
 } from './checks'
 import type { DoctorApp } from './workspace'
+import { CARGO_INLINE_LINE } from '../../constants'
 import { createNamesOnlyImportMapScript } from '../../server/import-map/names-only'
 
 let cwd: string
@@ -461,6 +463,45 @@ describe('build', () => {
     )
   })
 
+  it("checks the cargo: the configs' modes, and what a runtime or inline build needs; names the apps sail serve runs", () => {
+    expect(cargoCheck(context())).toMatchObject({ status: 'skip' })
+    const built = (name: string, cargo: string | null, code = 'export const navigator = 1\n') => {
+      write(`dist/${name}/navigator.js`, code)
+      write(`dist/${name}/mariner-manifest.json`, { name, entry: 'navigator.js', files: [], integrity: {}, cargo })
+    }
+    built('a', 'build')
+    expect(cargoCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: no app gets its cargo per request (cargo mode build: in its code)',
+    })
+    built('b', 'inline', `${CARGO_INLINE_LINE}export const navigator = 1\n`)
+    write('dist/b/cargo.js', 'export const cargo = () => 1')
+    built('c', 'runtime')
+    write('dist/c/cargo.js', 'export const cargo = () => 1')
+    const served = cargoCheck(context())
+    expect(served.status).toBe('ok')
+    expect(served.title).toContain('sail serve runs the cargo of b (inline), c (runtime) per request')
+    expect(served.title).toContain('on a static host inline cargo is null and there is no cargo-data.js')
+
+    // A config whose cargo is not a mode, an inline app without its line, a runtime one without its cargo.js
+    built('b', 'inline')
+    fs.rmSync(at('dist/c/cargo.js'))
+    const configured: DoctorApp = {
+      name: 'a',
+      folder: 'apps/a',
+      root: at('apps/a'),
+      configFile: 'mariner.config.ts',
+      config: { mariner: 'a', cargo: { mode: 'ssr' as 'build' } },
+    }
+    const failed = cargoCheck(context({ apps: [configured] }))
+    expect(failed).toMatchObject({ status: 'fail', fix: expect.stringContaining('cargo: { mode:') })
+    expect(failed.details).toEqual([
+      'apps/a/mariner.config.ts: cargo.mode must be one of build, runtime, inline, got "ssr"',
+      'b: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)',
+      'c: built with runtime cargo, but its cargo.js is missing (sail serve has nothing to run)',
+    ])
+  })
+
   it('checks the releases: each can go live, the live ones are recorded, the index and canaries match', async () => {
     expect(releasesCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
     write('dist/a/navigator.js', 'export const navigator = 1')
@@ -700,6 +741,7 @@ describe('DOCTOR_GROUPS', () => {
       'types',
       'links',
       'import-map',
+      'cargo',
       'releases',
       'exports',
     ])

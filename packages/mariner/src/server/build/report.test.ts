@@ -32,7 +32,11 @@ describe('appOutputStats', () => {
     fs.writeFileSync(path.join(dir, 'chunk-def.js'), 'x'.repeat(100))
     fs.writeFileSync(
       path.join(dir, 'mariner-manifest.json'),
-      JSON.stringify({ entry: 'navigator-abc.js', files: ['navigator-abc.js', 'chunk-def.js', 'gone-123.js'] }),
+      JSON.stringify({
+        entry: 'navigator-abc.js',
+        files: ['navigator-abc.js', 'chunk-def.js', 'gone-123.js'],
+        cargo: 'inline',
+      }),
     )
 
     expect(await appOutputStats(dir)).toEqual({
@@ -40,6 +44,8 @@ describe('appOutputStats', () => {
       files: 3,
       // A listed file that is missing counts nothing
       bytes: entry.length + 100,
+      // And how it gets its cargo
+      cargo: 'inline',
     })
   })
 
@@ -54,7 +60,7 @@ describe('appOutputStats', () => {
   })
 
   it('has no entry and no files without a manifest', async () => {
-    expect(await appOutputStats(path.join(dir, 'missing'))).toEqual({ entry: null, files: 0, bytes: 0 })
+    expect(await appOutputStats(path.join(dir, 'missing'))).toEqual({ entry: null, files: 0, bytes: 0, cargo: null })
   })
 })
 

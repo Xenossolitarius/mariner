@@ -4,7 +4,7 @@ import { resolveCargo } from './resolve-cargo'
 import fs from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
-import { CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID, CARGO_DATA_PREFIX } from '../../constants'
+import { CARGO_VIRTUAL_MODULE, CARGO_RESOLVED_ID, CARGO_DATA_PREFIX, CARGO_INLINE_NAME } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { callLoad, callResolveId, callTransform, filteredOut } from './__integration__/hooks'
 
@@ -23,7 +23,8 @@ const dirs = {
   normal: path.join(baseDir, 'normal'),
   notFunc: path.join(baseDir, 'not-func'),
   defaultExport: path.join(baseDir, 'default-export'),
-  ssr: path.join(baseDir, 'ssr'),
+  runtime: path.join(baseDir, 'runtime'),
+  inline: path.join(baseDir, 'inline'),
   noCargo: path.join(baseDir, 'no-cargo'),
   typescript: path.join(baseDir, 'typescript'),
   throws: path.join(baseDir, 'throws'),
@@ -106,7 +107,15 @@ beforeAll(() => {
   fs.writeFileSync(path.join(dirs.normal, 'cargo.js'), 'export const cargo = async () => ({ hello: "world", num: 42 })')
   fs.writeFileSync(path.join(dirs.notFunc, 'cargo.js'), 'export const cargo = "not a function"')
   fs.writeFileSync(path.join(dirs.defaultExport, 'cargo.js'), 'export default async () => ({ from: "default" })')
-  fs.writeFileSync(path.join(dirs.ssr, 'cargo.js'), 'export const cargo = () => { throw new Error("should not run") }')
+  fs.writeFileSync(
+    path.join(dirs.runtime, 'cargo.js'),
+    'export const cargo = () => { throw new Error("should not run") }',
+  )
+  fs.writeFileSync(
+    path.join(dirs.inline, 'cargo.js'),
+    'export const cargo = () => { throw new Error("should not run") }',
+  )
+  fs.writeFileSync(path.join(dirs.inline, 'navigator.ts'), 'export const navigator = {}\n')
   fs.writeFileSync(
     path.join(dirs.throws, 'cargo.js'),
     'export const cargo = async () => { throw new Error("API down") }',
@@ -131,6 +140,12 @@ describe('resolveCargo', () => {
     expect(plugin.name).toBe('mariner-resolve-cargo')
   })
 
+  it("refuses 2.x's ssr option, naming cargo: 'runtime'", () => {
+    expect(() => resolveCargo({ projects: [], ssr: true } as Parameters<typeof resolveCargo>[0])).toThrow(
+      "cargo: 'runtime'",
+    )
+  })
+
   describe('resolveId', () => {
     it('resolves virtual:mariner-cargo', () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.normal)] })
@@ -148,15 +163,18 @@ describe('resolveCargo', () => {
       expect(callResolveId(plugin, 'some-other-module')).toBe(filteredOut)
     })
 
-    it('keeps the SSR cargo data module external at /{app}/cargo-data.js', () => {
-      const plugin = resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true })
-      expect(callResolveId(plugin, `${CARGO_DATA_PREFIX}ssr`)).toEqual({ id: '/ssr/cargo-data.js', external: true })
+    it('keeps the runtime cargo data module external at /{app}/cargo-data.js', () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime' })
+      expect(callResolveId(plugin, `${CARGO_DATA_PREFIX}runtime`)).toEqual({
+        id: '/runtime/cargo-data.js',
+        external: true,
+      })
     })
 
     it('prefixes the rootBase', () => {
-      const plugin = resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true, rootBase: 'cdn' })
-      expect(callResolveId(plugin, `${CARGO_DATA_PREFIX}ssr`)).toEqual({
-        id: '/cdn/ssr/cargo-data.js',
+      const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', rootBase: 'cdn' })
+      expect(callResolveId(plugin, `${CARGO_DATA_PREFIX}runtime`)).toEqual({
+        id: '/cdn/runtime/cargo-data.js',
         external: true,
       })
     })
@@ -270,15 +288,38 @@ describe('resolveCargo', () => {
       expect((await load(plugin, moduleId(dirs.typescript))).code).toBe('export default {"greeting":"v2"}')
     })
 
-    it('re-exports the per-request cargo data module in SSR mode', async () => {
-      const plugin = resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true })
-      expect((await load(plugin, moduleId(dirs.ssr))).code).toBe(`export { default } from "${CARGO_DATA_PREFIX}ssr"`)
+    it('re-exports the per-request cargo data module with runtime cargo, without running the cargo', async () => {
+      // dirs.runtime has a cargo that throws: the build never runs it
+      const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime' })
+      expect((await load(plugin, moduleId(dirs.runtime))).code).toBe(
+        `export { default } from "${CARGO_DATA_PREFIX}runtime"`,
+      )
     })
 
-    it('does not run cargo function in SSR mode', async () => {
-      // dirs.ssr has a cargo that throws — should succeed because SSR mode doesn't import it
-      const plugin = resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true })
-      expect((await load(plugin, moduleId(dirs.ssr))).code).toContain(CARGO_DATA_PREFIX)
+    it("reads the constant on navigator.js's first line with inline cargo, without running the cargo", async () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline' })
+      expect((await load(plugin, moduleId(dirs.inline))).code).toBe(`export default ${CARGO_INLINE_NAME}`)
+    })
+
+    it("imports an inline app's cargo module from its navigator, so the module is in the entry chunk", async () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline' })
+      const navigator = fs.realpathSync(path.join(dirs.inline, 'navigator.ts')).replaceAll('\\', '/')
+      expect((await load(plugin, navigator)).code).toBe(
+        `export const navigator = {}\n\nimport "${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(dirs.inline)}";\n`,
+      )
+      // Another mode: the navigator is Vite's to load
+      const runtime = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'runtime' })
+      expect((await load(runtime, navigator)).code).toBe(filteredOut)
+    })
+
+    it('takes a mode per app: an app not named builds its cargo into the code', async () => {
+      const plugin = resolveCargo({
+        projects: [makeProject(dirs.normal), makeProject(dirs.runtime), makeProject(dirs.inline)],
+        cargo: { runtime: 'runtime', inline: 'inline' },
+      })
+      expect((await load(plugin, moduleId(dirs.normal))).code).toBe('export default {"hello":"world","num":42}')
+      expect((await load(plugin, moduleId(dirs.runtime))).code).toContain(CARGO_DATA_PREFIX)
+      expect((await load(plugin, moduleId(dirs.inline))).code).toBe(`export default ${CARGO_INLINE_NAME}`)
     })
   })
 
@@ -415,9 +456,11 @@ describe('resolveCargo', () => {
       expect(dev.moduleGraph.invalidateModule).not.toHaveBeenCalled()
     })
 
-    it('adds no middleware in SSR mode: the data comes from cargo-data.js', () => {
-      const dev = devServer(resolveCargo({ projects: [makeProject(dirs.ssr)], ssr: true }), dirs.ssr)
-      expect(dev.use).not.toHaveBeenCalled()
+    it('adds no middleware with runtime or inline cargo: sail serve runs those', () => {
+      const runtime = devServer(resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime' }), dirs.runtime)
+      expect(runtime.use).not.toHaveBeenCalled()
+      const inline = devServer(resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline' }), dirs.inline)
+      expect(inline.use).not.toHaveBeenCalled()
     })
   })
 

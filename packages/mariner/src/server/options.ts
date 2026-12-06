@@ -1,4 +1,5 @@
 import type { ConfigEnv } from 'vite'
+import type { CargoMode } from '../config/cargo'
 import type { MarinerOptions, MarinerProject } from '../setup'
 import type { ResolvedFleetGroup } from '../setup/types'
 import type { BuildEventListener } from './build/events'
@@ -52,8 +53,11 @@ export type DevServerOptions = ServerOptions & {
 }
 
 export type BuildServerOptions = ServerOptions & {
-  /** Cargo runs per request on the serve server instead of at build time */
-  ssr?: boolean
+  /**
+   * `--cargo`: how the apps whose `mariner.config` sets no `cargo.mode` deliver their cargo (default `build`:
+   * once, at build time). An app's own `cargo.mode` wins
+   */
+  cargo?: CargoMode
   /**
    * `--import-map`: the import-map mode. Every app and shared entry is a stable pointer + a content-hashed
    * module, the code imports the pointers, and `importmap.json`/`importmap.js` map them to the hashes.

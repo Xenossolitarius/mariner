@@ -46,6 +46,11 @@ vi.mock('../worker-pool', async (importOriginal) => ({
 vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
 vi.mock('../shared/build-shared', () => ({ buildSharedDeps: vi.fn().mockResolvedValue(null) }))
 vi.mock('./build-cargo', () => ({ buildCargo: vi.fn() }))
+// What an app's built manifest says (null: none): whether its cargo is built for sail serve
+vi.mock('../../utils/json', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/json')>()),
+  readJsonSync: vi.fn(() => null),
+}))
 vi.mock('./fleet', () => ({ buildFleet: vi.fn() }))
 vi.mock('./report', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./report')>()),
@@ -117,6 +122,7 @@ import { buildSharedDeps } from '../shared/build-shared'
 import { WorkerPool } from '../worker-pool'
 import { buildCargo } from './build-cargo'
 import { buildFleet } from './fleet'
+import { readJsonSync } from '../../utils/json'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -367,7 +373,7 @@ describe('createBuildServer', () => {
       version: 1,
       ok: true,
       mode: 'production',
-      ssr: false,
+      cargo: 'build',
       rootBase: '',
       outDir: 'dist',
       threads: 2,
@@ -725,13 +731,29 @@ describe('createBuildServer', () => {
     expect(console.log).toBe(log)
   })
 
-  it("builds each app's cargo for --ssr, inside the app's task", async () => {
+  it("builds the cargo sail serve runs (the manifest says runtime or inline), inside the app's task", async () => {
     const projects = [makeProject('app1')]
+    vi.mocked(readJsonSync).mockReturnValueOnce({ cargo: 'inline' })
 
-    const { report } = await run({ ...makeOpts(projects), ssr: true })
+    const { report } = await run({ ...makeOpts(projects), cargo: 'runtime' })
 
     expect(buildCargo).toHaveBeenCalledWith(projects[0], expect.stringMatching(/dist[\\/]app1$/), expect.anything())
-    expect(report.ssr).toBe(true)
+    expect(report.cargo).toBe('runtime')
+  })
+
+  it('builds no cargo for an app built with build cargo; the report says build by default', async () => {
+    vi.mocked(readJsonSync).mockReturnValueOnce({ cargo: 'build' })
+
+    const { report } = await run(makeOpts([makeProject('app1')]))
+
+    expect(buildCargo).not.toHaveBeenCalled()
+    expect(report.cargo).toBe('build')
+  })
+
+  it('refuses the ssr option of 2.x, naming cargo: runtime', async () => {
+    await expect(createBuildServer({ ...makeOpts(), ssr: true } as BuildServerOptions)).rejects.toThrow(
+      "cargo: 'runtime'",
+    )
   })
 
   it("prints Vite's lines without a listener", async () => {

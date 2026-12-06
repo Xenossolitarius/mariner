@@ -3,71 +3,26 @@ import fs from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { FILES } from '../../constants'
+import { CARGO_INLINE_LINE, CARGO_RESOLVED_ID, FILES } from '../../constants'
+import { cargoModeOf, type CargoModes } from '../../config/cargo'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
 import type { MarinerProject } from '../../setup/setup'
-import { collectNavigatorImports, type NavigatorImports, recordedImports } from '../check/imports'
+import { collectNavigatorImports, recordedImports } from '../check/imports'
+import { inlineSourceMap, type RawSourceMap, withInlineSourceMap } from '../link/sourcemap'
 import { loadParser } from '../link/specifiers'
 import type { LinkMode } from '../link/types'
 import type { SharedUsage } from '../shared/types'
+import { type AppManifest, createPointerSource } from './manifest'
 
-/**
- * Per-app build manifest, written next to the navigator as `mariner-manifest.json`.
- * Paths are relative to the app's own output directory (they may start with `../` for chunks a
- * shared fleet keeps in `dist/chunks/`).
- */
-export type AppManifest = {
-  version: 1
-  /** Slugified app name (the `navigator:<name>` it is imported as) */
-  name: string
-  /**
-   * The navigator module, the code a page loads first: `navigator.js` itself (the default), or a
-   * content-hashed `navigator-[hash].js` that `pointer` re-exports (`--import-map`)
-   */
-  entry: string
-  /**
-   * `--import-map` only: the stable `navigator.js` that re-exports `entry`. Absent in the default mode,
-   * where `entry` is `navigator.js`
-   */
-  pointer?: string
-  /** Names the navigator exports */
-  exports: string[]
-  /**
-   * Every immutable (content-hashed) file of the app: chunks and assets, and `entry` when it is hashed
-   * (`--import-map`). Never `navigator.js`, which changes with every build
-   */
-  files: string[]
-  /** Subresource integrity (sha384) of every JavaScript module of the app: `entry` and the modules in `files` */
-  integrity: Record<string, string>
-  /** Other navigators this one imports (statically or lazily) */
-  navigators: string[]
-  /**
-   * What the app imports from each of them: app → the names (`*`: a namespace import, `export *` or
-   * `import()`, every name). `sail check` and `sail build` compare them with the other apps' `exports`.
-   * Absent in a manifest of a build before Mariner recorded them
-   */
-  imports?: NavigatorImports
-  /** Dependencies this app loads from `/_shared/` instead of bundling */
-  shared: Record<string, SharedUsage>
-  /** How cargo is delivered: baked into the build, loaded per request (SSR), or not used */
-  cargo: 'baked' | 'runtime' | null
-  /** How the code reaches `_shared/`: hashed URLs (`pinned`, the default) or pointers (`--import-map`). Absent: `pointer` */
-  links?: LinkMode
-  /** What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead */
-  pins?: Record<string, string>
-  /**
-   * The release this is (`_releases/{app}/{id}/`): what `sail build` recorded, or `sail rollback`/`sail
-   * promote` put back. Absent: not recorded (`--no-release`, or a build that is not the CLI's)
-   */
-  release?: { id: string; at: string }
-}
+export { codeAtNavigator, createPointerSource, servesCargo } from './manifest'
+export type { AppManifest } from './manifest'
 
 export type NavigatorOutputOptions = {
   /** The apps in this build: one for an isolated build, the whole group for a shared fleet */
   projects: MarinerProject[]
-  /** SSR builds load cargo per request instead of baking it in */
-  ssr?: boolean
+  /** How each app's cargo is delivered (`resolveCargo`'s option): `inline` apps get the constant their code reads */
+  cargo?: CargoModes
   rootBase?: string
   /** Shared dependencies each app resolved to `/_shared/` during the build */
   sharedUsage?: (mariner: string) => Record<string, SharedUsage>
@@ -86,14 +41,6 @@ export const contentHash = (content: string | Buffer) =>
 
 export const subresourceIntegrity = (content: string | Buffer) =>
   `sha384-${crypto.createHash('sha384').update(content).digest('base64')}`
-
-/** The stable navigator.js: re-exports the hashed module, so every importer shares one instance */
-export const createPointerSource = (hashedFileName: string, exportNames: string[]) => {
-  const target = JSON.stringify(`./${hashedFileName}`)
-  const lines = [`export * from ${target}`]
-  if (exportNames.includes('default')) lines.push(`export { default } from ${target}`)
-  return lines.join('\n') + '\n'
-}
 
 /** Matches the URL other navigators are imported by (`/{rootBase}/app2/navigator.js`), capturing the name */
 const navigatorUrlPattern = (rootBase?: string) =>
@@ -160,6 +107,31 @@ const entryChunks = (bundle: Rolldown.OutputBundle, projects: MarinerProject[]) 
 export const NO_EXPORTS = (app: string, navigator: string) =>
   `${app}: ${navigator} exports nothing, so its navigator.js would be an empty module. Export what pages and other apps import from it, such as \`export const navigator = createVueNavigator(app)\``
 
+/** An inline app whose cargo module is not in `navigator.js`: the constant it reads would not be there */
+export const INLINE_CARGO_OUTSIDE = (app: string, chunk: string) =>
+  `${app}: its cargo module was bundled into ${chunk}, not navigator.js, so inline cargo cannot reach it. Import what calls useCargo() from the navigator, or build the app with another cargo mode`
+
+/** A sourcemap with one more line at the top (the inline cargo line): every mapping moves down a line */
+const shiftedMap = (map: RawSourceMap): RawSourceMap => ({ ...map, mappings: `;${map.mappings}` })
+
+/**
+ * Inline cargo: `navigator.js` with {@link CARGO_INLINE_LINE} first (its data `null` until `sail serve` puts the
+ * request's in), its sourcemap (a file next to it, or inline) a line down. The bundler keeps the name free: the
+ * cargo module reads it as a global, so no declaration of the app's takes it
+ */
+export const withInlineCargoLine = async (entryPath: string, code: string) => {
+  const inline = inlineSourceMap(code)
+  let result = `${CARGO_INLINE_LINE}${code}`
+  if (inline) result = withInlineSourceMap(result, shiftedMap(inline))
+  const mapFile = `${entryPath}.map`
+  const map = await fs
+    .readFile(mapFile, 'utf8')
+    .then((text) => JSON.parse(text) as RawSourceMap)
+    .catch(() => null)
+  if (map && typeof map.mappings === 'string') await fs.writeFile(mapFile, JSON.stringify(shiftedMap(map)))
+  return result
+}
+
 const exists = (file: string) =>
   fs.stat(file).then(
     () => true,
@@ -195,8 +167,10 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
       if (!outDir) return
 
       const entries = entryChunks(bundle, options.projects)
+      const parser = await loadParser()
       for (const { project, chunk } of entries) {
         const name = project.mariner!
+        const cargo = hasCargo(project.root) ? cargoModeOf(options.cargo, name) : null
         const appDir = path.join(outDir, path.dirname(chunk.fileName))
         const entryPath = path.join(outDir, chunk.fileName)
         const relative = (fileName: string) =>
@@ -210,7 +184,21 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
 
         let code = await fs.readFile(entryPath, 'utf-8')
         let entry = path.basename(chunk.fileName)
-        if (links === 'pointer') {
+        if (cargo === 'inline') {
+          // The cargo module reads the constant: it must be in this module, where the constant is declared
+          const cargoModule = `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(project.root)}`
+          const holder = Object.values(bundle).find(
+            (file) => file.type === 'chunk' && file.moduleIds.includes(cargoModule),
+          )
+          if (holder && holder !== chunk) {
+            this.error(Object.assign(new Error(INLINE_CARGO_OUTSIDE(name, holder.fileName)), { stack: undefined }))
+          }
+          code = await withInlineCargoLine(entryPath, code)
+          await fs.writeFile(entryPath, code)
+        }
+        // Inline cargo keeps the code at navigator.js: sail serve fills in its data per request, which an
+        // immutable hashed module must never carry
+        if (links === 'pointer' && cargo !== 'inline') {
           // Hash the final bytes, minus the sourcemap comment (it names the file being renamed)
           entry = `${FILES.navigator}-${contentHash(code.replace(SOURCEMAP_COMMENT, ''))}.js`
           if (await exists(`${entryPath}.map`)) {
@@ -221,7 +209,8 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           await fs.writeFile(entryPath, createPointerSource(entry, chunk.exports))
         }
 
-        const integrity: Record<string, string> = { [entry]: subresourceIntegrity(code) }
+        // No integrity for an entry sail serve changes per request (inline cargo)
+        const integrity: Record<string, string> = cargo === 'inline' ? {} : { [entry]: subresourceIntegrity(code) }
         const chunkCode = new Map<string, Buffer>()
         for (const fileName of chunks) {
           const content = await fs.readFile(path.join(outDir, fileName))
@@ -238,7 +227,6 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
         )
 
         // The names it imports from them, in the code of every module it loads
-        const parser = await loadParser()
         const found = new Map<string, Set<string>>()
         const navigatorOf = (from: string) => (specifier: string) => {
           const app = ownNavigator.exec(specifier)?.[1]
@@ -256,15 +244,15 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           version: 1,
           name,
           entry,
-          ...(links === 'pointer' && { pointer: path.basename(chunk.fileName) }),
+          ...(links === 'pointer' && cargo !== 'inline' && { pointer: path.basename(chunk.fileName) }),
           exports: [...chunk.exports].sort(),
           // navigator.js is never immutable: by default it is the code, and it changes with every build
-          files: [...(links === 'pointer' ? [entry] : []), ...chunks.map(relative), ...assets],
+          files: [...(entry !== path.basename(chunk.fileName) ? [entry] : []), ...chunks.map(relative), ...assets],
           integrity,
           navigators: [...new Set(navigators)].sort(),
           imports: recordedImports(found),
           shared: options.sharedUsage?.(name) ?? {},
-          cargo: hasCargo(project.root) ? (options.ssr ? 'runtime' : 'baked') : null,
+          cargo,
           links,
           pins: {},
         }

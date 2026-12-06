@@ -5,7 +5,7 @@ export const FILES = {
   typeDir: '.mariner',
   typeFile: 'mariner.d.ts',
   cargo: 'cargo',
-  /** Per-request cargo data module served by `sail serve` for SSR builds */
+  /** Per-request cargo data module `sail serve` answers for apps built with `--cargo runtime` */
   cargoData: 'cargo-data',
   /** Per-app build manifest (entry, integrity, imported navigators, shared deps) */
   manifest: 'mariner-manifest.json',
@@ -53,8 +53,24 @@ export const DISCOVERY = {
 
 export const CARGO_VIRTUAL_MODULE = 'virtual:mariner-cargo'
 export const CARGO_RESOLVED_ID = '\0virtual:mariner-cargo'
-/** SSR builds import cargo data from this per-app specifier, kept external as `/{app}/cargo-data.js` */
+/**
+ * Runtime cargo (`--cargo runtime`): an app imports its data from this specifier, kept external as
+ * `/{app}/cargo-data.js`
+ */
 export const CARGO_DATA_PREFIX = 'mariner-cargo-data:'
+
+/**
+ * Inline cargo (`--cargo inline`): the constant an app's code reads its data from. The build declares it on the
+ * first line of `navigator.js` ({@link CARGO_INLINE_LINE}); its cargo module exports it
+ */
+export const CARGO_INLINE_NAME = '__MARINER_CARGO__'
+/** Where the data goes in that line: `sail serve` replaces this with the request's data (as JSON) */
+export const CARGO_INLINE_MARKER = '/*mariner:cargo*/null'
+/**
+ * The first line of an inline app's `navigator.js`: as built, the data is `null` (static hosting: `useCargo()`
+ * returns null); `sail serve` replaces the marker. Its own line, so the sourcemap's other lines stay exact
+ */
+export const CARGO_INLINE_LINE = `const ${CARGO_INLINE_NAME}=${CARGO_INLINE_MARKER};\n`
 
 export const TEMPLATES = {
   // special characters are not allowed on ids which acts as a light safety measure

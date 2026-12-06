@@ -1,0 +1,246 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { Nitro, NitroModule } from 'nitro/types'
+import { FILES } from '../constants'
+import type { CanaryConfig } from '../server/releases/types'
+import { previewPanelFile } from '../server/preview/panel-file'
+import { urlBase } from '../server/utils/url'
+import { marinerPackage } from '../utils/package-root'
+import type { CacheRuleLike, MarinerRouteOptions } from './runtime'
+
+// `mariner-fe/nitro` (experimental): a Nitro 3 module that serves a `sail build` dist dir with Mariner's
+// handler, on any Nitro preset. The dir's files and every cargo go into the server build (no file system at
+// run time: Workers too), and Nitro's route rules (cache, headers, redirect, proxy) apply to Mariner's URLs
+
+export type MarinerNitroOptions = {
+  /** Where `sail build` wrote, against Nitro's `rootDir` (`sail serve --dist`); default `dist` */
+  dist?: string
+  /** `sail build --rootBase`: the dir is `{dist}/{rootBase}`, served under `/{rootBase}/` (`sail serve --rootBase`) */
+  rootBase?: string
+  /** `sail serve --overrides`: the `Mariner-Release` header, the `mariner_release` cookie, the override endpoint */
+  overrides?: boolean
+  /**
+   * With overrides: take only values signed with this secret. Default: `SAIL_OVERRIDE_SECRET` from the server's
+   * environment, read at run time (as `sail serve` reads it), which keeps the secret out of the build
+   */
+  overrideSecret?: string
+  /**
+   * Canaries, by app, in place of the dir's `_releases/{app}/canary.json` (which the build bundles as it is):
+   * `{ release, share }`, or null for none
+   */
+  canary?: Record<string, CanaryConfig | null>
+  /**
+   * `sail serve --preview`: the preview pages at `/{rootBase}/_preview/…`, with the host template (default
+   * `mariner.host.html` in Nitro's `rootDir`). Node presets only: they read the template from disk
+   */
+  preview?: boolean | { template?: string }
+  /** Mariner's CORS on its URLs (default on). Off: no CORS headers from Mariner (a `cors` route rule answers) */
+  cors?: boolean
+}
+
+/**
+ * A dist dir as the server build takes it: each file the handler reads (size, tag, and its content as text or
+ * bytes, or none: a release's `cargo.js`, known by its tag, run from the cargo modules), and each cargo module
+ */
+export type ScannedDist = {
+  files: { path: string; size: number; etag: string; content: 'text' | 'bytes' | null }[]
+  cargo: string[]
+}
+
+const TEXT = new Set(['.js', '.mjs', '.json', '.map', '.css', '.html', '.txt', '.svg'])
+
+/**
+ * Every file of the dist dir the handler may need: what it serves (the release records' dir aside), the
+ * release records and canaries (it reads them), and every `cargo.js` (each app's and each release's) as code;
+ * a release's `cargo.js` is listed by its tag too (the handler checks it is there), with no content
+ */
+export const scanDist = (distDir: string): ScannedDist => {
+  const scanned: ScannedDist = { files: [], cargo: [] }
+  const walk = (dir: string, prefix: string) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, name)
+      const file = prefix ? `${prefix}/${name}` : name
+      const stat = fs.statSync(full)
+      if (stat.isDirectory()) {
+        walk(full, file)
+        continue
+      }
+      if (!stat.isFile() || /[?#\\]/.test(file)) continue
+      const releases = file.startsWith(`${FILES.releasesDir}/`)
+      const cargo = name === `${FILES.cargo}.js` && (releases || (prefix !== '' && !prefix.includes('/')))
+      if (cargo) scanned.cargo.push(file)
+      if (releases && !cargo && name !== FILES.releaseRecord && name !== FILES.canary) continue
+      const bytes = fs.readFileSync(full)
+      const etag = createHash('sha256').update(bytes).digest('base64url').slice(0, 8)
+      const text = TEXT.has(path.extname(name).toLowerCase()) && Buffer.from(bytes.toString('utf8')).equals(bytes)
+      const content = releases && cargo ? null : text ? 'text' : 'bytes'
+      scanned.files.push({ path: file, size: stat.size, etag, content })
+    }
+  }
+  walk(distDir, '')
+  return scanned
+}
+
+/** The virtual module of the files: path → size, tag and a lazy import of the content (Nitro inlines it) */
+export const filesModule = (distDir: string, scanned: ScannedDist) =>
+  [
+    'export const files = {',
+    ...scanned.files.map((file) => {
+      const load = file.content
+        ? `, load: () => import(${JSON.stringify(`${file.content}:${path.join(distDir, file.path)}`)})`
+        : ''
+      return `  ${JSON.stringify(file.path)}: { size: ${file.size}, etag: ${JSON.stringify(file.etag)}${load} },`
+    }),
+    '}',
+    '',
+  ].join('\n')
+
+/** The virtual module of the cargo: every `cargo.js`, imported statically into the server build */
+export const cargoModule = (distDir: string, scanned: ScannedDist) =>
+  [
+    ...scanned.cargo.map((file, i) => `import * as cargo${i} from ${JSON.stringify(path.join(distDir, file))}`),
+    'export const cargo = {',
+    ...scanned.cargo.map((file, i) => `  ${JSON.stringify(file)}: cargo${i},`),
+    '}',
+    '',
+  ].join('\n')
+
+/** The options the route handler is made with (the files and the cargo come from their own modules) */
+export const routeOptions = (
+  options: MarinerNitroOptions,
+  {
+    rootDir,
+    node,
+    cacheDefaults,
+  }: { rootDir: string; node: boolean; cacheDefaults?: CacheRuleLike & Record<string, unknown> },
+): Omit<MarinerRouteOptions, 'files' | 'cargo' | 'loadPreview'> => {
+  const preview = options.preview && node ? (options.preview === true ? {} : options.preview) : null
+  const defaults = Object.fromEntries(
+    (['varies', 'allowCookies', 'allowQuery', 'allowAuthorization'] as const)
+      .filter((key) => cacheDefaults?.[key] !== undefined)
+      .map((key) => [key, cacheDefaults![key]]),
+  )
+  return {
+    ...(options.rootBase && { rootBase: options.rootBase }),
+    overrides: options.overrides === true,
+    ...(options.overrideSecret && { overrideSecret: options.overrideSecret }),
+    ...(options.canary && { canary: options.canary }),
+    ...(preview && {
+      preview: {
+        template: path.resolve(rootDir, preview.template ?? FILES.hostTemplate),
+        panel: previewPanelFile(),
+      },
+    }),
+    ...(Object.keys(defaults).length > 0 && { cacheDefaults: defaults }),
+  }
+}
+
+/** A `Cache-Control` that lets no cache keep a response without asking again (`no-store`, `no-cache`) */
+const revalidates = (value: unknown) =>
+  typeof value === 'string' && /(?:^|,)\s*no-(?:store|cache)\s*(?:,|$)/i.test(value)
+
+/**
+ * What the route rules over Mariner's URLs do that they should not (said when the server is built): a
+ * `headers` rule's `Cache-Control` that lets a cache keep a response (h3 sets it last, over Mariner's; one
+ * that revalidates, such as `private, no-cache`, is safe), a `cors` rule with Mariner's CORS on (both would
+ * answer)
+ */
+export const routeRuleWarnings = (
+  routeRules: Record<string, unknown> | undefined,
+  { rootBase, cors }: { rootBase?: string; cors?: boolean },
+): string[] => {
+  const base = urlBase(rootBase)
+  const covers = (pattern: string) => !base || pattern === '/**' || pattern === base || pattern.startsWith(`${base}/`)
+  const warnings: string[] = []
+  for (const [pattern, rule] of Object.entries(routeRules ?? {})) {
+    if (!covers(pattern) || !rule || typeof rule !== 'object') continue
+    const { headers, cors: corsRule } = rule as { headers?: unknown; cors?: unknown }
+    if (
+      headers &&
+      typeof headers === 'object' &&
+      Object.entries(headers).some(([name, value]) => name.toLowerCase() === 'cache-control' && !revalidates(value))
+    ) {
+      warnings.push(
+        `[mariner] Route rule ${pattern} sets Cache-Control: it replaces Mariner's (navigator.js and the import map revalidated on every load, per-request cargo no-store), so a release, a rollback or a canary waits for it to expire. Leave Cache-Control to Mariner (a cache rule's applies where Mariner leaves it one), or make it revalidate (private, no-cache)`,
+      )
+    }
+    if (corsRule && cors !== false) {
+      warnings.push(
+        `[mariner] Route rule ${pattern} answers CORS, and so does Mariner: set cors: false in mariner()'s options to leave it to the rule`,
+      )
+    }
+  }
+  return warnings
+}
+
+/**
+ * The virtual modules the module writes into the server build. Their ids are only ever written into the code
+ * it generates (as JSON), never imported by mariner-fe's own code
+ */
+const VIRTUAL = {
+  files: '#mariner/files',
+  cargo: '#mariner/cargo',
+  handler: '#mariner/handler',
+  middleware: '#mariner/middleware',
+}
+
+/** A module of mariner-fe's own `dist/nitro/` the virtual modules import: `runtime.mjs`, `preview.mjs` */
+const nitroFile = (name: string) => path.join(marinerPackage().root, 'dist', 'nitro', `${name}.mjs`)
+
+/**
+ * The Nitro module: `modules: [mariner({ dist: './dist', rootBase: 'cdn' })]`. Mounts Mariner's handler on
+ * `/{rootBase}/**` (every path without a rootBase), with a middleware in front for CORS and the request as it
+ * came in, and bundles the dist dir into the server build (read again at each build: `sail build` first)
+ */
+export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
+  name: 'mariner',
+  setup: (nitro: Nitro) => {
+    const distDir = path.resolve(nitro.options.rootDir, options.dist ?? 'dist', options.rootBase ?? '')
+    const route = options.rootBase ? `${urlBase(options.rootBase)}/**` : '/**'
+    const runtime = JSON.stringify(nitroFile('runtime'))
+    if (options.preview && !nitro.options.node) {
+      nitro.logger.warn('[mariner] preview needs a Node preset (it reads the host template from disk): left out')
+    }
+    for (const warning of routeRuleWarnings(nitro.options.routeRules, options)) nitro.logger.warn(warning)
+    // Read when the server is built (a build after `sail build` takes the new files)
+    const scan = () => {
+      if (!fs.existsSync(distDir)) {
+        throw new Error(`[mariner] No build at ${distDir}: run sail build first (or set dist and rootBase)`)
+      }
+      return scanDist(distDir)
+    }
+
+    nitro.options.virtual[VIRTUAL.files] = () => filesModule(distDir, scan())
+    nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, scan())
+    nitro.options.virtual[VIRTUAL.handler] = () => {
+      const route = routeOptions(options, {
+        rootDir: nitro.options.rootDir,
+        node: nitro.options.node,
+        cacheDefaults: nitro.options.cache?.defaults as CacheRuleLike & Record<string, unknown>,
+      })
+      // The preview pages' module only where they run (a Node preset): no other build has it
+      const loadPreview = route.preview ? `, loadPreview: () => import(${JSON.stringify(nitroFile('preview'))})` : ''
+      return [
+        `import { createMarinerRoute } from ${runtime}`,
+        `import { files } from ${JSON.stringify(VIRTUAL.files)}`,
+        `import { cargo } from ${JSON.stringify(VIRTUAL.cargo)}`,
+        `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${loadPreview} })`,
+        '',
+      ].join('\n')
+    }
+    nitro.options.virtual[VIRTUAL.middleware] = () =>
+      [
+        `import { createMarinerMiddleware } from ${runtime}`,
+        `export default createMarinerMiddleware(${JSON.stringify({ cors: options.cors !== false })})`,
+        '',
+      ].join('\n')
+
+    nitro.options.handlers.push(
+      { route, handler: VIRTUAL.middleware, middleware: true },
+      { route, handler: VIRTUAL.handler },
+    )
+  },
+})
+
+export default mariner

@@ -48,25 +48,27 @@ function resolveCargo(options: ResolveCargoOptions): Plugin
 ```ts
 type ResolveCargoOptions = {
   projects: MarinerProject[]
-  ssr?: boolean
+  cargo?: CargoModes
   rootBase?: string
   onRun?: (run: CargoRun) => void
 }
 
+type CargoMode = 'build' | 'runtime' | 'inline'
+type CargoModes = CargoMode | Record<string, CargoMode> // one mode, or one per app name
 type CargoRun = { app: string; ms: number; error?: string }
 ```
 
-| Field      | Type                      | Description                                                                                               |
-| ---------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `projects` | `MarinerProject[]`        | Projects to scan for `cargo.ts` files                                                                     |
-| `ssr`      | `boolean`                 | When `true`, cargo is imported from `/{rootBase}/{appname}/cargo-data.js` instead of baked in             |
-| `rootBase` | `string`                  | Base path the navigators are served from, for the `cargo-data.js` URL                                     |
-| `onRun`    | `(run: CargoRun) => void` | Called after each cargo run with its app and time; a failure comes as `error` instead of a plugin warning |
+| Field      | Type                      | Description                                                                                                                                                            |
+| ---------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects` | `MarinerProject[]`        | Projects to scan for `cargo.ts` files                                                                                                                                  |
+| `cargo`    | `CargoModes`              | How each app's cargo is delivered: `build` (the default, also for an app a record does not name), `runtime` or `inline`. See [Cargo Modes](../guide/cargo#cargo-modes) |
+| `rootBase` | `string`                  | Base path the navigators are served from, for the `cargo-data.js` URL                                                                                                  |
+| `onRun`    | `(run: CargoRun) => void` | Called after each cargo run with its app and time; a failure comes as `error` instead of a plugin warning                                                              |
 
 ### Plugin hooks
 
 - **`resolveId`**: Resolves `virtual:mariner-cargo?root=...` to an internal ID.
-- **`load`**: Runs `cargo.ts`/`cargo.js` through Vite's module runner (`runnerImport`) and returns `export default {...data}`. In SSR it re-exports the default of the app's `cargo-data.js` instead.
+- **`load`**: Runs `cargo.ts`/`cargo.js` through Vite's module runner (`runnerImport`) and returns `export default {...data}` (dev, and `build` cargo). `runtime`: it re-exports the default of the app's `cargo-data.js` instead; `inline`: `export default __MARINER_CARGO__`, the constant the build declares on the first line of `navigator.js` (the navigator file itself gets an import of the cargo module appended, so that module is in the entry chunk with the constant). Neither runs the cargo.
   - The module runner resolves imports the way Vite does: extensionless and TypeScript imports work, and `import.meta.env` is set.
   - Every file the cargo ran is watched.
 - **`configureServer`** (dev): Adds a middleware that runs the cargo again on every page load.

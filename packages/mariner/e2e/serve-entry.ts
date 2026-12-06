@@ -1,7 +1,7 @@
 /**
- * E2E helper: builds all navigators with --ssr (cargo as runtime ref), the shared
- * dependencies and the cargo files, links them as `sail build` does, then starts the serve
- * server on port 4200.
+ * E2E helper: builds all navigators with runtime cargo (`--cargo runtime`: each imports its
+ * cargo-data.js), the shared dependencies and the cargo files, links them as `sail build` does,
+ * then starts the serve server on port 4200.
  */
 import path from 'node:path'
 import { getMarinerSetup } from '../src/setup'
@@ -13,7 +13,7 @@ import { createServeServer } from '../src/server/serve'
 import type { ServerOptions } from '../src/server/options'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
-const ssrDistDir = path.join(monorepoRoot, '.mariner-serve-e2e', 'dist')
+const runtimeDistDir = path.join(monorepoRoot, '.mariner-serve-e2e', 'dist')
 
 import fs from 'node:fs'
 
@@ -30,31 +30,31 @@ const opts: ServerOptions = {
   setup: { projects, global: { fleet: null } },
   projects,
   env: { command: 'build', mode: 'production' },
-  ssr: true,
+  cargo: 'runtime',
   rootBase: '',
 } as ServerOptions
 
-console.log('Building client bundles (SSR mode)...')
+console.log('Building client bundles (runtime cargo)...')
 for (const project of projects) {
   await buildNavigator(opts, project)
 }
 
 console.log('Building shared dependencies...')
-await buildSharedDeps({ distRoot: ssrDistDir, mode: 'production', projects })
+await buildSharedDeps({ distRoot: runtimeDistDir, mode: 'production', projects })
 
 console.log('Building cargo files...')
 for (const project of projects) {
-  const outDir = path.join(ssrDistDir, project.mariner!)
+  const outDir = path.join(runtimeDistDir, project.mariner!)
   await buildCargo(project, outDir)
 }
 
 console.log('Linking...')
-await linkDist({ distRoot: ssrDistDir })
+await linkDist({ distRoot: runtimeDistDir })
 
-fs.mkdirSync(ssrDistDir, { recursive: true })
+fs.mkdirSync(runtimeDistDir, { recursive: true })
 console.log('Starting serve server...')
 createServeServer({
-  distDir: ssrDistDir,
+  distDir: runtimeDistDir,
   rootBase: '',
   port: 4200,
   hostname: 'localhost',

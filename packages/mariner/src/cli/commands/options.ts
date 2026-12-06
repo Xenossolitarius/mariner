@@ -21,6 +21,7 @@ export const ENV = {
   open: 'SAIL_OPEN',
   origin: 'SAIL_ORIGIN',
   release: 'SAIL_RELEASE',
+  cargo: 'SAIL_CARGO',
   /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
   overrideSecret: 'SAIL_OVERRIDE_SECRET',
 } as const

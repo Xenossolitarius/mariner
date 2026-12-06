@@ -1,0 +1,65 @@
+# Nitro API
+
+::: warning Experimental
+`mariner-fe/nitro` is experimental: its options and how it answers under route rules may change in a minor release. Tested with Nitro `3.0.261103-rc`; `nitro` is an optional peer (`^3.0.261103-rc`).
+:::
+
+Imported from `mariner-fe/nitro`: a [Nitro](https://nitro.build) 3 module that serves a `sail build` dist dir with Mariner's [handler](/api/server), on any Nitro preset. The guide: [Nitro, Route Rules and Deploy](/guide/nitro).
+
+## mariner
+
+```ts
+function mariner(options?: MarinerNitroOptions): NitroModule
+```
+
+```ts
+// nitro.config.ts
+import { defineConfig } from 'nitro'
+import { mariner } from 'mariner-fe/nitro'
+
+export default defineConfig({
+  modules: [mariner({ dist: './dist', rootBase: 'cdn', overrides: true })],
+})
+```
+
+When the server is built, the module:
+
+- mounts a middleware and Mariner's route handler on `/{rootBase}/**` (every path without a `rootBase`);
+- reads `{dist}/{rootBase}` and puts its files in the server build (each a lazy import, with its size and content tag), and every `cargo.js` as a module of the build, so the server reads no files at run time (the build fails when the dir is not there: run `sail build` first);
+- warns about route rules over Mariner's URLs that undo what it sends: a `headers` rule whose `Cache-Control` lets caches keep a response, a `cors` rule while its own CORS is on;
+- with `preview` on a preset that is not Node-compatible, warns and leaves the preview pages out.
+
+## MarinerNitroOptions
+
+```ts
+type MarinerNitroOptions = {
+  dist?: string
+  rootBase?: string
+  overrides?: boolean
+  overrideSecret?: string
+  canary?: Record<string, CanaryConfig | null>
+  preview?: boolean | { template?: string }
+  cors?: boolean
+}
+```
+
+| Option           | `sail serve`              | Handler option   | Default                                  | What it does                                                                                                                                       |
+| ---------------- | ------------------------- | ---------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dist`           | `--dist`                  | `dist`           | `dist`                                   | Where `sail build` wrote, against Nitro's `rootDir`                                                                                                |
+| `rootBase`       | `--rootBase`              | `rootBase`       | none                                     | The dir is `{dist}/{rootBase}`, served under `/{rootBase}/`                                                                                        |
+| `overrides`      | `--overrides`             | `overrides`      | `false`                                  | The `Mariner-Release` header, the `mariner_release` cookie, the override endpoint                                                                  |
+| `overrideSecret` | `SAIL_OVERRIDE_SECRET`    | `overrideSecret` | `SAIL_OVERRIDE_SECRET`, read at run time | Signed overrides only. Left out, the server reads the variable from its environment when it starts answering, so the secret stays out of the build |
+| `canary`         | (the dir's `canary.json`) | `canary`         | the dir's, as built                      | Canaries by app: `{ release, share }`, `null` for none                                                                                             |
+| `preview`        | `--preview`               | `preview`        | `false`                                  | The preview pages, with `mariner.host.html` from `rootDir` (or `{ template }`). Node-compatible presets only                                       |
+| `cors`           | (always on)               | `cors`           | `true`                                   | Mariner's CORS on its URLs. `false`: none, for a `cors` route rule to answer                                                                       |
+
+A cache rule's keys (`varies`, `allowCookies`, `allowQuery`, `allowAuthorization`, with Nitro's `cache.defaults` merged in as Nitro merges them) go to the handler as its [context](/api/server#the-context): see [Cache Rules and Mariner's Headers](/guide/nitro#cache-rules-and-mariner-s-headers).
+
+## Also exported
+
+For tooling and tests, the parts the module is made of:
+
+- `scanDist(distDir)`: the files and cargo modules a dist dir gives the server build (`ScannedDist`).
+- `routeRuleWarnings(routeRules, { rootBase, cors })`: the warnings the module logs for a config's route rules.
+
+At run time the server build imports `mariner-fe`'s `dist/nitro/runtime.mjs` (the route handler, the middleware), which imports nothing of Node, Nitro or h3; a Node preset with `preview` also imports `dist/nitro/preview.mjs`.

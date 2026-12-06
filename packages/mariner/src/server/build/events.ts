@@ -1,3 +1,4 @@
+import type { CargoMode } from '../../config/cargo'
 import type { LinkMode } from '../link/types'
 
 /** How bad a line of a build's output is: Vite's log types */
@@ -61,6 +62,11 @@ export type AppBuildReport = {
   /** Its files (entry, chunks, assets) and their total size */
   files: number
   bytes: number
+  /**
+   * How its cargo is delivered, as its manifest says (null: it has no `cargo.ts`). Absent when it failed.
+   * `runtime` and `inline` need `sail serve`
+   */
+  cargo?: CargoMode | null
   warnings: BuildWarning[]
   /** Why it failed (the build error's message) */
   error?: string
@@ -144,7 +150,11 @@ export type BuildReport = {
   ok: boolean
   /** Vite mode */
   mode: string
-  ssr: boolean
+  /**
+   * `--cargo`: the cargo mode of the apps whose `mariner.config` sets none (`build` by default). Each app's own
+   * is its report's `cargo`
+   */
+  cargo: CargoMode
   rootBase: string
   /** `dist/{rootBase}`, relative to the working directory */
   outDir: string

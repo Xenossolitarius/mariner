@@ -2,8 +2,10 @@ import { describe, it, expect, vi } from 'vitest'
 import vm from 'node:vm'
 import {
   appDirsOf,
+  cargoModes,
   createFullImportMapScript,
   createNamesOnlyImportMapScript,
+  inlineReleaseEntry,
   isNamesOnlyImportMap,
   namesOnlyMapApps,
   OVERRIDES_MARKER,
@@ -34,7 +36,10 @@ const run = (
   const storage = new Map<string, string>(options.stored ? [['mariner-releases', options.stored]] : [])
   const read = vi.fn((key: string) => storage.get(key) ?? null)
   const console = { info: vi.fn(), warn: vi.fn() }
-  const window: { __MARINER__?: { releases?: Record<string, string> }; esmsInitOptions?: object } = {
+  const window: {
+    __MARINER__?: { releases?: Record<string, string>; cargo?: Record<string, string> }
+    esmsInitOptions?: object
+  } = {
     ...(options.esms ? { esmsInitOptions: options.esms } : {}),
   }
   vm.runInNewContext(source, {
@@ -83,6 +88,8 @@ const run = (
     console,
     /** What it noted for the page: the release each app runs */
     releases: window.__MARINER__?.releases,
+    /** And each app's cargo mode */
+    cargo: window.__MARINER__?.cargo,
   }
 }
 
@@ -200,6 +207,58 @@ describe('the names-only importmap.js', () => {
     // The full map's script too
     const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, { app1: 'canary-1' })
     expect(run(full, { src: SRC }).releases).toEqual({ app1: 'canary-1' })
+  })
+})
+
+describe('inline cargo and cargo modes in the import maps', () => {
+  it("notes each app's cargo mode for the page (window.__MARINER__.cargo): the island preloads runtime cargo", () => {
+    const script = createNamesOnlyImportMapScript({
+      apps: ['app1', 'app2', 'app3'],
+      cargo: { app1: 'runtime', app2: 'inline' },
+      fallback: '/cdn/',
+    })
+    expect(run(script, { src: SRC }).cargo).toEqual({ app1: 'runtime', app2: 'inline' })
+    // None with a cargo: nothing written, nothing noted
+    expect(closed()).not.toContain('page.cargo')
+    expect(run(closed(), { src: SRC }).cargo).toBeUndefined()
+    const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, { app1: 'runtime' })
+    expect(run(full, { src: SRC }).cargo).toEqual({ app1: 'runtime' })
+    expect(
+      cargoModes([
+        { name: 'app1', cargo: 'runtime' },
+        { name: 'app2', cargo: null },
+        { name: 'app3', cargo: 'build' },
+      ]),
+    ).toEqual({ app1: 'runtime', app3: 'build' })
+  })
+
+  it('?mariner= picks an inline release by navigator.js with the override in its URL, without integrity', () => {
+    expect(inlineReleaseEntry('app1', 'pr-1')).toBe('navigator.js?mariner=app1@pr-1')
+    const map = {
+      imports: { 'navigator:app1': '/cdn/app1/navigator.js' },
+      integrity: {},
+    }
+    // An inline app has no pointer: its dir is where navigator:app1 goes
+    const dirs = appDirsOf(map.imports, ['app1'])
+    expect(dirs).toEqual({ app1: '/cdn/app1/' })
+    const script = createFullImportMapScript(map, { app1: { 'pr-1': inlineReleaseEntry('app1', 'pr-1') } }, dirs)
+    const { map: overridden } = run(script, { src: SRC, href: 'https://www.example.com/?mariner=app1@pr-1' })
+    expect(overridden.imports).toEqual({
+      '/cdn/app1/navigator.js': '/cdn/app1/navigator.js?mariner=app1@pr-1',
+      'navigator:app1': '/cdn/app1/navigator.js?mariner=app1@pr-1',
+    })
+    expect(overridden.integrity).toEqual({})
+  })
+
+  it('withChosenReleases maps an inline release (an entry without integrity) to its navigator.js URL', () => {
+    const map = {
+      imports: { 'navigator:app1': '/cdn/app1/navigator.js' },
+      integrity: { '/cdn/app2/navigator-Hhhhhhhh.js': 'sha384-app2' },
+    }
+    const chosen = withChosenReleases(map, { app1: '/cdn/app1/' }, { app1: { entry: 'navigator.js?mariner_seed=s1' } })
+    expect(chosen.imports['navigator:app1']).toBe('/cdn/app1/navigator.js?mariner_seed=s1')
+    expect(chosen.imports['/cdn/app1/navigator.js']).toBe('/cdn/app1/navigator.js?mariner_seed=s1')
+    expect(chosen.integrity).toEqual(map.integrity)
   })
 })
 

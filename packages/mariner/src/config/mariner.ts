@@ -2,6 +2,7 @@ import { type UserConfig, defineConfig } from 'vite'
 import { defu } from 'defu'
 import { marinerBuildOptions } from './build-options'
 import type { SharedConfig } from '../server/shared/types'
+import type { CargoConfig } from './cargo'
 
 export type MarinerUserConfig = {
   /**
@@ -21,6 +22,13 @@ export type MarinerUserConfig = {
    * `build.rolldownOptions.external` still works for dependencies the host page provides.
    */
   shared?: SharedConfig
+  /**
+   * How `sail build` delivers the app's cargo (`cargo.ts`, read with `useCargo()`): `{ mode: 'build' }` (once
+   * at build time, in the code), `'runtime'` (`cargo-data.js`, per request on `sail serve`) or `'inline'`
+   * (in `navigator.js`, per request on `sail serve`). Set, it wins over `sail build --cargo`, which is the mode
+   * of the apps that set none (default `build`). Dev runs the cargo on every page load either way
+   */
+  cargo?: CargoConfig
 } & UserConfig
 
 // Mariner's defaults go first: defu keeps the first value it finds, so the app cannot override them

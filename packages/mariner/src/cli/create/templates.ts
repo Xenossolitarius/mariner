@@ -92,14 +92,14 @@ const marinerConfig = (plan: AppPlan) => {
 const CARGO_TYPE = '<{ greeting: string; time: string } | null>'
 
 const cargoUse = (plan: AppPlan) => [
-  '// The data cargo returns (null when it fails), baked into the navigator',
+  '// The data cargo returns (null when it fails): in the navigator, or per request with sail serve',
   `const cargo = useCargo${plan.language === 'ts' ? CARGO_TYPE : ''}()`,
 ]
 
 const cargoFile = () =>
   [
-    '// Runs on the server: on every page load in sail dev, once in sail build (with sail build --ssr: per',
-    '// request, on sail serve). What it returns is what useCargo() gives the app',
+    '// Runs on the server: on every page load in sail dev, once in sail build (with --cargo runtime or',
+    '// inline, or cargo: { mode } in mariner.config: per request, on sail serve). useCargo() returns it',
     'export const cargo = async () => ({',
     "  greeting: 'Hello from the server',",
     '  time: new Date().toISOString(),',

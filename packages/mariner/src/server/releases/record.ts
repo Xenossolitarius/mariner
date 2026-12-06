@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
-import { type AppManifest, contentHash, subresourceIntegrity } from '../build/navigator-output'
+import { type AppManifest, contentHash, servesCargo, subresourceIntegrity } from '../build/navigator-output'
 import { inlineSourceMap, SOURCEMAP_COMMENT } from '../link/sourcemap'
 import { removeLiveFiles, writeLiveFiles } from './restore'
 import {
@@ -42,7 +42,9 @@ const copyEntry = async (appDir: string) => {
 
 /**
  * The manifest a release keeps, from the app's as built and linked: the entry by its content-hashed name
- * (a linked app's `navigator.js` copied as `navigator-[hash].js`), listed in `files`; no pointer, no `release`
+ * (a linked app's `navigator.js`, or an inline cargo app's, copied as `navigator-[hash].js`), listed in `files`;
+ * no pointer, no `release`. An inline cargo app's copy has no integrity: what pages load is `navigator.js`
+ * with the request's data, never the copy
  */
 export const releaseManifest = async (distRoot: string, manifest: AppManifest) => {
   const { pointer: _pointer, release: _release, ...rest } = manifest
@@ -59,7 +61,7 @@ export const releaseManifest = async (distRoot: string, manifest: AppManifest) =
       ...rest,
       entry: name,
       files: [name, ...manifest.files.filter((file) => file !== name)],
-      integrity: { [name]: subresourceIntegrity(code), ...integrity },
+      integrity: manifest.cargo === 'inline' ? integrity : { [name]: subresourceIntegrity(code), ...integrity },
     },
     code,
   }
@@ -118,8 +120,7 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
         id: current ?? defaultReleaseId(at, kept.code),
         at: at.toISOString(),
         live: at.toISOString(),
-        ...(manifest.cargo === 'runtime' &&
-          fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+        ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
         manifest: kept.manifest,
       }
       await saveRecord(distRoot, record)
@@ -136,7 +137,7 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
   return live
 }
 
-/** Writes a record and, for an SSR release, its cargo next to it */
+/** Writes a record and, for a release whose cargo `sail serve` runs (runtime, inline), its cargo next to it */
 const saveRecord = async (distRoot: string, record: ReleaseRecord) => {
   await writeRecord(distRoot, record)
   if (record.cargo) {
@@ -183,8 +184,7 @@ export const recordReleases = async (
       at,
       // Built again under the live release's id, it stays live
       ...((options.promote || before === id) && { live: options.promote ? at : (beforeRecord?.live ?? at) }),
-      ...(manifest.cargo === 'runtime' &&
-        fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+      ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
       manifest: kept.manifest,
     }
     await saveRecord(distRoot, record)

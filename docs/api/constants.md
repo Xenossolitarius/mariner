@@ -14,7 +14,7 @@ const FILES = {
   typeDir: '.mariner', // Generated types directory
   typeFile: 'mariner.d.ts', // Generated type definitions file
   cargo: 'cargo', // Cargo data file name (without extension)
-  cargoData: 'cargo-data', // Per-request cargo module served by `sail serve` (SSR builds)
+  cargoData: 'cargo-data', // Per-request cargo module served by `sail serve` (runtime cargo)
   manifest: 'mariner-manifest.json', // Per-app build manifest
   importMap: 'importmap', // Import map, written as importmap.json and importmap.js
   sharedDir: '_shared', // Directory of dependencies shared by URL
@@ -53,6 +53,16 @@ The virtual module identifier for cargo data.
 
 ```ts
 const CARGO_VIRTUAL_MODULE = 'virtual:mariner-cargo'
+```
+
+## CARGO_INLINE_LINE
+
+The first line of an `inline` cargo app's `navigator.js` as built. `sail serve` replaces `CARGO_INLINE_MARKER` on it (and only there) with the request's data, as a JavaScript literal.
+
+```ts
+const CARGO_INLINE_NAME = '__MARINER_CARGO__'
+const CARGO_INLINE_MARKER = '/*mariner:cargo*/null'
+const CARGO_INLINE_LINE = 'const __MARINER_CARGO__=/*mariner:cargo*/null;\n'
 ```
 
 ## TEMPLATES

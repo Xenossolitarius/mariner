@@ -44,16 +44,21 @@ type MarinerUserConfig = {
   mountId?: string
   /** Dependencies loaded from one URL (/_shared/vue@3/index.js) instead of bundled */
   shared?: SharedConfig
+  /** How sail build delivers the app's cargo; wins over sail build --cargo */
+  cargo?: CargoConfig
 } & UserConfig
 
 type SharedConfig = string[] | Record<string, string>
+type CargoConfig = { mode?: CargoMode }
+type CargoMode = 'build' | 'runtime' | 'inline'
 ```
 
-| Field     | Type           | Required | Description                                                               |
-| --------- | -------------- | -------- | ------------------------------------------------------------------------- |
-| `mariner` | `string`       | Yes      | App name, used for URL routing. Will be slugified.                        |
-| `mountId` | `string`       | No       | Reserved for the mount element ID; not read by Mariner yet.               |
-| `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none. |
+| Field     | Type           | Required | Description                                                                                    |
+| --------- | -------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `mariner` | `string`       | Yes      | App name, used for URL routing. Will be slugified.                                             |
+| `mountId` | `string`       | No       | Reserved for the mount element ID; not read by Mariner yet.                                    |
+| `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none.                      |
+| `cargo`   | `CargoConfig`  | No       | `{ mode }`: how a build delivers the app's cargo. Default: `sail build --cargo`, else `build`. |
 
 ### shared
 
@@ -65,6 +70,24 @@ shared: {
 ```
 
 Every listed package is loaded from `/{rootBase}/_shared/{name}@{line}/…`, built once for all apps that share it. Packages not listed stay bundled. `build.rolldownOptions.external` still works for dependencies the host page provides. `SharedConfig` is exported from `mariner-fe` as a type. See [Shared Dependencies](../guide/shared-dependencies).
+
+### cargo
+
+```ts
+cargo: {
+  mode: 'inline'
+} // build | runtime | inline
+```
+
+How `sail build` delivers the app's [cargo](../guide/cargo) (`cargo.ts`, read with `useCargo()`):
+
+| `mode`    | The cargo runs               | The app reads its data from                            |
+| --------- | ---------------------------- | ------------------------------------------------------ |
+| `build`   | Once, in the build           | Its code                                               |
+| `runtime` | Per request, on `sail serve` | `/{rootBase}/{app}/cargo-data.js`, a module it imports |
+| `inline`  | Per request, on `sail serve` | The first line of its `navigator.js`                   |
+
+Set, it wins over `sail build --cargo` (`SAIL_CARGO`), which is the mode of the apps that set none (default `build`): an app whose data must be fresh stays so in any build. `sail dev` runs the cargo on every page load whatever the mode. Any other value fails the app's build (`cargo.mode must be one of build, runtime, inline, got "…"`), and `sail doctor` reports it. `CargoConfig` and `CargoMode` are exported from `mariner-fe` as types, `CARGO_MODES` as the list. See [Cargo Modes](../guide/cargo#cargo-modes).
 
 All standard Vite config fields (`plugins`, `build`, `css`, `resolve`, etc.) are also accepted.
 

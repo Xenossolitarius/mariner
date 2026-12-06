@@ -200,14 +200,26 @@ describe('startPreviewPanel', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/_preview/@cargo/app2', '/_preview/@cargo/app1'])
     expect(JSON.parse(root.querySelector('[data-app="app1"] pre.cargo')!.textContent!)).toEqual({ user: 'Ada' })
 
-    fetch.mockImplementation(async () => Response.json({ cargo: 'baked' }))
+    fetch.mockImplementation(async () => Response.json({ cargo: 'build' }))
     click(root, '[data-app="app1"] [data-action="cargo"]')
     await vi.waitFor(() =>
       expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toBe(
-        'Baked into navigator.js by the build',
+        'In navigator.js since the build (cargo mode build)',
       ),
     )
     expect((root.querySelector('[data-app="app1"] pre.cargo') as HTMLElement).hidden).toBe(true)
+
+    // sail serve names the mode of a cargo it runs per request
+    fetch.mockImplementation(async () =>
+      Response.json({ cargo: true, mode: 'inline', run: { data: { user: 'Grace' }, ms: 2, at: Date.now() } }),
+    )
+    click(root, '[data-app="app1"] [data-action="cargo"]')
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toMatch(
+        /^Inline in navigator\.js, per request\. Ran at .* in 2 ms$/,
+      ),
+    )
+    expect(JSON.parse(root.querySelector('[data-app="app1"] pre.cargo')!.textContent!)).toEqual({ user: 'Grace' })
   })
 
   it('remembers being collapsed for the session', () => {

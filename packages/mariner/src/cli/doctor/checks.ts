@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
-import { FILES, RESERVED_APP_NAMES } from '../../constants'
+import { cargoConfigProblem } from '../../config/cargo'
+import { CARGO_INLINE_LINE, FILES, RESERVED_APP_NAMES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
 import { certificateValidity, reusableCertificate } from '../../server/dev/certificate'
 import { CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
@@ -10,7 +11,9 @@ import { compareImports, versionName } from '../../server/check/compare'
 import { distVersions } from '../../server/check/sources'
 import { namesOnlyMapApps, takesOverrides } from '../../server/import-map/names-only'
 import { fullImportMapFiles, linkDist, linkModes, linkProblems } from '../../server/link/link'
+import { servesCargo } from '../../server/build/navigator-output'
 import { releaseMissingFiles } from '../../server/releases/files'
+import { hasInlineCargoLine } from '../../server/serve/inline-cargo'
 import { readCanary as readCanaryFile, readIndexFile, readRecords, releaseIndex } from '../../server/releases/records'
 import { checkableRange, rangeMismatchMessage } from '../../server/shared/ranges'
 import {
@@ -560,6 +563,62 @@ export const releasesCheck = (context: DoctorContext): DoctorCheck => {
   return check('releases', 'build', 'ok', M.RELEASES_OK(dir, count, apps.length, canaries))
 }
 
+/** The first bytes of a file (none when it cannot be read) */
+const fileStart = (file: string, bytes: number) => {
+  try {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const buffer = Buffer.alloc(bytes)
+      return buffer.subarray(0, fs.readSync(fd, buffer, 0, bytes, 0))
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return Buffer.alloc(0)
+  }
+}
+
+/**
+ * How the apps get their cargo: a config whose `cargo` is not valid (✖, the app's build fails), a runtime or
+ * inline app built without its `cargo.js`, an inline app whose `navigator.js` lost its cargo line (✖); the
+ * apps whose cargo `sail serve` runs per request are named (a static host has no cargo for them)
+ */
+export const cargoCheck = (context: DoctorContext): DoctorCheck => {
+  const dir = relative(context, context.distRoot)
+  const problems: string[] = []
+  for (const app of context.apps) {
+    const problem = cargoConfigProblem(app.config?.cargo)
+    if (problem) problems.push(M.CARGO_CONFIG_PROBLEM(app.folder, app.configFile, problem))
+  }
+  const manifests = fs.existsSync(context.distRoot)
+    ? readAppManifests(context.distRoot).filter((manifest) => manifest.entry)
+    : []
+  const served = manifests.filter(servesCargo)
+  for (const manifest of served) {
+    const appDir = path.join(context.distRoot, manifest.name)
+    if (!fs.existsSync(path.join(appDir, `${FILES.cargo}.js`))) {
+      problems.push(M.CARGO_FILE_MISSING(manifest.name, manifest.cargo!))
+    }
+    if (
+      manifest.cargo === 'inline' &&
+      !hasInlineCargoLine(fileStart(path.join(appDir, `${FILES.navigator}.js`), CARGO_INLINE_LINE.length))
+    ) {
+      problems.push(M.CARGO_LINE_MISSING(manifest.name))
+    }
+  }
+  if (problems.length > 0) return check('cargo', 'build', 'fail', M.CARGO_PROBLEMS, problems, M.CARGO_FIX)
+  if (served.length === 0) return check('cargo', 'build', manifests.length > 0 ? 'ok' : 'skip', M.CARGO_NONE(dir))
+  return check(
+    'cargo',
+    'build',
+    'ok',
+    M.CARGO_PER_REQUEST(
+      dir,
+      served.map((manifest) => `${manifest.name} (${manifest.cargo})`),
+    ),
+  )
+}
+
 /** `sail check` over the build: each app's imports of the others (and their canaries') against their exports */
 export const exportsCheck = (context: DoctorContext): DoctorCheck => {
   const dir = relative(context, context.distRoot)
@@ -616,6 +675,7 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
     async (context) => [
       await linksCheck(context),
       importMapCheck(context),
+      cargoCheck(context),
       releasesCheck(context),
       exportsCheck(context),
     ],

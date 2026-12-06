@@ -1,0 +1,41 @@
+import { describe, it, expect } from 'vitest'
+import crypto from 'node:crypto'
+import { base64url, bytesOf, constantTimeEqual, contentTag, hmacSha256, sha256 } from './sha256'
+
+// The pure SHA-256 the serve handler uses (it runs where there is no node:crypto), against Node's
+
+describe('sha256', () => {
+  it('matches node:crypto for every padding case', () => {
+    for (const length of [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 1000, 70_000]) {
+      const bytes = crypto.randomBytes(length)
+      expect(Buffer.from(sha256(bytes)).toString('hex'), String(length)).toBe(
+        crypto.createHash('sha256').update(bytes).digest('hex'),
+      )
+    }
+    expect(Buffer.from(sha256(bytesOf('héllo ☃'))).toString('hex')).toBe(
+      crypto.createHash('sha256').update('héllo ☃').digest('hex'),
+    )
+  })
+
+  it('signs as node:crypto`s HMAC does, short and long keys alike', () => {
+    for (const key of ['k', 'x'.repeat(64), 'y'.repeat(100)]) {
+      expect(Buffer.from(hmacSha256(key, 'app1|pr-123|1765000000')).toString('base64url')).toBe(
+        crypto.createHmac('sha256', key).update('app1|pr-123|1765000000').digest('base64url'),
+      )
+    }
+  })
+
+  it('names content as a build does, in base64url', () => {
+    expect(contentTag('export {}\n')).toBe(
+      crypto.createHash('sha256').update('export {}\n').digest('base64url').slice(0, 8),
+    )
+    const bytes = crypto.randomBytes(33)
+    expect(base64url(bytes)).toBe(bytes.toString('base64url'))
+  })
+
+  it('compares without stopping at the first difference', () => {
+    expect(constantTimeEqual('abc', 'abc')).toBe(true)
+    expect(constantTimeEqual('abc', 'abd')).toBe(false)
+    expect(constantTimeEqual('abc', 'ab')).toBe(false)
+  })
+})

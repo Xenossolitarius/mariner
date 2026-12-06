@@ -6,7 +6,15 @@ import { findRangeMismatches, rangeMismatchMessage, type RangeMismatch } from '.
 import { readAppManifests } from '../shared/shared-dir'
 import type { SharedManifest } from '../shared/types'
 import { urlBase } from '../utils/paths'
-import { appDirsOf, createFullImportMapScript, liveReleaseIds, releaseEntries, type ReleaseEntries } from './names-only'
+import type { CargoMode } from '../../config/cargo'
+import {
+  appDirsOf,
+  cargoModes,
+  createFullImportMapScript,
+  liveReleaseIds,
+  releaseEntries,
+  type ReleaseEntries,
+} from './names-only'
 import { normalizePublicUrl } from './public-url'
 
 export { normalizePublicUrl } from './public-url'
@@ -70,7 +78,8 @@ export const composeImportMap = (options: ImportMapOptions): ImportMapResult => 
 
   for (const manifest of manifests) {
     const entry = url(manifest.name, manifest.entry)
-    // Without a pointer (a pinned build), navigator.js is the entry itself: nothing to map
+    // Without a pointer (a pinned build, inline cargo), navigator.js is the entry itself: nothing to map, and
+    // inline cargo's manifest has no integrity for it (sail serve fills in its data per request)
     if (manifest.pointer) imports[url(manifest.name, manifest.pointer)] = entry
     if (options.navigatorNames !== false) imports[`navigator:${manifest.name}`] = entry
     for (const [file, hash] of Object.entries(manifest.integrity)) integrity[url(manifest.name, file)] = hash
@@ -103,8 +112,12 @@ export const composeImportMap = (options: ImportMapOptions): ImportMapResult => 
  * A classic script that adds the map to the page it runs in: load it before any module script. With
  * `releases` (overrides on), a tester picks a release of an app on the page's URL (`?mariner=app1@pr-123`)
  */
-export const createImportMapScript = (map: ImportMap, releases?: ReleaseEntries, running?: Record<string, string>) =>
-  createFullImportMapScript(map, releases, appDirsOf(map.imports, Object.keys(releases ?? {})), running)
+export const createImportMapScript = (
+  map: ImportMap,
+  releases?: ReleaseEntries,
+  running?: Record<string, string>,
+  cargo?: Record<string, CargoMode>,
+) => createFullImportMapScript(map, releases, appDirsOf(map.imports, Object.keys(releases ?? {})), running, cargo)
 
 /**
  * Writes `importmap.json` and `importmap.js` into distRoot. With `overrides` (`sail build --import-map
@@ -119,7 +132,12 @@ export const writeImportMap = async (
   await fsp.writeFile(path.join(distRoot, `${FILES.importMap}.json`), JSON.stringify(map, null, 2) + '\n')
   await fsp.writeFile(
     path.join(distRoot, `${FILES.importMap}.js`),
-    createImportMapScript(map, overrides ? releaseEntries(distRoot, true) : undefined, liveReleaseIds(distRoot)),
+    createImportMapScript(
+      map,
+      overrides ? releaseEntries(distRoot, true) : undefined,
+      liveReleaseIds(distRoot),
+      cargoModes(readAppManifests(distRoot).filter((manifest) => manifest.entry)),
+    ),
   )
 }
 

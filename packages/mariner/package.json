@@ -56,6 +56,14 @@
       "types": "./dist/server/plugins/index.d.mts",
       "import": "./dist/server/plugins/index.mjs"
     },
+    "./server": {
+      "types": "./dist/server/index.d.mts",
+      "import": "./dist/server/index.mjs"
+    },
+    "./nitro": {
+      "types": "./dist/nitro/index.d.mts",
+      "import": "./dist/nitro/index.mjs"
+    },
     "./package.json": "./package.json"
   },
   "engines": {
@@ -101,6 +109,7 @@
     "commander": "^15.1.0",
     "es-module-shims": "2.8.4",
     "jsdom": "^31.0.1",
+    "nitro": "3.0.261103-rc",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "selfsigned": "^5.5.0",
@@ -112,6 +121,7 @@
     "vue": "^3.5.47"
   },
   "peerDependencies": {
+    "nitro": "^3.0.261103-rc",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0",
     "typescript": ">=5.0.0",
@@ -119,6 +129,9 @@
     "vue": "^3.3.0"
   },
   "peerDependenciesMeta": {
+    "nitro": {
+      "optional": true
+    },
     "react": {
       "optional": true
     },

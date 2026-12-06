@@ -3,8 +3,9 @@ import type { LinkMode } from '../link/types'
 
 /**
  * `_releases/{app}/{id}/release.json`: one release of one app, the app's code from one build. Its entry
- * module is in the app's dir under a content-hashed name (`navigator-[hash].js`: in a linked build a copy of
- * `navigator.js`, with `--import-map` the module the pointer names), so it loads by its own URL; the link step
+ * module is in the app's dir under a content-hashed name (`navigator-[hash].js`: in a linked build, and for
+ * inline cargo, a copy of `navigator.js`; with `--import-map` the module the pointer names), so it loads by its
+ * own URL (an inline cargo release: by `navigator.js`, where `sail serve` puts its data); the link step
  * keeps it linked with the rest of the dir.
  */
 export type ReleaseRecord = {
@@ -18,7 +19,7 @@ export type ReleaseRecord = {
   live?: string
   /** When it last stopped being live (another release went live): what prune's grace period counts from */
   replaced?: string
-  /** An SSR build's cargo, kept as `cargo.js` next to the record */
+  /** Its cargo runs per request on `sail serve` (runtime, inline): kept as `cargo.js` next to the record */
   cargo?: boolean
   /**
    * The app's manifest as built and linked, with the entry by its hashed name: `entry` is the release's

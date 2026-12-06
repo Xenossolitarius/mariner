@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { MarinerProject } from '../../setup/setup'
 import type { SharedUsage } from '../shared/types'
+import { CARGO_INLINE_LINE, CARGO_RESOLVED_ID } from '../../constants'
 import {
+  INLINE_CARGO_OUTSIDE,
   navigatorOutput,
   NO_EXPORTS,
   createPointerSource,
@@ -41,6 +43,7 @@ type FakeChunk = {
   exports: string[]
   imports: string[]
   dynamicImports: string[]
+  moduleIds: string[]
 }
 const chunk = (fileName: string, extra: Partial<FakeChunk> = {}): FakeChunk => ({
   type: 'chunk',
@@ -50,6 +53,7 @@ const chunk = (fileName: string, extra: Partial<FakeChunk> = {}): FakeChunk => (
   exports: [],
   imports: [],
   dynamicImports: [],
+  moduleIds: [],
   ...extra,
 })
 /** The entry chunk Rolldown emits for a project's navigator (its id is the real path, as Vite resolves it) */
@@ -139,7 +143,7 @@ describe('navigatorOutput (isolated app)', () => {
         exports: ['cargo', 'navigator'],
         navigators: ['lazy', 'shared'], // its own URL and non-navigator externals are left out
         shared: {},
-        cargo: 'baked',
+        cargo: 'build',
         links: 'pinned',
         pins: {},
       })
@@ -180,7 +184,7 @@ describe('navigatorOutput (isolated app)', () => {
         exports: ['cargo', 'navigator'],
         navigators: ['lazy', 'shared'],
         shared: {},
-        cargo: 'baked',
+        cargo: 'build',
         links: 'pointer',
       })
       expect(manifest.files).toEqual([hashed, 'chunk-Aa.js', 'lazy-Bb.js', 'logo.Cc.svg'])
@@ -372,20 +376,99 @@ describe('navigatorOutput (details)', () => {
     expect(fs.readdirSync(outDir)).toEqual(['worker.js'])
   })
 
-  it('records how cargo is delivered: baked, per request (SSR), or not at all', async () => {
+  it('records how cargo is delivered: build, runtime, inline, or not at all (no cargo)', async () => {
     const withCargo = project('with', { cargo: true })
     const without = project('without')
     const bundle = {
       'with/navigator.js': entry('with/navigator.js', withCargo),
       'without/navigator.js': entry('without/navigator.js', without),
     }
-    const run = async (ssr: boolean) => {
+    const run = async (cargo?: NavigatorOutputOptions['cargo']) => {
       write('with/navigator.js', 'a')
       write('without/navigator.js', 'b')
-      await runWriteBundle({ projects: [withCargo, without], ssr }, bundle)
+      await runWriteBundle({ projects: [withCargo, without], cargo }, bundle)
       return [manifestOf('with').cargo, manifestOf('without').cargo]
     }
-    expect(await run(false)).toEqual(['baked', null])
-    expect(await run(true)).toEqual(['runtime', null])
+    expect(await run()).toEqual(['build', null])
+    expect(await run('runtime')).toEqual(['runtime', null])
+    expect(await run({ with: 'inline' })).toEqual(['inline', null])
+    expect(await run({ without: 'inline' })).toEqual(['build', null])
+  })
+})
+
+describe('navigatorOutput (inline cargo)', () => {
+  const code = 'import "./chunk-Aa.js"; export const navigator = { cargo: __MARINER_CARGO__ }\n'
+  const cargoModule = (of: MarinerProject) => `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(of.root)}`
+
+  const build = async (links?: NavigatorOutputOptions['links'], { holder = 'navigator.js', map = false } = {}) => {
+    const app1 = project('app1', { cargo: true })
+    write('navigator.js', map ? `${code}//# sourceMappingURL=navigator.js.map\n` : code)
+    if (map) write('navigator.js.map', JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' }))
+    write('chunk-Aa.js', 'export const a = 1')
+    const moduleIds = (fileName: string) => (fileName === holder ? [cargoModule(app1)] : [])
+    await runWriteBundle(
+      { projects: [app1], links, cargo: { app1: 'inline' } },
+      {
+        'navigator.js': entry('navigator.js', app1, {
+          exports: ['navigator'],
+          imports: ['chunk-Aa.js'],
+          moduleIds: moduleIds('navigator.js'),
+        }),
+        'chunk-Aa.js': chunk('chunk-Aa.js', { moduleIds: moduleIds('chunk-Aa.js') }),
+      },
+    )
+  }
+
+  it('puts the constant sail serve fills in on the first line of navigator.js: null until then', async () => {
+    await build()
+    expect(read('navigator.js')).toBe(`${CARGO_INLINE_LINE}${code}`)
+    expect(read('navigator.js').split('\n')[0]).toBe('const __MARINER_CARGO__=/*mariner:cargo*/null;')
+  })
+
+  it('records the mode, and no integrity for navigator.js (it changes per request); its chunks keep theirs', async () => {
+    await build()
+    const manifest = manifestOf('.')
+    expect(manifest.cargo).toBe('inline')
+    expect(manifest.entry).toBe('navigator.js')
+    expect(manifest.integrity).toEqual({ 'chunk-Aa.js': subresourceIntegrity('export const a = 1') })
+    expect(manifest.files).toEqual(['chunk-Aa.js'])
+  })
+
+  it('keeps the code at navigator.js with --import-map: no pointer, no hashed entry', async () => {
+    await build('pointer')
+    expect(read('navigator.js')).toBe(`${CARGO_INLINE_LINE}${code}`)
+    expect(fs.readdirSync(outDir).filter((file) => file.startsWith('navigator-'))).toEqual([])
+    const manifest = manifestOf('.')
+    expect(manifest).not.toHaveProperty('pointer')
+    expect(manifest.entry).toBe('navigator.js')
+    expect(manifest.integrity).not.toHaveProperty('navigator.js')
+  })
+
+  it("moves the sourcemap's mappings a line down", async () => {
+    await build(undefined, { map: true })
+    expect(JSON.parse(read('navigator.js.map')).mappings).toBe(';AAAA')
+  })
+
+  it('fails the app when its cargo module is bundled into another chunk', async () => {
+    const app1 = project('app1', { cargo: true })
+    write('navigator.js', code)
+    write('chunk-Aa.js', 'export const a = 1')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const plugin = navigatorOutput({ projects: [app1], cargo: 'inline' }) as any
+    const context = {
+      error: (error: Error) => {
+        throw error
+      },
+    }
+    await expect(
+      plugin.writeBundle.call(
+        context,
+        { dir: outDir },
+        {
+          'navigator.js': entry('navigator.js', app1, { exports: ['navigator'], moduleIds: [] }),
+          'chunk-Aa.js': chunk('chunk-Aa.js', { moduleIds: [cargoModule(app1)] }),
+        },
+      ),
+    ).rejects.toThrow(INLINE_CARGO_OUTSIDE('app1', 'chunk-Aa.js'))
   })
 })

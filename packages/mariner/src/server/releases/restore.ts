@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
-import { type AppManifest, createPointerSource } from '../build/navigator-output'
+import { type AppManifest, codeAtNavigator, createPointerSource } from '../build/navigator-output'
 import { composeImportMap, writeImportMap } from '../import-map/import-map'
 import { importMapOverrides, writeNamesOnlyImportMap } from '../import-map/names-only'
 import { fullImportMapFiles, linkModes } from '../link/link'
@@ -24,35 +24,40 @@ import type { ReleaseRecord } from './types'
 const NAVIGATOR = `${FILES.navigator}.js`
 
 /**
- * The app's manifest with a release live: `navigator.js` is its code (linked) or a pointer to its entry
- * module (`--import-map`), and `release` names it
+ * The app's manifest with a release live: `navigator.js` is its code (linked, and inline cargo in either mode)
+ * or a pointer to its entry module (`--import-map`), and `release` names it
  */
 export const liveManifest = (record: ReleaseRecord): AppManifest => {
   const { manifest } = record
   const release = { id: record.id, at: record.at }
-  if (manifest.links === 'pinned') {
+  if (codeAtNavigator(manifest)) {
     const { [manifest.entry]: hash, ...integrity } = manifest.integrity
     return {
       ...manifest,
       entry: NAVIGATOR,
       files: manifest.files.filter((file) => file !== manifest.entry),
-      integrity: { [NAVIGATOR]: hash, ...integrity },
+      // Inline cargo: no integrity for a module sail serve changes per request
+      integrity: hash ? { [NAVIGATOR]: hash, ...integrity } : integrity,
       release,
     }
   }
   return { ...manifest, pointer: NAVIGATOR, release }
 }
 
-/** `navigator.js` with a release live: its entry module's code (linked), or a pointer to it */
+/**
+ * `navigator.js` with a release live: its entry module's code (linked, and inline cargo: with its data `null`,
+ * which `sail serve` fills in), or a pointer to it
+ */
 export const liveNavigatorSource = async (distRoot: string, record: ReleaseRecord) =>
-  record.manifest.links === 'pinned'
+  codeAtNavigator(record.manifest)
     ? await fsp.readFile(path.join(distRoot, record.app, record.manifest.entry))
     : createPointerSource(record.manifest.entry, record.manifest.exports)
 
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
 /**
- * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json` and (SSR) `cargo.js`.
+ * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json` and (runtime and inline
+ * cargo) `cargo.js`.
  * Nothing else changes: every module the release loads is in the dir already (check with
  * `releaseMissingFiles` first)
  */

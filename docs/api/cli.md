@@ -34,7 +34,7 @@ It then asks only what the command needs:
 | ---------- | ----------------------------------------------------------------------------- |
 | `create`   | its own: name, folder, framework, language, fleet, shared dependencies, cargo |
 | `dev`      | fleet, apps, port, HTTPS                                                      |
-| `build`    | fleet, apps, SSR, import map, public URL                                      |
+| `build`    | fleet, apps, cargo mode, import map, public URL                               |
 | `serve`    | dist directory (must hold a build), preview pages, port                       |
 | `generate` | fleet, apps                                                                   |
 | `link`     | dist directory                                                                |
@@ -118,6 +118,7 @@ Options with an `Env` entry take their default from a `SAIL_*` environment varia
 | `SAIL_PUBLIC_URL` | `--public-url` | build, map                                                                         |
 | `SAIL_DIST`       | `--dist`       | serve, link, map, releases, rollback, promote, check, doctor                       |
 | `SAIL_RELEASE`    | `--release`    | build                                                                              |
+| `SAIL_CARGO`      | `--cargo`      | build                                                                              |
 | `SAIL_THREADS`    | `--threads`    | build, generate                                                                    |
 | `SAIL_OPEN`       | `--open`       | dev                                                                                |
 | `SAIL_ORIGIN`     | `--origin`     | dev                                                                                |
@@ -399,23 +400,23 @@ Build microfrontends for production.
 sail build [options]
 ```
 
-| Option                    | Description                                                                                     | Env               | Default      |
-| ------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- | ------------ |
-| `-m, --mode <mode>`       | Vite mode                                                                                       | `SAIL_MODE`       | `production` |
-| `--ssr`                   | Build for SSR mode (cargo loaded per request)                                                   | —                 | `false`      |
-| `--import-map`            | Stable pointers to hashed modules, and an import map, instead of linking                        | —                 | `false`      |
-| `--public-url <url>`      | Origin the files are served from, for the import map and CSS asset URLs                         | `SAIL_PUBLIC_URL` | —            |
-| `-a, --all`               | Build every app                                                                                 | —                 | —            |
-| `-n, --navigator <names>` | Build these apps (`app1,app2`)                                                                  | —                 | —            |
-| `-f, --fleet [fleet]`     | Build a fleet's apps                                                                            | `SAIL_FLEET`      | —            |
-| `-t, --threads <n>`       | Number of worker threads                                                                        | `SAIL_THREADS`    | auto         |
-| `-b, --rootBase <base>`   | Base path prefix for output                                                                     | `SAIL_ROOT_BASE`  | `''`         |
-| `--release <id>`          | Record each app built as this [release](../guide/releases)                                      | `SAIL_RELEASE`    | time + hash  |
-| `--no-release`            | Record no release (a rollback cannot come back to this build)                                   | —                 | —            |
-| `--no-promote`            | Record the releases without making them live                                                    | —                 | —            |
-| `--overrides`             | The import map takes [overrides](../guide/releases#overrides): `?mariner=` and the release list | —                 | `false`      |
-| `--json`                  | Print the build report as JSON on stdout (the progress goes to stderr)                          | —                 | —            |
-| `-y, --yes`               | Never prompt                                                                                    | —                 | —            |
+| Option                    | Description                                                                                               | Env               | Default      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------- | ------------ |
+| `-m, --mode <mode>`       | Vite mode                                                                                                 | `SAIL_MODE`       | `production` |
+| `--cargo <mode>`          | [Cargo mode](../guide/cargo#cargo-modes) of the apps whose config sets none: `build`, `runtime`, `inline` | `SAIL_CARGO`      | `build`      |
+| `--import-map`            | Stable pointers to hashed modules, and an import map, instead of linking                                  | —                 | `false`      |
+| `--public-url <url>`      | Origin the files are served from, for the import map and CSS asset URLs                                   | `SAIL_PUBLIC_URL` | —            |
+| `-a, --all`               | Build every app                                                                                           | —                 | —            |
+| `-n, --navigator <names>` | Build these apps (`app1,app2`)                                                                            | —                 | —            |
+| `-f, --fleet [fleet]`     | Build a fleet's apps                                                                                      | `SAIL_FLEET`      | —            |
+| `-t, --threads <n>`       | Number of worker threads                                                                                  | `SAIL_THREADS`    | auto         |
+| `-b, --rootBase <base>`   | Base path prefix for output                                                                               | `SAIL_ROOT_BASE`  | `''`         |
+| `--release <id>`          | Record each app built as this [release](../guide/releases)                                                | `SAIL_RELEASE`    | time + hash  |
+| `--no-release`            | Record no release (a rollback cannot come back to this build)                                             | —                 | —            |
+| `--no-promote`            | Record the releases without making them live                                                              | —                 | —            |
+| `--overrides`             | The import map takes [overrides](../guide/releases#overrides): `?mariner=` and the release list           | —                 | `false`      |
+| `--json`                  | Print the build report as JSON on stdout (the progress goes to stderr)                                    | —                 | —            |
+| `-y, --yes`               | Never prompt                                                                                              | —                 | —            |
 
 Every build records a [release](../guide/releases) of each app it builds, in `{dist}/{rootBase}/_releases/`, and makes it live (unless `--no-promote`). A build whose output is the same as the live release records none, unless `--release` names one. A linked build also writes the names-only `importmap.js`. With `--overrides` the map (names-only, or `--import-map`'s) lists each app's releases for `?mariner=`; without it, it takes no overrides, and `sail link`, `sail map`, `sail rollback`, `sail promote` keep what the dir's map had.
 
@@ -439,7 +440,7 @@ stdout carries one JSON document, the report (apps with their entry size, gzip s
 dist/{rootBase}/{appname}/navigator.js             # The navigator: what a page loads, at a stable URL
 dist/{rootBase}/{appname}/mariner-manifest.json    # Entry, files, integrity, navigators, shared deps, pins
 dist/{rootBase}/{appname}/.vite/manifest.json      # Vite asset manifest
-dist/{rootBase}/{appname}/cargo.js                 # Only with --ssr (if cargo.ts exists)
+dist/{rootBase}/{appname}/cargo.js                 # Only for runtime and inline cargo (if cargo.ts exists)
 dist/{rootBase}/_shared/                           # Shared dependencies (if any app has `shared`), content-hashed
 dist/{rootBase}/mariner-island.js                  # The <mariner-island> runtime, at a stable URL
 ```
@@ -452,12 +453,19 @@ With `--import-map`, `navigator.js` is a pointer (`export * from "./navigator-[h
 
 See [Building for Production](../guide/building#build-output) for the files, [Shared Dependencies](../guide/shared-dependencies) and [Import Maps](../guide/import-maps).
 
-### SSR Flag
+### Cargo Mode
 
-When `--ssr` is set:
+Each app's [cargo](../guide/cargo) is delivered by its cargo mode: its `mariner.config`'s `cargo: { mode }` when it sets one, else `--cargo` (`SAIL_CARGO`), else `build`.
 
-- `useCargo()` reads the default export of `/{appname}/cargo-data.js` instead of baked data
-- Cargo files are built separately to `dist/{appname}/cargo.js` for the serve server, which answers `cargo-data.js` per request
+| Mode      | `useCargo()` reads                                                               | `cargo.js` | Per request on `sail serve` |
+| --------- | -------------------------------------------------------------------------------- | ---------- | --------------------------- |
+| `build`   | The data, run once in the build and bundled into the code                        | No         | Nothing                     |
+| `runtime` | The default export of `/{rootBase}/{app}/cargo-data.js`                          | Yes        | `cargo-data.js`             |
+| `inline`  | `const __MARINER_CARGO__=…;`, the first line of `navigator.js` (`null` as built) | Yes        | `navigator.js`              |
+
+An invalid `cargo.mode` in a config fails that app's build. After a build with `runtime` or `inline` apps the progress names them (`cargo per request on sail serve: pricing (inline), app1 (runtime)`: a static host has no `cargo-data.js`, and gives inline cargo `null`); the JSON report has each app's `cargo` and the build's `cargo` (the flag's mode).
+
+`--ssr`, 2.x's name for `--cargo runtime`, fails before building (`sail build --ssr is now sail build --cargo runtime.`): the name is kept for server rendering.
 
 ### Public URL
 
@@ -510,44 +518,41 @@ sail serve [options]
 
 ### Preview Pages
 
-`--preview` adds the [preview pages](../guide/preview) of the built apps at `/{rootBase}/_preview` (one app: `/_preview/app1`; several: `/_preview?apps=app1,app3`), the same pages `sail dev` answers: the apps as islands, in `mariner.host.html` from the working directory when there is one, with the panel. The build's `importmap.js` (a linked build's names-only map, or an `--import-map` build's) is loaded first. The panel shows an SSR build's last cargo run, or that the cargo was baked in.
+`--preview` adds the [preview pages](../guide/preview) of the built apps at `/{rootBase}/_preview` (one app: `/_preview/app1`; several: `/_preview?apps=app1,app3`), the same pages `sail dev` answers: the apps as islands, in `mariner.host.html` from the working directory when there is one, with the panel. The build's `importmap.js` (a linked build's names-only map, or an `--import-map` build's) is loaded first. The panel shows a `runtime` or `inline` app's last cargo run with its mode, or that a `build` app's cargo is in its code.
 
 It is off by default: `sail serve` is a production server. With it, the ready output adds the preview URL. An app named `_preview` keeps its URLs, and then there are no previews.
 
 ### Prerequisites
 
-Run `sail build` (with `--ssr` for per-request cargo) before `sail serve`. Without `{dist}/{rootBase}`, `sail serve` exits with code 1 and says to build first or pass `--dist`.
+Run `sail build` (with `--cargo runtime` or `inline`, or the apps' `cargo.mode`, for per-request cargo) before `sail serve`. Without `{dist}/{rootBase}`, `sail serve` exits with code 1 and says to build first or pass `--dist`.
 
 ### How It Works
 
-At startup:
+`sail serve` is Mariner's fetch handler ([`mariner-fe/server`](./server)) behind a `node:http` server. At startup it lists the apps of `{dist}/{rootBase}` (the directories with `navigator.js`).
 
-1. Scans `{dist}/{rootBase}` for app directories with `navigator.js`
-2. Registers `/{appname}/cargo-data.js` for every app with a `cargo.js`
+It reads the app manifests, the release records and canaries (`_releases/`), `_shared/mariner-shared.json` and the import map again at most once a second: which files are content-hashed, which apps run cargo in which mode, and which release each app runs. Each request gets, per app, the release an override names (with `--overrides`: the `Mariner-Release` header, or the cookie `/{rootBase}/_mariner/override?app1=pr-123&return=<page>` sets), else a canary by its `mariner_seed` cookie, else the live one: in `importmap.js`/`importmap.json`, `navigator.js` and `cargo-data.js`. With `SAIL_OVERRIDE_SECRET` set, `--overrides` takes only values signed with it (`sail releases sign`), checked on every request, and the import map carries no releases. See [Releases](../guide/releases#overrides).
 
-It reads the app manifests, the release records and canaries (`_releases/`), `_shared/mariner-shared.json` and the import map again at most once a second: which files are content-hashed, and which release each app runs. Each request gets, per app, the release an override names (with `--overrides`: the `Mariner-Release` header, or the cookie `/{rootBase}/_mariner/override?app1=pr-123&return=<page>` sets), else a canary by its `mariner_seed` cookie, else the live one: in `importmap.js`/`importmap.json`, `navigator.js` and `cargo-data.js`. With `SAIL_OVERRIDE_SECRET` set, `--overrides` takes only values signed with it (`sail releases sign`), checked on every request, and the import map carries no releases. See [Releases](../guide/releases#overrides).
+On each request to `/{appname}/cargo-data.js` (`runtime` cargo):
 
-On each request to `/{appname}/cargo-data.js`:
-
-1. Imports and runs the app's `cargo.js` (an override's or a canary's release: its own) with a cache-busting timestamp
+1. Runs the function the app's `cargo.js` exports (an override's or a canary's release: its own), imported once per version of the file (`cargo.js?v={tag}`) and kept: a deployed `cargo.js` is imported on its first request, and memory grows per version, not per request
 2. Answers `export default {...}` with `Cache-Control: no-store`
 3. If cargo fails: answers `export default null` (non-fatal)
 
-Every other request under `/{rootBase}/` is a file from the dist directory, read from disk per request: content-hashed files with `Cache-Control: public, max-age=31536000, immutable`, everything else (`navigator.js`, `mariner-island.js`, pointers, import map, manifests) with `no-cache`, each with an `ETag` (`304` when the browser has it). `navigator.js` and the import map also say `Vary: Origin, Cookie, Mariner-Release`. `_releases/` is never served. CORS: a request with an `Origin` gets it back with `Access-Control-Allow-Credentials: true`, one without gets `*`.
+On each request to `/{appname}/navigator.js` of an `inline` app: the same cargo run, and the release's `navigator.js` with the data in place of `/*mariner:cargo*/null` on its first line (`null` when it fails), `Cache-Control: no-store`, no `ETag`. `HEAD` runs no cargo.
+
+Every other request under `/{rootBase}/` is a file from the dist directory, read from disk per request: content-hashed files with `Cache-Control: public, max-age=31536000, immutable`, everything else (`navigator.js`, `mariner-island.js`, pointers, import map, manifests) with `no-cache`, each with an `ETag` (`304` when the browser has it). `navigator.js`, `cargo-data.js` and the import map also say `Vary: Origin, Cookie, Mariner-Release`. `_releases/` and each app's `cargo.js` (server code) are never served, however the path is written (`..` and encoded `/` included). CORS: a request with an `Origin` gets it back with `Access-Control-Allow-Credentials: true`, one without gets `*`.
 
 ### Independent Deployment
 
 You can rebuild a single app without affecting others:
 
 ```bash
-sail build --ssr --navigator app1
+sail build --navigator app1 --cargo runtime
 # Deploy dist/app1/, dist/_shared/ and the files the link step rewrote (with --import-map: the import map)
 # Navigator and cargo changes are served on the next request, without a restart
 ```
 
-::: tip
-Restart the serve server to add `cargo-data.js` for an app that had no `cargo.js` when it started. Newly deployed hashed files are immutable within a second.
-:::
+A `runtime` app that had no `cargo.js` gets its `cargo-data.js`, and newly deployed hashed files are immutable, within a second.
 
 See [Serve Mode](../guide/serve-mode) for the full guide.
 
@@ -663,7 +668,7 @@ Make an earlier release of an app live again.
 sail rollback <app> [id] [options]
 ```
 
-Without an id: the release that was live before the live one (a release never live is skipped), or, while a canary runs, only the canary stops (the live release stays). It rewrites the app's `navigator.js`, `mariner-manifest.json` and (SSR) `cargo.js` from the release, writes the import map and the release index again, and stops a canary. Nothing is rebuilt: it works on a directory any static host serves. It exits with code 1, changing nothing, when a file the release needs is not in the directory (it names them), or when there is no release before. `--rootBase` and `--dist` as `sail releases`.
+Without an id: the release that was live before the live one (a release never live is skipped), or, while a canary runs, only the canary stops (the live release stays). It rewrites the app's `navigator.js`, `mariner-manifest.json` and (`runtime` and `inline` cargo) `cargo.js` from the release, writes the import map and the release index again, and stops a canary. Nothing is rebuilt: it works on a directory any static host serves. It exits with code 1, changing nothing, when a file the release needs is not in the directory (it names them), or when there is no release before. `--rootBase` and `--dist` as `sail releases`.
 
 ## sail promote
 
@@ -764,14 +769,14 @@ sail doctor [options]
 └  1 problem · 1 warning
 ```
 
-| Group               | Checks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Environment         | Node against `mariner-fe`'s `engines` (✖); the TypeScript each TypeScript app has installed, for `sail generate` (`>=5`, ▲)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Workspace           | Apps found (✖ none); configs that fail to load (✖); apps without a navigator (▲); two apps with one name, or an app named `_shared`, `_fleet`, `_preview`, `_releases` or `_mariner`, URLs Mariner keeps (✖); `fleet.config.json` that is not valid JSON or not a valid fleet config (✖); fleets naming apps the workspace lacks (▲); each app's Vite against `mariner-fe`'s peer range (✖)                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Shared dependencies | A shared package not installed for its app (▲); an app whose declared range does not accept the version shared, the highest installed per compatibility line (▲, as `sail build` warns)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Dev server          | The dev port, and the HMR ports (▲ when in use): one per Vite server (an isolated app, or a shared fleet), for the apps `sail dev` ran last (else every app); the `--https` certificate cache, `node_modules/.mariner/_pem.key`: until when it is valid, or that the next `sail dev --https` makes a new one (expired, valid for two days or less, or not a certificate); the preview pages' host template, `mariner.host.html`: found, and with its `<!-- mariner -->` placeholder (▲ without)                                                                                                                                                                                                                                                                                                                                   |
-| Types               | `.mariner/mariner.d.ts` missing, without an app, or older than a TypeScript navigator (▲, fix: `sail generate --all`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Build               | Links: an import of a shared package not pinned to the module `{dist}/{rootBase}` has (▲, fix: `sail link`), a navigator or shared module it lacks (✖), linked and `--import-map` apps in one directory (▲). Import map: with `--import-map`, a map that lacks an app or is older than a build (▲; none is fine); in a linked directory, the names-only map naming every app (▲ out of date or missing, fix: `sail link`), or a full map left by an `--import-map` build (▲). Releases: an index that does not match the records, a live release without a record, a release whose files the directory lacks, a canary of a release it does not have (▲); ✔ with the count and the canaries. Exports: an import of another app's navigator that app (or its canary) does not export (✖, as `sail check`). Skipped without a build |
+| Group               | Checks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment         | Node against `mariner-fe`'s `engines` (✖); the TypeScript each TypeScript app has installed, for `sail generate` (`>=5`, ▲)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Workspace           | Apps found (✖ none); configs that fail to load (✖); apps without a navigator (▲); two apps with one name, or an app named `_shared`, `_fleet`, `_preview`, `_releases` or `_mariner`, URLs Mariner keeps (✖); `fleet.config.json` that is not valid JSON or not a valid fleet config (✖); fleets naming apps the workspace lacks (▲); each app's Vite against `mariner-fe`'s peer range (✖)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Shared dependencies | A shared package not installed for its app (▲); an app whose declared range does not accept the version shared, the highest installed per compatibility line (▲, as `sail build` warns)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Dev server          | The dev port, and the HMR ports (▲ when in use): one per Vite server (an isolated app, or a shared fleet), for the apps `sail dev` ran last (else every app); the `--https` certificate cache, `node_modules/.mariner/_pem.key`: until when it is valid, or that the next `sail dev --https` makes a new one (expired, valid for two days or less, or not a certificate); the preview pages' host template, `mariner.host.html`: found, and with its `<!-- mariner -->` placeholder (▲ without)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Types               | `.mariner/mariner.d.ts` missing, without an app, or older than a TypeScript navigator (▲, fix: `sail generate --all`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Build               | Links: an import of a shared package not pinned to the module `{dist}/{rootBase}` has (▲, fix: `sail link`), a navigator or shared module it lacks (✖), linked and `--import-map` apps in one directory (▲). Import map: with `--import-map`, a map that lacks an app or is older than a build (▲; none is fine); in a linked directory, the names-only map naming every app (▲ out of date or missing, fix: `sail link`), or a full map left by an `--import-map` build (▲). Releases: an index that does not match the records, a live release without a record, a release whose files the directory lacks, a canary of a release it does not have (▲); ✔ with the count and the canaries. Exports: an import of another app's navigator that app (or its canary) does not export (✖, as `sail check`). Cargo: a `cargo` in a `mariner.config` that is not `{ mode: 'build' \| 'runtime' \| 'inline' }` (✖, its build would fail), a `runtime` or `inline` app built without its `cargo.js`, an `inline` app whose `navigator.js` lost its cargo line (✖); ✔ naming the apps whose cargo `sail serve` runs per request (a static host has none). Skipped without a build, except the config check |
 
 A check is ✔ ok, ▲ a warning, ✖ a problem or – skipped (nothing to check). The exit code is `1` when a check fails, `0` with warnings only.
 

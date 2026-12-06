@@ -1,22 +1,17 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AppManifest } from '../build/navigator-output'
+import { CARGO_INLINE_LINE } from '../../constants'
+import type { AppManifest } from '../build/manifest'
 import { createImportMapScript } from '../import-map/import-map'
 import { writeNamesOnlyImportMap } from '../import-map/names-only'
 import { canaryBucket } from '../releases/choice'
 import { signOverride } from '../releases/signing'
 import type { ReleaseRecord } from '../releases/types'
-import {
-  CACHE_IMMUTABLE,
-  CACHE_REVALIDATE,
-  createServeHandler,
-  loadAppBundles,
-  VARY_RELEASE,
-  type ServeOptions,
-} from './serve'
+import { CACHE_IMMUTABLE, CACHE_REVALIDATE, type MarinerHandlerOptions, VARY_RELEASE } from './handler'
+import { createMarinerHandler } from './mariner-handler'
+import { nodeCargo, nodeFiles } from './node-files'
 
 // Two dist dirs with app1's releases v1 and v2 (live): a linked one (navigator.js is v2's code, a names-only
 // importmap.js) and an --import-map one (navigator.js a pointer, the full map). app2 has no releases
@@ -51,6 +46,7 @@ const record = (links: 'pinned' | 'pointer', id: string, entry: string): Release
 
 const linkedDir = () => path.join(root, 'linked')
 const pointerDir = () => path.join(root, 'pointer')
+const inlineDir = () => path.join(root, 'inline')
 
 beforeAll(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-serve-releases-')))
@@ -86,6 +82,29 @@ beforeAll(async () => {
     integrity: { '/app1/navigator-Hhhhhhhh.js': 'sha384-live' },
   }
   write(path.join(pointer, 'importmap.json'), map)
+
+  // Inline cargo, linked: each release's code (data null) and its cargo
+  const inline = inlineDir()
+  const inlineCode = (id: string) => `${CARGO_INLINE_LINE}export const navigator = "${id}"\n`
+  const inlineCargo = (id: string) => `export const cargo = async () => ({ release: "${id}" })`
+  const inlineRecord = (id: string, entry: string): ReleaseRecord => ({
+    ...record('pinned', id, entry),
+    cargo: true,
+    manifest: manifest('pinned', entry, { cargo: 'inline', integrity: {} }),
+  })
+  write(path.join(inline, 'app1/navigator.js'), inlineCode('v2'))
+  write(path.join(inline, 'app1/navigator-11111111.js'), inlineCode('v1'))
+  write(path.join(inline, 'app1/navigator-22222222.js'), inlineCode('v2'))
+  write(path.join(inline, 'app1/cargo.js'), inlineCargo('v2'))
+  write(path.join(inline, 'app1/mariner-manifest.json'), {
+    ...manifest('pinned', 'navigator.js', { cargo: 'inline', integrity: {} }),
+    release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+  })
+  write(path.join(inline, '_releases/app1/v1/release.json'), inlineRecord('v1', 'navigator-11111111.js'))
+  write(path.join(inline, '_releases/app1/v1/cargo.js'), inlineCargo('v1'))
+  write(path.join(inline, '_releases/app1/v2/release.json'), inlineRecord('v2', 'navigator-22222222.js'))
+  write(path.join(inline, '_releases/app1/v2/cargo.js'), inlineCargo('v2'))
+  await writeNamesOnlyImportMap(inline)
   write(
     path.join(pointer, 'importmap.js'),
     createImportMapScript(map, {
@@ -98,43 +117,28 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-type Request = { method?: string; headers?: Record<string, string> }
+type Init = { method?: string; headers?: Record<string, string> }
+type Options = Partial<MarinerHandlerOptions> & { distDir?: string }
 
-/** One request to a new handler over a dist dir: status, headers (lowercase), body */
-const request = async (
-  url: string,
-  { method = 'GET', headers = {} }: Request = {},
-  options: Partial<ServeOptions> = {},
-) => {
-  const distDir = options.distDir ?? linkedDir()
-  const answer = { status: 0, headers: {} as Record<string, string>, body: undefined as string | undefined }
-  const res = {
-    setHeader: (name: string, value: string) => {
-      answer.headers[name.toLowerCase()] = value
-    },
-    writeHead: (code: number) => {
-      answer.status = code
-      return {
-        end: (content?: string | Buffer) => {
-          answer.body = content === undefined ? undefined : String(content)
-        },
-      }
-    },
-  } as unknown as ServerResponse
-  const lowered = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]))
-  const handler = createServeHandler(loadAppBundles(distDir), {
-    rootBase: '',
-    port: 3000,
-    hostname: 'localhost',
-    ...options,
-    distDir,
-  })
-  await handler({ url, method, headers: lowered } as unknown as IncomingMessage, res)
+/** One request to a new handler over a dist dir (as `sail serve` runs it): status, headers (lowercase), body */
+const request = async (url: string, { method = 'GET', headers = {} }: Init = {}, options: Options = {}) => {
+  const { distDir = linkedDir(), ...rest } = options
+  // As sail serve makes it: the dir the CLI joined ({dist}/{rootBase}) as the files
+  const handler = createMarinerHandler({ rootBase: '', ...rest, files: nodeFiles(distDir), cargo: nodeCargo(distDir) })
+  const host = Object.entries(headers).find(([name]) => name.toLowerCase() === 'host')?.[1] ?? 'localhost'
+  const response = await handler(new Request(`http://${host}${url}`, { method, headers }))
+  const answer = {
+    status: response.status,
+    headers: {} as Record<string, string>,
+    body: undefined as string | undefined,
+  }
+  for (const [name, value] of response.headers) answer.headers[name] = value
+  if (response.body) answer.body = await response.text()
   return answer
 }
 
 /** The same request to a server with overrides on (`sail serve --overrides`) */
-const tester = (url: string, init: Request = {}, options: Partial<ServeOptions> = {}) =>
+const tester = (url: string, init: Init = {}, options: Options = {}) =>
   request(url, init, { overrides: true, ...options })
 
 const canary = (dir: string, share: number | null) => {
@@ -303,6 +307,87 @@ describe('sail serve and releases: the import map', () => {
     const script = (await tester('/importmap.js', { headers: { Cookie: 'mariner_release=app1%40v1' } }, options)).body!
     expect(script).toContain('"navigator:app1":"/app1/navigator-Pppppppp.js"')
     expect(script).toContain('var running = {"app1":"v1"}')
+  })
+})
+
+describe('sail serve and releases: inline cargo', () => {
+  const options = {
+    get distDir() {
+      return inlineDir()
+    },
+  }
+  /** The release's code and the data of the release's cargo, as one response gives them */
+  const served = (body: string | undefined) => {
+    const [first, ...rest] = body!.split('\n')
+    return { data: JSON.parse(first.slice('const __MARINER_CARGO__='.length, -1)), code: rest.join('\n') }
+  }
+
+  it("gives the chosen release's code with the data of that release's cargo, never cached", async () => {
+    const live = await request('/app1/navigator.js', {}, options)
+    expect(served(live.body)).toEqual({ data: { release: 'v2' }, code: 'export const navigator = "v2"\n' })
+    expect(live.headers['cache-control']).toBe('no-store')
+    expect(live.headers.vary).toBe(VARY_RELEASE)
+    const header = await tester('/app1/navigator.js', { headers: { 'Mariner-Release': 'app1@v1' } }, options)
+    expect(served(header.body)).toEqual({ data: { release: 'v1' }, code: 'export const navigator = "v1"\n' })
+    expect(header.headers['cache-control']).toBe('no-store')
+    const cookie = await tester('/app1/navigator.js', { headers: { Cookie: 'mariner_release=app1%40v1' } }, options)
+    expect(served(cookie.body).data).toEqual({ release: 'v1' })
+  })
+
+  it('takes ?mariner= in its URL as the header, with overrides on only', async () => {
+    expect(served((await tester('/app1/navigator.js?mariner=app1%40v1', {}, options)).body).data).toEqual({
+      release: 'v1',
+    })
+    expect(served((await request('/app1/navigator.js?mariner=app1%40v1', {}, options)).body).data).toEqual({
+      release: 'v2',
+    })
+  })
+
+  it('keeps a canary on its side by the seed cookie, or by the seed the import map put in the URL', async () => {
+    canary(inlineDir(), 30)
+    try {
+      const inside = seedIn(30, true)
+      const cookie = await request('/app1/navigator.js', { headers: { Cookie: `mariner_seed=${inside}` } }, options)
+      expect(served(cookie.body)).toEqual({ data: { release: 'v1' }, code: 'export const navigator = "v1"\n' })
+      // A module request of another origin sends no cookie: the map's URL carries the seed
+      const url = await request(`/app1/navigator.js?mariner_seed=${inside}`, {}, options)
+      expect(served(url.body).data).toEqual({ release: 'v1' })
+      expect(url.headers['set-cookie']).toBeUndefined()
+      const outside = await request(`/app1/navigator.js?mariner_seed=${seedIn(30, false)}`, {}, options)
+      expect(served(outside.body).data).toEqual({ release: 'v2' })
+
+      // The map names navigator.js with the seed it chose by
+      const map = await request('/importmap.js', { headers: { Cookie: `mariner_seed=${inside}` } }, options)
+      expect(map.body).toContain(`var chosen = {"app1":"navigator.js?mariner_seed=${inside}"}`)
+      expect(map.body).toContain('var running = {"app1":"v1"}')
+    } finally {
+      canary(inlineDir(), null)
+    }
+  })
+
+  it('the import map names navigator.js (no integrity, never a hashed copy) and the cargo mode of each app', async () => {
+    const live = await tester('/importmap.js', {}, options)
+    expect(live.body).toContain('var chosen = {"app1":"navigator.js"}')
+    expect(live.body).toContain('var cargo = {"app1":"inline"}')
+    // ?mariner= picks a release by its navigator.js URL, which sail serve takes as the header
+    expect(live.body).toContain('"v1":"navigator.js?mariner=app1@v1"')
+    const override = await tester('/importmap.js', { headers: { 'Mariner-Release': 'app1@v1' } }, options)
+    expect(override.body).toContain('var chosen = {"app1":"navigator.js?mariner=app1%40v1"}')
+    expect(override.body).toContain('var running = {"app1":"v1"}')
+  })
+
+  it('with a secret, the map carries the signed override in the URL, which sail serve checks again', async () => {
+    const secret = 'test-secret'
+    const signed = signOverride(secret, 'app1', 'v1', Math.floor(Date.now() / 1000) + 3600)
+    const withSecret = { distDir: inlineDir(), overrideSecret: secret }
+    const map = await tester('/importmap.js', { headers: { 'Mariner-Release': `app1@${signed}` } }, withSecret)
+    const url = /var chosen = \{"app1":"([^"]+)"\}/.exec(map.body!)![1]
+    expect(url).toBe(`navigator.js?mariner=${encodeURIComponent(`app1@${signed}`)}`)
+    expect(served((await tester(`/app1/${url}`, {}, withSecret)).body).data).toEqual({ release: 'v1' })
+    // Unsigned in the URL: the live release
+    expect(served((await tester('/app1/navigator.js?mariner=app1%40v1', {}, withSecret)).body).data).toEqual({
+      release: 'v2',
+    })
   })
 })
 

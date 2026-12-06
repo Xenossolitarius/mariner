@@ -188,12 +188,46 @@ describe('recordReleases', () => {
     })
   })
 
-  it("keeps an SSR release's cargo next to its record", async () => {
+  it("keeps the cargo of a runtime or inline release next to its record; a build release's has none", async () => {
     build('one', undefined, { cargo: 'runtime' })
     write('app1/cargo.js', 'export const cargo = () => 1\n')
     await record('v1')
     expect(readRecord(dist, 'app1', 'v1')!.cargo).toBe(true)
     expect(read('_releases/app1/v1/cargo.js')).toBe('export const cargo = () => 1\n')
+
+    build('two', undefined, { cargo: 'inline' })
+    write('app1/cargo.js', 'export const cargo = () => 2\n')
+    await record('v2')
+    expect(readRecord(dist, 'app1', 'v2')!.cargo).toBe(true)
+    expect(read('_releases/app1/v2/cargo.js')).toBe('export const cargo = () => 2\n')
+
+    build('three', undefined, { cargo: 'build' })
+    await record('v3')
+    expect(readRecord(dist, 'app1', 'v3')!.cargo).toBeUndefined()
+    expect(exists('_releases/app1/v3/cargo.js')).toBe(false)
+  })
+
+  it("keeps an inline release's entry copy without integrity, and puts it back at navigator.js the same", async () => {
+    const one = build('one', undefined, { cargo: 'inline' })
+    write('app1/cargo.js', 'export const cargo = () => 1\n')
+    await record('v1', {}, 0)
+    const kept = readRecord(dist, 'app1', 'v1')!.manifest
+    expect(kept.entry).toMatch(/^navigator-[\w-]{8}\.js$/)
+    expect(kept.integrity).not.toHaveProperty(kept.entry)
+    expect(kept.integrity).toHaveProperty('chunk-Cccccccc.js')
+
+    build('two', 'chunk-Dddddddd.js')
+    await record('v2', {}, 10)
+    await promoteRelease({ distRoot: dist, app: 'app1', id: 'v1', now: time(20) })
+    expect(read('app1/navigator.js')).toBe(one)
+    expect(read('app1/cargo.js')).toBe('export const cargo = () => 1\n')
+    const live = json<AppManifest>('app1/mariner-manifest.json')
+    expect(live).toMatchObject({ entry: 'navigator.js', cargo: 'inline', release: { id: 'v1' } })
+    expect(live.integrity).not.toHaveProperty('navigator.js')
+    // A --overrides map picks an inline release by navigator.js (sail serve answers it), never the copy
+    await writeNamesOnlyImportMap(dist, undefined, { overrides: true })
+    expect(read('importmap.js')).toContain('"v1":"navigator.js?mariner=app1@v1"')
+    expect(read('importmap.js')).toContain('var cargo = {"app1":"inline"}')
   })
 })
 
@@ -349,7 +383,7 @@ describe('files', () => {
     expect(fs.statSync(at('app1/old-Oooooooo.js')).mtime).toEqual(time(40))
   })
 
-  it("names what a release needs that the dir lacks: its files, the shared modules it pins, an SSR release's cargo", async () => {
+  it("names what a release needs that the dir lacks: its files, the shared modules it pins, a runtime release's cargo", async () => {
     build('one', undefined, {
       pins: { '/cdn/_shared/vue@3/index.js': '/cdn/_shared/vue@3/index-Vvvvvvvv.js' },
       shared: { 'vue@3': { name: 'vue', range: '^3', version: '3.5.0', line: '3', specifiers: ['vue'] } },

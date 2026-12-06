@@ -5,6 +5,7 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/navigator-output'
+import { byTime, canaryOf, isRecordOf } from './record-shape'
 import type { AppReleases, CanaryConfig, ReleaseIndex, ReleaseRecord, ReleaseSummary } from './types'
 
 export { CURRENT, isReleaseId, RELEASE_ID, releaseIdProblem } from './ids'
@@ -44,16 +45,12 @@ export const writeRecord = (distRoot: string, record: ReleaseRecord) =>
 /** One release's record; null when there is none (or it is not one) */
 export const readRecord = (distRoot: string, app: string, id: string): ReleaseRecord | null => {
   const record = readJsonSync<ReleaseRecord>(recordFile(distRoot, app, id))
-  return record?.id === id && record.app === app && record.manifest?.entry ? record : null
+  return isRecordOf(record, app, id) ? record : null
 }
 
 /** An app's canary, when it has one that names a release (a share above 0) */
-export const readCanary = (distRoot: string, app: string): CanaryConfig | null => {
-  const canary = readJsonSync<CanaryConfig>(canaryFile(distRoot, app))
-  return canary && typeof canary.release === 'string' && typeof canary.share === 'number' && canary.share > 0
-    ? { release: canary.release, share: Math.min(canary.share, 100) }
-    : null
-}
+export const readCanary = (distRoot: string, app: string): CanaryConfig | null =>
+  canaryOf(readJsonSync<CanaryConfig>(canaryFile(distRoot, app)))
 
 /** Writes an app's canary, or removes it (null, or a share of 0) */
 export const writeCanary = async (distRoot: string, app: string, canary: CanaryConfig | null) => {
@@ -71,10 +68,6 @@ export const readAppManifest = (distRoot: string, app: string) =>
 
 /** The release an app's manifest says is live; null when it names none */
 export const currentRelease = (distRoot: string, app: string) => readAppManifest(distRoot, app)?.release?.id ?? null
-
-/** Oldest first, by build time (then id) */
-const byTime = (a: { at: string; id: string }, b: { at: string; id: string }) =>
-  a.at.localeCompare(b.at) || a.id.localeCompare(b.id)
 
 /** Every record of the dist dir, by app (each app's oldest first) */
 export const readRecords = (distRoot: string): Map<string, ReleaseRecord[]> => {

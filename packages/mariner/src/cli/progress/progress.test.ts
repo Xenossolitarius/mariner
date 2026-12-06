@@ -162,7 +162,7 @@ const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): B
     version: 1,
     ok: failed === 0,
     mode: 'production',
-    ssr: false,
+    cargo: 'build',
     rootBase: '',
     outDir: 'dist',
     threads: 2,
@@ -423,6 +423,20 @@ describe('createBuildPrinter, live', () => {
     expect(screen().split('\n').slice(2, 3)).toEqual(['│  ✔ app1   6.61 kB  gz  3.09 kB   181 ms'])
   })
 
+  it('names the apps whose cargo sail serve runs per request before the summary', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.finish(
+      report([app('app1', { cargo: 'inline' }), app('app2', { cargo: 'runtime' }), app('app3', { cargo: 'build' })]),
+    )
+    expect(screen().split('\n').slice(-4)).toEqual([
+      '│',
+      '◇  cargo per request on sail serve: app1 (inline), app2 (runtime) (a static host gives inline cargo null, and has no cargo-data.js)',
+      '│',
+      '└  Done in 1.2 s',
+    ])
+  })
+
   it('shows a failed link step', () => {
     const { printer, screen } = live()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
@@ -456,6 +470,14 @@ describe('createBuildPrinter, plain', () => {
       printer: createBuildPrinter({ live: false, stdout: out.output, stderr: err.output }),
     }
   }
+
+  it('names the apps whose cargo sail serve runs per request before the summary', () => {
+    const { out, printer } = plain()
+    printer.finish(report([app('app1', { cargo: 'runtime' }), app('app2')]))
+    expect(out()).toContain(
+      'cargo per request on sail serve: app1 (runtime) (a static host gives inline cargo null, and has no cargo-data.js)\nDone in',
+    )
+  })
 
   it('prints a stable line per app on stdout; warnings, a failure and its output on stderr', () => {
     const { out, err, printer } = plain()

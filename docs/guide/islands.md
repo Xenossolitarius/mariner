@@ -33,7 +33,7 @@ Load it with a module script from where the apps are served: the `name` of an is
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`    | The app: its navigator is `{base}/{name}/navigator.js`, `base` being the directory of the runtime's URL                                       |
 | `src`     | A navigator URL instead of `name` (resolved against the page), for a navigator served elsewhere. When both are given, `src` is the one loaded |
-| `props`   | The app's props as a JSON object. Missing or blank: `{}`                                                                                      |
+| `props`   | The app's props as a JSON object. Missing or blank: `{}` (or the island's JSON script child: see [Props](#props))                             |
 | `loading` | When the app loads: `eager` (the default), `visible` or `idle`. See [Loading](#loading)                                                       |
 | `timeout` | Gives up on a navigator module that has not loaded after so many milliseconds (`timeout="8000"`): an `import` error, the fallback stays       |
 
@@ -63,9 +63,119 @@ The property can be set before the element is defined (before the runtime has lo
 
 A change to the attribute or the property calls the app's `update` with the new props: the app keeps its state, and the new props replace the old ones as a whole. The attribute and the property are one value: whichever was set last is what the app has.
 
-In a server template, the JSON goes into an attribute: escape it for HTML (`'` as `&#39;` in a single-quoted attribute, `"` as `&quot;` in a double-quoted one), as most template engines do when they print into an attribute.
-
 A `props` attribute that is not a JSON object is an error (`props` phase): nothing mounts until the props are valid, and a mounted app keeps the props it has.
+
+### From a Script Child
+
+A server template can also write the props as the island's child, a `<script type="application/json">`, instead of an attribute:
+
+```html
+<mariner-island name="cart">
+  <script type="application/json">
+    { "currency": "EUR", "items": 3 }
+  </script>
+  <p>Loading the cart…</p>
+</mariner-island>
+```
+
+- The script must be a **direct child** of the island; the first one counts. A browser never runs a script of type `application/json`, and it shows nothing: the rest of the children are the fallback as usual.
+- It is read **once**, when the island starts loading. A `props` attribute or a `props` property wins: with either, the script is ignored. To change the props later, set the attribute or the property.
+- Text that is not a JSON object is an error in the `props` phase, as for the attribute.
+- A `<script type="application/json" data-mariner="cargo">` is not props: `data-mariner` names what a script is for, and only `props` (or none) is read as props. (The `cargo` value is kept for a later version that may carry cargo in the page.)
+
+### From a Server Template
+
+Props come from the host page, so the page's own server knows the request (the user, the product, the locale) and writes them. Both forms are plain HTML, and each needs its own escaping:
+
+| Form                                     | What the browser does with the text                                                                   | Must not appear                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `props="…"` / `props='…'` (an attribute) | Decodes character references (`&quot;`, `&#39;`, `&amp;`, …) and hands the island the decoded value   | The attribute's own quote character, unescaped                                  |
+| `<script type="application/json">`       | Nothing: script content is raw text, no references are decoded, so it must be JSON exactly as written | `</script` (it ends the element) and `<!--`: escape `<` in the JSON as `\u003C` |
+
+So for an attribute, **HTML-escape the JSON** (what template engines do by default when they print a string); for a script, **do not HTML-escape it**, but write it with `<` (and `>`, `&`) as JSON's `\u003C` escapes, which `JSON.parse` turns back into the same characters. The examples below do that for each engine, as its documentation says; `props` is the data, `{ "title": "…" }`, in the template's context.
+
+**Twig** (Symfony):
+
+```twig
+<mariner-island name="app1" props="{{ props|json_encode|e('html') }}"></mariner-island>
+
+<mariner-island name="app1">
+  <script type="application/json">{{ props|json_encode(constant('JSON_HEX_TAG') b-or constant('JSON_HEX_AMP'))|raw }}</script>
+</mariner-island>
+```
+
+The `html` strategy "escapes a string for the HTML body context, or for HTML attributes values inside quotes", with PHP's `htmlspecialchars` ([Twig: escape](https://twig.symfony.com/doc/3.x/filters/escape.html)), which turns `"` into `&quot;` ([PHP: htmlspecialchars](https://www.php.net/manual/en/function.htmlspecialchars.php)); with automatic escaping on, Twig "tries to not double-escape" what `e` escaped. In the script, `json_encode` takes PHP's flags ([Twig: json_encode](https://twig.symfony.com/doc/3.x/filters/json_encode.html)): for `JSON_HEX_TAG` "All `<` and `>` are converted to `\u003C` and `\u003E`", for `JSON_HEX_AMP` "All `&` are converted to `\u0026`" ([PHP: JSON constants](https://www.php.net/manual/en/json.constants.php)); `raw` keeps Twig from HTML-escaping it ([Twig: raw](https://twig.symfony.com/doc/3.x/filters/raw.html)). Never put `raw` on an attribute value (the escape docs say so too).
+
+**Blade** (Laravel):
+
+```blade
+<mariner-island name="app1" props="{{ json_encode($props) }}"></mariner-island>
+
+<mariner-island name="app1">
+  <script type="application/json">{!! json_encode($props, JSON_HEX_TAG | JSON_HEX_AMP) !!}</script>
+</mariner-island>
+```
+
+::: v-pre
+Blade's `{{ }}` echo statements "are automatically sent through PHP's `htmlspecialchars` function" ([Laravel: Blade, Displaying Data](https://laravel.com/docs/12.x/blade#displaying-data)), so the attribute gets `&quot;`. `{!! !!}` echoes without escaping ([Displaying Unescaped Data](https://laravel.com/docs/12.x/blade#displaying-unescaped-data)), so the script's JSON carries PHP's `JSON_HEX_TAG`/`JSON_HEX_AMP` escapes instead. `Js::from` is not for either form: it returns "a string `JSON.parse` JavaScript statement" ([Rendering JSON](https://laravel.com/docs/12.x/blade#rendering-json)), JavaScript for an inline script, not JSON.
+:::
+
+**Razor** (ASP.NET Core):
+
+```razor
+@using System.Text.Json
+
+<mariner-island name="app1" props="@JsonSerializer.Serialize(Model.Props)"></mariner-island>
+
+<mariner-island name="app1">
+  <script type="application/json">@Html.Raw(JsonSerializer.Serialize(Model.Props))</script>
+</mariner-island>
+```
+
+`JsonSerializer.Serialize` returns a string, and "C# expressions that evaluate to a string are HTML encoded" ([Razor syntax: Expression encoding](https://learn.microsoft.com/en-us/aspnet/core/mvc/views/razor#expression-encoding)), with attribute encoding rules: `<"123">` renders as `&lt;&quot;123&quot;&gt;` ([Prevent XSS: HTML encoding with Razor](https://learn.microsoft.com/en-us/aspnet/core/security/cross-site-scripting#explore-html-encoding-with-razor)). In the script the string must not be encoded, so `Html.Raw` writes it as it is; that is safe because System.Text.Json's default encoder escapes "HTML-sensitive characters such as <, >, &" (`JavaScriptEncoder.UnsafeRelaxedJsonEscaping`'s docs say it does not, "unlike the Default encoder": [UnsafeRelaxedJsonEscaping](https://learn.microsoft.com/en-us/dotnet/api/system.text.encodings.web.javascriptencoder.unsaferelaxedjsonescaping)); keep the default options here, never `UnsafeRelaxedJsonEscaping` ([Character encoding](https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/character-encoding)). Do not use `@Json.Serialize(…)` for these: it returns `IHtmlContent` ([IJsonHelper.Serialize](https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.mvc.rendering.ijsonhelper.serialize)), which Razor writes without encoding, so JSON's `"` would end a `props="…"` attribute, and its escaping follows the app's MVC JSON settings (Newtonsoft.Json with `AddNewtonsoftJson`: [Formatting](https://learn.microsoft.com/en-us/aspnet/core/web-api/advanced/formatting)), which the docs do not describe for HTML.
+
+**Django**:
+
+```jinja
+{# the view: context["props_json"] = json.dumps(props) #}
+<mariner-island name="app1" props="{{ props_json }}"></mariner-island>
+
+<mariner-island name="app1">
+  {{ props|json_script }}
+</mariner-island>
+```
+
+Automatic escaping converts `<`, `>`, `'`, `"` and `&` ([Django: Automatic HTML escaping](https://docs.djangoproject.com/en/stable/ref/templates/language/#automatic-html-escaping)), so the JSON string `json.dumps` made is right in the attribute. `json_script` "safely outputs a Python object as JSON, wrapped in a `<script>` tag" of type `application/json`, escaping `<`, `>` and `&` ([Django: json_script](https://docs.djangoproject.com/en/stable/ref/templates/builtins/#json-script)): placed inside the island, that tag is its props script. Its id argument is optional, and an id changes nothing for the island.
+
+**Jinja** (and Flask):
+
+```jinja
+<mariner-island name="app1" props='{{ props|tojson }}'></mariner-island>
+
+<mariner-island name="app1">
+  <script type="application/json">{{ props|tojson }}</script>
+</mariner-island>
+```
+
+`tojson`'s output "is safe to render in HTML documents and `<script>` tags. The exception is in HTML attributes that are double quoted; either use single quotes or the |forceescape filter" ([Jinja: tojson](https://jinja.palletsprojects.com/en/stable/templates/#jinja-filters.tojson)): so the attribute is single-quoted. Flask's templates are Jinja's, and "Jinja's `|tojson` filter is configured to use the app's JSON provider" ([Flask: JSON Support](https://flask.palletsprojects.com/en/stable/api/#json-support)).
+
+**Rails** (ERB):
+
+```erb
+<mariner-island name="app1" props="<%= props.to_json %>"></mariner-island>
+
+<mariner-island name="app1">
+  <script type="application/json"><%= raw json_escape(props.to_json) %></script>
+</mariner-island>
+```
+
+In an attribute, `<%= %>` escapes the JSON: "any unsafe characters (including quotation marks) will be automatically escaped for you", the docs' example being `<div data-user-info="<%= current_user.to_json %>">` ([Rails: ERB::Util#json_escape](https://api.rubyonrails.org/classes/ERB/Util.html)). In a script, with `json_escape` "the `&`, `>` and `<` characters are replaced with their equivalent unicode escaped form", and "it is necessary to `raw` the result of json_escape, so that quotation marks don't get converted to `&quot;` entities" (the same page; its raw result is for scripts only, "unsafe to use inside HTML attributes").
+
+::: warning Props are in the page source
+Whatever a template writes as props, in either form, is in the HTML every visitor (and every cache in between) can read. Never put secrets, tokens meant for the server, or another user's data in props. The same holds for [cargo](./cargo#cargo-or-props), which is a module any visitor can fetch.
+:::
+
+Props or cargo? Props are what the host page knows for this mount (the product on this page, the user's locale); cargo is what the app needs on any page, from its own `cargo.ts`, which does not see the page's request. See [Cargo or Props](./cargo#cargo-or-props).
 
 ## Loading
 
@@ -121,7 +231,7 @@ Both events bubble, so a listener on `document` sees every island:
 
 | `phase`     | What failed                                                                |
 | ----------- | -------------------------------------------------------------------------- |
-| `props`     | The `props` attribute is not a JSON object                                 |
+| `props`     | The `props` attribute (or the props script) is not a JSON object           |
 | `src`       | The island has neither `name` nor `src`                                    |
 | `import`    | The navigator module did not load (a 404, a network error, a syntax error) |
 | `navigator` | The module exports no `navigator` with a `mount` function                  |

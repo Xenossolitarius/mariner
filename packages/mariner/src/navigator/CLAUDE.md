@@ -10,7 +10,7 @@ A "navigator" is the public interface of a microfrontend: the object its `naviga
 
 - `Navigator<Props>` — `{ mount(target: string | Element, props?: Props): MountedNavigator<Props> }`. Each `mount` renders one instance of the app; a page may mount a navigator several times, each instance with its own state
 - `MountedNavigator<Props>` — `{ update(props), unmount(), ready? }`: `update` replaces the props as a whole (a key left out is gone) and keeps the instance's state (never remounts); `unmount` is idempotent, `update` after it does nothing. `ready` (optional): for a navigator whose first render is on the page only after `mount()` returned (React), resolves then (or when unmounted first), rejects with the error when it failed; `<mariner-island>` waits for it before `mariner-island:mount` (and `mountIsland`'s `ready`). Vue and most hand-written navigators render within `mount()` and leave it out
-- `MarinerPage` — `window.__MARINER__`: `{ releases? }`, the release each app runs as the page's `importmap.js` noted it (a build's live ids, `sail serve`'s choice, an override). `NavigatorErrorDetail.release?`
+- `MarinerPage` — `window.__MARINER__`: `{ releases?, cargo? }`, the release each app runs as the page's `importmap.js` noted it (a build's live ids, `sail serve`'s choice, an override), and each app's cargo mode (a build's maps; `<mariner-island>` preloads a `runtime` app's `cargo-data.js`). `NavigatorErrorDetail.release?`
 - `NavigatorProps<N>` (props of a navigator type), `AnyProps` (`Record<string, unknown>`, the default)
 - `resolveTarget(target)` — a string is always a CSS selector (`querySelector`), an element is used as it is; nothing matched throws `mariner: no element matches the mount target "…"`. The adapters and hand-written navigators use it
 
@@ -29,8 +29,8 @@ A "navigator" is the public interface of a microfrontend: the object its `naviga
 ## Cargo (Server-Side Data Injection)
 
 - `useCargo<T>()` — Returns server-side data from the app's `cargo.ts` file. Works in any file within the project (navigator.ts, Vue components, nested modules). Module-level: every mount of an app sees the same data
-- At dev/build time, the `resolve-cargo` Vite plugin replaces `useCargo()` with an import from `virtual:mariner-cargo`, which resolves to the baked JSON data (it finds the `useCargo()` call, whatever imports it)
-- In SSR build mode, `useCargo()` resolves to the default export of `/{rootBase}/{app}/cargo-data.js`, which the serve server answers per request
+- At dev/build time, the `resolve-cargo` Vite plugin replaces `useCargo()` with an import from `virtual:mariner-cargo` (it finds the `useCargo()` call, whatever imports it). Dev: the data, the cargo run on every page load. A build, by the app's cargo mode (`config/cargo.ts`: its `cargo.mode`, else `sail build --cargo`, else `build`): `build` → the data, run once, in the code; `runtime` → the default export of `/{rootBase}/{app}/cargo-data.js`, which the serve server answers per request; `inline` → `export default __MARINER_CARGO__`, the constant on the first line of `navigator.js` (`null` as built) that the serve server fills in per request
+- The cargo function takes no arguments (it never sees the request): per-visitor data comes from the host page as island props
 - Each app has an optional `cargo.ts` in its root that exports `cargo = async () => ({ ... })`. This function can fetch from APIs, read databases, return env vars, etc.
 
 ## Types in `.mariner/mariner.d.ts`

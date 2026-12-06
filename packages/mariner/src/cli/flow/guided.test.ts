@@ -101,26 +101,36 @@ describe('guidedFlow', () => {
   })
 
   it('a fleet, and every app, become their flags', async () => {
-    answers({ select: ['build', 'vue'], apps: [['app1', 'shared']], confirm: [false, false], text: [''] })
+    answers({ select: ['build', 'vue', 'build'], apps: [['app1', 'shared']], confirm: [false], text: [''] })
     expect(await guidedFlow(program)).toEqual(['build', '-f', 'vue'])
 
     answers({ select: ['generate', ''], apps: [['app1', 'app2', 'shared']] })
     expect(await guidedFlow(program)).toEqual(['generate', '-a'])
   })
 
-  it('build asks for SSR, the import map and the public URL', async () => {
-    answers({ select: ['build', ''], apps: [['app2']], confirm: [true, true], text: [' https://cdn.example.com '] })
+  it('build asks for the cargo mode, the import map and the public URL', async () => {
+    answers({ select: ['build', '', 'inline'], apps: [['app2']], confirm: [true], text: [' https://cdn.example.com '] })
 
     expect(await guidedFlow(program)).toEqual([
       'build',
       '-n',
       'app2',
-      '--ssr',
+      '--cargo',
+      'inline',
       '--import-map',
       '--public-url',
       'https://cdn.example.com',
     ])
-    expect(vi.mocked(clack.confirm).mock.calls[1][0].message).toBe(
+    expect(vi.mocked(clack.select).mock.calls[2][0]).toMatchObject({
+      message: expect.stringContaining('cargo'),
+      initialValue: 'build',
+    })
+    expect(vi.mocked(clack.select).mock.calls[2][0].options.map((option) => option.value)).toEqual([
+      'build',
+      'runtime',
+      'inline',
+    ])
+    expect(vi.mocked(clack.confirm).mock.calls[0][0].message).toBe(
       'Write an import map (stable pointers instead of linked code)?',
     )
   })
@@ -128,9 +138,17 @@ describe('guidedFlow', () => {
   it('preselects the last choices: the command, the fleet, the apps and the options', async () => {
     remember({
       last: 'build',
-      commands: { build: { fleet: 'vue', navigator: ['app1', 'gone'], ssr: true, publicUrl: 'https://cdn.test' } },
+      commands: {
+        build: {
+          fleet: 'vue',
+          navigator: ['app1', 'gone'],
+          cargo: 'runtime',
+          importMap: true,
+          publicUrl: 'https://cdn.test',
+        },
+      },
     })
-    answers({ select: ['build', 'vue'], apps: [['app1']], confirm: [true, false], text: ['https://cdn.test'] })
+    answers({ select: ['build', 'vue', 'runtime'], apps: [['app1']], confirm: [false], text: ['https://cdn.test'] })
 
     await guidedFlow(program)
 
@@ -138,6 +156,7 @@ describe('guidedFlow', () => {
     expect(vi.mocked(clack.select).mock.calls[1][0].initialValue).toBe('vue')
     // A remembered app that no longer exists is dropped
     expect(vi.mocked(clack.autocompleteMultiselect).mock.calls[0][0].initialValues).toEqual(['app1'])
+    expect(vi.mocked(clack.select).mock.calls[2][0].initialValue).toBe('runtime')
     expect(vi.mocked(clack.confirm).mock.calls[0][0].initialValue).toBe(true)
     expect(vi.mocked(clack.text).mock.calls[0][0].initialValue).toBe('https://cdn.test')
   })

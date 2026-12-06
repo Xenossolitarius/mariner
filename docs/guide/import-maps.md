@@ -211,5 +211,5 @@ Until the bug is fixed:
 Serve `importmap.json` and `importmap.js` with `no-cache`, like the pointers: they change with every deployment. [`sail serve`](./serve-mode#caching) does this, with `Vary: Origin, Cookie, Mariner-Release` (its answer depends on a canary's side and on overrides). Every hashed file the map points to can be cached forever.
 
 ::: tip
-SSR cargo is not in the map: `cargo-data.js` is data for one request, fetched by URL every time. See [Serve Mode](./serve-mode).
+Cargo data is not in the map: `cargo-data.js` (`runtime` cargo) is data for one request, fetched by URL every time. An app with `inline` cargo keeps its code at `navigator.js` (no pointer, no hashed entry): the map names `navigator.js` for `navigator:{app}`, with no integrity, as `sail serve` fills its data in per request. A build's map also tells the page each app's cargo mode (`window.__MARINER__.cargo`), which `<mariner-island>` reads to preload a `runtime` app's `cargo-data.js`. See [Cargo Modes](./cargo#cargo-modes).
 :::

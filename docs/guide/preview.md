@@ -45,7 +45,7 @@ Each instance shows its state (`loading`, `mounted`, `unmounted`, or the phase t
 
 On a page of your own (a host page loading `sail dev`'s `importmap.js`) the [dev overlay](./dev-server#the-dev-overlay) shows the same about the apps on it, read-only, with the performance measures.
 
-In `sail dev` the cargo runs on every page load, so the panel shows the run of this load. `sail serve --preview` shows the last run of an SSR build's cargo, or says the cargo was baked into `navigator.js` by the build.
+In `sail dev` the cargo runs on every page load, so the panel shows the run of this load. `sail serve --preview` shows the last run of a `runtime` or `inline` app's cargo (with its [mode](./cargo#cargo-modes)), or says a `build` app's cargo is in its `navigator.js` since the build.
 
 ## The Host Template
 

@@ -4,6 +4,8 @@ import path from 'node:path'
 import { normalizePublicUrl } from '../../server/import-map/public-url'
 import { commandEnv, normalizeRootBase, parsePort } from '../commands/options'
 import {
+  CARGO_OPTIONS,
+  CARGO_QUESTION,
   DIST_QUESTION,
   HTTPS_QUESTION,
   IMPORT_MAP_QUESTION,
@@ -14,7 +16,6 @@ import {
   PORT_QUESTION_BUSY,
   PREVIEW_QUESTION,
   PUBLIC_URL_QUESTION,
-  SSR_QUESTION,
   WHAT_TO_DO,
   WORKING_IN,
 } from '../messages'
@@ -123,8 +124,12 @@ const askPort: Ask = async ({ session, command, remembered }) => {
 const askHttps: Ask = ({ session, remembered }) =>
   session.confirm({ message: HTTPS_QUESTION, initialValue: remembered.https === true })
 
-const askSsr: Ask = ({ session, remembered }) =>
-  session.confirm({ message: SSR_QUESTION, initialValue: remembered.ssr === true })
+const askCargo: Ask = ({ session, remembered }) =>
+  session.select({
+    message: CARGO_QUESTION,
+    options: CARGO_OPTIONS,
+    initialValue: CARGO_OPTIONS.some(({ value }) => value === remembered.cargo) ? remembered.cargo : 'build',
+  })
 
 const askPreview: Ask = ({ session, remembered }) =>
   session.confirm({ message: PREVIEW_QUESTION, initialValue: remembered.preview === true })
@@ -173,7 +178,7 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
     ['https', askHttps],
   ],
   build: [
-    ['ssr', askSsr],
+    ['cargo', askCargo],
     ['importMap', askImportMap],
     ['publicUrl', askPublicUrl],
   ],

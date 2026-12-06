@@ -56,7 +56,7 @@ import { useCargo } from 'mariner-fe/navigator'
 const cargo = useCargo<{ greeting: string }>()
 ```
 
-In dev the cargo runs on every page load, a build bakes its result into the navigator, and an SSR build has `sail serve` run it per request. Other apps reach the data only if the navigator exports it. See [Cargo](../guide/cargo).
+In dev the cargo runs on every page load. A build puts its result in the navigator (cargo mode `build`, the default), or has `sail serve` run it per request (`runtime`, `inline`: `cargo: { mode }` in `mariner.config`, or `sail build --cargo`). Other apps reach the data only if the navigator exports it. See [Cargo](../guide/cargo).
 
 ### `fleet.config.json` (Optional)
 

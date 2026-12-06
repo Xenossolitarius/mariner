@@ -1,6 +1,6 @@
 # Building for Production
 
-Mariner builds each microfrontend into a standalone navigator that can be deployed independently. The build system supports isolated builds, shared fleet builds, and SSR builds with per-request cargo.
+Mariner builds each microfrontend into a standalone navigator that can be deployed independently. The build system supports isolated builds, shared fleet builds, and [cargo](./cargo) delivered three ways: in the code, or per request on `sail serve`.
 
 ## Basic Build
 
@@ -110,7 +110,7 @@ sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
   "version": 1,
   "ok": true,
   "mode": "production",
-  "ssr": false,
+  "cargo": "build",
   "rootBase": "",
   "outDir": "dist",
   "threads": 4,
@@ -124,6 +124,7 @@ sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
       "entry": { "file": "navigator.js", "bytes": 6556, "gzip": 3070 },
       "files": 1,
       "bytes": 6556,
+      "cargo": "build",
       "warnings": []
     }
   ],
@@ -218,7 +219,7 @@ dist/
 2. `cssInjectedByJs`: inlines CSS into the JS bundle
 3. Shared dependencies: rewrites imports of the packages in `shared` to `/_shared/` URLs
 4. `resolveVirtualNavigators`: rewrites `navigator:*` imports to external URLs
-5. `resolveCargo`: resolves `useCargo()` to baked JSON data
+5. `resolveCargo`: resolves `useCargo()` to the app's cargo, as its [cargo mode](./cargo#cargo-modes) delivers it (the data, `cargo-data.js`, or the inline constant)
 6. `buildAssetUrls`: sets `base` to `/{rootBase}/{app}/`; asset URLs from JavaScript are relative to the module
 7. Navigator output: writes `mariner-manifest.json` (with `--import-map`, first splits the entry into a pointer and a hashed module)
 
@@ -271,32 +272,38 @@ Shared chunks only serve the apps of one fleet. To share a dependency across fle
 
 An app of the fleet imports another by its `navigator.js` (`../shared/navigator.js`), like an app of another build: each app keeps one module, whoever imports it. The fleet's chunks are linked with the rest of the dist dir.
 
-### SSR Build
+### Cargo Modes
 
-Build with the `--ssr` flag to load cargo per request instead of baking data in at build time:
+Each app's [cargo](./cargo) is delivered by its **cargo mode**: `build` (the default: the cargo runs once in the build, its data in the code), `runtime` (`cargo-data.js`, run per request by `sail serve`) or `inline` (in `navigator.js`, filled in per request by `sail serve`). An app sets it in its `mariner.config` (`cargo: { mode: 'inline' }`), and `--cargo <mode>` (`SAIL_CARGO`) is the mode of the apps that set none:
 
 ```bash
-sail build --all --ssr
+sail build --all --cargo runtime
 ```
 
-**What changes with `--ssr`:**
+**What changes with `runtime` and `inline`:**
 
-1. `useCargo()` reads the default export of `/{appname}/cargo-data.js`, a module the navigator imports instead of holding the data
-2. After the navigator builds, `cargo.ts` is built for each app that has one, as `dist/{appname}/cargo.js`
+1. `runtime`: `useCargo()` reads the default export of `/{rootBase}/{app}/cargo-data.js`, a module the navigator imports instead of holding the data. `inline`: `navigator.js` starts with `const __MARINER_CARGO__=/*mariner:cargo*/null;`, the constant `useCargo()` reads
+2. After the navigator builds, `cargo.ts` is built for each app that has one, as `dist/{rootBase}/{app}/cargo.js`
 
 ```
 dist/
-  app1/
+  app1/                   # runtime
     navigator.js          # the code; imports /app1/cargo-data.js
     cargo.js              # the cargo function, for the serve server
     mariner-manifest.json
+  pricing/                # inline
+    navigator.js          # const __MARINER_CARGO__=/*mariner:cargo*/null; then the code
+    cargo.js
+    mariner-manifest.json
 ```
 
-`cargo-data.js` is not a file in `dist/`. [`sail serve`](./serve-mode) answers it by running `cargo.js` for each request. Because the data lives in its own module, the navigator's code is the same for every request and every user, and caches like any build. `cargo-data.js` keeps its stable URL: the link step never pins it.
+`cargo-data.js` is not a file in `dist/`. [`sail serve`](./serve-mode) answers it by running `cargo.js` for each request: the navigator's code is the same for every request and caches like any build. `cargo-data.js` keeps its stable URL: the link step never pins it. An `inline` app's `navigator.js` is answered with the request's data in place of the marker, never cached, and has no integrity (in the manifest and in the import maps); with `--import-map` it keeps its code (no pointer). On a static host, `runtime` apps do not load and `inline` cargo is `null`: `sail build` names the apps that need `sail serve` (`cargo per request on sail serve: pricing (inline), app1 (runtime)`).
 
 ::: tip
-Use `--ssr` when your cargo data is dynamic (user-specific, time-sensitive, feature flags). Use a regular build when cargo data is static and known at deploy time.
+Use `runtime` or `inline` when your cargo data changes between page loads (time-sensitive data, feature flags). Use `build` when cargo data is static and known at deploy time, or when the build goes to a static host. See [Cargo Modes](./cargo#cargo-modes) for what each costs.
 :::
+
+`--ssr`, 2.x's name for `--cargo runtime`, fails and says so: the name is kept for server rendering.
 
 ## Worker Pool
 
@@ -331,7 +338,7 @@ sail build --all --threads 8
 import { ref } from '/_shared/vue@3/index-muxI2Ppv.js' // a shared dependency, by its hashed module
 import { pinia } from '/shared/navigator.js' // another app, by its navigator.js
 export const navigator = { mount(target, props) { ... } } // returns { update, unmount }
-export const cargo = { greeting: 'Hello' } // baked cargo data (non-SSR)
+export const cargo = { greeting: 'Hello' } // cargo data in the code (cargo mode build)
 ```
 
 The app is built importing the shared packages by their stable URLs (`/_shared/vue@3/index.js`). Once the shared dependencies are built, `sail build` links the whole dist dir, not only the apps it built: Rolldown's parser finds every import in every app module, shared fleet chunk and shared package (static imports, re-exports, `import()` of a string), and each import of a shared package is rewritten to name its content-hashed module. Shared packages are linked to each other the same way (pinia → vue, react-dom → react), each after the ones it imports: a module whose imports changed gets a new hash, and the modules that import it name the new one. Each manifest records what was pinned (`pins`), so linking again after a package was rebuilt finds those imports; linking a linked dir changes nothing.
@@ -403,15 +410,15 @@ The cost is a pointer request per app and per shared entry on pages without the 
 
 | Field        | Meaning                                                                                                                                                        |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `entry`      | The navigator module: `navigator.js`, or `navigator-[hash].js` with `--import-map`                                                                             |
+| `entry`      | The navigator module: `navigator.js`, or `navigator-[hash].js` with `--import-map` (an `inline` cargo app: `navigator.js` in both)                             |
 | `pointer`    | `--import-map` only: the stable `navigator.js` that re-exports `entry`                                                                                         |
 | `exports`    | Names the navigator exports                                                                                                                                    |
 | `files`      | Every immutable (content-hashed) file of the app: chunks and assets, and `entry` when it is hashed                                                             |
-| `integrity`  | sha384 of every JavaScript module: `entry` and the modules in `files`                                                                                          |
+| `integrity`  | sha384 of every JavaScript module: `entry` (not for `inline` cargo: it changes per request) and the modules in `files`                                         |
 | `navigators` | Other apps this one imports, statically or lazily                                                                                                              |
 | `imports`    | What it imports from each of them: app → names (`*`: a namespace import, `export *` or `import()`), what [`sail check`](./check) compares with their `exports` |
 | `shared`     | Dependencies loaded from `/_shared/`, with the range declared and version built                                                                                |
-| `cargo`      | `baked` (regular build), `runtime` (`--ssr`) or `null` (no `cargo.ts`)                                                                                         |
+| `cargo`      | The [cargo mode](./cargo#cargo-modes): `build`, `runtime` or `inline` (the app's `cargo.mode`, else `--cargo`), or `null` (no `cargo.ts`)                      |
 | `links`      | `pinned` (linked, the default) or `pointer` (`--import-map`)                                                                                                   |
 | `pins`       | What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead                                                    |
 | `release`    | The [release](./releases) that is live: `{ id, at }` (none with `--no-release`)                                                                                |
@@ -502,8 +509,8 @@ It makes the asset URLs in CSS absolute, so styles work on pages of another orig
 For production deployments with dynamic cargo:
 
 ```bash
-# 1. Build all apps with SSR
-sail build --all --ssr
+# 1. Build all apps, with per-request cargo for the apps that set no cargo.mode
+sail build --all --cargo runtime
 
 # 2. Deploy the dist/ directory
 # 3. Start the production server

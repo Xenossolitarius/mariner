@@ -75,30 +75,49 @@ In dev mode, cargo runs fresh on every page reload. Change the cargo function an
 sail build --all
 ```
 
-Cargo runs once at build time. The data is frozen into the navigator bundle. Good for config that doesn't change between deploys.
+Cargo runs once at build time (cargo mode `build`, the default). The data is frozen into the navigator's code. Good for config that doesn't change between deploys, and for any static host.
 
 ## Step 3c: Production serve (live data)
 
 ```bash
-# Build with SSR flag: the navigator imports its cargo at runtime
-sail build --all --ssr
+# runtime cargo: the navigator imports its data from cargo-data.js, run per request
+sail build --all --cargo runtime
 
 # Start the production server
 sail serve --port 4200
 ```
 
-The navigator imports its data from `/{appname}/cargo-data.js`, and the serve server answers that request by running your `cargo.ts` (`Cache-Control: no-store`). The navigator itself stays one cacheable file, and your users get up-to-date data without client-side loading spinners.
+The navigator imports its data from `/{appname}/cargo-data.js`, and the serve server answers that request by running your `cargo.ts` (`Cache-Control: no-store`). The navigator itself stays the same file for every request, and your users get up-to-date data without client-side loading spinners. On a page with the build's `importmap.js`, `<mariner-island>` fetches `cargo-data.js` together with `navigator.js`.
+
+## Step 3d: Inline cargo (one request)
+
+```ts
+// mariner.config.ts: this app's mode, whatever sail build --cargo says
+import { defineMarinerConfig } from 'mariner-fe'
+
+export default defineMarinerConfig({ mariner: 'app1', cargo: { mode: 'inline' } })
+```
+
+```bash
+sail build --all
+sail serve --port 4200
+curl -s http://localhost:4200/app1/navigator.js | head -1
+# const __MARINER_CARGO__={"users":[…],"buildTime":"2026-12-06T10:15:00.000Z","features":{…}};
+```
+
+The data arrives in `navigator.js` itself, filled in per request: no second module, but `navigator.js` is never cached (`no-store`).
 
 ::: tip
-The SSR + serve mode is ideal for data that changes between requests: feature flags, user-specific config, A/B test variants, real-time pricing.
+`runtime` and `inline` fit data that changes between page loads: feature flags, A/B test variants, real-time pricing. The cargo function does not see the request, so data about the visitor (who is signed in, their locale) comes from the host page as [props](../guide/islands#props). On a static host only `build` cargo works: see [Static Hosting](../guide/cargo#static-hosting).
 :::
 
 ## How the data flows
 
-| Mode                              | cargo.ts runs      | Data location                            |
-| --------------------------------- | ------------------ | ---------------------------------------- |
-| `sail dev`                        | Per page reload    | Virtual module (Vite transform)          |
-| `sail build`                      | Once at build time | Baked into navigator.js                  |
-| `sail build --ssr` + `sail serve` | Per HTTP request   | Imported from `/{appname}/cargo-data.js` |
+| Mode                              | cargo.ts runs      | Data location                               |
+| --------------------------------- | ------------------ | ------------------------------------------- |
+| `sail dev`                        | Per page reload    | Virtual module (Vite transform)             |
+| `sail build` (cargo mode `build`) | Once at build time | In the code of navigator.js                 |
+| `--cargo runtime` + `sail serve`  | Per HTTP request   | Imported from `/{appname}/cargo-data.js`    |
+| `--cargo inline` + `sail serve`   | Per HTTP request   | The first line of `/{appname}/navigator.js` |
 
-In all three modes, `useCargo()` returns the same shape of data. Your app code doesn't need to change.
+In every mode, `useCargo()` returns the same shape of data. Your app code doesn't need to change. See [Cargo Modes](../guide/cargo#cargo-modes) for choosing one.

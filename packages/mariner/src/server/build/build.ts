@@ -4,7 +4,9 @@ import { format } from 'node:util'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { withMarinerBuildOptions } from '../../config/build-options'
+import { appCargoMode, DEFAULT_CARGO_MODE, SSR_OPTION_RENAMED } from '../../config/cargo'
 import { FILES, MARINER_ENV_PREFIX } from '../../constants'
+import { readJsonSync } from '../../utils/json'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { createDevLogger, fleetSource } from '../dev/logger'
@@ -38,7 +40,7 @@ import {
   SHARED_TASK,
 } from './events'
 import { buildFleet } from './fleet'
-import { navigatorOutput } from './navigator-output'
+import { type AppManifest, navigatorOutput, servesCargo } from './navigator-output'
 import {
   appOutputStats,
   missingFileWarnings,
@@ -83,7 +85,12 @@ export const buildNavigator = async (
   // (`navigator.js` and the manifest are written again; `sail link --prune` deletes what nothing needs)
   config.build.emptyOutDir = false
 
-  const appsInBuild = { projects: [project], ssr: !!options.ssr, rootBase: options.rootBase }
+  // The app's own cargo mode wins over the build's (--cargo): apps with different needs build together
+  const appsInBuild = {
+    projects: [project],
+    cargo: { [project.mariner!]: appCargoMode(config.cargo, options.cargo) },
+    rootBase: options.rootBase,
+  }
   const shared = resolveShared({
     projects: [project],
     shared: normalizeShared(config.shared),
@@ -217,8 +224,8 @@ const buildIsolated = async (
         onOutput: (line) => log('info', line),
       },
     )
-    // SSR: the serve server runs the cargo per request
-    if (context.options.ssr) await buildCargo(project, appDir, cargoLogger(app, log))
+    // Runtime and inline cargo: the serve server runs it per request
+    if (builtServingCargo(appDir)) await buildCargo(project, appDir, cargoLogger(app, log))
     else await removeStaleCargo(appDir)
     const report: AppBuildReport = {
       name: app,
@@ -236,10 +243,19 @@ const buildIsolated = async (
   }
 }
 
-/** An SSR build's `cargo.js`, left in an app dir a build without `--ssr` writes again (its release keeps a copy) */
+/**
+ * The app was built with runtime or inline cargo (its manifest says, whatever set the mode): `sail serve` runs
+ * its cargo per request, from the `cargo.js` built next to it
+ */
+const builtServingCargo = (appDir: string) => {
+  const manifest = readJsonSync<AppManifest>(path.join(appDir, FILES.manifest))
+  return !!manifest && servesCargo(manifest)
+}
+
+/** A `cargo.js` left in an app dir a build with `build` cargo writes again (its release keeps a copy) */
 const removeStaleCargo = (appDir: string) => fsp.rm(path.join(appDir, `${FILES.cargo}.js`), { force: true })
 
-/** The Vite logger of an SSR cargo build: its lines are its app's */
+/** The Vite logger of a cargo build (runtime, inline): its lines are its app's */
 const cargoLogger = (app: string, log: (level: BuildLogLevel, message: string) => void): Logger =>
   createDevLogger(app, ({ level, message }) => log(level, message), 'warn')
 
@@ -281,7 +297,7 @@ const buildSharedFleet = async (
     })
     for (const project of group.projects) {
       const appDir = path.join(context.distRoot, project.mariner!)
-      if (context.options.ssr) await buildCargo(project, appDir, customLogger)
+      if (builtServingCargo(appDir)) await buildCargo(project, appDir, customLogger)
       else await removeStaleCargo(appDir)
     }
     const ms = since(started)
@@ -513,11 +529,14 @@ const writeMap = async (context: BuildContext) => {
  * `sail build`: the isolated apps in parallel on build workers, each shared fleet in one build, then the
  * shared dependencies (skipped when an app failed: the dist dir keeps the last ones), the link step over
  * the whole dist dir (always: apps built now must link to what the dir has), and with `--import-map` the
- * import map (skipped when anything failed). With --ssr each app's cargo module is built with it. An app
- * that fails does not stop the others. Reports its progress to `onEvent` (without it, Vite's lines are
- * printed) and resolves with the report, `ok: false` when anything failed.
+ * import map (skipped when anything failed). An app with runtime or inline cargo (its `cargo.mode`, else
+ * `--cargo`) gets its `cargo.js` built with it, for `sail serve`. An app that fails does not stop the others.
+ * Reports its progress to `onEvent` (without it, Vite's lines are printed) and resolves with the report,
+ * `ok: false` when anything failed.
  */
 export const createBuildServer = async (options: BuildServerOptions): Promise<BuildReport> => {
+  // 2.x's `ssr: true` is `cargo: 'runtime'` (the name stays free for server rendering)
+  if ('ssr' in options) throw new TypeError(SSR_OPTION_RENAMED('createBuildServer'))
   const started = performance.now()
   const context: BuildContext = {
     options,
@@ -654,7 +673,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     version: 1,
     ok: totals.errors === 0,
     mode: options.env.mode,
-    ssr: !!options.ssr,
+    cargo: options.cargo ?? DEFAULT_CARGO_MODE,
     rootBase: options.rootBase ?? '',
     outDir: relativePath(distRoot),
     threads,

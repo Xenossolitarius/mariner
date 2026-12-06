@@ -1,4 +1,4 @@
-import crypto from 'node:crypto'
+import { base64url, sha256 } from '../utils/sha256'
 import { CURRENT } from './ids'
 import { plainRelease, type AcceptRelease } from './signing'
 
@@ -52,15 +52,18 @@ export const parseCookies = (header: string | undefined) => {
   return cookies
 }
 
-/** A new canary seed: random, URL-safe */
-export const newSeed = () => crypto.randomBytes(12).toString('base64url')
+/** A new canary seed: random, URL-safe (Web Crypto: there in Node, Deno, Bun and Workers) */
+export const newSeed = () => base64url(globalThis.crypto.getRandomValues(new Uint8Array(12)))
 
 /**
  * The user's bucket for an app's canary, from 0 to 99.99: the same seed lands in the same bucket for an app,
  * and each app draws on its own (one user is not on every canary)
  */
-export const canaryBucket = (seed: string, app: string) =>
-  (crypto.createHash('sha256').update(`${seed}:${app}`).digest().readUInt32BE(0) % 10_000) / 100
+export const canaryBucket = (seed: string, app: string) => {
+  const digest = sha256(`${seed}:${app}`)
+  const first = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0
+  return (first % 10_000) / 100
+}
 
 /** Why a request gets the release it gets */
 export type ChoiceReason = 'override' | 'canary' | 'live'

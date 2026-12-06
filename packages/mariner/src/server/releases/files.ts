@@ -61,8 +61,8 @@ const sharedFileOfUrl = (url: string, rootBase: string | undefined) => {
 
 /**
  * The files a release needs that the dist dir does not have, relative to it: its entry, the chunks and
- * assets it lists, the shared modules it pins, the shared packages it loads (by their manifest) and an SSR
- * release's cargo. Empty: it can go live
+ * assets it lists, the shared modules it pins, the shared packages it loads (by their manifest) and the cargo
+ * of a release `sail serve` runs it for (runtime, inline). Empty: it can go live
  */
 export const releaseMissingFiles = (distRoot: string, record: ReleaseRecord, rootBase?: string) => {
   const needed = new Set(manifestFiles(record.app, record.manifest))

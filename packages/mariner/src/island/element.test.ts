@@ -655,6 +655,149 @@ describe('<mariner-island>', () => {
   })
 })
 
+describe('props from a JSON script', () => {
+  afterEach(() => performance.clearMeasures())
+
+  const json = (props: string, attributes = '') => `<script type="application/json"${attributes}>${props}</script>`
+
+  it('reads a <script type="application/json"> child before mounting, when there is no props attribute', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const element = island(
+      `<mariner-island name="app1">${json('{"title":"from the template"}')}<p>loading</p></mariner-island>`,
+    )
+    await settle()
+    expect(navigator.mount).toHaveBeenCalledWith(element, { title: 'from the template' })
+    expect(element.props).toEqual({ title: 'from the template' })
+    expect(element.textContent).toBe('app: from the template')
+  })
+
+  it("takes what a template engine's JSON escaping writes (Django's json_script: < > & as \\u003C …)", async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const escaped = '{"title": "\\u003C/script\\u003E \\u0026 \\u0027"}'
+    island(`<mariner-island name="app1">${json(escaped, ' id="hero-props"')}</mariner-island>`)
+    await settle()
+    expect(navigator.mount.mock.calls[0][1]).toEqual({ title: "</script> & '" })
+  })
+
+  it('the props attribute wins, and so does the property', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const attribute = island(
+      `<mariner-island name="app1" props='{"title":"attribute"}'>${json('{"title":"script"}')}</mariner-island>`,
+    )
+    const property = document.createElement(ISLAND_TAG) as MarinerIslandElement
+    property.setAttribute('name', 'app1')
+    property.innerHTML = json('{"title":"script"}')
+    property.props = { title: 'property' }
+    document.body.append(property)
+    await settle()
+    expect(navigator.mount).toHaveBeenCalledWith(attribute, { title: 'attribute' })
+    expect(navigator.mount).toHaveBeenCalledWith(property, { title: 'property' })
+  })
+
+  it('only a direct child of type application/json; one data-mariner names another use of (cargo) is not props', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    island(
+      `<mariner-island name="app1"><div>${json('{"title":"nested"}')}</div>${json('{"title":"text"}').replace('application/json', 'text/plain')}${json('{"title":"cargo"}', ' data-mariner="cargo"')}</mariner-island>`,
+    )
+    island(`<mariner-island name="app1">${json('{"title":"marked"}', ' data-mariner="props"')}</mariner-island>`)
+    await settle()
+    expect(navigator.mount.mock.calls.map(([, props]) => props)).toEqual([{}, { title: 'marked' }])
+  })
+
+  it('a script that is not a JSON object fails as the attribute does (props): nothing loads until props are valid', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const failed = vi.fn()
+    document.addEventListener('mariner-island:error', failed, { once: true })
+    const element = island(`<mariner-island name="app1">${json('["not", "an object"]')}fallback</mariner-island>`)
+    await settle()
+    expect((failed.mock.calls[0][0] as CustomEvent<IslandErrorDetail>).detail.phase).toBe('props')
+    expect(imports).not.toHaveBeenCalled()
+
+    element.setAttribute('props', '{"title":"fixed"}')
+    await settle()
+    expect(navigator.mount).toHaveBeenCalledWith(element, { title: 'fixed' })
+  })
+
+  it('keeps the props it read when the island loads another app', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const element = island(`<mariner-island name="app1">${json('{"title":"kept"}')}</mariner-island>`)
+    await settle()
+    element.setAttribute('name', 'app2')
+    await settle()
+    expect(navigator.mount.mock.calls.map(([, props]) => props)).toEqual([{ title: 'kept' }, { title: 'kept' }])
+  })
+})
+
+describe('runtime cargo preload', () => {
+  afterEach(() => {
+    delete (globalThis as { __MARINER__?: unknown }).__MARINER__
+    document.head.replaceChildren()
+    performance.clearMeasures()
+  })
+
+  const preloads = () =>
+    [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')].map((link) => ({
+      href: link.href,
+      crossOrigin: link.crossOrigin,
+      nonce: link.nonce,
+    }))
+
+  it("starts loading a runtime app's cargo-data.js with its navigator, once; not for other modes", async () => {
+    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime', app2: 'inline', app3: 'build' } } })
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    island(`<mariner-island name="app1"></mariner-island>`)
+    island(`<mariner-island name="app2"></mariner-island>`)
+    island(`<mariner-island name="app3"></mariner-island>`)
+    await settle()
+    expect(preloads()).toEqual([{ href: 'https://mfe.test/app1/cargo-data.js', crossOrigin: null, nonce: '' }])
+  })
+
+  it("with the credentials mode and nonce of the island's own script, which the navigator's import inherits", async () => {
+    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime' } } })
+    // This module's own URL (not new URL(…, import.meta.url): Vite takes that for an asset)
+    resetIslands()
+    const src = `${islandBase()}element.ts`
+    setIslandBase('https://mfe.test/')
+    const own = document.createElement('script')
+    own.type = 'module'
+    own.src = src
+    own.crossOrigin = 'use-credentials'
+    own.nonce = 'n0nce'
+    document.head.append(own)
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    expect(preloads()).toEqual([
+      { href: 'https://mfe.test/app1/cargo-data.js', crossOrigin: 'use-credentials', nonce: 'n0nce' },
+    ])
+  })
+
+  it('preloads nothing without the import map (no cargo modes noted), nor before a lazy island loads', async () => {
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    expect(preloads()).toEqual([])
+    Object.assign(globalThis, { __MARINER__: { cargo: { app2: 'runtime' } } })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    island(`<mariner-island name="app2" loading="visible"></mariner-island>`)
+    await settle()
+    expect(preloads()).toEqual([])
+  })
+})
+
 describe('the release the page runs', () => {
   afterEach(() => {
     delete (globalThis as { __MARINER__?: unknown }).__MARINER__

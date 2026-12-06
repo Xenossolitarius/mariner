@@ -42,7 +42,8 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   if (secret && !options.overrides) ui.warn(OVERRIDE_SECRET_UNUSED)
 
   handOver(session, command, STARTING_SERVE)
-  // The serve server (with Vite's module runner for cargo) loads only when it starts
+  // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.js
+  // runs with import())
   const { createServeServer } = await import('../../server/serve')
   const { server, bundles } = createServeServer({
     distDir,

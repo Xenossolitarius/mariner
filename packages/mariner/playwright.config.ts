@@ -108,6 +108,18 @@ export default defineConfig({
       testMatch: 'releases.e2e.ts',
     },
     {
+      // Cargo modes (inline, runtime with its preload, build) and JSON-script island props: sail serve's server
+      // over a workspace of its own (e2e/cargo-modes-entry.ts)
+      name: 'cargo-modes',
+      testMatch: 'cargo-modes.e2e.ts',
+    },
+    {
+      // mariner-fe/nitro (experimental): a Nitro node server over a build of its own, with cache rules over the
+      // cargo (e2e/nitro-entry.ts)
+      name: 'nitro',
+      testMatch: 'nitro.e2e.ts',
+    },
+    {
       // The dev overlay (sail dev's importmap.js) on a host page of another origin, and none in a build
       name: 'dev-overlay',
       testMatch: 'dev-overlay.e2e.ts',
@@ -157,6 +169,24 @@ export default defineConfig({
       port: 4401,
       reuseExistingServer: true,
       timeout: 60000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds a workspace of three apps (one per cargo mode) in the temp dir, serves it on 4501; SIGTERM removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/cargo-modes-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4501,
+      reuseExistingServer: true,
+      timeout: 60000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds a workspace and a Nitro server around it in the temp dir, serves it on 4601; SIGTERM removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/nitro-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4601,
+      reuseExistingServer: true,
+      timeout: 120000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {

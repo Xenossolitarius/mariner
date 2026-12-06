@@ -38,7 +38,24 @@ export const PORT_INVALID = 'A port is a whole number from 1 to 65535'
 
 export const HTTPS_QUESTION = 'Serve over HTTPS (self-signed certificate)?'
 
-export const SSR_QUESTION = 'Build for SSR (cargo runs per request on sail serve)?'
+export const CARGO_QUESTION = 'How do the apps get their cargo? (an app whose mariner.config sets cargo.mode keeps it)'
+
+/** The guided flow's cargo modes */
+export const CARGO_OPTIONS = [
+  { value: 'build', label: 'build', hint: 'runs once in the build, in the code (any static host)' },
+  { value: 'runtime', label: 'runtime', hint: 'cargo-data.js per request on sail serve' },
+  { value: 'inline', label: 'inline', hint: 'in navigator.js per request on sail serve' },
+]
+
+/** After a build: the apps whose cargo `sail serve` runs per request (`app1 (inline)`) */
+export const CARGO_PER_REQUEST = (apps: string[]) =>
+  `cargo per request on sail serve: ${apps.join(', ')} (a static host gives inline cargo null, and has no cargo-data.js)`
+
+/** `sail build --ssr`: the old name of runtime cargo */
+export const SSR_RENAMED = 'sail build --ssr is now sail build --cargo runtime.'
+
+export const SSR_RENAMED_HINT =
+  "--cargo runtime: sail serve runs the cargo per request for cargo-data.js (--cargo inline puts the data in navigator.js). An app's mariner.config can set cargo: { mode: 'runtime' }. The name --ssr is kept for server rendering."
 
 export const PREVIEW_QUESTION = 'Also serve preview pages of the apps (/_preview)?'
 

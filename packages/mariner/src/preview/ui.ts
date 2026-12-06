@@ -21,12 +21,18 @@ export const element = <K extends keyof HTMLElementTagNameMap>(
 /** What an app's cargo is, as `{preview}/@cargo/{app}` answers it */
 export const cargoText = (cargo: PanelCargo) => {
   if (cargo.cargo === false) return 'No cargo'
-  if (cargo.cargo === 'baked') return 'Baked into navigator.js by the build'
-  if (!cargo.run) return 'Not run yet'
+  if (cargo.cargo === 'build') return 'In navigator.js since the build (cargo mode build)'
+  const where =
+    cargo.mode === 'inline'
+      ? 'Inline in navigator.js, per request. '
+      : cargo.mode
+        ? 'From cargo-data.js, per request. '
+        : ''
+  if (!cargo.run) return `${where}Not run yet`
   const time = new Date(cargo.run.at).toLocaleTimeString()
-  return cargo.run.error ? `Failed at ${time}: ${cargo.run.error}` : `Ran at ${time} in ${cargo.run.ms} ms`
+  return `${where}${cargo.run.error ? `Failed at ${time}: ${cargo.run.error}` : `Ran at ${time} in ${cargo.run.ms} ms`}`
 }
 
-/** The cargo's data, as the panels show it: none before a run, or for cargo baked into a build */
+/** The cargo's data, as the panels show it: none before a run, or for a build's cargo (in its code) */
 export const cargoData = (cargo: PanelCargo) =>
   cargo.cargo === true && cargo.run ? JSON.stringify(cargo.run.data, null, 2) : ''

@@ -8,7 +8,7 @@ import type { ImportMapResult } from '../import-map/import-map'
 import type { LinkResult } from '../link/link'
 import { outsideBaseText } from '../link/outside-base'
 import { rangeMismatchMessage } from '../shared/ranges'
-import type { AppBuildReport, BuildReport, BuildWarning, EntryReport } from './events'
+import type { AppBuildReport, BuildReport, BuildWarning } from './events'
 import type { AppManifest } from './navigator-output'
 
 const gzipAsync = promisify(gzip)
@@ -16,15 +16,15 @@ const gzipAsync = promisify(gzip)
 /** Size of a file's content gzipped at level 9, as Vite reports it */
 export const gzipSize = async (content: Buffer | string) => (await gzipAsync(content, { level: 9 })).length
 
-export type AppOutputStats = { entry: EntryReport | null; files: number; bytes: number }
+export type AppOutputStats = Pick<AppBuildReport, 'entry' | 'files' | 'bytes' | 'cargo'>
 
 /**
- * A built app's entry module (size, gzip size) and its files (entry, chunks, assets), from its
- * `mariner-manifest.json`. No manifest (an app whose build wrote none): no entry, no files.
+ * A built app's entry module (size, gzip size), its files (entry, chunks, assets) and its cargo mode, from
+ * its `mariner-manifest.json`. No manifest (an app whose build wrote none): no entry, no files.
  */
 export const appOutputStats = async (appDir: string): Promise<AppOutputStats> => {
   const manifest = await getJSON<AppManifest>(path.join(appDir, FILES.manifest))
-  if (!manifest?.entry) return { entry: null, files: 0, bytes: 0 }
+  if (!manifest?.entry) return { entry: null, files: 0, bytes: 0, cargo: null }
 
   const content = await fsp.readFile(path.join(appDir, manifest.entry))
   // The entry is in `files` when it is content-hashed (--import-map); by default it is navigator.js
@@ -40,6 +40,7 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
     entry: { file: manifest.entry, bytes: content.length, gzip: await gzipSize(content) },
     files: files.length,
     bytes,
+    cargo: manifest.cargo ?? null,
   }
 }
 

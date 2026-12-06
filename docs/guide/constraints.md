@@ -193,21 +193,21 @@ export default async () => ({ ... })
 
 ### Execution Timing
 
-| Mode             | When it runs       | Node.js APIs available? |
-| ---------------- | ------------------ | ----------------------- |
-| Dev              | Per page load      | Yes                     |
-| Build (no --ssr) | Once at build time | Yes                     |
-| Build (--ssr)    | Not at build time  | N/A                     |
-| Serve            | Per HTTP request   | Yes                     |
+| Mode                         | When it runs                                                           | Node.js APIs available? |
+| ---------------------------- | ---------------------------------------------------------------------- | ----------------------- |
+| Dev                          | Per page load                                                          | Yes                     |
+| Build, `build` cargo         | Once at build time                                                     | Yes                     |
+| Build, `runtime` or `inline` | Not at build time                                                      | N/A                     |
+| Serve, `runtime` or `inline` | Per HTTP request (`cargo-data.js`, or the inline app's `navigator.js`) | Yes                     |
 
-In dev and non-SSR build modes, the cargo function runs in the Vite process, through Vite's module runner. In SSR + serve mode, it runs in the serve server's Node.js process.
+In dev and `build` cargo, the cargo function runs in the Vite process, through Vite's module runner. With `runtime` and `inline` cargo, it runs in the serve server's Node.js process. It takes no arguments: it never sees the request. See [Cargo Modes](./cargo#cargo-modes).
 
 ### Failure Behavior
 
 If the cargo function throws an error:
 
 - **Dev/Build**: The build plugin catches the error and `useCargo()` returns `null`
-- **Serve**: `cargo-data.js` answers `export default null`, the navigator still loads, and `useCargo()` returns `null` in the browser.
+- **Serve**: `cargo-data.js` answers `export default null` (`runtime`), or `navigator.js` starts `const __MARINER_CARGO__=null;` (`inline`); the navigator still loads, and `useCargo()` returns `null` in the browser.
 
 Design your app to handle missing cargo gracefully:
 
@@ -314,7 +314,7 @@ dist/
     navigator-[hash].js     # The same code, kept for its release (rollback)
     mariner-manifest.json   # Entry, files, integrity, navigators, shared deps, release
     .vite/manifest.json     # Vite asset manifest
-    cargo.js                # Only with --ssr
+    cargo.js                # Only for runtime and inline cargo
     logo-[hash].png         # Hashed static assets
     vite.svg                # public/ files, copied unhashed
   app2/

@@ -23,10 +23,11 @@ export default defineMarinerConfig({
 
 ### Optional Fields
 
-| Field     | Type                                 | Description                                                                                                      |
-| --------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `mountId` | `string`                             | Reserved for the mount target's element ID. Mariner does not read it yet.                                        |
-| `shared`  | `string[] \| Record<string, string>` | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies). |
+| Field     | Type                                          | Description                                                                                                        |
+| --------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `mountId` | `string`                                      | Reserved for the mount target's element ID. Mariner does not read it yet.                                          |
+| `shared`  | `string[] \| Record<string, string>`          | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies).   |
+| `cargo`   | `{ mode?: 'build' \| 'runtime' \| 'inline' }` | How `sail build` delivers the app's cargo; wins over `sail build --cargo`. See [Cargo Modes](./cargo#cargo-modes). |
 
 ## App Name Slugification
 

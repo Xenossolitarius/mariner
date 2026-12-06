@@ -237,11 +237,14 @@ function useCargo<T = any>(): T
 
 `useCargo()` is a compile-time function. It throws at runtime if not transformed by the cargo plugin. The `resolveCargo` Vite plugin replaces `useCargo()` calls with data from the `virtual:mariner-cargo` virtual module.
 
-| Mode      | Replacement                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------------- |
-| Dev       | `import __mariner_cargo__ from "virtual:mariner-cargo?root=..."` — data loaded per-request      |
-| Build     | Same virtual module import — data baked at build time                                           |
-| SSR Build | Virtual module re-exports `/{appname}/cargo-data.js` — answered by the serve server per-request |
+| Where                | Replacement                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Dev                  | `import __mariner_cargo__ from "virtual:mariner-cargo?root=..."` — the cargo runs on every page load                     |
+| Build, `build` cargo | Same virtual module import — the data, run once at build time, is in the code                                            |
+| Build, `runtime`     | The virtual module re-exports `/{rootBase}/{app}/cargo-data.js` — answered by `sail serve` per request                   |
+| Build, `inline`      | The virtual module exports `__MARINER_CARGO__`, the first line of `navigator.js` — filled in by `sail serve` per request |
+
+See [Cargo Modes](../guide/cargo#cargo-modes).
 
 ### Usage in Vue components
 
@@ -260,7 +263,7 @@ const data = useCargo<{ greeting: string }>()
 ```
 
 ::: tip
-`useCargo()` is a singleton per app. Every call returns the same data — the cargo function only runs once per request/build. It is module-level: every instance of the app on a page (every mount, every island) sees the same data.
+`useCargo()` is a singleton per app. Every call returns the same data — the cargo function runs once per page load (dev, `runtime`, `inline`) or once per build (`build`). It is module-level: every instance of the app on a page (every mount, every island) sees the same data.
 :::
 
 ## mariner:error
@@ -312,10 +315,13 @@ The adapters and the island runtime measure what they do with `performance.measu
 ## The Release on the Page
 
 ```ts
-type MarinerPage = { releases?: Record<string, string> } // window.__MARINER__
+type MarinerPage = {
+  releases?: Record<string, string>
+  cargo?: Record<string, 'build' | 'runtime' | 'inline'>
+} // window.__MARINER__
 ```
 
-`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
+`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
 
 ## Errors
 

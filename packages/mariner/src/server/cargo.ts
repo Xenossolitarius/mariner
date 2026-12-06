@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { runnerImport } from 'vite'
-import { FILES } from '../constants'
+import { FILES, MARINER_ENV_PREFIX } from '../constants'
+import { callCargo, type CargoModule } from './serve/cargo-cache'
 
 /** The app's `cargo.ts` or `cargo.js`, or null when it has none */
 export const findCargoFile = (root: string): string | null => {
@@ -14,22 +15,6 @@ export const findCargoFile = (root: string): string | null => {
 
 export const hasCargo = (root: string) => findCargoFile(root) !== null
 
-type CargoModule = { cargo?: unknown; default?: unknown }
-
-/** Calls the module's `cargo` or default export; null when it exports no function */
-const callCargo = async (mod: CargoModule): Promise<unknown> => {
-  const cargoFn = mod.cargo ?? mod.default
-  if (typeof cargoFn !== 'function') return null
-  return (cargoFn as () => unknown)()
-}
-
-/**
- * Runs a built `cargo.js` (`sail serve`, per request). The build bundled what it imports, so a query
- * busting Node's module cache is enough for a redeployed file to run its new code.
- */
-export const runCargo = async (cargoPath: string): Promise<unknown> =>
-  callCargo((await import(`${cargoPath}?t=${Date.now()}`)) as CargoModule)
-
 type LoadedCargo = { data: unknown; files: string[]; error?: unknown }
 
 /**
@@ -41,7 +26,13 @@ type LoadedCargo = { data: unknown; files: string[]; error?: unknown }
 export const loadCargo = async (cargoPath: string, root: string, mode: string): Promise<LoadedCargo> => {
   let files = [cargoPath]
   try {
-    const { module, dependencies } = await runnerImport<CargoModule>(cargoPath, { root, mode, logLevel: 'error' })
+    // The apps' env prefix, as the cargo.js a runtime or inline build bundles sees it
+    const { module, dependencies } = await runnerImport<CargoModule>(cargoPath, {
+      root,
+      mode,
+      logLevel: 'error',
+      envPrefix: MARINER_ENV_PREFIX,
+    })
     files = [cargoPath, ...dependencies]
     return { data: await callCargo(module), files }
   } catch (error) {

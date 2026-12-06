@@ -123,6 +123,26 @@ export const islandTests = (target: IslandTarget) => {
       expect(errors).toEqual([])
     })
 
+    test('props from a JSON script child (as a template writes them), unless a props attribute gives them', async ({
+      page,
+    }) => {
+      const errors = pageErrors(page)
+      await open(
+        page,
+        `<mariner-island id="vue" name="app1"><script type="application/json">{"title":"Script \\u003C/b\\u003E app1"}</script><p class="fallback">Loading app1</p></mariner-island>
+         <mariner-island id="react" name="app3" props='{"title":"Attribute app3"}'><script type="application/json">{"title":"Script app3"}</script></mariner-island>`,
+      )
+
+      await expect(page.locator('#vue').getByText('Script </b> app1', { exact: true })).toBeVisible({ timeout: 15000 })
+      await expect(page.locator('#react h1')).toHaveText('Attribute app3', { timeout: 15000 })
+      expect(
+        await page.locator('#vue').evaluate((island) => (island as HTMLElement & { props: object }).props),
+      ).toEqual({
+        title: 'Script </b> app1',
+      })
+      expect(errors).toEqual([])
+    })
+
     test('two islands of one app are two instances, each with its own state, from one import', async ({ page }) => {
       const errors = pageErrors(page)
       const app1Navigators = requestsEnding(page, '/app1/navigator.js')

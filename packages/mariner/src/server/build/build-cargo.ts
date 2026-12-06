@@ -4,8 +4,8 @@ import type { MarinerProject } from '../../setup'
 import { findCargoFile } from '../cargo'
 
 /**
- * SSR builds: bundles the app's cargo into `cargo.js` for `sail serve` to run per request. `customLogger`:
- * Vite's logger for it (`sail build` reports the lines as its app's)
+ * Runtime and inline cargo: bundles the app's cargo into `cargo.js` for `sail serve` to run per request.
+ * `customLogger`: Vite's logger for it (`sail build` reports the lines as its app's)
  */
 export const buildCargo = async (project: MarinerProject, outDir: string, customLogger?: Logger) => {
   const entry = findCargoFile(project.root)

@@ -1,8 +1,9 @@
 import { Option, program, type Command } from 'commander'
+import { CARGO_MODES, type CargoMode, DEFAULT_CARGO_MODE } from '../../config/cargo'
 import type { BuildReport } from '../../server/build/events'
 import { normalizePublicUrl } from '../../server/import-map/public-url'
 import { CliError } from '../errors'
-import { INVALID_PUBLIC_URL_HINT } from '../messages'
+import { INVALID_PUBLIC_URL_HINT, SSR_RENAMED, SSR_RENAMED_HINT } from '../messages'
 import { createSession, wrapUp } from '../prompt/session'
 import { configure } from '../steps/configure'
 import { onExit } from '../steps/exit'
@@ -21,7 +22,8 @@ import {
 } from './options'
 
 export type BuildCommandOptions = SelectionOptions & {
-  ssr?: true
+  /** `--cargo <mode>` (`SAIL_CARGO`): the mode of the apps whose config names none */
+  cargo?: CargoMode
   importMap?: true
   /** `--release <id>`; `--no-release`: false */
   release?: string | false
@@ -81,7 +83,7 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
       ...apps,
       env,
       rootBase: options.rootBase,
-      ssr: options.ssr,
+      cargo: options.cargo,
       importMap: options.importMap,
       publicUrl: options.publicUrl,
       overrides: options.overrides === true,
@@ -104,7 +106,20 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
 const command = program.command('build').description('Build Micro Frontends')
 selectionOptions(command)
 threadsOption(command)
-command.option('--ssr', 'Build for SSR mode (cargo runs per-request on the serve server)')
+command.addOption(
+  new Option(
+    '--cargo <mode>',
+    "How each app gets its cargo: build (run once, in the code), runtime (cargo-data.js per request on sail serve) or inline (in navigator.js per request on sail serve); an app's cargo.mode in its mariner.config wins",
+  )
+    .choices(CARGO_MODES)
+    .default(DEFAULT_CARGO_MODE)
+    .env(ENV.cargo),
+)
+// --ssr was the runtime mode: it fails, naming --cargo runtime (the name stays free for server rendering)
+command.addOption(new Option('--ssr').hideHelp())
+command.on('option:ssr', () => {
+  throw new CliError(SSR_RENAMED, SSR_RENAMED_HINT)
+})
 // No SAIL_IMPORT_MAP: it changes what the build writes, which belongs on the command line
 command.option(
   '--import-map',
@@ -132,7 +147,8 @@ yesOption(command)
 addExamples(command, [
   ['sail build', 'pick the fleet and apps (in a terminal)'],
   ['sail build --all', 'every app, into dist/: navigator.js is the code, linked to _shared'],
-  ['sail build -n app1 --ssr', 'one app, cargo per request on sail serve'],
+  ['sail build -n app1 --cargo runtime', 'one app, its cargo-data.js per request on sail serve'],
+  ['sail build --all --cargo inline', 'cargo in each navigator.js, per request on sail serve'],
   ['sail build --all --import-map', 'pointers and an import map instead of linked code'],
   ['sail build --all --public-url https://cdn.example.com', 'absolute URLs in CSS (and the import map)'],
   ['sail build --all --json > build.json', 'the report for CI: apps, sizes, warnings, shared, link'],

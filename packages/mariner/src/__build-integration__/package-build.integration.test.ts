@@ -60,6 +60,19 @@ function staticGraph(entry: string): string[] {
   return [...seen]
 }
 
+/** Every dist file a module may load (its static and dynamic imports, transitively), itself included */
+function fullGraph(entry: string): string[] {
+  const seen = new Set<string>()
+  const visit = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const { static: imported, dynamic } = relativeImports(file)
+    for (const next of [...imported, ...dynamic]) visit(next)
+  }
+  visit(entry)
+  return [...seen]
+}
+
 /** The dist chunk whose code contains `marker` */
 function chunkWith(marker: string): string {
   const chunks = fs.readdirSync(path.join(distDir, '_chunks')).filter((name) => name.endsWith('.mjs'))
@@ -104,6 +117,15 @@ describe('package build — file structure', () => {
     expect(fileExists('server/plugins/index.mjs')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
+  })
+
+  it('produces the serve handler (mariner-fe/server) and the Nitro module (mariner-fe/nitro, experimental)', () => {
+    for (const file of ['server/index.mjs', 'server/index.d.mts', 'nitro/index.mjs', 'nitro/index.d.mts']) {
+      expect(fileExists(file), file).toBe(true)
+    }
+    // What the module's virtual modules import into a server build, by path
+    expect(fileExists('nitro/runtime.mjs')).toBe(true)
+    expect(fileExists('nitro/preview.mjs')).toBe(true)
   })
 
   it('produces CLI bundle', () => {
@@ -657,6 +679,74 @@ describe('package build — type declarations', () => {
     expect(fileExists('navigator/react.d.mts')).toBe(true)
     expect(fileExists('island/index.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
+    expect(fileExists('server/index.d.mts')).toBe(true)
+    expect(fileExists('nitro/index.d.mts')).toBe(true)
+  })
+})
+
+describe('package build — the serve handler and the Nitro module', () => {
+  /** What only the CLI's bundle has: its own chunks, the libraries it inlines, Vite and Rolldown */
+  const cliCode = (file: string) =>
+    file.startsWith('cli/') || (file.startsWith('_chunks/') && !file.startsWith('_chunks/library/'))
+  const CLI_PACKAGES = ['commander', '@clack/prompts', '@bomb.sh/tab', 'semver', 'selfsigned', 'vite', 'rolldown']
+
+  it('mariner-fe/server and mariner-fe/nitro carry no CLI code', () => {
+    for (const entry of ['server/index.mjs', 'nitro/index.mjs', 'nitro/runtime.mjs', 'nitro/preview.mjs']) {
+      const graph = fullGraph(entry)
+      expect(graph.filter(cliCode), entry).toEqual([])
+      const packages = new Set(graph.flatMap(packageImports))
+      for (const name of CLI_PACKAGES) expect(packages, `${entry}: ${name}`).not.toContain(name)
+      for (const file of graph) expect(fileContent(file), `${entry}: ${file}`).not.toContain('createBuildServer')
+    }
+  })
+
+  it('the handler imports no Node module until a dir on disk or the preview pages need one', () => {
+    const graph = staticGraph('server/index.mjs')
+    console.log(
+      `    📄 mariner-fe/server at startup: ${formatKB(graph.reduce((sum, file) => sum + fileSize(file), 0))}`,
+    )
+    expect(graph.flatMap(packageImports).filter((name) => name.startsWith('node:'))).toEqual([])
+    // node-files and preview-fetch: dynamic imports
+    const lazy = relativeImports('server/index.mjs').dynamic
+    expect(lazy.some((file) => fileContent(file).includes('node:fs'))).toBe(true)
+  })
+
+  it('the Nitro runtime imports nothing of Node, not even lazily (Workers bundle all of it)', () => {
+    const graph = fullGraph('nitro/runtime.mjs')
+    expect(graph.flatMap((file) => relativeImports(file).dynamic)).toEqual([])
+    for (const file of graph) {
+      expect(packageImports(file), file).toEqual([])
+      expect(fileContent(file), file).not.toMatch(/["']node:/)
+    }
+  })
+
+  it('exports the handler and the Nitro module, with nitro an optional peer at the version it was built with', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(pkg.exports['./server']).toEqual({ types: './dist/server/index.d.mts', import: './dist/server/index.mjs' })
+    expect(pkg.exports['./nitro']).toEqual({ types: './dist/nitro/index.d.mts', import: './dist/nitro/index.mjs' })
+    expect(pkg.peerDependenciesMeta.nitro).toEqual({ optional: true })
+    expect(pkg.peerDependencies.nitro).toBe(`^${pkg.devDependencies.nitro}`)
+    for (const name of ['createMarinerHandler', 'MarinerFiles', 'MarinerHandlerOptions', 'toNodeListener']) {
+      expect(fileContent('server/index.d.mts'), name).toContain(name)
+    }
+    expect(fileContent('nitro/index.d.mts')).toContain('MarinerNitroOptions')
+  })
+
+  it('runs a dist dir through the built handler', async () => {
+    const { createMarinerHandler } = (await import(path.join(distDir, 'server/index.mjs'))) as {
+      createMarinerHandler: (options: { dist: string }) => (request: Request) => Promise<Response>
+    }
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'mariner-pkg-server-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'app1'))
+      fs.writeFileSync(path.join(dir, 'app1/navigator.js'), 'export const navigator = {}\n')
+      const response = await createMarinerHandler({ dist: dir })(new Request('http://localhost/app1/navigator.js'))
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-cache')
+      expect(await response.text()).toBe('export const navigator = {}\n')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

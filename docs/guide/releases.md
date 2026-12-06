@@ -31,7 +31,7 @@ dist/{rootBase}/
       canary.json                     # a canary (sail promote --canary): { "release": "v1.4.1", "share": 10 }
       v1.4.0/release.json             # the record: id, time, the manifest as built
       v1.4.1/release.json
-      v1.4.1/cargo.js                 # --ssr: the release's cargo
+      v1.4.1/cargo.js                 # runtime and inline cargo: the release's cargo
   app1/
     navigator.js                      # the live release's code (or, --import-map, its pointer)
     navigator-3fa94c1e.js             # each release's entry module, content-hashed
@@ -52,7 +52,7 @@ sail rollback app1 v1.3.2     # a release by id
 sail promote app1 v1.4.1      # make a release live
 ```
 
-Both rewrite the app's own files from the release: `navigator.js` (linked: the release's code; `--import-map`: a pointer to its entry module, then the import map is written again), `mariner-manifest.json`, and an SSR release's `cargo.js`. Nothing else changes and nothing is rebuilt, so rollback works on a dir served by any static host: run it where the files are (or on a copy, then upload the app's dir and `_releases/`).
+Both rewrite the app's own files from the release: `navigator.js` (linked: the release's code; `--import-map`: a pointer to its entry module, then the import map is written again), `mariner-manifest.json`, and the `cargo.js` of a release with `runtime` or `inline` cargo. Nothing else changes and nothing is rebuilt, so rollback works on a dir served by any static host: run it where the files are (or on a copy, then upload the app's dir and `_releases/`).
 
 They refuse, and change nothing, when a file the release needs is not in the dir (its entry, a chunk or asset its manifest lists, a shared module it imports), naming the files. Both also stop the app's canary, and so does a build that goes live.
 
@@ -75,7 +75,7 @@ sail rollback app1                     # or stop: the canary ends, the live rele
 
 `sail rollback app1` without an id while a canary runs only stops the canary: the live release stays (a second `sail rollback app1` then goes back a release). With an id it puts that release live, and the canary stops too.
 
-A canary is a file per app, `_releases/{app}/canary.json`, that [`sail serve`](./serve-mode) reads again on its own (within a second): ops change or stop it without a restart, every serve instance reading the same dir agrees, and a merged deploy never overwrites another app's canary. `--canary 0` stops it.
+A canary is a file per app, `_releases/{app}/canary.json`, that [`sail serve`](./serve-mode) reads again on its own (within a second): ops change or stop it without a restart, every serve instance reading the same dir agrees, and a merged deploy never overwrites another app's canary. `--canary 0` stops it. (The [Nitro module](./nitro) bundles the dir into its server build: there a canary change needs a new `nitro build`, or the module's `canary` option.)
 
 `sail serve` puts each user in a bucket from 0 to 99.99 per app, from a random `mariner_seed` cookie it sets on the first response that decides (30 days), and gives the canary to the users whose bucket is under the share: a user stays on one side across page loads, and raising the share keeps the users who already had the canary. A user without the cookie (a request that cannot carry cookies, see below) gets a side per page load.
 
@@ -123,9 +123,16 @@ Within one page a module URL loads once, so whatever a page got for an app, it k
 
 - **The import map**, in both kinds of build. `sail serve` answers `importmap.js` and `importmap.json` per request: the map points `navigator:app1` and the stable URL `{dir}/app1/navigator.js` at the chosen release's entry module (`app1/navigator-3fa94c1e.js`), so every import of app1 on the page, another app's included, loads that release, by an immutable URL. It names the live release that way too when that is the choice: a module script of another origin fetches without cookies, so a request for the stable `navigator.js` would be decided again, without the browser's seed. With `--import-map` the map also gives the release's integrity (and, for pages of another origin, the build needs `--public-url`, as any `--import-map` map does). This is the cleaner way: one small classic script decides, and the modules it names are cached for good.
 - **`navigator.js` itself**, for pages without the map. `sail serve` answers `app1/navigator.js` with the chosen release's code (linked) or a pointer to its entry (`--import-map`).
-- **`cargo-data.js`** (SSR) runs the chosen release's cargo when the request carries the choice; otherwise the live release's.
+- **`cargo-data.js`** (`runtime` cargo) runs the chosen release's cargo when the request carries the choice; otherwise the live release's.
+- **An `inline` cargo app** has no immutable entry a map could name: `sail serve` answers its `navigator.js` with the chosen release's code and that release's cargo data, per request. The map names `navigator.js` for it with the choice in the URL (`navigator.js?mariner_seed=…` for a canary's side, `navigator.js?mariner=app1@pr-123` for an override, checked as the header and cookie are, and only with `--overrides`), as a module script of another origin sends no cookies. `?mariner=app1@pr-123` on the page does the same. A page without the map, loading `navigator.js` cross-origin without credentials, is assigned a side on each load.
 
-Each of these responses is `Cache-Control: no-cache`, with `Vary: Origin, Cookie, Mariner-Release` and an `ETag` per content (a `304` when it did not change), so a cache never gives one user's choice to another.
+Each of these responses is `Vary: Origin, Cookie, Mariner-Release`; the map, `navigator.js` and pointers are `Cache-Control: no-cache` with an `ETag` per content (a `304` when it did not change), and `cargo-data.js` and an inline app's `navigator.js` `no-store`, so a cache never gives one user's choice to another.
+
+### Caches in Front
+
+Keep these headers through whatever sits in front of `sail serve`: a CDN rule that gives `importmap.js`, `navigator.js` or `cargo-data.js` an edge TTL of its own (many CDNs key by URL alone, ignoring `Vary: Cookie`) hands one browser's release, its canary side or its override, to every other, and a rollback waits for the TTL. Hashed files are `immutable` already: that is where a CDN saves.
+
+To run cargo less often, a cache in front may keep `cargo-data.js` (or an inline app's `navigator.js`) per choice: a [Nitro cache rule](./nitro#cache-rules-and-mariner-s-headers) that keys what the choice reads (with overrides, the `mariner_release` cookie and the `Mariner-Release` header; with a canary, the `mariner_seed` cookie; for an inline app also `?mariner=` and `?mariner_seed=`). Mariner then leaves `Cache-Control` to the rule; a rule that leaves one of them out gets `no-store` (and a warning), and a response that sets the seed cookie is never kept.
 
 ### Cookies and Other Origins
 

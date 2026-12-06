@@ -27,10 +27,13 @@ export type PanelConfig = {
 export type PanelCargoRun = { data: unknown; ms: number; at: number; error?: string }
 
 /**
- * An app's cargo as `{base}/@cargo/{app}` answers it: none, baked into a build, or (dev, and SSR builds
- * served) its last run, `null` before the first
+ * An app's cargo as `{base}/@cargo/{app}` answers it: none, in a build's code (cargo mode `build`), or (dev,
+ * and `runtime` or `inline` builds served, which name their `mode`) its last run, `null` before the first
  */
-export type PanelCargo = { cargo: false } | { cargo: 'baked' } | { cargo: true; run: PanelCargoRun | null }
+export type PanelCargo =
+  | { cargo: false }
+  | { cargo: 'build' }
+  | { cargo: true; mode?: 'runtime' | 'inline'; run: PanelCargoRun | null }
 
 /** The dev overlay's custom element: a shadow root on the page, its own styles inside */
 export const OVERLAY_TAG = 'mariner-dev-overlay'

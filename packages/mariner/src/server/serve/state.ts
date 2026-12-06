@@ -1,0 +1,158 @@
+import { FILES } from '../../constants'
+import type { AppManifest } from '../build/manifest'
+import type { ImportMap } from '../import-map/import-map'
+import { appDirsOf, isNamesOnlyImportMap, releaseEntriesOf, type ReleaseEntries } from '../import-map/scripts'
+import { byTime, canaryOf, isRecordOf } from '../releases/record-shape'
+import type { CanaryConfig, ReleaseRecord } from '../releases/types'
+import type { SharedManifest } from '../shared/types'
+import { insideDist, type MarinerFiles, readJson } from './files'
+
+/** One app as the handler gives it out: its live manifest and release, the releases it has, a canary */
+export type ServedApp = {
+  /** Its `mariner-manifest.json` (null: the app has only release records) */
+  manifest: AppManifest | null
+  live: string | null
+  records: Map<string, ReleaseRecord>
+  canary: CanaryConfig | null
+}
+
+/** What the handler knows of the dist dir: read again when it may have changed (rollback, a canary, a deploy) */
+export type ServeState = {
+  apps: Map<string, ServedApp>
+  /** The dirs with a `navigator.js` (the apps the preview pages list) */
+  navigators: string[]
+  /** The apps whose dir has a `cargo.js` */
+  cargo: Set<string>
+  /** Paths (in the dist dir) of the content-hashed files: the live apps', every release's, the shared packages' */
+  immutable: Set<string>
+  /** The dir has an `importmap.js` (of any kind) */
+  importMapScript: boolean
+  /** The kind of `importmap.js` the dir has: a linked dir's names-only map, an `--import-map` build's, or none */
+  map: 'names-only' | 'full' | null
+  /** `importmap.json` (`--import-map`) */
+  fullMap: ImportMap | null
+  /** Each app's dir URL in the full map */
+  dirs: Record<string, string>
+  /** The apps the names-only map names (those with a live release) */
+  namesOnlyApps: string[]
+  /** The releases the maps carry for `?mariner=` (with their entry's integrity in the full map) */
+  entries: ReleaseEntries
+  fullEntries: ReleaseEntries
+}
+
+const NAVIGATOR = `${FILES.navigator}.js`
+
+/** Every release record of the dir, by app (each app's oldest first) */
+const readRecords = async (files: MarinerFiles) => {
+  const records = new Map<string, ReleaseRecord[]>()
+  for (const app of await files.list(FILES.releasesDir)) {
+    const ids = await files.list(`${FILES.releasesDir}/${app}`)
+    const list = await Promise.all(
+      ids.map(async (id) => {
+        const record = await readJson<ReleaseRecord>(files, `${FILES.releasesDir}/${app}/${id}/${FILES.releaseRecord}`)
+        return isRecordOf(record, app, id) ? record : null
+      }),
+    )
+    const found = list.filter((record): record is ReleaseRecord => record !== null)
+    if (found.length > 0) records.set(app, found.sort(byTime))
+  }
+  return records
+}
+
+/**
+ * Reads the dist dir: the app manifests, the release records and canaries, the import map, the shared index.
+ * `canary`: canaries the handler was given (app → one, or null for none), in place of the app's `canary.json`
+ */
+export const loadServeState = async (
+  files: MarinerFiles,
+  canary: Record<string, CanaryConfig | null> = {},
+): Promise<ServeState> => {
+  const dirs = (await files.list('')).filter((name) => name !== FILES.sharedDir && name !== FILES.releasesDir)
+  const found = await Promise.all(
+    dirs.map(async (app) => ({
+      app,
+      manifest: await readJson<AppManifest>(files, `${app}/${FILES.manifest}`),
+      navigator: (await files.stat(`${app}/${NAVIGATOR}`)) !== null,
+      cargo: (await files.stat(`${app}/${FILES.cargo}.js`)) !== null,
+    })),
+  )
+  const manifests = found.filter((one): one is typeof one & { manifest: AppManifest } => !!one.manifest)
+  const records = await readRecords(files)
+  const apps = new Map<string, ServedApp>()
+  const immutable = new Set<string>()
+  const addFiles = (app: string, manifest: Partial<Pick<AppManifest, 'entry' | 'files'>>) => {
+    for (const file of [manifest.entry ?? '', ...(manifest.files ?? [])]) {
+      const inside = file ? insideDist(app, file) : null
+      if (inside) immutable.add(inside)
+    }
+  }
+  for (const { app, manifest } of manifests) {
+    addFiles(app, manifest)
+    apps.set(app, { manifest, live: manifest.release?.id ?? null, records: new Map(), canary: null })
+  }
+  for (const [app, list] of records) {
+    const served = apps.get(app) ?? { manifest: null, live: null, records: new Map(), canary: null }
+    for (const record of list) {
+      served.records.set(record.id, record)
+      addFiles(app, record.manifest)
+    }
+    served.canary = Object.hasOwn(canary, app)
+      ? canaryOf(canary[app])
+      : canaryOf(await readJson<CanaryConfig>(files, `${FILES.releasesDir}/${app}/${FILES.canary}`))
+    apps.set(app, served)
+  }
+  // navigator.js is never immutable: its URL stays the same from release to release
+  for (const app of apps.keys()) immutable.delete(`${app}/${NAVIGATOR}`)
+  const shared = await readJson<SharedManifest>(files, `${FILES.sharedDir}/${FILES.sharedManifest}`)
+  for (const file of shared?.files ?? []) {
+    const inside = insideDist(FILES.sharedDir, file)
+    if (inside) immutable.add(inside)
+  }
+
+  const script = await files.read(`${FILES.importMap}.js`)
+  const source = script ? new TextDecoder().decode(script.subarray(0, 256)) : null
+  const fullMap = await readJson<ImportMap>(files, `${FILES.importMap}.json`)
+  const map = source === null ? null : isNamesOnlyImportMap(source) ? 'names-only' : fullMap ? 'full' : null
+  return {
+    apps,
+    navigators: found.filter((one) => one.navigator).map((one) => one.app),
+    cargo: new Set(found.filter((one) => one.cargo).map((one) => one.app)),
+    immutable,
+    importMapScript: script !== null,
+    map,
+    fullMap: map === 'full' ? fullMap : null,
+    dirs: map === 'full' && fullMap ? appDirsOf(fullMap.imports, [...apps.keys()]) : {},
+    namesOnlyApps: manifests.filter(({ manifest }) => manifest.entry).map(({ app }) => app),
+    entries: map === 'names-only' ? releaseEntriesOf(records) : {},
+    fullEntries: map === 'full' ? releaseEntriesOf(records, true) : {},
+  }
+}
+
+/**
+ * The state, read again at most once per `ttl` ms (a rollback or a canary change shows within it). Requests
+ * that come while it is read wait for that read. `latest()`: the last one read (null before the first)
+ */
+export const createStateCache = (read: () => Promise<ServeState>, ttl = 1000) => {
+  let state: Promise<ServeState> | undefined
+  let latest: ServeState | null = null
+  let readAt = 0
+  const get = () => {
+    const now = Date.now()
+    if (!state || now - readAt >= ttl) {
+      readAt = now
+      const reading = read()
+      state = reading
+      reading.then(
+        (value) => {
+          latest = value
+        },
+        () => {
+          // A read that failed is tried again by the next request
+          if (state === reading) state = undefined
+        },
+      )
+    }
+    return state
+  }
+  return { get, latest: () => latest }
+}

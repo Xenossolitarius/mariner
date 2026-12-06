@@ -1,3 +1,5 @@
+import type { CargoMode } from '../config/cargo'
+
 /** Props of a navigator that does not say which it takes: any object */
 export type AnyProps = Record<string, unknown>
 
@@ -58,9 +60,12 @@ export type NavigatorErrorDetail = {
  * What Mariner's scripts keep on the page, as `window.__MARINER__`. `releases`: the release each app runs,
  * by its id, when the import map the page loaded knows it (a build's map: the live releases; `sail serve`'s:
  * the request's; `?mariner=app1@pr-123`: the override). The adapters and `<mariner-island>` put it in their
- * errors and performance measures, so monitoring can tell a canary from the live release
+ * errors and performance measures, so monitoring can tell a canary from the live release. `cargo`: how each
+ * app with a cargo gets it, from a build's map (`build`, `runtime`, `inline`; `sail dev`'s map names none: dev
+ * runs every cargo on each page load): `<mariner-island>` starts loading a `runtime` app's `cargo-data.js` with
+ * its `navigator.js`
  */
-export type MarinerPage = { releases?: Record<string, string> }
+export type MarinerPage = { releases?: Record<string, string>; cargo?: Record<string, CargoMode> }
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- the DOM's map, merged

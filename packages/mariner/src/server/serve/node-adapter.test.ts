@@ -1,0 +1,259 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import fs from 'node:fs'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { headerName, toNodeListener, type FetchHandler } from './node-adapter'
+import { createServeServer } from './serve'
+
+// Through node:http for real: the adapter alone, then `sail serve` (the handler behind it)
+
+type Answer = { status: number; raw: string[]; headers: http.IncomingHttpHeaders; body: string }
+
+/** One request, the path sent as it is (no URL normalized on the way): status, raw headers, body */
+const call = (port: number, pathname: string, options: http.RequestOptions = {}) =>
+  new Promise<Answer>((resolve, reject) => {
+    const req = http.request({ port, host: '127.0.0.1', path: pathname, ...options }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          raw: res.rawHeaders,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString(),
+        }),
+      )
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+const listen = async (server: http.Server) => {
+  if (!server.listening) await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return (server.address() as AddressInfo).port
+}
+
+const close = (server: http.Server) =>
+  new Promise<void>((resolve) => {
+    server.closeAllConnections()
+    server.close(() => resolve())
+  })
+
+describe('headerName', () => {
+  it('spells a header as Node sends the ones set by name', () => {
+    expect(headerName('access-control-allow-origin')).toBe('Access-Control-Allow-Origin')
+    expect(headerName('etag')).toBe('ETag')
+    expect(headerName('set-cookie')).toBe('Set-Cookie')
+    expect(headerName('vary')).toBe('Vary')
+  })
+})
+
+describe('toNodeListener', () => {
+  let server: http.Server
+  let port: number
+  let seen: Request | undefined
+  let cancelled = false
+  const handler: FetchHandler = async (request) => {
+    seen = request
+    const { pathname } = new URL(request.url)
+    if (pathname === '/cookies') {
+      const headers = new Headers({ 'Content-Type': 'text/plain', ETag: '"abc"' })
+      headers.append('Set-Cookie', 'a=1; Path=/')
+      headers.append('Set-Cookie', 'b=2; Path=/; HttpOnly')
+      return new Response('two cookies', { headers })
+    }
+    if (pathname === '/stream') {
+      let i = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull: async (controller) => {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          if (i === 3) controller.close()
+          else controller.enqueue(new TextEncoder().encode(`chunk${i++};`))
+        },
+      })
+      return new Response(body, { headers: { 'Content-Type': 'text/plain' } })
+    }
+    if (pathname === '/forever') {
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode('data: hello\n\n')),
+        cancel: () => {
+          cancelled = true
+        },
+      })
+      return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    if (pathname === '/not-modified') return new Response(null, { status: 304, headers: { ETag: '"abc"' } })
+    if (pathname === '/throws') throw new Error('boom')
+    return new Response('body', { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-cache' } })
+  }
+
+  beforeAll(async () => {
+    server = http.createServer(toNodeListener(handler))
+    port = await listen(server)
+  })
+
+  afterAll(async () => {
+    await close(server)
+  })
+
+  it('writes the status and headers with their usual spelling, every Set-Cookie on its own', async () => {
+    const answer = await call(port, '/cookies')
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('two cookies')
+    const names = answer.raw.filter((_, i) => i % 2 === 0)
+    expect(names).toEqual(expect.arrayContaining(['Content-Type', 'ETag', 'Set-Cookie']))
+    expect(answer.headers['set-cookie']).toEqual(['a=1; Path=/', 'b=2; Path=/; HttpOnly'])
+  })
+
+  it('streams a body as it comes, chunked', async () => {
+    const answer = await call(port, '/stream')
+    expect(answer.body).toBe('chunk0;chunk1;chunk2;')
+    expect(answer.headers['transfer-encoding']).toBe('chunked')
+  })
+
+  it('answers HEAD and 304 without a body', async () => {
+    const head = await call(port, '/plain', { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.body).toBe('')
+    expect(head.headers['cache-control']).toBe('no-cache')
+    const notModified = await call(port, '/not-modified')
+    expect(notModified.status).toBe(304)
+    expect(notModified.body).toBe('')
+  })
+
+  it('gives the handler the URL from the Host header and the headers as Node joined them', async () => {
+    await call(port, '/plain?x=1', { headers: { Host: 'example.test:8080', Cookie: 'a=1', 'X-Custom': 'yes' } })
+    expect(seen!.url).toBe('http://example.test:8080/plain?x=1')
+    expect(seen!.headers.get('cookie')).toBe('a=1')
+    expect(seen!.headers.get('x-custom')).toBe('yes')
+  })
+
+  it('cancels the body when the client goes away', async () => {
+    cancelled = false
+    await new Promise<void>((resolve) => {
+      const req = http.request({ port, host: '127.0.0.1', path: '/forever' }, (res) => {
+        res.once('data', () => {
+          req.destroy()
+          resolve()
+        })
+      })
+      req.end()
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(cancelled).toBe(true)
+  })
+
+  it('answers 500 when the handler throws, and 405 for a method fetch has no Request for', async () => {
+    const errors: unknown[] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => errors.push(args)
+    try {
+      expect((await call(port, '/throws')).status).toBe(500)
+    } finally {
+      console.error = original
+    }
+    expect(errors).toHaveLength(1)
+    expect((await call(port, '/plain', { method: 'TRACE' })).status).toBe(405)
+  })
+})
+
+describe('sail serve over node:http', () => {
+  let root: string
+  let server: http.Server
+  let port: number
+  const write = (file: string, content: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    fs.writeFileSync(path.join(root, file), content)
+  }
+
+  beforeAll(async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-serve-http-')))
+    write('secret.txt', 'top secret')
+    write('dist/app1/navigator.js', 'export const navigator = {}\n')
+    write('dist/app1/chunk-Ab12.js', 'export {}\n')
+    write(
+      'dist/app1/mariner-manifest.json',
+      JSON.stringify({ entry: 'navigator.js', files: ['chunk-Ab12.js'], exports: ['navigator'], cargo: 'runtime' }),
+    )
+    write('dist/app1/cargo.js', 'export const cargo = async () => ({ served: "over http" })\n')
+    const created = createServeServer({
+      distDir: path.join(root, 'dist'),
+      rootBase: '',
+      port: 0,
+      hostname: '127.0.0.1',
+    })
+    server = created.server
+    port = await listen(server)
+  })
+
+  afterAll(async () => {
+    await close(server)
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('serves navigator.js with its headers spelled as before, and a 304 for the tag the browser has', async () => {
+    const answer = await call(port, '/app1/navigator.js', { headers: { Origin: 'http://localhost:4174' } })
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('export const navigator = {}\n')
+    const names = answer.raw.filter((_, i) => i % 2 === 0)
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'Access-Control-Allow-Origin',
+        'Access-Control-Allow-Credentials',
+        'Vary',
+        'Content-Type',
+        'Cache-Control',
+        'ETag',
+      ]),
+    )
+    expect(answer.headers).toMatchObject({
+      'access-control-allow-origin': 'http://localhost:4174',
+      'access-control-allow-credentials': 'true',
+      vary: 'Origin, Cookie, Mariner-Release',
+      'cache-control': 'no-cache',
+      'content-type': 'application/javascript; charset=utf-8',
+    })
+    const again = await call(port, '/app1/navigator.js', { headers: { 'If-None-Match': answer.headers.etag! } })
+    expect(again.status).toBe(304)
+    expect(again.body).toBe('')
+    expect((await call(port, '/app1/chunk-Ab12.js')).headers['cache-control']).toBe(
+      'public, max-age=31536000, immutable',
+    )
+  })
+
+  it('runs runtime cargo per request, never cached', async () => {
+    const answer = await call(port, '/app1/cargo-data.js')
+    expect(answer.body).toBe('export default {"served":"over http"};\n')
+    expect(answer.headers['cache-control']).toBe('no-store')
+  })
+
+  it('never serves a file outside dist, whatever the raw path says', async () => {
+    for (const raw of [
+      '/app1/../../secret.txt',
+      '/../secret.txt',
+      '/app1/%2e%2e/%2e%2e/secret.txt',
+      '/..%2fsecret.txt',
+    ]) {
+      const answer = await call(port, raw)
+      expect(answer.status, raw).toBe(404)
+      expect(answer.body, raw).not.toContain('top secret')
+    }
+  })
+
+  it('answers a preflight, refuses other methods, and HEAD has no body', async () => {
+    const preflight = await call(port, '/app1/navigator.js', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://www.example.com', 'Access-Control-Request-Headers': 'mariner-release' },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers['access-control-allow-headers']).toBe('mariner-release')
+    expect(preflight.headers['access-control-max-age']).toBe('600')
+    expect((await call(port, '/app1/navigator.js', { method: 'POST' })).status).toBe(405)
+    const head = await call(port, '/app1/navigator.js', { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.body).toBe('')
+    expect(head.headers.etag).toMatch(/^"[\w-]{8}"$/)
+  })
+})

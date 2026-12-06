@@ -24,7 +24,11 @@ export default defineBuildConfig({
     // Library entries (consumed by user code) — with declarations. The navigator adapters are entries of
     // their own (`mariner-fe/navigator/vue`, `/react`), each importing its framework: `mariner-fe/navigator`,
     // bundled into every app, imports none. The island (`mariner-fe/island`, also served as
-    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries
+    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries.
+    // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
+    // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
+    // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
+    // preview pages, `dist/nitro/preview.mjs` into the server build (entries, so they keep those names)
     {
       type: 'bundle',
       input: [
@@ -34,11 +38,15 @@ export default defineBuildConfig({
         'src/navigator/react.ts',
         'src/island/index.ts',
         'src/server/plugins/index.ts',
+        'src/server/index.ts',
+        'src/nitro/index.ts',
+        'src/nitro/runtime.ts',
+        'src/nitro/preview.ts',
       ],
       dts: true,
       license: { gzip: false },
       rolldown: {
-        external: ['vite', 'defu', 'vue', 'react', 'react-dom/client'],
+        external: ['vite', 'defu', 'vue', 'react', 'react-dom/client', /^nitro(\/|$)/],
       },
     },
     // Workers (internal, no types needed)

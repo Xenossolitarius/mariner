@@ -1,7 +1,9 @@
 import path from 'node:path'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
+import { appCargoMode, type CargoMode } from '../../config/cargo'
 import { MARINER_ENV_PREFIX } from '../../constants'
+import { loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { normalizePublicUrl } from '../import-map/import-map'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
@@ -13,7 +15,7 @@ import { mergeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
-import { findPostcssConfigDir, loadFleetConfigs, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
+import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { navigatorOutput } from './navigator-output'
 
@@ -33,7 +35,15 @@ export const buildFleet = async (
   group: ResolvedFleetGroup,
   hooks: FleetBuildHooks = {},
 ) => {
-  const configs = await loadFleetConfigs(options.env, group.projects)
+  // Each app's config, and the cargo mode it sets (else the build's)
+  const configs = []
+  const cargo: Record<string, CargoMode> = {}
+  for (const project of group.projects) {
+    const config = (await loadMarinerConfigFile(options.env, project.root))?.config
+    if (!config) continue
+    configs.push(config)
+    cargo[project.mariner!] = appCargoMode(config.cargo, options.cargo)
+  }
   const postcssDir = findPostcssConfigDir(group.projects)
 
   // { 'app1/navigator': '/abs/path/to/app1/navigator.ts', ... }
@@ -41,7 +51,7 @@ export const buildFleet = async (
     group.projects.map((project) => [`${project.mariner}/navigator`, path.join(project.root, project.navigator!)]),
   )
 
-  const appsInBuild = { projects: group.projects, ssr: !!options.ssr, rootBase: options.rootBase }
+  const appsInBuild = { projects: group.projects, cargo, rootBase: options.rootBase }
   // One module graph for the whole fleet: what any app shares, every app shares
   const shared = resolveShared({
     projects: group.projects,

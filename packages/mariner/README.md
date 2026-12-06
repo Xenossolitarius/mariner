@@ -110,6 +110,8 @@ or with an app island, no script of your own: load the island runtime once and p
 <mariner-island name="app1" props='{"title":"Hello"}'>Loading…</mariner-island>
 ```
 
+A backend template can write the props as a `<script type="application/json">` child instead of the attribute (each engine's escaping for both forms: [Islands](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/islands.md#from-a-server-template))
+
 ## <a name="framework-development">💻 Framework Development</a>
 
 Mariner is framework agnostic although it does bundle a Vue and React helpers if you need a XSS safe way to expose your micro apps to the runtime environment. Always be aware when exposing an ES module especially if the DOM is not fully in your control (3rd party integration).
@@ -280,15 +282,15 @@ Every call to `useCargo()` in the same app returns the same data — it's a sing
 
 ### When does the data load?
 
-Cargo adapts to how you're running Mariner:
+In `sail dev` the cargo runs on every page reload. A build delivers it by the app's **cargo mode**: `cargo: { mode }` in its `mariner.config`, else `sail build --cargo <mode>`, else `build`:
 
-| How you run it                    | What happens                                                     |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `sail dev`                        | Cargo runs fresh on every page reload during development         |
-| `sail build`                      | Cargo runs once at build time — data is baked into the bundle    |
-| `sail build --ssr` + `sail serve` | Cargo runs on every request — data is always fresh in production |
+| Cargo mode        | What happens                                                                                    |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `build` (default) | Cargo runs once at build time — the data is in the bundle, any static host serves it            |
+| `runtime`         | `sail serve` runs it for each request of `/{app}/cargo-data.js`, a module the navigator imports |
+| `inline`          | `sail serve` runs it for each request of `navigator.js` and puts the data in its first line     |
 
-For most teams, the default dev and build modes are all you need. The SSR + serve mode is for when you need live data in production without rebuilding.
+For most teams, `build` is all you need. `runtime` and `inline` are for live data in production without rebuilding: `runtime` keeps `navigator.js` cacheable and fetches the data beside it, `inline` sends code and data in one uncached request. See [Cargo Modes](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/cargo.md#cargo-modes).
 
 ## <a name="build">🔧 Build </a>
 
@@ -300,20 +302,32 @@ dependencies, runtime, build time as much as possible in dev and build. Although
 If you need your microfrontends to serve fresh data on every request in production (not frozen at build time), Mariner ships a lightweight Node.js server.
 
 ```bash
-sail build --ssr    # Build navigators for server-side serving
-sail serve          # Start the production server
+sail build --cargo runtime   # Cargo per request for the apps whose config sets no cargo.mode
+sail serve                   # Start the production server
 ```
 
-With `--ssr`, each navigator imports its data from `/{app}/cargo-data.js` instead of carrying it. For that request the serve server:
+With `runtime` cargo, each navigator imports its data from `/{app}/cargo-data.js` instead of carrying it. For that request the serve server:
 
 1. Runs your `cargo.ts` to get fresh data (API calls, database queries, feature flags)
 2. Answers with that data as a module (`Cache-Control: no-store`)
 
-The navigator code itself never changes between requests, so it stays cacheable.
+The navigator code itself never changes between requests, so it stays cacheable, and `<mariner-island>` fetches both at once. With `inline` cargo the serve server puts the data in `navigator.js` itself, per request.
 
 This means your users get server-fresh data without any client-side loading spinners or waterfall requests. Each microfrontend gets its own data — there's no cross-contamination between apps.
 
 This also enables **independent deployment**: update one microfrontend's bundle without rebuilding the others. The serve server picks up changes automatically.
+
+Every build is kept as a **release**, so you can go back or try one out without building again:
+
+```bash
+sail build -n app1 --release pr-123 --no-promote   # record a PR build, not live
+sail promote app1 pr-123 --canary 10               # give it to 10% of users (sail serve)
+sail rollback app1                                 # back to the release live before
+```
+
+Where you turn overrides on (`sail serve --overrides`, or `sail build --overrides` for static hosts; off by default, signed with `SAIL_OVERRIDE_SECRET`), testers can force a release for themselves with `?mariner=app1@pr-123` on any page that loads `importmap.js`. See the [Releases guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/releases.md).
+
+Before deploying some apps, `sail check --against https://mfe.example.com` checks that every name an app imports from another app is still exported, both ways. See [Checking Imports Across Apps](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/check.md).
 
 ## <a name="type-generation">🧰 Type generation </a>
 

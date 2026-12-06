@@ -1,24 +1,27 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { MarinerHandler } from './handler'
+import { createMarinerHandler } from './mariner-handler'
+import { headerName } from './node-adapter'
 import {
   loadAppBundles,
-  createServeHandler,
   createServeServer,
   CACHE_IMMUTABLE,
   CACHE_REVALIDATE,
+  serveHandlerOptions,
   type ServeOptions,
 } from './serve'
 
 vi.mock('node:http', () => ({
   default: {
-    createServer: vi.fn().mockReturnValue({ listen: vi.fn() }),
+    createServer: vi.fn().mockReturnValue({ listen: vi.fn(), once: vi.fn() }),
   },
 }))
 
 import http from 'node:http'
+import { CARGO_INLINE_LINE, CARGO_INLINE_MARKER } from '../../constants'
 
 // A real dist directory: app1 (with cargo, manifest, chunk, asset), app2 (no cargo, no manifest),
 // a shared dir, an import map, and a secret file next to dist that must never be served.
@@ -71,26 +74,24 @@ const options = (overrides: Partial<ServeOptions> = {}): ServeOptions => ({
   ...overrides,
 })
 
-const request = async (url: string, method = 'GET', serveOptions = options()) => {
+/** The handler `sail serve` runs for these options */
+const handlerFor = (serveOptions: ServeOptions) => createMarinerHandler(serveHandlerOptions(serveOptions))
+
+/** A response as the tests read it: its headers spelled as `sail serve` sends them, its body (none: undefined) */
+const read = async (response: Response) => {
   const headers: Record<string, string> = {}
-  let status = 0
-  let body: string | undefined
-  const res = {
-    setHeader: (name: string, value: string) => {
-      headers[name] = value
-    },
-    writeHead: (code: number) => {
-      status = code
-      return {
-        end: (content?: string | Buffer) => {
-          body = content === undefined ? undefined : String(content)
-        },
-      }
-    },
-  } as unknown as ServerResponse
-  const handler = createServeHandler(loadAppBundles(serveOptions.distDir), serveOptions)
-  await handler({ url, method } as IncomingMessage, res)
-  return { status, headers, body }
+  for (const [name, value] of response.headers) headers[headerName(name)] = value
+  return { status: response.status, headers, body: response.body ? await response.text() : undefined }
+}
+
+/** One request to a new handler */
+const request = async (url: string, method = 'GET', serveOptions = options()) => {
+  const handler = handlerFor(serveOptions)
+  try {
+    return await read(await handler(new Request(`http://localhost${url}`, { method })))
+  } finally {
+    handler.close()
+  }
 }
 
 describe('loadAppBundles', () => {
@@ -105,7 +106,7 @@ describe('loadAppBundles', () => {
   })
 })
 
-describe('createServeHandler', () => {
+describe('the handler sail serve runs', () => {
   it('sets CORS headers and answers OPTIONS with 204', async () => {
     const res = await request('/app1/navigator.js', 'OPTIONS')
     expect(res.status).toBe(204)
@@ -170,6 +171,22 @@ describe('createServeHandler', () => {
     expect((await request('/app1/')).status).toBe(404)
   })
 
+  it('never serves an app`s built cargo.js: it is server code', async () => {
+    const urls = [
+      '/app1/cargo.js',
+      '/broken/cargo.js',
+      '/app1/cargo.js?t=1',
+      '/app1/x%2f..%2fcargo.js',
+      '/app1%2fcargo.js',
+      '/broken/..%2fapp1/cargo.js',
+    ]
+    for (const url of urls) {
+      const res = await request(url)
+      expect(res.status, url).toBe(404)
+      expect(res.body ?? '', url).not.toContain('export const cargo')
+    }
+  })
+
   it('never serves files outside dist (path traversal)', async () => {
     const urls = [
       '/app1/../../secret.txt',
@@ -194,7 +211,7 @@ describe('createServeHandler', () => {
     expect((await request('/app1/navigator.js?v=2')).status).toBe(200)
   })
 
-  describe('cargo data (SSR builds)', () => {
+  describe('cargo data (runtime cargo)', () => {
     it('runs cargo per request and returns it as a module that is never cached', async () => {
       const res = await request('/app1/cargo-data.js')
       expect(res.status).toBe(200)
@@ -218,6 +235,90 @@ describe('createServeHandler', () => {
     })
   })
 
+  describe('inline cargo', () => {
+    const inlineDist = path.join(root, 'dist-inline')
+    const inline = (overrides: Partial<ServeOptions> = {}) => options({ distDir: inlineDist, ...overrides })
+    const body = `export const navigator = { cargo: __MARINER_CARGO__ }\nconst text = "${CARGO_INLINE_MARKER}"\n`
+    const manifest = JSON.stringify({ entry: 'navigator.js', files: ['lazy-Ab12.js'], integrity: {}, cargo: 'inline' })
+
+    beforeAll(() => {
+      write(path.join(inlineDist, 'app1/navigator.js'), `${CARGO_INLINE_LINE}${body}`)
+      write(path.join(inlineDist, 'app1/lazy-Ab12.js'), 'export {}')
+      write(
+        path.join(inlineDist, 'app1/cargo.js'),
+        'export const cargo = async () => ({ run: (globalThis.inlineRuns = (globalThis.inlineRuns ?? 0) + 1), html: "</script><!--", line: "a\u2028b" })',
+      )
+      write(path.join(inlineDist, 'app1/mariner-manifest.json'), manifest)
+      write(path.join(inlineDist, 'broken/navigator.js'), `${CARGO_INLINE_LINE}export const navigator = {}\n`)
+      write(path.join(inlineDist, 'broken/cargo.js'), 'export const cargo = async () => ({ big: 1n })')
+      write(path.join(inlineDist, 'broken/mariner-manifest.json'), manifest)
+      // An app built with build cargo whose code happens to start like an inline one: served as it is
+      write(path.join(inlineDist, 'built/navigator.js'), `${CARGO_INLINE_LINE}export {}\n`)
+      write(path.join(inlineDist, 'built/cargo.js'), 'export const cargo = async () => ({ never: true })')
+      write(
+        path.join(inlineDist, 'built/mariner-manifest.json'),
+        JSON.stringify({ entry: 'navigator.js', files: [], cargo: 'build' }),
+      )
+    })
+
+    const data = (code: string) => {
+      const first = code.split('\n')[0]
+      expect(first.startsWith('const __MARINER_CARGO__=')).toBe(true)
+      return JSON.parse(first.slice('const __MARINER_CARGO__='.length, -1)) as Record<string, unknown>
+    }
+
+    it('puts the data the cargo returns for this request on the first line of navigator.js; never cached', async () => {
+      const res = await request('/app1/navigator.js', 'GET', inline())
+      expect(res.status).toBe(200)
+      expect(res.headers['Content-Type']).toBe('application/javascript; charset=utf-8')
+      expect(res.headers['Cache-Control']).toBe('no-store')
+      expect(res.headers.Vary).toBe('Origin, Cookie, Mariner-Release')
+      expect(res.headers.ETag).toBeUndefined()
+      expect(data(res.body!)).toMatchObject({ html: '</script><!--', line: 'a\u2028b' })
+      // The code after the first line is as built, the marker's text in it too
+      expect(res.body!.slice(res.body!.indexOf('\n') + 1)).toBe(body)
+      // A valid JavaScript literal: U+2028 escaped, as engines before ES2019 end a line there
+      expect(res.body!.split('\n')[0]).toContain('a\\u2028b')
+    })
+
+    it('runs the cargo again for every request', async () => {
+      const first = data((await request('/app1/navigator.js', 'GET', inline())).body!).run as number
+      const second = data((await request('/app1/navigator.js', 'GET', inline())).body!).run as number
+      expect(second).toBeGreaterThan(first)
+    })
+
+    it('gives null when the cargo fails or returns what JSON cannot hold', async () => {
+      const res = await request('/broken/navigator.js', 'GET', inline())
+      expect(res.status).toBe(200)
+      expect(res.body!.split('\n')[0]).toBe('const __MARINER_CARGO__=null;')
+    })
+
+    it('answers HEAD with the headers alone, without running the cargo', async () => {
+      const before = (globalThis as { inlineRuns?: number }).inlineRuns
+      const res = await request('/app1/navigator.js', 'HEAD', inline())
+      expect(res.status).toBe(200)
+      expect(res.body).toBeUndefined()
+      expect(res.headers['Cache-Control']).toBe('no-store')
+      expect((globalThis as { inlineRuns?: number }).inlineRuns).toBe(before)
+    })
+
+    it("leaves an app built with another mode as it is, and the app's hashed chunks immutable", async () => {
+      const built = await request('/built/navigator.js', 'GET', inline())
+      expect(built.body).toBe(`${CARGO_INLINE_LINE}export {}\n`)
+      expect(built.headers['Cache-Control']).toBe(CACHE_REVALIDATE)
+      expect((await request('/app1/lazy-Ab12.js', 'GET', inline())).headers['Cache-Control']).toBe(CACHE_IMMUTABLE)
+      // No cargo-data.js for inline or build cargo: only runtime cargo has one
+      expect((await request('/app1/cargo-data.js', 'GET', inline())).status).toBe(404)
+      expect((await request('/built/cargo-data.js', 'GET', inline())).status).toBe(404)
+    })
+
+    it('under a rootBase too', async () => {
+      const res = await request('/cdn/app1/navigator.js', 'GET', inline({ rootBase: 'cdn' }))
+      expect(res.headers['Cache-Control']).toBe('no-store')
+      expect(data(res.body!)).toHaveProperty('run')
+    })
+  })
+
   describe('rootBase', () => {
     const withBase = options({ rootBase: 'cdn' })
 
@@ -237,25 +338,20 @@ describe('preview pages (--preview)', () => {
   const withPreview = (overrides: Partial<ServeOptions> = {}) =>
     options({ preview: true, previewTemplate: template, ...overrides })
 
-  /** A request the preview handler answers: its response is written after the handler returns */
-  const previewRequest = async (handler: ReturnType<typeof createServeHandler>, url: string) => {
-    let status = 0
-    let headers: Record<string, string> = {}
-    const ended = new Promise<string>((resolve) => {
-      const res = {
-        headersSent: false,
-        setHeader: () => {},
-        writeHead: (code: number, head: Record<string, string> = {}) => {
-          status = code
-          headers = head
-          return { end: (content?: string | Buffer) => resolve(content === undefined ? '' : String(content)) }
-        },
-      } as unknown as ServerResponse
-      void handler({ url, method: 'GET' } as IncomingMessage, res)
-    })
-    const body = await ended
-    return { status, headers, body }
+  /** A request the preview pages answer */
+  const previewRequest = async (handler: MarinerHandler, url: string) => {
+    const answer = await read(await handler(new Request(`http://localhost${url}`)))
+    return { ...answer, body: answer.body ?? '' }
   }
+  const handlers: MarinerHandler[] = []
+  const previewHandler = (serveOptions: ServeOptions) => {
+    const handler = handlerFor(serveOptions)
+    handlers.push(handler)
+    return handler
+  }
+  afterAll(() => {
+    for (const handler of handlers) handler.close()
+  })
 
   it('are off by default: a production server serves the build only', async () => {
     expect((await request('/_preview')).status).toBe(404)
@@ -263,7 +359,7 @@ describe('preview pages (--preview)', () => {
   })
 
   it('show the built apps as islands, without importmap.js in a linked build', async () => {
-    const handler = createServeHandler(loadAppBundles(dist), withPreview())
+    const handler = previewHandler(withPreview())
     const page = await previewRequest(handler, '/_preview/app1')
     expect(page.status).toBe(200)
     expect(page.headers['Content-Type']).toBe('text/html; charset=utf-8')
@@ -280,40 +376,28 @@ describe('preview pages (--preview)', () => {
     const live = path.join(root, 'dist-live')
     write(path.join(live, 'app1/navigator.js'), 'export const navigator = {}')
     write(path.join(live, 'importmap.js'), '/* map */')
-    const handler = createServeHandler(loadAppBundles(live), withPreview({ distDir: live, rootBase: 'live' }))
+    const handler = previewHandler(withPreview({ distDir: live, rootBase: 'live' }))
     const page = await previewRequest(handler, '/live/_preview')
     expect(page.body).toContain('<head>\n<script src="/live/importmap.js"></script>')
   })
 
-  it("show an SSR app's last cargo run (none before a request runs it), and say which apps have none", async () => {
-    write(path.join(dist, 'baked/navigator.js'), 'export const navigator = {}')
-    write(path.join(dist, 'baked/mariner-manifest.json'), JSON.stringify({ files: [], cargo: 'baked' }))
-    const handler = createServeHandler(loadAppBundles(dist), withPreview())
+  it('show the last run of a cargo served per request (none before one), and say which apps have none', async () => {
+    write(path.join(dist, 'built-cargo/navigator.js'), 'export const navigator = {}')
+    write(path.join(dist, 'built-cargo/mariner-manifest.json'), JSON.stringify({ files: [], cargo: 'build' }))
+    const handler = previewHandler(withPreview())
     const cargo = async (app: string) => JSON.parse((await previewRequest(handler, `/_preview/@cargo/${app}`)).body)
 
     expect(await cargo('app1')).toEqual({ cargo: true, run: null })
-    await handler(
-      { url: '/app1/cargo-data.js', method: 'GET' } as IncomingMessage,
-      {
-        setHeader: () => {},
-        writeHead: () => ({ end: () => {} }),
-      } as unknown as ServerResponse,
-    )
+    await handler(new Request('http://localhost/app1/cargo-data.js'))
     expect(await cargo('app1')).toEqual({
       cargo: true,
       run: { data: { server: true, count: 42 }, ms: expect.any(Number), at: expect.any(Number) },
     })
-    await handler(
-      { url: '/broken/cargo-data.js', method: 'GET' } as IncomingMessage,
-      {
-        setHeader: () => {},
-        writeHead: () => ({ end: () => {} }),
-      } as unknown as ServerResponse,
-    )
+    await handler(new Request('http://localhost/broken/cargo-data.js'))
     expect((await cargo('broken')).run).toMatchObject({ data: null, error: 'db down' })
-    expect(await cargo('baked')).toEqual({ cargo: 'baked' })
+    expect(await cargo('built-cargo')).toEqual({ cargo: 'build' })
     expect(await cargo('app2')).toEqual({ cargo: false })
-    fs.rmSync(path.join(dist, 'baked'), { recursive: true })
+    fs.rmSync(path.join(dist, 'built-cargo'), { recursive: true })
   })
 
   it('leave an app whose manifest lists no navigator export out of the page of every app', async () => {
@@ -323,7 +407,7 @@ describe('preview pages (--preview)', () => {
     write(path.join(libs, 'lib/navigator.js'), 'export const store = {}')
     write(path.join(libs, 'lib/mariner-manifest.json'), JSON.stringify({ files: [], exports: ['store'] }))
     write(path.join(libs, 'old/navigator.js'), 'export const navigator = {}')
-    const handler = createServeHandler(loadAppBundles(libs), withPreview({ distDir: libs }))
+    const handler = previewHandler(withPreview({ distDir: libs }))
     const page = (await previewRequest(handler, '/_preview')).body
     expect(page).toContain('name="ui"')
     expect(page).toContain('name="old"')
@@ -348,5 +432,30 @@ describe('createServeServer', () => {
     const server = vi.mocked(http.createServer).mock.results[0].value as { listen: ReturnType<typeof vi.fn> }
     expect(server.listen).toHaveBeenCalledWith(4200, '0.0.0.0')
     expect(bundles).toHaveLength(4)
+  })
+
+  it("maps each of sail serve's options to the handler's, under the same name", () => {
+    const files = { files: expect.objectContaining({ read: expect.any(Function) }), cargo: expect.any(Function) }
+    expect(serveHandlerOptions(options())).toEqual({ ...files, rootBase: '', overrides: false })
+    expect(
+      serveHandlerOptions(
+        options({
+          rootBase: 'cdn',
+          overrides: true,
+          overrideSecret: 's3cret',
+          releaseTtl: 0,
+          preview: true,
+          previewTemplate: '/site/host.html',
+        }),
+      ),
+    ).toEqual({
+      ...files,
+      rootBase: 'cdn',
+      overrides: true,
+      overrideSecret: 's3cret',
+      releaseTtl: 0,
+      preview: { template: '/site/host.html' },
+    })
+    expect(serveHandlerOptions(options({ preview: true })).preview).toEqual({})
   })
 })

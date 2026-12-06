@@ -1,0 +1,317 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { CARGO_INLINE_LINE } from '../../constants'
+import { contentTag } from '../utils/sha256'
+import type { CargoModule } from './cargo-cache'
+import { type BundledFile, bundledFiles, type MarinerFiles } from './files'
+import { CACHE_IMMUTABLE, createHandler, type MarinerCacheKey, type MarinerHandlerOptions } from './handler'
+
+// The fetch handler alone, over a bundled table (what the Nitro module gives it): no file system, no Node
+
+const manifest = (app: string, cargo: 'runtime' | 'inline', extra: Record<string, unknown> = {}) => ({
+  version: 1,
+  name: app,
+  entry: 'navigator.js',
+  exports: ['navigator'],
+  files: [],
+  integrity: {},
+  navigators: [],
+  shared: {},
+  cargo,
+  links: 'pinned',
+  ...extra,
+})
+const record = (app: string, id: string, at: string, cargo: 'runtime' | 'inline', entry: string) =>
+  JSON.stringify({
+    version: 1,
+    app,
+    id,
+    at,
+    cargo: true,
+    manifest: manifest(app, cargo, { entry, files: [entry] }),
+  })
+
+/** app1: runtime cargo, live v2, v1 kept; app2: inline cargo, live v2, a 50% canary of v1 */
+const DIST: Record<string, string | null> = {
+  'app1/navigator.js': 'export const navigator = "app1 v2"\n',
+  'app1/navigator-11111111.js': 'export const navigator = "app1 v1"\n',
+  'app1/chunk-Ab12.js': 'export {}\n',
+  'app1/mariner-manifest.json': JSON.stringify(
+    manifest('app1', 'runtime', { files: ['chunk-Ab12.js'], release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' } }),
+  ),
+  'app1/cargo.js': 'export const cargo = () => ({})\n',
+  '_releases/app1/v1/release.json': record(
+    'app1',
+    'v1',
+    '2026-12-01T00:00:00.000Z',
+    'runtime',
+    'navigator-11111111.js',
+  ),
+  // A release's cargo: known by its tag alone (it runs from the cargo modules), as the Nitro module bundles it
+  '_releases/app1/v1/cargo.js': null,
+  '_releases/app1/v2/release.json': record(
+    'app1',
+    'v2',
+    '2026-12-02T00:00:00.000Z',
+    'runtime',
+    'navigator-1111aaaa.js',
+  ),
+  'app2/navigator.js': `${CARGO_INLINE_LINE}export const navigator = "app2 v2"\n`,
+  'app2/navigator-22222222.js': `${CARGO_INLINE_LINE}export const navigator = "app2 v1"\n`,
+  'app2/mariner-manifest.json': JSON.stringify(
+    manifest('app2', 'inline', { release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' } }),
+  ),
+  'app2/cargo.js': 'export const cargo = () => ({})\n',
+  '_releases/app2/v1/release.json': record('app2', 'v1', '2026-12-01T00:00:00.000Z', 'inline', 'navigator-22222222.js'),
+  '_releases/app2/v1/cargo.js': null,
+  '_releases/app2/v2/release.json': record('app2', 'v2', '2026-12-02T00:00:00.000Z', 'inline', 'navigator-2222bbbb.js'),
+  '_releases/app2/canary.json': JSON.stringify({ release: 'v1', share: 50 }),
+}
+
+const table = (files: Record<string, string | null>): Record<string, BundledFile> =>
+  Object.fromEntries(
+    Object.entries(files).map(([file, text]) => [
+      file,
+      text === null
+        ? { size: 0, etag: 'cargo000' }
+        : { size: text.length, etag: contentTag(text), load: async () => ({ default: text }) },
+    ]),
+  )
+
+/** The bundled cargo modules, and every run they make */
+const cargoTable = () => {
+  const runs: string[] = []
+  const module = (name: string, fail = false): CargoModule => ({
+    cargo: async () => {
+      runs.push(name)
+      if (fail) throw new Error(`${name} failed`)
+      return { from: name }
+    },
+  })
+  const modules: Record<string, CargoModule> = {
+    'app1/cargo.js': module('app1 live'),
+    '_releases/app1/v1/cargo.js': module('app1 v1'),
+    'app2/cargo.js': module('app2 live'),
+    '_releases/app2/v1/cargo.js': module('app2 v1'),
+  }
+  return { runs, modules }
+}
+
+const handlerOf = (options: Partial<MarinerHandlerOptions> = {}, files: MarinerFiles = bundledFiles(table(DIST))) => {
+  const { runs, modules } = cargoTable()
+  const loads: string[] = []
+  const handler = createHandler({
+    files,
+    cargo: async (file) => {
+      loads.push(file)
+      if (!Object.hasOwn(modules, file)) throw new Error(`${file} is not bundled`)
+      return modules[file]
+    },
+    releaseTtl: 0,
+    ...options,
+  })
+  const get = (url: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
+    handler(new Request(`http://localhost${url}`, { headers, ...init }))
+  return { handler, get, runs, loads }
+}
+
+const data = async (response: Response) => JSON.parse(/^export default (.*);\n$/.exec(await response.text())![1])
+const inlineData = async (response: Response) =>
+  JSON.parse(/^const __MARINER_CARGO__=(.*);\n/.exec(await response.text())![1])
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('createHandler over bundled files', () => {
+  it('serves the files with their headers, and never the release records', async () => {
+    const { get } = handlerOf()
+    const navigator = await get('/app1/navigator.js', { Origin: 'https://host.test' })
+    expect(navigator.status).toBe(200)
+    expect(await navigator.text()).toBe('export const navigator = "app1 v2"\n')
+    expect(Object.fromEntries(navigator.headers)).toMatchObject({
+      'access-control-allow-origin': 'https://host.test',
+      'access-control-allow-credentials': 'true',
+      'cache-control': 'no-cache',
+      'content-type': 'application/javascript; charset=utf-8',
+      etag: `"${contentTag(DIST['app1/navigator.js']!)}"`,
+      vary: 'Origin, Cookie, Mariner-Release',
+    })
+    const notModified = await get('/app1/navigator.js', { 'If-None-Match': navigator.headers.get('etag')! })
+    expect(notModified.status).toBe(304)
+    expect((await get('/app1/chunk-Ab12.js')).headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
+    const hidden = [
+      '/_releases/app1/v1/release.json',
+      '/_releases/app1/v1/cargo.js',
+      '/_releases',
+      '/app1/..%2f_releases/app1/v1/release.json',
+      '/app1/x%2f..%2f..%2f_releases/app1/v1/cargo.js',
+    ]
+    for (const url of hidden) {
+      expect((await get(url)).status, url).toBe(404)
+    }
+    expect((await get('/app1/../../etc/passwd')).status).toBe(404)
+    const head = await get('/app1/navigator.js', {}, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(await head.text()).toBe('')
+    expect((await get('/app1/navigator.js', {}, { method: 'POST' })).status).toBe(405)
+  })
+
+  it('runs the cargo per request from the cargo modules, a release`s from its own (known by its tag alone)', async () => {
+    const { get, runs, loads } = handlerOf({ overrides: true })
+    for (let i = 0; i < 3; i++) expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'app1 live' })
+    expect(await data(await get('/app1/cargo-data.js', { 'Mariner-Release': 'app1@v1' }))).toEqual({ from: 'app1 v1' })
+    expect(runs).toEqual(['app1 live', 'app1 live', 'app1 live', 'app1 v1'])
+    // Each module loaded once
+    expect(loads).toEqual(['app1/cargo.js', '_releases/app1/v1/cargo.js'])
+    const response = await get('/app1/cargo-data.js')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('etag')).toBeNull()
+  })
+
+  it('answers an inline app`s navigator.js with the data of its canary side', async () => {
+    const { get } = handlerOf()
+    const sides = new Set<string>()
+    for (const seed of ['a', 'b', 'c', 'd', 'e', 'f']) {
+      const response = await get('/app2/navigator.js', { Cookie: `mariner_seed=${seed}` })
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('set-cookie')).toBeNull()
+      sides.add((await inlineData(response)).from)
+    }
+    expect(sides).toEqual(new Set(['app2 live', 'app2 v1']))
+    // No seed yet: one is drawn and kept
+    const drawn = await get('/app2/navigator.js')
+    expect(drawn.headers.get('set-cookie')).toMatch(
+      /^mariner_seed=[\w-]+; Max-Age=2592000; Path=\/; SameSite=Lax; HttpOnly$/,
+    )
+  })
+
+  it('takes canaries from its options in place of the dir`s canary.json', async () => {
+    const none = handlerOf({ canary: { app2: null } })
+    const response = await none.get('/app2/navigator.js')
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect((await inlineData(response)).from).toBe('app2 live')
+    const all = handlerOf({ canary: { app1: { release: 'v1', share: 100 } } })
+    const app1 = await all.get('/app1/navigator.js', { Cookie: 'mariner_seed=x' })
+    expect(await app1.text()).toBe('export const navigator = "app1 v1"\n')
+  })
+
+  it('leaves CORS to something in front with cors: false', async () => {
+    const { get } = handlerOf({ cors: false })
+    const response = await get('/app1/navigator.js', { Origin: 'https://host.test' })
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
+    expect(response.headers.get('vary')).toBe('Cookie, Mariner-Release')
+    expect((await get('/app1/navigator.js', { Origin: 'https://host.test' }, { method: 'OPTIONS' })).status).toBe(405)
+  })
+
+  it('needs files, or the disk part, and answers no preview pages without the preview part', async () => {
+    expect(() => createHandler({ dist: 'dist' })).toThrow(/createMarinerHandler/)
+    const { get } = handlerOf({ preview: true })
+    expect((await get('/_preview/')).status).toBe(404)
+  })
+
+  it('answers 500 when a file cannot be read, and goes on', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const files = bundledFiles(table(DIST))
+    const failing: MarinerFiles = {
+      ...files,
+      read: async (file) => {
+        if (file === 'app1/chunk-Ab12.js') throw new Error('storage down')
+        return files.read(file)
+      },
+    }
+    const { get } = handlerOf({}, failing)
+    expect((await get('/app1/chunk-Ab12.js')).status).toBe(500)
+    expect(error).toHaveBeenCalledOnce()
+    expect((await get('/app1/navigator.js')).status).toBe(200)
+  })
+})
+
+describe('createHandler under a cache in front (the cached context)', () => {
+  const keyed: MarinerCacheKey = {
+    cookies: ['mariner_release', 'mariner_seed'],
+    headers: ['mariner-release'],
+    query: ['mariner', 'mariner_seed'],
+  }
+
+  it('leaves Cache-Control and Vary to the cache when it keys all the choice reads', async () => {
+    const { handler, runs } = handlerOf({ overrides: true })
+    const response = await handler(new Request('http://localhost/app1/cargo-data.js'), { cached: keyed })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBeNull()
+    expect(response.headers.get('vary')).toBeNull()
+    expect(runs).toEqual(['app1 live'])
+  })
+
+  it('answers no-store (and says so once) when the cache leaves something the choice reads unkeyed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { handler } = handlerOf({ overrides: true })
+    const cached: MarinerCacheKey = { cookies: ['session'], headers: [], query: [] }
+    for (let i = 0; i < 2; i++) {
+      const response = await handler(new Request('http://localhost/app1/cargo-data.js'), { cached })
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('vary')).toBe('Cookie, Mariner-Release')
+    }
+    expect(warn).toHaveBeenCalledOnce()
+    expect(warn.mock.calls[0][0]).toContain('the mariner-release header, the mariner_release cookie')
+  })
+
+  it('needs nothing keyed for a choice nothing makes (overrides off, no canary)', async () => {
+    const { handler } = handlerOf()
+    const cached: MarinerCacheKey = { cookies: [], headers: [], query: [] }
+    const response = await handler(new Request('http://localhost/app1/cargo-data.js'), { cached })
+    expect(response.headers.get('cache-control')).toBeNull()
+  })
+
+  it('never lets a cache keep a failed run, or a response that draws a canary seed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = createHandler({
+      files: bundledFiles(table(DIST)),
+      cargo: async () => ({
+        cargo: () => {
+          throw new Error('down')
+        },
+      }),
+    })
+    const failed = await failing(new Request('http://localhost/app1/cargo-data.js'), { cached: keyed })
+    expect(await failed.text()).toBe('export default null;\n')
+    expect(failed.headers.get('cache-control')).toBe('no-store')
+
+    const { handler } = handlerOf()
+    const drawn = await handler(new Request('http://localhost/app2/navigator.js'), { cached: keyed })
+    expect(drawn.headers.get('set-cookie')).toMatch(/^mariner_seed=/)
+    expect(drawn.headers.get('cache-control')).toBe('no-store')
+    const seeded = await handler(
+      new Request('http://localhost/app2/navigator.js', { headers: { Cookie: 'mariner_seed=a' } }),
+      {
+        cached: keyed,
+      },
+    )
+    expect(seeded.headers.get('cache-control')).toBeNull()
+    expect(seeded.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('answers no 304 itself, sends `*` unless the cache keys Origin, and says a revalidated file is never cached', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { handler } = handlerOf()
+    const first = await handler(new Request('http://localhost/app1/navigator.js'))
+    const again = await handler(
+      new Request('http://localhost/app1/navigator.js', {
+        headers: { 'If-None-Match': first.headers.get('etag')!, Origin: 'https://host.test' },
+      }),
+      { cached: keyed },
+    )
+    expect(again.status).toBe(200)
+    expect(again.headers.get('access-control-allow-origin')).toBe('*')
+    expect(again.headers.get('vary')).toBe('Cookie, Mariner-Release')
+    const byOrigin = await handler(
+      new Request('http://localhost/app1/navigator.js', { headers: { Origin: 'https://host.test' } }),
+      { cached: { ...keyed, headers: ['origin'] } },
+    )
+    expect(byOrigin.headers.get('access-control-allow-origin')).toBe('https://host.test')
+    expect(byOrigin.headers.get('vary')).toBe('Origin, Cookie, Mariner-Release')
+    expect(warn).toHaveBeenCalledOnce()
+    expect(warn.mock.calls[0][0]).toBe(
+      '[mariner] /app1/navigator.js: a cache rule applies, but every load revalidates it (no-cache): nothing is cached',
+    )
+  })
+})

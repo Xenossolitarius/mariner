@@ -1,6 +1,6 @@
 // The <mariner-island> element. This file and index.ts are built into one browser module with no
 // imports (`dist/island/index.mjs`, served as `mariner-island.js`): import types only, nothing at runtime
-import type { AnyProps, MountedNavigator } from '../navigator/types'
+import type { AnyProps, MarinerPage, MountedNavigator } from '../navigator/types'
 
 /** The element's tag */
 export const ISLAND_TAG = 'mariner-island'
@@ -15,9 +15,10 @@ export type IslandLoading = 'eager' | 'visible' | 'idle'
 export type IslandEventDetail = { name: string; src: string; release?: string }
 
 /**
- * Where an island failed: its `props` are not a JSON object, it has neither `name` nor `src`, the
- * navigator module did not load (or not within `timeout`), it exports no `navigator` with `mount`, `mount`,
- * `update` or `unmount` threw, or the app failed later (`render`: what the adapters report as `mariner:error`)
+ * Where an island failed: its `props` (the attribute, or its JSON script) are not a JSON object, it has
+ * neither `name` nor `src`, the navigator module did not load (or not within `timeout`), it exports no
+ * `navigator` with `mount`, `mount`, `update` or `unmount` threw, or the app failed later (`render`: what the
+ * adapters report as `mariner:error`)
  */
 export type IslandErrorPhase = 'props' | 'src' | 'import' | 'navigator' | 'mount' | 'render' | 'update' | 'unmount'
 
@@ -108,9 +109,32 @@ const withTimeout = <T>(promise: Promise<T>, ms: number, url: string) =>
 /** `performance.now()`, or 0 without `performance` */
 const now = () => (typeof performance === 'undefined' ? 0 : performance.now())
 
+/** What the page's import map noted (`window.__MARINER__`) */
+const page = () => (globalThis as { __MARINER__?: MarinerPage }).__MARINER__
+
 /** The release `app` runs, when the page's import map says (`window.__MARINER__.releases`; the adapters' copy) */
-const releaseOf = (app: string): string | undefined =>
-  (globalThis as { __MARINER__?: { releases?: Record<string, string> } }).__MARINER__?.releases?.[app]
+const releaseOf = (app: string): string | undefined => page()?.releases?.[app]
+
+/** The `cargo-data.js` URLs preloaded already */
+const preloaded = new Set<string>()
+
+/**
+ * An app with runtime cargo (the import map notes it, `window.__MARINER__.cargo`): its `cargo-data.js` loads
+ * with its navigator, not after it. A module preload with the credentials mode and nonce of this module's own
+ * script, as the navigator's import of it will have, so that import reuses the module the preload fetched
+ */
+const preloadCargo = (app: string, url: string) => {
+  const href = new URL('cargo-data.js', url).href
+  if (page()?.cargo?.[app] !== 'runtime' || preloaded.has(href)) return
+  preloaded.add(href)
+  const link = document.createElement('link')
+  const script = [...document.scripts].find((one) => one.src === moduleUrl)
+  link.rel = 'modulepreload'
+  link.href = href
+  if (script?.crossOrigin) link.crossOrigin = script.crossOrigin
+  if (script?.nonce) link.nonce = script.nonce
+  document.head.append(link)
+}
 
 /**
  * Measures `mariner:{app}:{phase}` from `start` until now (`performance.measure`), with the release when the
@@ -147,6 +171,7 @@ const warnedV1 = new Set<string>()
 export const resetIslands = () => {
   modules.clear()
   warnedV1.clear()
+  preloaded.clear()
   configuredBase = undefined
 }
 
@@ -168,6 +193,15 @@ export const parseProps = (json: string | null): AnyProps => {
   }
   return value as AnyProps
 }
+
+/**
+ * A child holding the island's props as a template writes them: `<script type="application/json">` (one whose
+ * `data-mariner` names another use, such as `cargo`, is not props)
+ */
+const isPropsScript = (node: Node): node is HTMLScriptElement =>
+  (node as Element).localName === 'script' &&
+  (node as HTMLScriptElement).type.toLowerCase() === 'application/json' &&
+  ((node as HTMLElement).dataset.mariner ?? 'props') === 'props'
 
 /** Calls `load` once the element is in view; returns how to stop waiting */
 const whenVisible = (element: Element, load: () => void) => {
@@ -211,9 +245,10 @@ const ElementBase: typeof HTMLElement =
 /**
  * `<mariner-island name="app1" props='{"title":"Hi"}' loading="visible">fallback</mariner-island>`: mounts
  * an app's navigator into itself (the light DOM, so the app's styles apply). The children are the
- * fallback: they show until the app replaces them, and stay when it fails. A change to `props` (the
- * attribute, as JSON, or the property, any object) updates the app; a change to `name` or `src` mounts
- * the other app; removing the element unmounts it (moving it within one task does not). `timeout` (ms)
+ * fallback: they show until the app replaces them, and stay when it fails. Without a `props` attribute (or
+ * property), a `<script type="application/json">` child holds the props, read once before the app mounts. A
+ * change to `props` (the attribute, as JSON, or the property, any object) updates the app; a change to `name`
+ * or `src` mounts the other app; removing the element unmounts it (moving it within one task does not). `timeout` (ms)
  * gives up on a navigator module that takes longer. It dispatches `mariner-island:mount` once mounted and
  * `mariner-island:error` when anything fails, the errors the adapters report (`mariner:error`) included
  * (both bubble)
@@ -222,7 +257,9 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   static observedAttributes = ['name', 'src', 'props']
 
   #props: AnyProps = {}
-  /** Why the `props` attribute is not a JSON object: nothing mounts until it is */
+  /** The `props` property was set: a props script does not count */
+  #propsSet = false
+  /** Why the `props` attribute (or script) is not a JSON object: nothing mounts until it is */
   #propsError: unknown = null
   #handle: MountedNavigator | null = null
   /** The navigator URL of the app mounted or loading */
@@ -263,6 +300,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
 
   set props(value: IslandProps<Name>) {
     this.#props = { ...(value ?? {}) }
+    this.#propsSet = true
     this.#propsError = null
     if (this.#started && this.#blockedByProps) this.#restart()
     else this.#update()
@@ -279,6 +317,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
       const value = (this as { props?: AnyProps }).props
       delete (this as { props?: AnyProps }).props
       this.#props = { ...(value ?? {}) }
+      this.#propsSet = true
       this.#propsError = null
     }
     this.#start()
@@ -350,8 +389,18 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
 
   #begin(run: number) {
     // The children are the fallback; an app loaded before left the element empty: show them again
-    if (this.#fallback === null) this.#fallback = [...this.childNodes]
-    else if (!this.hasChildNodes()) this.replaceChildren(...this.#fallback)
+    if (this.#fallback === null) {
+      this.#fallback = [...this.childNodes]
+      // The props a template wrote as a JSON script, when nothing else gave any (the attribute wins)
+      const script = this.#fallback.find(isPropsScript)
+      if (script && !this.#propsSet && !this.hasAttribute('props')) {
+        try {
+          this.#props = parseProps(script.textContent)
+        } catch (error) {
+          this.#propsError = error
+        }
+      }
+    } else if (!this.hasChildNodes()) this.replaceChildren(...this.#fallback)
 
     const url = navigatorUrl(this.getAttribute('name'), this.getAttribute('src'))
     this.#url = url ?? ''
@@ -379,6 +428,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     let module: NavigatorModule
     const start = now()
     const timeout = Number(this.getAttribute('timeout'))
+    preloadCargo(this.getAttribute('name') ?? '', url)
     try {
       module = await (timeout > 0 ? withTimeout(importNavigator(url), timeout, url) : importNavigator(url))
     } catch (error) {

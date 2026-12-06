@@ -57,7 +57,9 @@ test.describe('preview pages — sail serve --preview', () => {
     expect(errors).toEqual([])
   })
 
-  test('the panel updates props and adds instances of a built app; its cargo was baked in', async ({ page }) => {
+  test('the panel updates props and adds instances of a built app; its cargo is in its code (build)', async ({
+    page,
+  }) => {
     await page.goto(`${SERVE}/_preview/app1`)
     const island = '#mariner-preview-app1-1'
     await expect(counter(page, island)).toHaveText('count is 0', { timeout: 15000 })
@@ -76,7 +78,7 @@ test.describe('preview pages — sail serve --preview', () => {
 
     const cargo = panel(page).locator('.app[data-app="app1"] .cargo-details')
     await cargo.locator('summary').click()
-    await expect(cargo.locator('.state')).toHaveText('Baked into navigator.js by the build')
+    await expect(cargo.locator('.state')).toHaveText('In navigator.js since the build (cargo mode build)')
   })
 
   test("the build's own files are served as they are", async ({ request }) => {

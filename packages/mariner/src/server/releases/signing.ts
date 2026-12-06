@@ -1,4 +1,4 @@
-import crypto from 'node:crypto'
+import { base64url, constantTimeEqual, hmacSha256 } from '../utils/sha256'
 import { CURRENT, isReleaseId } from './ids'
 
 /**
@@ -10,7 +10,7 @@ import { CURRENT, isReleaseId } from './ids'
  */
 
 const signature = (secret: string, app: string, id: string, expires: number) =>
-  crypto.createHmac('sha256', secret).update(`${app}@${id}.${expires}`).digest().subarray(0, 16).toString('base64url')
+  base64url(hmacSha256(secret, `${app}@${id}.${expires}`).subarray(0, 16))
 
 /** A signed override value for `app`: `{id}.{expires}.{signature}` (`expires`: Unix seconds) */
 export const signOverride = (secret: string, app: string, id: string, expires: number) =>
@@ -31,9 +31,7 @@ export const checkOverride = (secret: string, app: string, value: string, now = 
   const expiresText = value.slice(middle + 1, last)
   if (middle < 1 || !/^\d{1,12}$/.test(expiresText) || !isReleaseId(id)) return { problem: 'unsigned' }
   const expires = Number(expiresText)
-  const given = Buffer.from(value.slice(last + 1))
-  const expected = Buffer.from(signature(secret, app, id, expires))
-  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return { problem: 'invalid' }
+  if (!constantTimeEqual(value.slice(last + 1), signature(secret, app, id, expires))) return { problem: 'invalid' }
   if (expires * 1000 < now) return { problem: 'expired' }
   return { id, expires }
 }

@@ -252,6 +252,26 @@ export const MAP_NAMES_FIX = 'sail link (sail build writes it too)'
 export const MAP_NAMES_IN_POINTER_DIR = (file: string) =>
   `${file} is a linked build's names-only map, in an --import-map dir`
 
+// Cargo
+
+export const CARGO_NONE = (dir: string) => `${dir}: no app gets its cargo per request (cargo mode build: in its code)`
+
+export const CARGO_PER_REQUEST = (dir: string, apps: string[]) =>
+  `${dir}: sail serve runs the cargo of ${apps.join(', ')} per request (on a static host inline cargo is null and there is no cargo-data.js)`
+
+export const CARGO_PROBLEMS = 'Cargo that cannot be delivered as configured or built'
+
+export const CARGO_CONFIG_PROBLEM = (folder: string, configFile: string, problem: string) =>
+  `${folder}/${configFile}: ${problem}`
+
+export const CARGO_FILE_MISSING = (app: string, mode: string) =>
+  `${app}: built with ${mode} cargo, but its cargo.js is missing (sail serve has nothing to run)`
+
+export const CARGO_LINE_MISSING = (app: string) =>
+  `${app}: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)`
+
+export const CARGO_FIX = "cargo: { mode: 'build' | 'runtime' | 'inline' } in mariner.config, then sail build"
+
 // Releases
 
 export const RELEASES_NONE = (dir: string) => `${dir}: no releases (sail build records one per app)`

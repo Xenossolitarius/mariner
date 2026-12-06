@@ -3,10 +3,10 @@ import { test, expect } from './setup'
 // E2E tests for the cargo system.
 //
 // Dev mode (port 3000): cargo plugin runs per-request via Vite transform,
-// replaces useCargo() with baked JSON in the navigator response.
+// replaces useCargo() with the cargo's JSON in the navigator response.
 //
-// Serve mode (port 4200): the SSR-built navigator imports /<app>/cargo-data.js, which the
-// serve server answers per request by running the app's cargo function.
+// Serve mode (port 4200): the navigator built with runtime cargo imports /<app>/cargo-data.js,
+// which the serve server answers per request by running the app's cargo function.
 
 import { VUE_IMPORTMAP, fetchNavigatorCode } from './helpers'
 
@@ -72,7 +72,7 @@ test.describe('cargo — serve mode (per-request cargo-data module)', () => {
   test('app1 navigator imports its cargo from /app1/cargo-data.js', async ({ request }) => {
     const code = await fetchNavigatorCode(request, `${SERVE}/app1/navigator.js`)
     expect(code).toContain('/app1/cargo-data.js')
-    // The data is never baked into the (immutable) navigator module
+    // The data is never in the navigator module itself
     expect(code).not.toContain('Hello from server')
   })
 
