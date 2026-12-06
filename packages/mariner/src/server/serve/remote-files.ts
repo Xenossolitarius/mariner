@@ -1,0 +1,258 @@
+import { FILES } from '../../constants'
+import { namesOnlyMapApps } from '../import-map/scripts'
+import type { ReleaseIndex } from '../releases/types'
+import { contentTag } from '../utils/sha256'
+import type { CargoLoader } from './cargo-cache'
+import type { MarinerFileInfo, MarinerFiles } from './files'
+
+// The dist dir on another server: a static host, a bucket, a CDN (`createMarinerHandler({ origin })`, the Nitro
+// module's `origin`), read over fetch. So the handler runs at the edge in front of the host it reads: the
+// release choice, canaries and overrides there, the files from the host. No imports of Node
+
+export type RemoteFilesOptions = {
+  /**
+   * Headers for every request to the origin: an `Authorization` for a private bucket. A function is called for
+   * each request (a token that rotates)
+   */
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>)
+  /** The fetch to use; default the global one */
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>
+  /**
+   * How long a file that may change (a manifest, a release record, `navigator.js`, the import map) is used
+   * before the origin is asked again (with `If-None-Match`), in ms. Default 1000. The content-hashed files the
+   * handler names are kept without asking again
+   */
+  ttl?: number
+  /** How many bytes of files it keeps in memory (the least recently used go first). Default 32 MiB */
+  maxBytes?: number
+  /**
+   * The apps' dirs, when the origin has no release index (`_releases/mariner-releases.json`) and no import map
+   * to find them by: a static host lists no directories
+   */
+  apps?: string[]
+}
+
+/** A file as the origin last answered it: its bytes (null: none), and what to revalidate it with */
+type Entry = {
+  bytes: Uint8Array | null
+  info: MarinerFileInfo | null
+  /** When the origin last said so (ms) */
+  checked: number
+  etag?: string
+  lastModified?: string
+}
+
+/** A path as a URL path: each segment encoded, `@` kept (`_shared/vue@3/…`) */
+const urlPath = (file: string) =>
+  file
+    .split('/')
+    .map((segment) => encodeURIComponent(segment).replace(/%40/g, '@'))
+    .join('/')
+
+/**
+ * The dist dir at `origin` (`https://static.example.com/cdn/`: what `sail build` wrote to `{dist}/{rootBase}`,
+ * uploaded as it is), read over fetch: a missing file is a `404` (or `410`), a refused one (`401`, `403`)
+ * counts as missing and is said once. Each file is fetched when first asked for and kept: the content-hashed
+ * ones the handler names (`immutable`) until memory runs short, the others for `ttl`, then revalidated. While
+ * the origin cannot be reached (or answers `5xx`), the copy it has is used. `list` reads what the dir says
+ * of itself: the release index, the import map, the island runtime's record (a static host lists nothing)
+ */
+export const remoteFiles = (origin: string | URL, options: RemoteFilesOptions = {}): MarinerFiles => {
+  const base = new URL(origin)
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  const request = options.fetch ?? ((input: URL, init: RequestInit) => fetch(input, init))
+  const ttl = options.ttl ?? 1000
+  const maxBytes = options.maxBytes ?? 32 * 1024 * 1024
+  const entries = new Map<string, Entry>()
+  const pending = new Map<string, Promise<Entry>>()
+  let immutable: ReadonlySet<string> = new Set()
+  let held = 0
+  const refused = new Set<number>()
+
+  const sizeOf = (entry: Entry) => entry.bytes?.length ?? 0
+  /** Keeps an entry as the most recently used, dropping the least recently used past `maxBytes` */
+  const keep = (file: string, entry: Entry) => {
+    const old = entries.get(file)
+    if (old) {
+      held -= sizeOf(old)
+      entries.delete(file)
+    }
+    entries.set(file, entry)
+    held += sizeOf(entry)
+    for (const [oldest, kept] of entries) {
+      if (held <= maxBytes) break
+      if (oldest === file) continue
+      entries.delete(oldest)
+      held -= sizeOf(kept)
+    }
+  }
+
+  const ask = async (file: string, known: Entry | undefined): Promise<Entry> => {
+    const url = new URL(urlPath(file), base)
+    const given = typeof options.headers === 'function' ? await options.headers() : options.headers
+    const headers = new Headers(given)
+    if (known?.bytes && known.etag) headers.set('If-None-Match', known.etag)
+    else if (known?.bytes && known.lastModified) headers.set('If-Modified-Since', known.lastModified)
+    const now = Date.now()
+    let response: Response
+    try {
+      response = await request(url, { headers })
+    } catch (error) {
+      // Unreachable: the copy it has, else the failure
+      if (known) return { ...known, checked: now }
+      throw error
+    }
+    if (response.status === 304 && known) return { ...known, checked: now }
+    if (response.ok) {
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return {
+        bytes,
+        info: { size: bytes.length, etag: contentTag(bytes) },
+        checked: now,
+        ...(response.headers.get('etag') && { etag: response.headers.get('etag')! }),
+        ...(response.headers.get('last-modified') && { lastModified: response.headers.get('last-modified')! }),
+      }
+    }
+    await response.body?.cancel()
+    if (response.status === 404 || response.status === 410) return { bytes: null, info: null, checked: now }
+    if (response.status === 401 || response.status === 403) {
+      if (!refused.has(response.status)) {
+        refused.add(response.status)
+        console.warn(
+          `[mariner] The origin refused ${url.href} (${response.status}): a private bucket needs its credentials in the origin's headers`,
+        )
+      }
+      return { bytes: null, info: null, checked: now }
+    }
+    if (known) return { ...known, checked: now }
+    throw new Error(`[mariner] The origin answered ${url.href} with ${response.status}`)
+  }
+
+  /** The file as the origin has it: kept, or asked for (once, however many requests want it at the time) */
+  const entryOf = (file: string): Promise<Entry> => {
+    const known = entries.get(file)
+    if (known && ((known.bytes && immutable.has(file)) || Date.now() - known.checked < ttl)) {
+      keep(file, known)
+      return Promise.resolve(known)
+    }
+    let asking = pending.get(file)
+    if (!asking) {
+      asking = ask(file, known).then(
+        (entry) => {
+          keep(file, entry)
+          pending.delete(file)
+          return entry
+        },
+        (error: unknown) => {
+          pending.delete(file)
+          throw error
+        },
+      )
+      pending.set(file, asking)
+    }
+    return asking
+  }
+
+  const text = async (file: string) => {
+    const { bytes } = await entryOf(file)
+    return bytes ? new TextDecoder().decode(bytes) : null
+  }
+  const json = async <T>(file: string): Promise<T | null> => {
+    const source = await text(file)
+    try {
+      return source === null ? null : (JSON.parse(source) as T)
+    } catch {
+      return null
+    }
+  }
+  const index = () =>
+    json<ReleaseIndex & { shared?: Record<string, { releases?: { id: string }[] }> }>(
+      `${FILES.releasesDir}/${FILES.releasesIndex}`,
+    )
+
+  /** The dir's top level: the apps the index, the maps and the options name; the shared and release dirs; the island runtime */
+  const topLevel = async () => {
+    const [releases, script, map, island] = await Promise.all([
+      index(),
+      text(`${FILES.importMap}.js`),
+      json<{ imports?: Record<string, string> }>(`${FILES.importMap}.json`),
+      json<{ file?: unknown; map?: unknown }>(FILES.islandRecord),
+    ])
+    const names = new Set<string>([FILES.sharedDir, FILES.releasesDir, ...(options.apps ?? [])])
+    for (const app of Object.keys(releases?.apps ?? {})) names.add(app)
+    for (const app of (script !== null && namesOnlyMapApps(script)) || []) names.add(app)
+    for (const key of Object.keys(map?.imports ?? {})) {
+      if (key.startsWith('navigator:')) names.add(key.slice('navigator:'.length))
+    }
+    for (const file of [island?.file, island?.map]) {
+      if (typeof file === 'string' && !file.includes('/')) names.add(file)
+    }
+    return [...names]
+  }
+
+  return {
+    read: async (file) => (await entryOf(file)).bytes,
+    stat: async (file) => (await entryOf(file)).info,
+    list: async (dir) => {
+      if (dir === '') return topLevel()
+      // Under _releases: the apps and the shared packages the index has, and their releases
+      const [top, owner, ...rest] = dir.split('/')
+      if (top !== FILES.releasesDir) return []
+      const releases = await index()
+      const ids = (history: { releases?: { id: string }[] } | undefined) =>
+        (history?.releases ?? []).map((release) => release.id)
+      if (owner === undefined) {
+        return [...Object.keys(releases?.apps ?? {}), ...(releases?.shared ? [FILES.sharedDir] : [])]
+      }
+      if (owner !== FILES.sharedDir) return rest.length === 0 ? ids(releases?.apps[owner]) : []
+      // The packages as a dir holds them: a scope (`@vue`) with its packages below it
+      const shared = releases?.shared ?? {}
+      const below = rest.join('/')
+      if (Object.hasOwn(shared, below)) return ids(shared[below])
+      const prefix = below ? `${below}/` : ''
+      return [
+        ...new Set(
+          Object.keys(shared)
+            .filter((pkg) => pkg.startsWith(prefix))
+            .map((pkg) => pkg.slice(prefix.length).split('/')[0]),
+        ),
+      ]
+    },
+    immutable: (paths) => {
+      immutable = paths
+    },
+  }
+}
+
+/** A `cargo.js` of the dir: an app's (`app1/cargo.js`) or a release's (`_releases/app1/v1/cargo.js`) */
+const CARGO_FILE = new RegExp(`^(?:${FILES.releasesDir}/[^/]+/[^/]+|[^/]+)/${FILES.cargo}\\.js$`)
+
+/** A cargo module of the server's own: it never changes while the server runs */
+const SERVER_CARGO: MarinerFileInfo = { size: 0, etag: 'server' }
+
+/** `createMarinerHandler`'s `origin`: the dir's URL, or it with how to read it */
+export type MarinerOrigin = string | ({ url: string } & RemoteFilesOptions)
+
+/**
+ * The files of an origin for the handler, the code it runs aside: a `cargo.js` is never read from the origin
+ * (the handler would import code a static host serves), only from the cargo modules the server has (`cargo`,
+ * the Nitro module bundles them), each there for as long as the server runs
+ */
+export const originFiles = (origin: MarinerOrigin, cargo: CargoLoader | undefined): MarinerFiles => {
+  const { url, ...options } = typeof origin === 'string' ? { url: origin } : origin
+  const remote = remoteFiles(url, options)
+  return {
+    ...remote,
+    read: (file) => (CARGO_FILE.test(file) ? Promise.resolve(null) : remote.read(file)),
+    stat: async (file) => {
+      if (!CARGO_FILE.test(file)) return remote.stat(file)
+      if (!cargo) return null
+      try {
+        await cargo(file, SERVER_CARGO)
+        return SERVER_CARGO
+      } catch {
+        return null
+      }
+    },
+  }
+}

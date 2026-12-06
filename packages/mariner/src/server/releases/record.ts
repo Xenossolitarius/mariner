@@ -15,7 +15,8 @@ import {
   writeCanary,
   writeRecord,
 } from './records'
-import type { ReleaseRecord } from './types'
+import { readPackageManifest } from './shared-releases'
+import type { OwnPins, ReleaseRecord } from './types'
 
 const NAVIGATOR = `${FILES.navigator}.js`
 
@@ -67,6 +68,36 @@ export const releaseManifest = async (distRoot: string, manifest: AppManifest) =
   }
 }
 
+/** The shared package a `_shared` URL is of (`/cdn/_shared/vue@3/index.js` → `vue@3`); null for another URL */
+const packageOfUrl = (url: string) => {
+  const at = url.indexOf(`/${FILES.sharedDir}/`)
+  if (at === -1) return null
+  const parts = url.slice(at + FILES.sharedDir.length + 2).split('/')
+  return parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+}
+
+/**
+ * What a release pins as its build linked it, and the shared releases those files are (`sail rollback
+ * --with-shared` puts them back). None for a release that pins no shared package, or loads them by pointers
+ */
+const ownPins = (distRoot: string, manifest: AppManifest): OwnPins | undefined => {
+  const pins = manifest.pins ?? {}
+  if (manifest.links !== 'pinned' || Object.keys(pins).length === 0) return undefined
+  const shared: Record<string, string> = {}
+  for (const stable of Object.keys(pins)) {
+    const pkg = packageOfUrl(stable)
+    const id = pkg ? readPackageManifest(distRoot, pkg)?.release?.id : undefined
+    if (pkg && id) shared[pkg] = id
+  }
+  return { entry: manifest.entry, files: manifest.files, integrity: manifest.integrity, pins, shared }
+}
+
+/** `own`, for a record (nothing when it pins no shared package) */
+const withOwnPins = (distRoot: string, manifest: AppManifest) => {
+  const own = ownPins(distRoot, manifest)
+  return own ? { own } : {}
+}
+
 /** The same code and files: a build that changed nothing in the app records no new release */
 const sameOutput = (a: AppManifest, b: AppManifest) =>
   a.entry === b.entry && [...a.files].sort().join('\n') === [...b.files].sort().join('\n')
@@ -80,6 +111,11 @@ export type RecordOptions = {
   /** The release goes live (default); `--no-promote`: the one live before stays live */
   promote: boolean
   now: Date
+  /**
+   * The apps live before the build with their own shared modules (`sail rollback --with-shared`,
+   * {@link livesWithShared}): `--no-promote` keeps them so
+   */
+  withShared?: ReadonlySet<string>
 }
 
 export type RecordedRelease = {
@@ -121,6 +157,7 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
         at: at.toISOString(),
         live: at.toISOString(),
         ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+        ...withOwnPins(distRoot, kept.manifest),
         manifest: kept.manifest,
       }
       await saveRecord(distRoot, record)
@@ -148,6 +185,10 @@ const saveRecord = async (distRoot: string, record: ReleaseRecord) => {
   }
 }
 
+/** The apps live with their own shared modules (`sail rollback --with-shared`): their manifest says `ownPins` */
+export const livesWithShared = (distRoot: string, apps: string[]) =>
+  new Set(apps.filter((app) => readAppManifest(distRoot, app)?.ownPins === true))
+
 /**
  * After a build's link step: records a release of each app built (`previous`: each app's live release
  * before the build, from {@link adoptLiveReleases}). Promoted (the default), the new release is live and
@@ -168,10 +209,12 @@ export const recordReleases = async (
     const before = previous.get(app) ?? null
     const kept = await releaseManifest(distRoot, manifest)
     const beforeRecord = before === null ? null : readRecord(distRoot, app, before)
+    // `--no-promote` keeps an app live with its own shared modules so
+    const keepOwn = !options.promote && options.withShared?.has(app) === true
 
     // The build changed nothing: the live release stays, recorded once
     if (options.id === undefined && beforeRecord && sameOutput(beforeRecord.manifest, kept.manifest)) {
-      await writeLiveFiles(distRoot, beforeRecord)
+      await writeLiveFiles(distRoot, beforeRecord, keepOwn)
       recorded.push({ name: app, id: before!, recorded: false, live: true, previous: before })
       continue
     }
@@ -185,6 +228,7 @@ export const recordReleases = async (
       // Built again under the live release's id, it stays live
       ...((options.promote || before === id) && { live: options.promote ? at : (beforeRecord?.live ?? at) }),
       ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+      ...withOwnPins(distRoot, kept.manifest),
       manifest: kept.manifest,
     }
     await saveRecord(distRoot, record)
@@ -195,7 +239,7 @@ export const recordReleases = async (
       if (readCanary(distRoot, app)) await writeCanary(distRoot, app, null)
     } else {
       const back = before === null ? null : before === id ? record : readRecord(distRoot, app, before)
-      if (back) await writeLiveFiles(distRoot, back)
+      if (back) await writeLiveFiles(distRoot, back, keepOwn)
       else await removeLiveFiles(distRoot, app)
     }
     recorded.push({ name: app, id, recorded: true, live: options.promote || before === id, previous: before })

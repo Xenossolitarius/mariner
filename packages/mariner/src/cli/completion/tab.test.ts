@@ -142,7 +142,9 @@ describe("complete, sail's own commands", () => {
 
   it('offers check, with its options', () => {
     expect(sailValues('')).toContain('check')
-    expect(sailValues('check', '--')).toEqual(expect.arrayContaining(['--against', '--dist', '--rootBase', '--json']))
+    expect(sailValues('check', '--')).toEqual(
+      expect.arrayContaining(['--against', '--types', '--all-releases', '--dist', '--rootBase', '--json']),
+    )
   })
 
   it("offers rollback's and promote's apps (built ones first) and the typed app's releases, from --dist/--rootBase", () => {

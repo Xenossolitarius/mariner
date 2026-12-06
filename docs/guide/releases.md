@@ -1,6 +1,6 @@
 # Releases, Rollback and Canary
 
-Every `sail build` records a **release** of each app it builds: the app's code at that build, kept in the dist dir next to the code that is live. With the history in place, an app goes back to an earlier build in one command (`sail rollback`), a build can go live for a share of users first (a canary), a tester can load one build of one app against everything else in production (an override, when you turn them on), and `sail link --prune` can clean old files without breaking a page that still runs them.
+Every `sail build` records a **release** of each app it builds: the app's code at that build, kept in the dist dir next to the code that is live; and of each [shared package](#shared-packages) it builds anew. With the history in place, an app (or a shared package) goes back to an earlier build in one command (`sail rollback`), a build can go live for a share of users first (a canary), a tester can load one build of one app against everything else in production (an override, when you turn them on), and `sail link --prune` can clean old files without breaking a page that still runs them. The choice is made by `sail serve`, the [Nitro module](./nitro), or the same handler [at the edge](#at-the-edge) in front of a static host.
 
 ```bash
 sail build --all --release v1.4.0   # records v1.4.0 of each app; it is live
@@ -8,6 +8,7 @@ sail build -n app1 --release v1.4.1 # records v1.4.1 of app1; it is live
 sail releases app1                  # app1's releases, the live one marked
 sail rollback app1                  # app1 goes back to v1.4.0
 sail promote app1 v1.4.1 --canary 10  # 10% of users get v1.4.1 (sail serve)
+sail rollback vue@3                 # every app goes back to the build of Vue before this one
 ```
 
 ## What a Release Is
@@ -32,6 +33,8 @@ dist/{rootBase}/
       v1.4.0/release.json             # the record: id, time, the manifest as built
       v1.4.1/release.json
       v1.4.1/cargo.js                 # runtime and inline cargo: the release's cargo
+    _shared/
+      vue@3/v1.4.0/release.json       # a build of a shared package: its manifest as built and linked
   app1/
     navigator.js                      # the live release's code (or, --import-map, its pointer)
     navigator-3fa94c1e.js             # each release's entry module, content-hashed
@@ -58,7 +61,9 @@ They refuse, and change nothing, when a file the release needs is not in the dir
 
 "Previous" is the release that went live before the live one, so `sail rollback app1` twice goes back two releases; a release built with `--no-promote` that never went live is skipped.
 
-`sail releases [app]` lists them (`--json` for scripts): id, build time, whether it is live or a canary, and whether its files are all there.
+`sail releases [app]` lists them (`--json` for scripts): id, build time, whether it is live or a canary, and whether its files are all there; the shared packages' releases come after the apps' (`sail releases _shared` lists only those, `sail releases vue@3` one package's).
+
+A rollback puts the app's code back, on the shared packages the dir has now: a linked dir links every release to them, so a page runs one copy of Vue (and one Pinia store) whichever releases of which apps it loads. When the release must run with the packages it was built with (it broke on the new Vue, say), see [`--with-shared`](#an-app-with-the-packages-of-its-build).
 
 ## Building Without Going Live
 
@@ -171,6 +176,70 @@ With `--overrides` it also carries each app's releases, for `?mariner=` override
 
 Both maps note the release each app runs as `window.__MARINER__.releases` (`{ app1: 'v1.4.1' }`): the live one, the canary `sail serve` gave this user, or the release an override picked. The adapters' [performance measures](./navigators#performance-measures) and `mariner:error` events, and an island's events, carry it as `release`, so monitoring can compare a canary with live. A page that loads `navigator.js` without the map has no release to report.
 
+## Shared Packages
+
+A [shared package](./shared-dependencies) is one build per compatibility line (`_shared/vue@3/`) for every app of the dir, so its releases are the dir's, not an app's. A build (or `sail link`) that leaves a package with other files than its live release records a release of it, `_releases/_shared/vue@3/{id}/release.json`: its manifest as built and linked, with the build's `--release` id or the time and a hash of its entries. A build of the package as an earlier release was (the same entries and files) makes that release live again under its id. The package's `mariner-package.json` names its live release, as an app's manifest does. Its modules are content-hashed, so earlier builds stay in `_shared/vue@3/` until `sail link --prune`.
+
+```bash
+sail releases _shared              # every shared package's releases
+sail rollback vue@3                # the build of vue@3 live before this one, for every app
+sail rollback vue@3 v1.4.0         # a release by id
+sail promote vue@3 v1.5.0          # make one live again
+```
+
+A rollback of a package puts its manifest back and links the dir: every app, every release and the other shared packages import that build's modules from then on (renamed where their bytes change; a module a page loaded stays until a prune). The pointers of an `--import-map` dir name its entries again. It refuses, and changes nothing, when a file of that build is gone. A shared package has no canary (`sail promote vue@3 <id> --canary` is refused): the apps on a page load one build of it, pinned in their code, so a share of users cannot get another without a build of every app per side.
+
+The next `sail build` builds the package again from what is installed: a rollback of a package lasts until then. To stay on the earlier version, install it (`pnpm add vue@3.5.12`); its build is the earlier release again, under its id.
+
+### An App With the Packages of Its Build
+
+Each app release also notes, as built, the shared modules it pinned and the shared releases those are (`own` in its record). `sail rollback app1 v1.4.0 --with-shared` (or `sail promote … --with-shared`) puts that build back as it ran: the app's own modules pinned to the shared packages of its build, the other apps unchanged.
+
+```bash
+sail rollback app1 v1.4.0 --with-shared   # app1 runs on the Vue it was built with
+sail promote app1 v1.4.0                  # back on the dir's Vue
+```
+
+It is not the default, because the page then has two builds of each package app1 pinned differently: two copies of Vue, and a Pinia store or a context that another app shares is not shared with app1 any more. It is for an app that cannot run on the new packages, until it is fixed. The app's manifest says so (`ownPins`): `sail link` leaves its modules as they are, `sail doctor` warns while it lasts, `sail serve` runs that build, a `--no-promote` build keeps it, and the next build of the app (or `sail promote` without `--with-shared`) links it to the dir's packages again. A release without shared imports, or one loading them by pointer (`--import-map`), has nothing to put back: `--with-shared` refuses it, and refuses `--canary` (a canary runs on the packages the dir has).
+
+`sail link --prune` keeps, per package, the live release, the last `--keep` and those within `--grace`, and every shared release a kept app release pins as built, with their files.
+
+## At the Edge
+
+The handler that makes the choice (`sail serve`'s) can run in front of the static host the dist dir is uploaded to: [`createMarinerHandler({ origin })`](../api/server#createmarinerhandler) reads the dir over fetch (a bucket, a CDN, any static server), on Workers, Deno, Bun or Node, and the [Nitro module](./nitro)'s `origin` option does the same in a Nitro server. Canaries, overrides, rollbacks and promotes then work against a static deploy: `sail rollback` runs where the dir is (or on a copy, then upload `{app}/`, `_shared/` and `_releases/`), and the edge sees it within its TTL.
+
+```ts
+// A Worker in front of the bucket the dist dir is uploaded to
+import { createMarinerHandler } from 'mariner-fe/server'
+
+const handler = createMarinerHandler({
+  origin: 'https://static.example.com/mfe/', // what sail build wrote to dist/mfe/, uploaded as it is
+  rootBase: 'mfe',
+})
+
+export default { fetch: (request: Request) => handler(request) }
+```
+
+What it reads, and how often: every file once when first asked for. The content-hashed ones the records name are kept (32 MiB by default, the least recently used going first); the rest (manifests, records, `canary.json`, `navigator.js`, the maps) are asked again with `If-None-Match` after `ttl` (1 s by default), so a rollback on the origin shows within a second or two. While the origin cannot be reached, or answers `5xx`, what it has is used. A static host lists no directories: the apps and releases are found from `_releases/mariner-releases.json` (which every build and `sail link` write), the maps and `mariner-island.json`; a dir without them gives the apps in `apps`.
+
+Security, with a remote origin:
+
+- **Code is never read from the origin.** A `cargo.js` there is ignored: the handler would run code a static host serves. Runtime and inline cargo run from the cargo modules the server has (`cargo`, which the Nitro module bundles from a local copy of the dir); without them the data is `null`, `cargo-data.js` and an inline `navigator.js` say so with `no-store`, and the handler warns once per app. Apps with `build` cargo need nothing.
+- **`_releases/` and `cargo.js` are public on a static host.** The handler answers them `404`, but the origin itself serves what was uploaded: release ids, build times and the manifests are readable by anyone who guesses the URL, and so is a `cargo.js`, which is server code. Don't upload `cargo.js` files (`{app}/cargo.js`, `_releases/{app}/{id}/cargo.js`) to a public origin: keep them where the server is built. If the history must not be public, make the origin private and give the handler its credentials (`headers`: an `Authorization`, a function for a token that rotates; a refused file counts as missing and is said once).
+- **Overrides** at the edge are as on `sail serve`: off by default, signed with `overrideSecret`.
+
+## What Works Where
+
+|                                          | Canary                                | Overrides                                 | Rollback / promote                | Runtime / inline cargo               |
+| ---------------------------------------- | ------------------------------------- | ----------------------------------------- | --------------------------------- | ------------------------------------ |
+| Static host, linked build                | No (needs a server)                   | `?mariner=` with `sail build --overrides` | Yes: rewrites the app's files     | `null` (build cargo works)           |
+| Static host, `--import-map`              | No                                    | `?mariner=` with `--overrides`            | Yes, the map written again        | `null`                               |
+| `sail serve` (either kind)               | Yes                                   | Header, cookie, endpoint, `?mariner=`     | Yes, within a second              | Yes, per request                     |
+| Nitro module                             | Yes (`canary` option, or a new build) | Yes                                       | A new `nitro build` (or `origin`) | Yes, bundled                         |
+| Edge, `createMarinerHandler({ origin })` | Yes                                   | Yes                                       | Yes, within `ttl`                 | From the server's cargo modules only |
+
+An `inline` cargo app is a choice per request in every served mode: its `navigator.js` is answered with the data of the release the request runs, and each release's copy (`navigator-[hash].js`) with its own release's data when the request may run it (an override, the live one, the canary's), else `null` (`no-store`); a static host serves them with `null`. An [island page without `importmap.js`](./islands#release-choice-without-a-map) asks the server for its choice; on a static host it loads each app's `navigator.js`.
+
 ## Pruning
 
 ```bash
@@ -181,19 +250,22 @@ sail link --prune --keep 10 --grace 14d  # keep more
 
 `sail link --prune` links the dir (as `sail link` does), then deletes what Mariner wrote that nothing kept needs:
 
-- **Releases kept**, per app: the live one, a canary, the last `--keep` (default 5) by build time, and any built or live within `--grace` (default `7d`; `12h`, `30m` and `0` work too).
+- **Releases kept**, per app: the live one, a canary, the last `--keep` (default 5) by build time, and any built or live within `--grace` (default `7d`; `12h`, `30m` and `0` work too). Per shared package the same (no canary), and every release of it a kept app release pins as built (`pinned`, for `--with-shared`).
 - **Files kept**: what a kept release or a live app needs (its entry, the chunks and assets its manifest lists, and every module of the dir they import, shared packages included), the shared packages' current files, and any file younger than the grace period. A file stops being needed when a build, link or rollback stops listing it, and Mariner then marks it with that time, so a browser still running the code it belonged to keeps loading it for the grace period.
-- **Deleted**: the other content-hashed modules (`name-[hash].js`, with their sourcemaps) of the app dirs and of a shared fleet's `chunks/`, the files a manifest or a record listed that nothing kept needs (assets too), the other files of `_shared/` (and package dirs left empty), and the record dirs of releases not kept. A release whose files are still within the grace period keeps its record until a later prune takes both.
-- **Never touched**: anything Mariner did not write: host pages, `index.html`, static assets, a `mariner.host.html`, files with names that are not content-hashed (`public/` files), `.vite/`, `importmap.*`, `mariner-island.js`, and every directory that is not an app's, `_shared/`, `chunks/` or `_releases/`.
+- **Deleted**: the other content-hashed modules (`name-[hash].js`, with their sourcemaps) of the app dirs and of a shared fleet's `chunks/`, the files a manifest or a record listed that nothing kept needs (assets too), the other files of `_shared/` (and package dirs left empty), the record dirs of releases not kept (shared ones too), and the [island runtime](./islands#the-stable-name-or-the-hashed-one)'s earlier `mariner-island-[hash].js` copies (and their sourcemaps; the one `mariner-island.json` names stays). A release whose files are still within the grace period keeps its record until a later prune takes both.
+- **Never touched**: anything Mariner did not write: host pages, `index.html`, static assets, a `mariner.host.html`, files with names that are not content-hashed (`public/` files), `.vite/`, `importmap.*`, `mariner-island.js` and `mariner-island.json`, `mariner-overlay.js`, and every directory that is not an app's, `_shared/`, `chunks/` or `_releases/`.
 
 It prints every file and release it deletes; `--dry-run` deletes nothing, and `--json` prints the plan as JSON.
 
 ## Limits
 
-- Rolling back an app goes back to its code, not its shared packages: a linked dir links every release to the shared packages it has now (one copy per page), and with `--import-map` the pointers and the map do the same. To go back to an earlier version of a shared package, build again with it installed. An import that only releases have, of a package the dir no longer has, stays as it is (the link step does not report it: `sail releases` and `sail doctor` say what a release lacks, and `sail rollback` refuses it).
+- Rolling back an app goes back to its code, on the shared packages the dir has now (one copy per page); `--with-shared` is the exception, for linked builds only. A rollback of a shared package lasts until the next build of it, which builds what is installed. An import that only releases have, of a package the dir no longer has, stays as it is (the link step does not report it: `sail releases` and `sail doctor` say what a release lacks, and `sail rollback` refuses it).
+- Shared packages have no canary and no overrides: a page loads one build of each.
 - `.vite/manifest.json` and `public/` files are not part of a release: they describe the last build.
 - Releases are in the dist dir. A deploy that deletes what its CI job did not output (`aws s3 sync --delete`, `rsync --delete`) deletes the history too: deploy by adding files, run `sail link` on the result, and let `sail link --prune` delete.
 - Until `sail link` runs on a merged dir, its index and `importmap.js` list only the apps of the last job copied in.
 - Overrides are for testing. Turned on without a secret, nothing checks who makes one: a link can put whoever opens it on any release the dir keeps (`?mariner=` for that tab, the endpoint for that browser's session), an old release or a PR build included. Leave them off in production (the default), sign them (`SAIL_OVERRIDE_SECRET`), or keep builds you would not run in production out of a production dir (`--no-promote` builds of PRs in a staging dir, `sail link --prune` for old releases). A signed value works until it expires for whoever has it: keep `--expires` short.
+- An override can run any release the dir keeps next to the live apps, so a release whose imports (or, with `--types`, types) no longer match is reachable: `sail check --all-releases` compares every kept release with the live apps and canaries (two releases with each other only when a page overrides both, which it does not compare). Against a server, it sees the releases only through its release index (`sail serve --release-index`).
 - The canary's stickiness rests on the `mariner_seed` cookie: a browser that refuses cookies, or a request that cannot carry them (above), gets a side per page load. Bots and API clients without cookies see the canary at its share.
-- `sail serve` reads the releases again at most once a second: a rollback, a promote or a canary change shows within a second, on every instance that serves the dir.
+- `sail serve` reads the releases again at most once a second: a rollback, a promote or a canary change shows within a second, on every instance that serves the dir. A handler over an origin adds its `ttl`.
+- An island page without `importmap.js` makes one request (`_mariner/choice`) before its first navigator; a cross-app import of `navigator.js` from that page's apps is decided again, without the cookie (as any import of another origin is): use the map where apps import each other and a canary or override matters.

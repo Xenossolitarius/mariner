@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { signOverride } from '../server/releases/signing'
 import type { BundledFile } from '../server/serve/files'
 import { contentTag } from '../server/utils/sha256'
@@ -72,6 +72,45 @@ describe('cacheKeyOf', () => {
 describe('createMarinerRoute', () => {
   afterEach(() => {
     delete process.env.SAIL_OVERRIDE_SECRET
+    delete process.env.SAIL_ORIGIN_AUTHORIZATION
+    vi.unstubAllGlobals()
+  })
+
+  it('with an origin: reads the files over fetch (with the Authorization of the environment), runs only the bundled cargo', async () => {
+    process.env.SAIL_ORIGIN_AUTHORIZATION = 'Bearer origin-token'
+    const asked: { url: string; authorization: string | null; extra: string | null }[] = []
+    const texts: Record<string, string> = {
+      'app1/navigator.js': 'export const navigator = {}\n',
+      'app1/mariner-manifest.json': manifest('v2'),
+      // On the origin, never fetched: the server runs its own
+      'app1/cargo.js': 'export const cargo = () => ({ from: "the origin" })\n',
+      '_releases/mariner-releases.json': JSON.stringify({
+        version: 1,
+        apps: { app1: { current: 'v2', canary: null, releases: [{ id: 'v1' }] } },
+      }),
+    }
+    vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+      const headers = new Headers(init.headers)
+      const file = input.pathname.replace(/^\/static\//, '')
+      asked.push({ url: input.href, authorization: headers.get('authorization'), extra: headers.get('x-extra') })
+      return Object.hasOwn(texts, file) ? new Response(texts[file]) : new Response(null, { status: 404 })
+    })
+    const route = createMarinerRoute({
+      origin: 'https://origin.test/static/',
+      originHeaders: { 'X-Extra': 'yes' },
+      releaseTtl: 0,
+      files: {},
+      cargo: { 'app1/cargo.js': CARGO['app1/cargo.js'] },
+    })
+    const response = await route(eventOf(new Request('http://localhost/app1/cargo-data.js')))
+    expect(await body(response)).toBe('export default {"from":"live"};\n')
+    expect(await body(await route(eventOf(new Request('http://localhost/app1/navigator.js'))))).toBe(
+      'export const navigator = {}\n',
+    )
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((one) => one.authorization === 'Bearer origin-token' && one.extra === 'yes')).toBe(true)
+    expect(asked.some((one) => one.url.endsWith('/cargo.js'))).toBe(false)
+    expect(asked.every((one) => one.url.startsWith('https://origin.test/static/'))).toBe(true)
   })
 
   it('answers from the bundled files and cargo, with the request as it came in', async () => {
@@ -84,6 +123,12 @@ describe('createMarinerRoute', () => {
     // CORS is the middleware's
     expect(response.headers.get('access-control-allow-origin')).toBeNull()
     expect((await route(eventOf(new Request('http://localhost/_releases/app1/v1/release.json')))).status).toBe(404)
+    // No release index unless asked for
+    expect((await route(eventOf(new Request('http://localhost/_mariner/releases')))).status).toBe(404)
+    const indexed = createMarinerRoute({ files: FILES, cargo: CARGO, releaseIndex: true })
+    const index = await indexed(eventOf(new Request('http://localhost/_mariner/releases')))
+    expect(index.status).toBe(200)
+    expect(JSON.parse(await body(index)).version).toBe(1)
   })
 
   it('takes what the matched cache rule keys (with the config`s cache defaults)', async () => {

@@ -217,10 +217,24 @@ describe('mariner-fe/nitro — the node preset, run', () => {
     const island = await get('/mariner-island.js')
     expect(island.headers.get('cache-control')).toBe('no-cache')
     expect(island.headers.get('etag')).toMatch(/^"[\w-]{8}"$/)
-    expect(await island.text()).toContain('mariner-island')
+    const islandCode = await island.text()
+    expect(islandCode).toContain('mariner-island')
+    // Its content-hashed copy and sourcemap (the record names them): immutable
+    const record = JSON.parse(
+      fs.readFileSync(path.join(workspace, 'dist', ROOT_BASE, 'mariner-island.json'), 'utf-8'),
+    ) as {
+      file: string
+      map: string
+    }
+    const hashedIsland = await get(`/${record.file}`)
+    expect(hashedIsland.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(await hashedIsland.text()).toBe(islandCode)
+    expect((await get(`/${record.map}`)).headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
 
     const map = await get('/importmap.js')
-    expect((await map.text()).split('\n')[0]).toBe('// mariner-import-map: names-only')
+    const mapText = await map.text()
+    expect(mapText.split('\n')[0]).toBe('// mariner-import-map: names-only')
+    expect(mapText).toContain(`"file":"${record.file}"`)
     expect(map.headers.get('cache-control')).toBe('no-cache')
     // The inline app's canary: a seed for the page
     expect(map.headers.get('set-cookie')).toMatch(

@@ -11,23 +11,45 @@ import { check } from './check'
 let dist: string
 let logs: string[]
 
-const app = (name: string, exports: string[], imports?: Record<string, string[]>) => {
+const manifest = (name: string, exports: string[], imports?: Record<string, string[]>, extra: object = {}) => ({
+  version: 1,
+  name,
+  entry: 'navigator.js',
+  exports,
+  files: [],
+  integrity: {},
+  navigators: [],
+  shared: {},
+  cargo: null,
+  ...(imports && { imports }),
+  ...extra,
+})
+
+const app = (name: string, exports: string[], imports?: Record<string, string[]>, extra: object = {}) => {
   fs.mkdirSync(path.join(dist, name), { recursive: true })
   fs.writeFileSync(
     path.join(dist, name, 'mariner-manifest.json'),
-    JSON.stringify({
-      version: 1,
-      name,
-      entry: 'navigator.js',
-      exports,
-      files: [],
-      integrity: {},
-      navigators: [],
-      shared: {},
-      cargo: null,
-      ...(imports && { imports }),
-    }),
+    JSON.stringify(manifest(name, exports, imports, extra)),
   )
+}
+
+/** An app built with --types: its declarations and, as it saw them, the apps it imports */
+const typed = (
+  name: string,
+  exports: string[],
+  declarations: string,
+  against: Record<string, string> = {},
+  imports?: Record<string, string[]>,
+) => {
+  fs.mkdirSync(path.join(dist, name), { recursive: true })
+  fs.writeFileSync(path.join(dist, name, `navigator-${name}.d.ts`), declarations)
+  const blocks = Object.entries(against).map(([app, body]) => `declare module 'navigator:${app}' {\n\n  ${body}\n}`)
+  if (blocks.length > 0) fs.writeFileSync(path.join(dist, name, `imports-${name}.d.ts`), `${blocks.join('\n')}\n`)
+  const types = {
+    file: `navigator-${name}.d.ts`,
+    ...(blocks.length > 0 && { against: { file: `imports-${name}.d.ts`, apps: Object.keys(against) } }),
+  }
+  app(name, exports, imports, { types })
 }
 
 beforeEach(() => {
@@ -104,6 +126,83 @@ describe('sail check', () => {
     } finally {
       fs.rmSync(deployed, { recursive: true, force: true })
     }
+  })
+
+  it('--types: a name kept with another type than the importer was built against fails (exit code 1)', async () => {
+    typed(
+      'shared',
+      ['greet', 'pinia'],
+      'export declare const greet: (name: string) => string;\nexport declare const pinia: number;\n',
+    )
+    typed(
+      'app1',
+      ['navigator'],
+      'export {};\n',
+      { shared: 'export const greet: (name: number) => string;' },
+      { shared: ['greet'] },
+    )
+    // Built without --types: skipped, said so
+    app('app2', ['navigator'], { shared: ['pinia'] })
+
+    const report = await check({ dist, rootBase: '', types: true })
+
+    expect(report.ok).toBe(false)
+    expect(process.exitCode).toBe(1)
+    expect(report.problems).toEqual([])
+    expect(report.types).toMatchObject({
+      checked: 1,
+      names: 1,
+      problems: [{ consumer: 'app1', provider: 'shared', name: 'greet' }],
+    })
+    const text = logs.join('\n')
+    expect(text).toContain(
+      'app1 imports greet from navigator:shared, whose type in shared is not the one it was built against',
+    )
+    expect(text).toContain("Type '(name: string) => string' is not assignable to type '(name: number) => string'.")
+    expect(text).toContain(
+      'app2: no declarations in its manifest (a JavaScript app, or built without sail build --types)',
+    )
+    expect(text).toContain('1 type changed (2 pairs checked)')
+  })
+
+  it('--types: passes a compatible change (a parameter fewer, a name more)', async () => {
+    typed('shared', ['greet', 'more'], 'export declare const greet: () => string;\nexport declare const more: 1;\n')
+    typed(
+      'app1',
+      ['navigator'],
+      'export {};\n',
+      { shared: 'export const greet: (name: string) => string;' },
+      { shared: ['greet'] },
+    )
+
+    const report = await check({ dist, rootBase: '', types: true })
+
+    expect(report.ok).toBe(true)
+    expect(process.exitCode).toBe(0)
+    expect(logs.join('\n')).toContain(
+      'Every import is exported, with the type it was built against: 1 pair of 2 apps checked (types: 1 name of 1 pair',
+    )
+  })
+
+  it('--all-releases: the releases only an override runs are checked too', async () => {
+    app('shared', ['pinia'], {}, { release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' } })
+    app('app1', ['navigator'], { shared: ['pinia'] })
+    const record = (id: string, exports: string[]) => {
+      fs.mkdirSync(path.join(dist, '_releases/shared', id), { recursive: true })
+      fs.writeFileSync(
+        path.join(dist, '_releases/shared', id, 'release.json'),
+        JSON.stringify({ app: 'shared', id, at: '2026-12-01T00:00:00.000Z', manifest: manifest('shared', exports) }),
+      )
+    }
+    record('v1', [])
+    record('v2', ['pinia'])
+
+    expect((await check({ dist, rootBase: '' })).ok).toBe(true)
+    const report = await check({ dist, rootBase: '', allReleases: true })
+    expect(report.ok).toBe(false)
+    expect(logs.join('\n')).toContain(
+      'app1 imports pinia from navigator:shared, which shared (release v1) does not export',
+    )
   })
 
   it('fails without a build, and on an --against that is neither a dir nor a URL', async () => {

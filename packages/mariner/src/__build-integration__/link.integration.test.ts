@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { BuildReport } from '../server/build/events'
+import type { IslandRecord } from '../server/island'
 import type { AppManifest } from '../server/build/navigator-output'
 import { linkDist } from '../server/link/link'
 import { importSpecifiers, loadParser, type Parser } from '../server/link/specifiers'
@@ -41,9 +43,43 @@ const filesOf = (dir: string) =>
 
 const readJson = <T>(file: string) => JSON.parse(fs.readFileSync(file, 'utf-8')) as T
 
-/** The `<mariner-island>` runtime as mariner-fe built it: what `sail build` copies to `{dist}/mariner-island.js` */
-const islandRuntime = () => fs.readFileSync(path.join(pkgDir, 'dist/island/index.mjs'), 'utf-8')
 const islandOf = (dir: string) => fs.readFileSync(path.join(dir, 'mariner-island.js'), 'utf-8')
+const VERSION = readJson<{ version: string }>(path.join(pkgDir, 'package.json')).version
+
+/**
+ * The `<mariner-island>` runtime `sail build` writes: mariner-fe's minified build with a banner naming its
+ * version, at `mariner-island.js` and `mariner-island-[hash].js` (the same bytes, the map's comment naming the
+ * hashed map), and the record `mariner-island.json` with its integrity
+ */
+const expectIsland = (dir: string, version = VERSION) => {
+  const record = readJson<IslandRecord>(path.join(dir, 'mariner-island.json'))
+  expect(record).toEqual({
+    version: 1,
+    mariner: version,
+    file: expect.stringMatching(/^mariner-island-[\w-]{8}\.js$/),
+    integrity: expect.stringMatching(/^sha384-/),
+    map: `${record.file}.map`,
+  })
+  const stable = islandOf(dir)
+  expect(fs.readFileSync(path.join(dir, record.file), 'utf-8')).toBe(stable)
+  expect(record.integrity).toBe(`sha384-${crypto.createHash('sha384').update(stable).digest('base64')}`)
+  expect(stable.split('\n')[0]).toBe(`/*! mariner-island.js · mariner-fe ${version} */`)
+  expect(stable.endsWith(`\n//# sourceMappingURL=${record.file}.map\n`)).toBe(true)
+  if (version === VERSION) {
+    const minified = fs.readFileSync(path.join(pkgDir, 'dist/island/mariner-island.js'), 'utf-8')
+    expect(stable).toContain(minified)
+  }
+  expect(readJson<{ mappings: string }>(path.join(dir, record.map!)).mappings.startsWith(';')).toBe(true)
+  return record
+}
+
+/** A runtime of another mariner-fe copied into a dir, as its own build would have written it */
+const foreignIsland = (dir: string, version: string) => {
+  const code = `/*! mariner-island.js · mariner-fe ${version} */\nexport const runtime = ${JSON.stringify(version)};\n`
+  const file = `mariner-island-${crypto.createHash('sha256').update(code).digest('base64url').slice(0, 8)}.js`
+  fs.writeFileSync(path.join(dir, file), code)
+  return file
+}
 
 /** A content-hashed module name: `index-[hash].js` */
 const HASHED = /-[\w-]{8}\.js$/
@@ -125,9 +161,13 @@ describe('sail build (linked, the default)', () => {
     for (const file of sharedModules) expect(file).toMatch(HASHED)
   })
 
-  it('writes the <mariner-island> runtime next to the apps, as it is (the link step leaves it alone)', () => {
-    expect(islandOf(dir)).toBe(islandRuntime())
-    expect(importsOf(dir).filter(({ file }) => file === 'mariner-island.js')).toEqual([])
+  it('writes the <mariner-island> runtime next to the apps, minified, hashed and versioned (the link step leaves it alone)', () => {
+    const record = expectIsland(dir)
+    expect(importsOf(dir).filter(({ file }) => file.startsWith('mariner-island'))).toEqual([])
+    // The names-only map notes it for the page, and each app's manifest the mariner-fe that built it
+    const map = fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')
+    expect(map).toContain(JSON.stringify({ file: record.file, integrity: record.integrity, version: VERSION }))
+    expect(readJson<AppManifest>(path.join(dir, 'app1/mariner-manifest.json')).mariner).toBe(VERSION)
   })
 
   it('other apps are imported by their stable navigator.js, never pinned', () => {
@@ -204,18 +244,30 @@ describe('sail build --import-map (pointers, as before linking)', () => {
     expect(Object.keys(map.imports)).toHaveLength(report.importMap!.entries)
   })
 
-  it('writes the <mariner-island> runtime too; the import map does not name it (its URL is stable)', () => {
-    expect(islandOf(dir)).toBe(islandRuntime())
+  it('writes the <mariner-island> runtime too; the import map does not map it, its script notes it for the page', () => {
+    const record = expectIsland(dir)
     const map = readJson<{ imports: Record<string, string> }>(path.join(dir, 'importmap.json'))
     expect(Object.keys(map.imports).some((url) => url.includes('mariner-island'))).toBe(false)
+    expect(fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')).toContain(`"file":"${record.file}"`)
   })
 
-  it('sail map writes the map again, and leaves the island runtime there as it is', () => {
-    fs.writeFileSync(path.join(dir, 'mariner-island.js'), '// the deployed runtime\n')
+  it('sail map writes the map again, and keeps a newer island runtime the dir has (its banner)', () => {
+    const newer = foreignIsland(dir, '99.0.0')
     const { status, stdout, stderr } = sail(['map', '--rootBase', 'it-live'])
     expect(status, stderr).toBe(0)
     expect(stdout).toContain('Import map written to dist/it-live/importmap.json and importmap.js')
-    expect(islandOf(dir)).toBe('// the deployed runtime\n')
+    expect(`${stdout}${stderr}`).toContain('Wrote dist/it-live/mariner-island.js (mariner-fe 99.0.0, was')
+    expect(readJson<IslandRecord>(path.join(dir, 'mariner-island.json'))).toMatchObject({
+      mariner: '99.0.0',
+      file: newer,
+    })
+    expect(islandOf(dir)).toContain('export const runtime = "99.0.0"')
+    expect(fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')).toContain(`"file":"${newer}"`)
+    // Again: it keeps it, and says so
+    const again = sail(['map', '--rootBase', 'it-live'])
+    expect(`${again.stdout}${again.stderr}`).toContain(
+      `Kept dist/it-live/mariner-island.js from mariner-fe 99.0.0 (newer than this sail's ${VERSION})`,
+    )
   })
 })
 
@@ -256,15 +308,15 @@ describe('sail link and sail map on a merged dist dir', () => {
     fs.cpSync(path.join(distDir, 'it-merge-a'), merged, { recursive: true })
     fs.cpSync(path.join(distDir, 'it-merge-b'), merged, { recursive: true })
     // Each job wrote the island runtime; a dir put together by hand may lack it
-    expect(islandOf(path.join(distDir, 'it-merge-a'))).toBe(islandRuntime())
-    fs.rmSync(path.join(merged, 'mariner-island.js'))
+    expectIsland(path.join(distDir, 'it-merge-a'))
+    for (const name of fs.readdirSync(merged)) if (name.startsWith('mariner-island')) fs.rmSync(path.join(merged, name))
 
     const { status, stdout, stderr } = sail(['link', '--rootBase', 'it-merge'])
 
     expect(status, stderr).toBe(0)
     expect(stdout).toMatch(/Linked dist\/it-merge: \d+ imports pinned, \d+ modules rewritten/)
-    expect(`${stdout}${stderr}`).toContain('Wrote dist/it-merge/mariner-island.js')
-    expect(islandOf(merged)).toBe(islandRuntime())
+    expect(`${stdout}${stderr}`).toContain(`Wrote dist/it-merge/mariner-island.js (mariner-fe ${VERSION})`)
+    expectIsland(merged)
     expect(stderr).toContain(
       'replaced the import map an --import-map build left (importmap.json, importmap.js) with the names-only importmap.js',
     )
@@ -277,11 +329,30 @@ describe('sail link and sail map on a merged dist dir', () => {
     const index = readJson<{ packages: { name: string }[] }>(path.join(merged, '_shared/mariner-shared.json'))
     expect(index.packages.map((pkg) => pkg.name).sort()).toEqual(['pinia', 'vue'])
 
-    fs.writeFileSync(path.join(merged, 'mariner-island.js'), '// the deployed runtime\n')
     const again = sail(['link', '--rootBase', 'it-merge'])
     expect(again.status, again.stderr).toBe(0)
     expect(again.stdout).toContain('dist/it-merge is linked: nothing to change')
-    expect(islandOf(merged)).toBe('// the deployed runtime\n')
+    expect(`${again.stdout}${again.stderr}`).not.toContain('mariner-island.js')
+  }, 120_000)
+
+  it('sail link keeps the newest island runtime of the merged builds, and warns about apps built by a newer mariner-fe', () => {
+    const before = readJson<IslandRecord>(path.join(merged, 'mariner-island.json'))
+    // Another job's build, by mariner-fe 99.0.0: its hashed runtime copied in, an app it built claims 99.1.0
+    const newer = foreignIsland(merged, '99.0.0')
+    const manifestFile = path.join(merged, 'js-test/mariner-manifest.json')
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...readJson<AppManifest>(manifestFile), mariner: '99.1.0' }))
+
+    const { status, stdout, stderr } = sail(['link', '--rootBase', 'it-merge'])
+    expect(status, stderr).toBe(0)
+    const said = `${stdout}${stderr}`
+    expect(said).toContain('Wrote dist/it-merge/mariner-island.js (mariner-fe 99.0.0, was')
+    expect(said).toContain(
+      'dist/it-merge/mariner-island.js is mariner-fe 99.0.0, older than what built js-test (99.1.0): run sail link with mariner-fe 99.1.0 or later',
+    )
+    expect(readJson<IslandRecord>(path.join(merged, 'mariner-island.json')).file).toBe(newer)
+    // The copy that was current stays for the pages that hold its URL (sail link --prune deletes it later)
+    expect(fs.existsSync(path.join(merged, before.file))).toBe(true)
+    expect(fs.readFileSync(path.join(merged, 'importmap.js'), 'utf-8')).toContain(`"file":"${newer}"`)
   }, 120_000)
 
   it('sail link names the imports of a linked dir copied under another root base, and writes nothing', () => {

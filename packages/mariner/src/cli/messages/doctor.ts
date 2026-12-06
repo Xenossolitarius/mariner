@@ -245,6 +245,28 @@ export const MAP_NAMES_OK = (file: string, apps: number) => `${file}: the names-
 export const MAP_TAKES_OVERRIDES =
   'it takes ?mariner= overrides (built with --overrides): anyone can pick any release the dir keeps; sail link --no-overrides turns them off'
 
+/** The map was built with `--overlay`: said under its line */
+export const MAP_HAS_OVERLAY =
+  'it has the overlay (built with --overlay): Alt+Shift+M or ?mariner-overlay on any page shows errors, measures and releases; sail link --no-overlay takes it off'
+
+/** The dir's island runtime: its version and content-hashed copy */
+export const ISLAND_OK = (file: string, version: string, hashed: string) =>
+  `${file}: mariner-fe ${version} (${hashed}, immutable)`
+
+/** A dir with no island runtime, or one before 3.0 (no record) */
+export const ISLAND_MISSING = (file: string) => `${file} (the <mariner-island> runtime) is missing or has no record`
+
+/** The record names a copy the dir lacks */
+export const ISLAND_COPY_MISSING = (file: string, hashed: string) => `${file} names ${hashed}, which is not there`
+
+/** Apps built by a newer mariner-fe than the dir's runtime */
+export const ISLAND_OLDER = (file: string, version: string) =>
+  `${file} is mariner-fe ${version}, older than what built some apps`
+
+export const ISLAND_NEWER_APP = (app: string, version: string) => `${app}: built by mariner-fe ${version}`
+
+export const ISLAND_FIX = 'sail link (with the newest mariner-fe the apps were built by) writes the newest runtime'
+
 export const MAP_NAMES_STALE = (file: string) => `${file} (the names-only map) is out of date`
 
 export const MAP_NAMES_FIX = 'sail link (sail build writes it too)'
@@ -276,8 +298,17 @@ export const CARGO_FIX = "cargo: { mode: 'build' | 'runtime' | 'inline' } in mar
 
 export const RELEASES_NONE = (dir: string) => `${dir}: no releases (sail build records one per app)`
 
-export const RELEASES_OK = (dir: string, releases: number, apps: number, canaries: string[]) =>
+export const RELEASES_OK = (
+  dir: string,
+  releases: number,
+  apps: number,
+  canaries: string[],
+  shared: { releases: number; packages: number } = { releases: 0, packages: 0 },
+) =>
   `${dir}: ${plural(releases, 'release')} of ${plural(apps, 'app')}` +
+  (shared.packages > 0
+    ? `, ${plural(shared.releases, 'release')} of ${plural(shared.packages, 'shared package')}`
+    : '') +
   (canaries.length > 0 ? `, canary ${canaries.join(', ')}` : '')
 
 export const RELEASES_PROBLEMS = (dir: string) => `${dir}: releases that cannot go live, or an index out of date`
@@ -288,6 +319,18 @@ export const RELEASES_LIVE_UNRECORDED = (app: string, id: string) => `${app}: li
 
 export const RELEASES_FILES_MISSING = (app: string, id: string, files: string[]) =>
   `${app}@${id}: ${plural(files.length, 'file')} missing (${files.slice(0, 2).join(', ')}${files.length > 2 ? ', …' : ''})`
+
+export const RELEASES_SHARED_FILES_MISSING = (pkg: string, id: string, files: string[]) =>
+  `${pkg} ${id}: ${plural(files.length, 'file')} missing (${files.slice(0, 2).join(', ')}${files.length > 2 ? ', …' : ''})`
+
+export const RELEASES_OWN_PINS = (app: string, id: string, shared: string[]) =>
+  `${app}: ${id} runs with the shared packages of its build${shared.length > 0 ? ` (${shared.join(', ')})` : ''}, its own copy of each on a page`
+
+export const RELEASES_OWN_PINS_TITLE = (dir: string) =>
+  `${dir}: an app runs its own shared packages (sail rollback --with-shared)`
+
+export const RELEASES_OWN_PINS_FIX =
+  'When that is no longer needed: sail promote <app> <id> (without --with-shared) links it to the shared packages of the dir'
 
 export const RELEASES_CANARY_MISSING = (app: string, id: string) =>
   `${app}: its canary names ${id}, which it does not have`

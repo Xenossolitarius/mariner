@@ -85,6 +85,8 @@ Response:
 
 An inline app has no `cargo-data.js` (a `404`), and neither has a `build` app. `HEAD` gets the headers alone and runs no cargo.
 
+Each inline release also has a copy of its `navigator.js` under a content-hashed name (`navigator-3fa94c1e.js`, kept with the [release](./releases)). `sail serve` answers a copy the same way: never `immutable`, `no-store`, with its release's data when the request runs or may run that release (an override it names, the live release, the canary's), else `null`: a URL alone never runs another release's cargo. A copy never gets another release's data. A static host serves the copy as built, with `null`.
+
 ::: info
 Each app gets its own data (its own `cargo-data.js`, or a constant of its own module). When multiple navigators are loaded on the same page, each gets its own data with no cross-contamination.
 :::
@@ -95,19 +97,21 @@ Every other request is a file from the build, read from disk on each request.
 
 ## Caching
 
-| Files                                                                                                       | `Cache-Control`                       |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Content-hashed files: chunks, assets, shared dependency modules (and hashed navigators with `--import-map`) | `public, max-age=31536000, immutable` |
-| `navigator.js`, `mariner-island.js`, pointers (`--import-map`), `importmap.json`/`.js`, manifests, other    | `no-cache`, with an `ETag`            |
-| `cargo-data.js` (`runtime`), `navigator.js` of an `inline` app                                              | `no-store`, no `ETag`                 |
+| Files                                                                                                                                                     | `Cache-Control`                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Content-hashed files: chunks, assets, shared dependency modules (and hashed navigators with `--import-map`), `mariner-island-[hash].js` and its sourcemap | `public, max-age=31536000, immutable` |
+| `navigator.js`, `mariner-island.js`, `mariner-overlay.js`, pointers (`--import-map`), `importmap.json`/`.js`, manifests, other                            | `no-cache`, with an `ETag`            |
+| `cargo-data.js` (`runtime`), `navigator.js` of an `inline` app (and its releases' copies), `_mariner/choice`, `_mariner/releases`                         | `no-store`, no `ETag`                 |
 
-Hashed files are named after their content, so they can be cached forever. `navigator.js` (the app's code, or with [`--import-map`](./import-maps) a pointer), the [island](./islands) runtime `mariner-island.js` and the import map change with each deployment, so browsers revalidate them on every load: an unchanged file is a `304` (every answer has an `ETag`). `navigator.js` is never `immutable`, even if a manifest listed it. Hashed files are recognized from the manifests and the release records, read again at most once a second: a later deployment's files are `immutable` too.
+Hashed files are named after their content, so they can be cached forever. `navigator.js` (the app's code, or with [`--import-map`](./import-maps) a pointer), the [island](./islands) runtime `mariner-island.js` and the import map change with each deployment, so browsers revalidate them on every load: an unchanged file is a `304` (every answer has an `ETag`). `navigator.js` is never `immutable`, even if a manifest listed it. Hashed files are recognized from the manifests and the release records (and the island runtime's copies by their name), read again at most once a second: a later deployment's files are `immutable` too. The import map carries the island runtime's hashed name (`window.__MARINER__.island`) and, for a build with [`--overlay`](./building#the-overlay-on-a-build), the releases the overlay lists, as they are at that request.
 
 `navigator.js`, `importmap.js`/`importmap.json` and `cargo-data.js` depend on the release the request runs ([canary or override](./releases#canary)), so they also say `Vary: Origin, Cookie, Mariner-Release`: a shared cache never gives one browser's release to another.
 
 ## Releases, Canaries and Overrides
 
-`sail serve` gives each request the release of each app it should run: an [override](./releases#overrides) the request names (the `Mariner-Release` header, or the `mariner_release` cookie the override endpoint `/{rootBase}/_mariner/override?app1=pr-123&return=<page>` sets), else a [canary](./releases#canary) by the browser's `mariner_seed` cookie, else the live release. It applies the choice in the import map (`navigator:app1` and `app1/navigator.js` mapped to the release's entry module), in `navigator.js` itself (an `inline` app's with that release's data), and in a `runtime` app's `cargo-data.js`. See [Releases, Rollback and Canary](./releases) for the commands, and for what carries the cookies on a page of another origin. Overrides are off by default: `--overrides` turns the header, the cookie and the endpoint on, and puts the releases in the import map it answers (`?mariner=`). With `SAIL_OVERRIDE_SECRET` set, it takes only [signed overrides](./releases#signed-overrides) (`sail releases sign`), and the map carries no releases. A canary applies either way.
+`sail serve` gives each request the release of each app it should run: an [override](./releases#overrides) the request names (the `Mariner-Release` header, or the `mariner_release` cookie the override endpoint `/{rootBase}/_mariner/override?app1=pr-123&return=<page>` sets), else a [canary](./releases#canary) by the browser's `mariner_seed` cookie, else the live release. It applies the choice in the import map (`navigator:app1` and `app1/navigator.js` mapped to the release's entry module), in `navigator.js` itself (an `inline` app's with that release's data), and in a `runtime` app's `cargo-data.js`. An [island page without `importmap.js`](./islands#release-choice-without-a-map) asks `/{rootBase}/_mariner/choice` (with credentials, once per page load) and gets each app's chosen entry, as JSON. See [Releases, Rollback and Canary](./releases) for the commands, and for what carries the cookies on a page of another origin. Overrides are off by default: `--overrides` turns the header, the cookie and the endpoint on, and puts the releases in the import map it answers (`?mariner=`). With `SAIL_OVERRIDE_SECRET` set, it takes only [signed overrides](./releases#signed-overrides) (`sail releases sign`), and the map carries no releases. A canary applies either way.
+
+`--release-index` answers `/{rootBase}/_mariner/releases`: JSON of each app's live release, its canary and the releases the dir keeps, with what their manifests say of `exports`, `imports` and `types` (no cargo, no code; `no-store`). It is what [`sail check --against <url>`](./check#against-what-is-deployed) reads to check the canaries and, with `--all-releases`, every release a page may run, which `_releases/` (never served) would otherwise hide. Off by default: it tells who asks which releases exist (`404` without it).
 
 ## Cargo Modules
 
@@ -180,7 +184,9 @@ GET /_shared/vue@3/index-muxI2Ppv.js → shared dependency (immutable)
 GET /app1/logo.x8Kj2mN1.png         → static file from dist/app1/ (immutable)
 GET /importmap.js                   → import map (no-cache)
 GET /mariner-island.js              → island runtime (no-cache)
+GET /mariner-island-Ab3dE7fG.js     → island runtime by its hashed name (immutable)
 GET /_mariner/override?app1=pr-123&return=/page → sets the override cookie, back to /page (302)
+GET /_mariner/releases              → the release index, with --release-index (no-store; else 404)
 GET /_releases/app1/v1/release.json → 404
 GET /nonexistent/anything           → 404
 ```
@@ -251,7 +257,12 @@ Bun.serve({ port: 4200, fetch: createMarinerHandler({ dist: './dist', rootBase: 
 Deno.serve({ port: 4200 }, createMarinerHandler({ dist: './dist', rootBase: 'cdn' }))
 ```
 
-In a server that already routes requests, hand it Mariner's: `if (url.pathname.startsWith('/cdn/')) return handler(request)`. On Bun and Deno it reads the dist dir through their Node APIs (Mariner's tests run it in Node only). Where there is no file system (Cloudflare Workers and other edge runtimes), the [Nitro module](./nitro) (experimental) bundles the dist dir and every cargo into a server build and mounts the same handler, with Nitro's route rules over it.
+In a server that already routes requests, hand it Mariner's: `if (url.pathname.startsWith('/cdn/')) return handler(request)`. On Bun and Deno it reads the dist dir through their Node APIs (Mariner's tests run it in Node only). Where there is no file system (Cloudflare Workers and other edge runtimes), the handler reads the dir from the static host it is uploaded to, over fetch ([`origin`](./releases#at-the-edge)), or the [Nitro module](./nitro) (experimental) bundles the dist dir and every cargo into a server build and mounts the same handler, with Nitro's route rules over it.
+
+```ts
+// At the edge, in front of the static host (canaries, overrides, rollbacks on the uploaded dir)
+const handler = createMarinerHandler({ origin: 'https://static.example.com/cdn/', rootBase: 'cdn' })
+```
 
 ## Production Deployment Checklist
 

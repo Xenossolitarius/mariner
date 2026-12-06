@@ -174,7 +174,9 @@ Only `build` cargo works without Mariner's handler (`sail serve`, [`mariner-fe/s
 | `runtime` | Nothing: `cargo-data.js` does not exist, so the import fails and `navigator.js` does not load (an `import` error on an island) |
 | `inline`  | `null`: `navigator.js` is served as built, its first line `const __MARINER_CARGO__=/*mariner:cargo*/null;`                     |
 
-`sail build` says so after a build with `runtime` or `inline` apps, and so does [`sail doctor`](../api/cli#sail-doctor) for a built dir.
+`sail build` says so after a build with `runtime` or `inline` apps, and so does [`sail doctor`](../api/cli#sail-doctor) for a built dir. An inline release's copy of `navigator.js` (`navigator-[hash].js`, kept for [rollback](./releases)) is the same: `null` on a static host, the release's data from the handler.
+
+The handler can sit in front of the static host instead of replacing it ([at the edge](./releases#at-the-edge): `createMarinerHandler({ origin })`, or the Nitro module's `origin`). It reads the files from the host, but never a `cargo.js`: `runtime` and `inline` cargo run only from the cargo modules the server was given (bundled with it), and are `null` without them. Don't upload `cargo.js` files to a public host: they are server code, and a static host serves whatever it has.
 
 ### `build`
 

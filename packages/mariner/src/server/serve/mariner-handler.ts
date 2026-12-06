@@ -29,7 +29,8 @@ const onDisk = (dist: string, rootBase: string) => {
  * immutable), `navigator.js` and the import maps of the release each request runs (an override, a canary, the
  * live one), runtime cargo (`cargo-data.js`) and inline cargo (in `navigator.js`) run per request, the
  * override endpoint and, with `preview`, the preview pages. `dist` (`sail build`'s output on disk, default
- * `dist`: it reads `{dist}/{rootBase}`) or `files` with `cargo`
+ * `dist`: it reads `{dist}/{rootBase}`), `files` with `cargo`, or `origin` (the dir on a static host, read over
+ * fetch: the handler at the edge in front of it), with `cargo` for runtime and inline cargo
  */
 export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHandler =>
   createHandler(options, { disk: onDisk, preview: () => import('./preview-fetch') })

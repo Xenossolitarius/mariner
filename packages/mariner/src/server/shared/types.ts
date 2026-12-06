@@ -41,6 +41,11 @@ export type SharedPackageBuild = {
   apps: string[]
   /** How the package's code imports other shared packages: `pinned` (the default) or `pointer` (`--import-map`). Absent: `pointer` */
   links?: LinkMode
+  /**
+   * The release this build of the package is (`_releases/_shared/{name}@{line}/{id}/`): recorded by `sail build`
+   * and `sail link`, or put back by `sail rollback`/`sail promote`. Absent: not recorded
+   */
+  release?: { id: string; at: string }
 }
 
 /**

@@ -446,6 +446,7 @@ describe('createServeServer', () => {
           releaseTtl: 0,
           preview: true,
           previewTemplate: '/site/host.html',
+          releaseIndex: true,
         }),
       ),
     ).toEqual({
@@ -454,6 +455,7 @@ describe('createServeServer', () => {
       overrides: true,
       overrideSecret: 's3cret',
       releaseTtl: 0,
+      releaseIndex: true,
       preview: { template: '/site/host.html' },
     })
     expect(serveHandlerOptions(options({ preview: true })).preview).toEqual({})

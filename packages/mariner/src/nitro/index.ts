@@ -11,7 +11,8 @@ import type { CacheRuleLike, MarinerRouteOptions } from './runtime'
 
 // `mariner-fe/nitro` (experimental): a Nitro 3 module that serves a `sail build` dist dir with Mariner's
 // handler, on any Nitro preset. The dir's files and every cargo go into the server build (no file system at
-// run time: Workers too), and Nitro's route rules (cache, headers, redirect, proxy) apply to Mariner's URLs
+// run time: Workers too), or with `origin` only the cargo, the files read from a static host at run time; and
+// Nitro's route rules (cache, headers, redirect, proxy) apply to Mariner's URLs
 
 export type MarinerNitroOptions = {
   /** Where `sail build` wrote, against Nitro's `rootDir` (`sail serve --dist`); default `dist` */
@@ -37,6 +38,26 @@ export type MarinerNitroOptions = {
   preview?: boolean | { template?: string }
   /** Mariner's CORS on its URLs (default on). Off: no CORS headers from Mariner (a `cors` route rule answers) */
   cors?: boolean
+  /** `sail serve --release-index`: `/{rootBase}/_mariner/releases` for `sail check --against <url>` (off by default) */
+  releaseIndex?: boolean
+  /**
+   * The dist dir on another server, read over fetch at run time: a static host, a bucket, a CDN
+   * (`{dist}/{rootBase}` as uploaded: `https://static.example.com/cdn/`). The server chooses the releases in
+   * front of it (at the edge); the files and the release history come from the origin, read again every
+   * `releaseTtl`. The server build bundles only the cargo modules of the local dist dir (when there is one):
+   * a server never imports code from the origin, so runtime and inline cargo run from those
+   */
+  origin?: string
+  /**
+   * Headers for every request to the origin, written into the server build. A secret goes in the server's
+   * environment instead: `SAIL_ORIGIN_AUTHORIZATION` is sent as `Authorization`, read at run time
+   */
+  originHeaders?: Record<string, string>
+  /**
+   * With `origin`: how long the release history and the origin's files that may change are used before they
+   * are read again, in ms. Default 1000 (without `origin` the files are the build's, read once)
+   */
+  releaseTtl?: number
 }
 
 /**
@@ -123,9 +144,15 @@ export const routeOptions = (
   )
   return {
     ...(options.rootBase && { rootBase: options.rootBase }),
+    ...(options.origin && {
+      origin: options.origin,
+      ...(options.originHeaders && { originHeaders: options.originHeaders }),
+      ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
+    }),
     overrides: options.overrides === true,
     ...(options.overrideSecret && { overrideSecret: options.overrideSecret }),
     ...(options.canary && { canary: options.canary }),
+    ...(options.releaseIndex && { releaseIndex: true }),
     ...(preview && {
       preview: {
         template: path.resolve(rootDir, preview.template ?? FILES.hostTemplate),
@@ -210,9 +237,18 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
       }
       return scanDist(distDir)
     }
+    // With an origin, only the cargo of the local dist dir goes in (none without one: the files are the origin's)
+    const scanCargo = (): ScannedDist => {
+      if (fs.existsSync(distDir)) return { files: [], cargo: scanDist(distDir).cargo }
+      nitro.logger.warn(
+        `[mariner] No build at ${distDir}: the server has no cargo modules, so runtime and inline cargo of the origin's apps are null`,
+      )
+      return { files: [], cargo: [] }
+    }
 
-    nitro.options.virtual[VIRTUAL.files] = () => filesModule(distDir, scan())
-    nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, scan())
+    nitro.options.virtual[VIRTUAL.files] = () =>
+      filesModule(distDir, options.origin ? { files: [], cargo: [] } : scan())
+    nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, options.origin ? scanCargo() : scan())
     nitro.options.virtual[VIRTUAL.handler] = () => {
       const route = routeOptions(options, {
         rootDir: nitro.options.rootDir,

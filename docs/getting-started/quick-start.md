@@ -50,10 +50,8 @@ The navigator is the entry point of your microfrontend. It exports the `navigato
 import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
-// The props, given here: the declarations other apps get (sail generate) cannot read App.vue's
-export type Props = { title?: string }
-
-export const navigator = createVueNavigator<Props>(App)
+// The props are App.vue's (its defineProps): { title?: string }, in other apps' types too (sail generate)
+export const navigator = createVueNavigator(App)
 ```
 
 With a minimal component to go with it:

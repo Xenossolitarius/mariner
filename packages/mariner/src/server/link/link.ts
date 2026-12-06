@@ -48,8 +48,13 @@ export type LinkOptions = {
 
 export type LinkResult = {
   mode: LinkMode
-  /** The apps of the dist dir */
+  /** The apps of the dist dir it links */
   apps: string[]
+  /**
+   * The apps it leaves as they are: a release live with the shared packages of its build
+   * (`sail rollback --with-shared`, the manifest's `ownPins`)
+   */
+  ownPins: string[]
   /** The shared packages of the shared dir (`vue@3`) */
   packages: string[]
   /** Imports of shared packages that name a content-hashed module, once linked */
@@ -137,7 +142,7 @@ const sortKeys = <T>(record: Record<string, T>) =>
 const exists = (file: string) => fs.existsSync(file)
 
 /** The apps and shared packages of a dist dir, with their manifests (and with `releases`, the releases it keeps) */
-const readUnits = (distRoot: string, releases = false): Unit[] => {
+const readUnits = (distRoot: string, releases = false, ownPins: string[] = []): Unit[] => {
   const units: Unit[] = []
   if (!fs.existsSync(distRoot)) return units
   for (const entry of fs.readdirSync(distRoot, { withFileTypes: true })) {
@@ -145,6 +150,11 @@ const readUnits = (distRoot: string, releases = false): Unit[] => {
     const manifestFile = path.join(distRoot, entry.name, FILES.manifest)
     const manifest = readJsonSync<AppManifest>(manifestFile)
     if (!manifest?.name || !manifest.entry) continue // not an app dir
+    // A release live with the shared packages of its build (`sail rollback --with-shared`): left as it is
+    if (manifest.ownPins) {
+      ownPins.push(manifest.name)
+      continue
+    }
     const dir = entry.name
     const stable = `${dir}/${manifest.pointer ?? manifest.entry}`
     units.push({
@@ -277,7 +287,8 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   /** The file of the dist dir a root-relative URL names; undefined when it is not under the base */
   const fileOfUrl = (url: string) => (url.startsWith(`${base}/`) ? url.slice(base.length + 1) : undefined)
 
-  const units = readUnits(distRoot, true)
+  const ownPins: string[] = []
+  const units = readUnits(distRoot, true, ownPins)
   const apps = units.filter((unit) => unit.kind === 'app')
   const packages = units.filter((unit) => unit.kind === 'shared')
   const releases = units.filter((unit) => unit.kind === 'release')
@@ -635,6 +646,7 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
   const result: LinkResult = {
     mode,
     apps: apps.map((unit) => unit.name).sort(),
+    ownPins: ownPins.sort(),
     packages: packages.map((unit) => unit.name).sort(),
     pinned,
     changed: [...new Set([...finalCode.keys(), ...pointerCode.keys()])].sort(),

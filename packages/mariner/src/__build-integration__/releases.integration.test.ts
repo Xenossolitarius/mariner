@@ -15,7 +15,7 @@ import type { ReleaseIndex, ReleaseRecord } from '../server/releases/types'
 const pkgDir = path.resolve(__dirname, '../..')
 const monorepoRoot = path.resolve(pkgDir, '../..')
 const distDir = path.join(monorepoRoot, 'dist')
-const ROOT_BASES = ['it-releases', 'it-releases-merge', 'it-releases-a', 'it-releases-b']
+const ROOT_BASES = ['it-releases', 'it-releases-merge', 'it-releases-a', 'it-releases-b', 'it-releases-overlay']
 const dir = path.join(distDir, 'it-releases')
 
 const sail = (args: string[], env: Record<string, string> = {}) =>
@@ -210,6 +210,53 @@ describe('releases through sail build', () => {
     expect(rollback.status, rollback.stderr).toBe(0)
     expect(navigatorOf(dir)).toContain('release-pr')
   })
+})
+
+describe('the overlay of a build (--overlay)', () => {
+  it('writes mariner-overlay.js and sets it up in the map; sail link, promote and rollback keep it, --no-overlay takes it off', () => {
+    const root = path.join(distDir, 'it-releases-overlay')
+    build('it-releases-overlay', 'overlay-one', ['--release', 'o-1', '--overlay'])
+    build('it-releases-overlay', 'overlay-two', ['--release', 'o-2', '--no-promote', '--overlay'])
+    const overlay = path.join(root, 'mariner-overlay.js')
+    const mapOf = () => fs.readFileSync(path.join(root, 'importmap.js'), 'utf-8')
+    const historyOf = () =>
+      JSON.parse(/^\s*dev\.history = (.*)$/m.exec(mapOf())![1]) as Record<
+        string,
+        { live: string; recent: { id: string }[] }
+      >
+    expect(fs.readFileSync(overlay, 'utf-8')).toBe(
+      fs.readFileSync(path.join(pkgDir, 'dist/overlay/index.mjs'), 'utf-8'),
+    )
+    expect(mapOf().split('\n').slice(0, 2)).toEqual(['// mariner-import-map: names-only', '// mariner-overlay: on'])
+    expect(historyOf().envs).toMatchObject({ live: 'o-1', recent: [{ id: 'o-2' }, { id: 'o-1' }] })
+
+    // Kept by what writes the map again: a link, a promote, a rollback (with the history as it is then)
+    for (const [args, live] of [
+      [['link'], 'o-1'],
+      [['promote', 'envs', 'o-2'], 'o-2'],
+      [['rollback', 'envs'], 'o-1'],
+    ] as const) {
+      const result = sail([...args, '--rootBase', 'it-releases-overlay'])
+      expect(result.status, result.stderr).toBe(0)
+      expect(fs.existsSync(overlay), args.join(' ')).toBe(true)
+      expect(mapOf(), args.join(' ')).toContain('// mariner-overlay: on')
+      expect(historyOf().envs.live, args.join(' ')).toBe(live)
+    }
+
+    const off = sail(['link', '--rootBase', 'it-releases-overlay', '--no-overlay'])
+    expect(off.status, off.stderr).toBe(0)
+    expect(`${off.stdout}${off.stderr}`).toContain('Removed dist/it-releases-overlay/mariner-overlay.js')
+    expect(fs.existsSync(overlay)).toBe(false)
+    expect(mapOf()).not.toContain('mariner-overlay')
+    const on = sail(['link', '--rootBase', 'it-releases-overlay', '--overlay'])
+    expect(on.status, on.stderr).toBe(0)
+    expect(`${on.stdout}${on.stderr}`).toContain('Wrote dist/it-releases-overlay/mariner-overlay.js')
+    expect(mapOf()).toContain('// mariner-overlay: on')
+    // A build without --overlay takes it off (the build decides, as with --overrides)
+    build('it-releases-overlay', 'overlay-three', ['--release', 'o-3', '--no-promote'])
+    expect(fs.existsSync(overlay)).toBe(false)
+    expect(mapOf()).not.toContain('mariner-overlay')
+  }, 240_000)
 })
 
 describe('releases in a dist dir merged with sail link', () => {

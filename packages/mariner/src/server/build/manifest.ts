@@ -63,6 +63,35 @@ export type AppManifest = {
    * promote` put back. Absent: not recorded (`--no-release`, or a build that is not the CLI's)
    */
   release?: { id: string; at: string }
+  /**
+   * The release runs with the shared packages it was built with (`sail rollback <app> <id> --with-shared`):
+   * its modules as recorded, pinned to those packages' files. The link step leaves the app as it is (it pins
+   * no other packages) until a build, a rollback or a promote without `--with-shared` replaces it
+   */
+  ownPins?: true
+  /**
+   * `sail build --types`: the app's declarations, files of `files` (content-hashed, so each release keeps its
+   * own). `sail check --types` compares them. Absent: built without `--types`, a JavaScript app, or its
+   * declarations failed
+   */
+  types?: AppTypes
+  /**
+   * The mariner-fe version that built the app: `sail build`, `sail link` and `sail doctor` warn when it is newer
+   * than the dist dir's island runtime (`mariner-island.json`). Absent in a manifest of a build before 3.0
+   */
+  mariner?: string
+}
+
+/** What `sail build --types` records of an app's declarations (paths relative to its dir, as `files`) */
+export type AppTypes = {
+  /** `navigator-[hash].d.ts`: what the navigator exports, as `sail generate` writes it for the app */
+  file: string
+  /**
+   * `imports-[hash].d.ts`: the declarations of the TypeScript apps it imports, as its build saw them in the
+   * workspace (`declare module 'navigator:{app}'` blocks, as in `.mariner/mariner.d.ts`), and those apps.
+   * Absent: it imports no TypeScript app
+   */
+  against?: { file: string; apps: string[] }
 }
 
 /** `sail serve` runs the app's cargo per request (runtime, inline): its `cargo.js` is built and released with it */

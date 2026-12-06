@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { type AppVersion, compareImports, deployedOver, exportWarnings, versionName } from './compare'
+import {
+  type AppVersion,
+  compareImports,
+  deployedOver,
+  exportWarnings,
+  isReleaseVersion,
+  typeWarnings,
+  versionName,
+  withTypes,
+} from './compare'
+import type { TypeCheckReport, TypeProblem } from './types'
 
 const version = (app: string, exports: string[], imports?: AppVersion['imports'], extra: Partial<AppVersion> = {}) =>
   ({ app, version: 'live', origin: 'dist', exports, ...(imports && { imports }), ...extra }) as AppVersion
@@ -64,6 +74,82 @@ describe('compareImports', () => {
   })
 })
 
+describe('releases only an override runs (--all-releases)', () => {
+  it('are compared with the live and canary versions of the others, never with each other', () => {
+    const report = compareImports([
+      version('shared', ['pinia']),
+      version('shared', ['old'], {}, { version: 'release v1' }),
+      version('app1', ['navigator'], { shared: ['pinia'] }),
+      version('app1', ['navigator'], { shared: ['old'] }, { version: 'release v0' }),
+    ])
+    // app1 → shared, app1 → shared v1, app1 v0 → shared; not app1 v0 → shared v1
+    expect(report.checked).toBe(3)
+    expect(report.problems.map((p) => `${p.consumerVersion}→${p.providerVersion}: ${p.missing.join(', ')}`)).toEqual([
+      'live→release v1: pinia',
+      'release v0→live: old',
+    ])
+    expect([isReleaseVersion('release v1'), isReleaseVersion('canary v1'), isReleaseVersion('live')]).toEqual([
+      true,
+      false,
+      false,
+    ])
+  })
+})
+
+describe('with types (--types)', () => {
+  const problem: TypeProblem = {
+    consumer: 'app1',
+    consumerVersion: 'live',
+    consumerOrigin: 'dist',
+    provider: 'shared',
+    providerVersion: 'live',
+    providerOrigin: 'dist',
+    name: 'useCounter',
+    message: "Type 'string' is not assignable to type 'number'.\n  more",
+  }
+  const types = (problems: TypeProblem[]): TypeCheckReport => ({
+    typescript: '7.0.2',
+    checked: 1,
+    names: 1,
+    problems,
+    skipped: [],
+  })
+
+  it('a type problem makes the report not ok', () => {
+    const report = compareImports([version('shared', ['useCounter']), version('app1', [], { shared: ['useCounter'] })])
+    expect(withTypes(report, types([])).ok).toBe(true)
+    expect(withTypes(report, types([problem]))).toMatchObject({
+      ok: false,
+      problems: [],
+      types: { problems: [problem] },
+    })
+  })
+
+  it("breaking-type warnings: the provider's when it was built, else the importer's, with TypeScript's first line", () => {
+    expect(typeWarnings(types([problem]), new Set(['shared']))).toEqual([
+      {
+        app: 'shared',
+        warning: {
+          code: 'breaking-type',
+          message:
+            "changed the type of useCounter, which app1 imports (sail check --types): Type 'string' is not assignable to type 'number'.",
+        },
+      },
+    ])
+    expect(typeWarnings(types([{ ...problem, name: 'navigator', props: true }]), new Set(['app1']))).toEqual([
+      {
+        app: 'app1',
+        warning: {
+          code: 'breaking-type',
+          message:
+            "imports navigator from navigator:shared (its props), whose type in shared is another (sail check --types): Type 'string' is not assignable to type 'number'.",
+        },
+      },
+    ])
+    expect(typeWarnings(types([{ ...problem, providerVersion: 'canary v2' }]), new Set(['shared']))).toEqual([])
+  })
+})
+
 describe('build warnings', () => {
   const report = compareImports([
     version('shared', ['pinia']),
@@ -101,5 +187,6 @@ describe('build warnings', () => {
     expect(versionName('app1', 'live', 'dist')).toBe('app1')
     expect(versionName('app1', 'canary pr-1', 'dist')).toBe('app1 (canary pr-1)')
     expect(versionName('app1', 'live', 'deployed')).toBe('app1 (deployed)')
+    expect(versionName('app1', 'release v1', 'deployed')).toBe('app1 (release v1, deployed)')
   })
 })

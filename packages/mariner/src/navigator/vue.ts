@@ -136,7 +136,7 @@ export function createVueNavigator<Props extends object = never, C extends Compo
         element.replaceChildren(...fallback)
         report('mount', failed.error, failed.info)
       } else {
-        measure(name, 'mount', start, instance)
+        measure(name, 'mount', start, instance, element)
       }
 
       /** When the update Vue has yet to render was asked for (one measure for the updates of one tick) */
@@ -153,7 +153,7 @@ export function createVueNavigator<Props extends object = never, C extends Compo
           if (updating !== undefined) return
           updating = now()
           void nextTick(() => {
-            if (updating !== undefined) measure(name, 'update', updating, instance)
+            if (updating !== undefined) measure(name, 'update', updating, instance, element)
             updating = undefined
           })
         },
@@ -166,7 +166,7 @@ export function createVueNavigator<Props extends object = never, C extends Compo
           } catch (error) {
             report('unmount', error)
           }
-          measure(name, 'unmount', begin, instance)
+          measure(name, 'unmount', begin, instance, element)
         },
       }
       return handle

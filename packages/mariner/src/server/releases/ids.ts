@@ -13,3 +13,11 @@ export const releaseIdProblem = (id: string) =>
   isReleaseId(id) && id !== CURRENT
     ? undefined
     : `A release id is letters, digits, ".", "_" and "-", starting with a letter or digit, at most 64 (and not "${CURRENT}"): got "${id}"`
+
+/** `20261206-101500`: a build's time, in UTC, as the default id starts */
+export const releaseTime = (date: Date) =>
+  date
+    .toISOString()
+    .replace(/\.\d+Z$/, '')
+    .replace(/[-:]/g, '')
+    .replace('T', '-')

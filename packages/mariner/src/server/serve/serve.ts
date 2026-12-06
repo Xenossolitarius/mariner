@@ -46,6 +46,8 @@ export type ServeOptions = {
   overrideSecret?: string
   /** How long what it read of the releases (live ones, canaries) is used before it reads them again, in ms. Default 1000 */
   releaseTtl?: number
+  /** `--release-index`: `/{rootBase}/_mariner/releases` tells `sail check --against <url>` every version (off by default) */
+  releaseIndex?: boolean
 }
 
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
@@ -80,6 +82,7 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
   overrides: options.overrides === true,
   ...(options.overrideSecret && { overrideSecret: options.overrideSecret }),
   ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
+  ...(options.releaseIndex && { releaseIndex: true }),
   ...(options.preview && { preview: { ...(options.previewTemplate && { template: options.previewTemplate }) } }),
 })
 

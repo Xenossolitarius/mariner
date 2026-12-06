@@ -7,11 +7,15 @@ import {
   createNamesOnlyImportMapScript,
   inlineReleaseEntry,
   isNamesOnlyImportMap,
+  islandNoteOf,
+  islandRecordOf,
+  mapRoot,
   namesOnlyMapApps,
   OVERRIDES_MARKER,
   takesOverrides,
   withChosenReleases,
 } from './names-only'
+import { hasOverlay, overlayHistory } from './overlay'
 
 /**
  * Runs an import map script as a page would: loaded from `src`, on a page at `href`. Resolves with the map
@@ -29,6 +33,8 @@ const run = (
     esms?: { shimMode?: boolean }
     /** A `module-shim` or `importmap-shim` script on the page before this one */
     shimScript?: boolean
+    /** The browser's Trusted Types (`window.trustedTypes`) */
+    trustedTypes?: object
   } = {},
 ) => {
   const href = options.href ?? 'https://www.example.com/page'
@@ -37,11 +43,18 @@ const run = (
   const read = vi.fn((key: string) => storage.get(key) ?? null)
   const console = { info: vi.fn(), warn: vi.fn() }
   const window: {
-    __MARINER__?: { releases?: Record<string, string>; cargo?: Record<string, string> }
+    __MARINER__?: {
+      releases?: Record<string, string>
+      cargo?: Record<string, string>
+      island?: unknown
+      dev?: Record<string, unknown>
+    }
     esmsInitOptions?: object
   } = {
     ...(options.esms ? { esmsInitOptions: options.esms } : {}),
+    ...(options.trustedTypes ? { trustedTypes: options.trustedTypes } : {}),
   }
+  const listeners: string[] = []
   vm.runInNewContext(source, {
     window,
     document: {
@@ -67,6 +80,9 @@ const run = (
         },
       }),
       head: { appendChild: (node: object) => inserted.push(node) },
+      baseURI: href,
+      readyState: 'complete',
+      addEventListener: (type: string) => listeners.push(type),
     },
     location: { href, search: new URL(href).search },
     URL,
@@ -90,6 +106,10 @@ const run = (
     releases: window.__MARINER__?.releases,
     /** And each app's cargo mode */
     cargo: window.__MARINER__?.cargo,
+    /** Everything it noted for the page */
+    page: window.__MARINER__,
+    /** The events it listens to (the overlay's) */
+    listeners,
   }
 }
 
@@ -299,6 +319,111 @@ describe('the full importmap.js (--import-map)', () => {
     expect(chosen.imports['/cdn/app1/navigator.js']).toBe('/cdn/app1/navigator-Pppppppp.js')
     expect(chosen.integrity['/cdn/app1/navigator-Pppppppp.js']).toBe('sha384-pr')
     expect(map.imports['navigator:app1']).toBe('/cdn/app1/navigator-Hhhhhhhh.js')
+  })
+})
+
+describe('what both scripts note for the page besides the map', () => {
+  const record = {
+    version: 1 as const,
+    mariner: '3.0.0',
+    file: 'mariner-island-AbCd1234.js',
+    integrity: 'sha384-island',
+    map: 'mariner-island-AbCd1234.js.map',
+  }
+  const island = islandNoteOf(islandRecordOf(record))
+  const full = { imports: { 'navigator:app1': '/cdn/app1/navigator-Hhhhhhhh.js' }, integrity: {} }
+
+  it('reads an island record, and only one it knows', () => {
+    expect(island).toEqual({ file: 'mariner-island-AbCd1234.js', integrity: 'sha384-island', version: '3.0.0' })
+    expect(islandRecordOf({ ...record, file: '/elsewhere.js' })).toBeNull()
+    expect(islandRecordOf({ ...record, version: 2 })).toBeNull()
+    expect(islandRecordOf(null)).toBeNull()
+    expect(islandNoteOf(null)).toBeUndefined()
+  })
+
+  it("notes the island runtime's content-hashed copy, from the script's own URL (or the dir's without one)", () => {
+    const expected = {
+      url: 'https://mfe.example.com/cdn/mariner-island-AbCd1234.js',
+      integrity: 'sha384-island',
+      version: '3.0.0',
+    }
+    const names = createNamesOnlyImportMapScript({ apps: ['app1'], fallback: '/cdn/', island })
+    expect(run(names, { src: SRC }).page?.island).toEqual(expected)
+    const script = createFullImportMapScript(full, undefined, { app1: '/cdn/app1/' }, {}, {}, { island })
+    expect(run(script, { src: SRC }).page?.island).toEqual(expected)
+    expect(run(script, { href: 'https://www.example.com/page' }).page?.island).toEqual({
+      ...expected,
+      url: 'https://www.example.com/cdn/mariner-island-AbCd1234.js',
+    })
+    // None without a record
+    expect(run(closed(), { src: SRC }).page?.island).toBeUndefined()
+  })
+
+  it("finds the dir's URL from an app's dir in a full map, its origin kept", () => {
+    expect(mapRoot({ app1: 'https://cdn.example.com/live/app1/' }, '/x/')).toBe('https://cdn.example.com/live/')
+    expect(mapRoot({}, '/live/')).toBe('/live/')
+  })
+
+  it('puts the map through the Trusted Types policy "mariner"', () => {
+    const createPolicy = vi.fn((_name: string, rules: { createScript: (text: string) => string }) => ({
+      createScript: (text: string) => ({ toString: () => rules.createScript(text), trusted: true }),
+    }))
+    const { map } = run(closed(), { src: SRC, trustedTypes: { createPolicy } })
+    expect(createPolicy).toHaveBeenCalledWith('mariner', expect.anything())
+    expect(map.imports['navigator:app1']).toBe('https://mfe.example.com/cdn/app1/navigator.js')
+  })
+
+  it("with the overlay (--overlay): its line, each app's releases, and the shortcut; without, none of it", () => {
+    const history = {
+      app1: { live: 'r2', canary: { release: 'r3', share: 5 }, recent: [{ id: 'r3', at: '2026-12-03T00:00:00Z' }] },
+    }
+    for (const script of [
+      createNamesOnlyImportMapScript({ apps: ['app1'], fallback: '/cdn/', overlay: history }),
+      createFullImportMapScript(full, undefined, { app1: '/cdn/app1/' }, {}, {}, { overlay: history }),
+    ]) {
+      expect(hasOverlay(script)).toBe(true)
+      const { page, listeners } = run(script, { src: SRC })
+      expect(page?.dev).toMatchObject({
+        mode: 'build',
+        dir: 'https://mfe.example.com/cdn/',
+        apps: ['app1'],
+        history,
+        versions: {},
+      })
+      expect(page?.dev).not.toHaveProperty('preview')
+      expect(listeners).toContain('keydown')
+    }
+    expect(hasOverlay(closed())).toBe(false)
+    const { page, listeners } = run(closed(), { src: SRC })
+    expect(page?.dev).toBeUndefined()
+    expect(listeners).toEqual([])
+    expect(closed()).not.toContain('mariner-overlay')
+  })
+})
+
+describe('overlayHistory', () => {
+  it("keeps per app the live release, a canary's release and share, and the newest 10 by build time", () => {
+    const releases = Array.from({ length: 12 }, (_, i) => ({
+      id: `r${i}`,
+      at: `2026-12-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+      manifest: {},
+    }))
+    const history = overlayHistory(new Map([['app1', { live: 'r3', canary: { release: 'r11', share: 20 }, releases }]]))
+    expect(history.app1.live).toBe('r3')
+    expect(history.app1.canary).toEqual({ release: 'r11', share: 20 })
+    expect(history.app1.recent.map(({ id }) => id)).toEqual([
+      'r11',
+      'r10',
+      'r9',
+      'r8',
+      'r7',
+      'r6',
+      'r5',
+      'r4',
+      'r3',
+      'r2',
+    ])
+    expect(history.app1.recent[0]).toEqual({ id: 'r11', at: '2026-12-12T00:00:00.000Z' })
   })
 })
 

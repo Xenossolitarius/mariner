@@ -5,8 +5,14 @@ import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import { type AppManifest, codeAtNavigator, createPointerSource } from '../build/navigator-output'
 import { composeImportMap, writeImportMap } from '../import-map/import-map'
-import { importMapOverrides, writeNamesOnlyImportMap } from '../import-map/names-only'
-import { fullImportMapFiles, linkModes } from '../link/link'
+import {
+  importMapOverlay,
+  importMapOverrides,
+  type MapWriteOptions,
+  writeNamesOnlyImportMap,
+} from '../import-map/names-only'
+import { fullImportMapFiles, linkDist, linkModes } from '../link/link'
+import { indexSharedDir } from '../shared/shared-dir'
 import { listedFiles, releaseMissingFiles, touchUnlisted } from './files'
 import {
   currentRelease,
@@ -19,6 +25,13 @@ import {
   writeCanary,
   writeRecord,
 } from './records'
+import { withOwnModules } from './record-shape'
+import {
+  type RecordedSharedRelease,
+  readSharedRecord,
+  restoreSharedRelease,
+  sharedReleaseMissingFiles,
+} from './shared-releases'
 import type { ReleaseRecord } from './types'
 
 const NAVIGATOR = `${FILES.navigator}.js`
@@ -27,7 +40,8 @@ const NAVIGATOR = `${FILES.navigator}.js`
  * The app's manifest with a release live: `navigator.js` is its code (linked, and inline cargo in either mode)
  * or a pointer to its entry module (`--import-map`), and `release` names it
  */
-export const liveManifest = (record: ReleaseRecord): AppManifest => {
+export const liveManifest = (record: ReleaseRecord, withShared = false): AppManifest => {
+  if (withShared && record.own) return { ...liveManifest(withOwnModules(record)), ownPins: true }
   const { manifest } = record
   const release = { id: record.id, at: record.at }
   if (codeAtNavigator(manifest)) {
@@ -48,24 +62,26 @@ export const liveManifest = (record: ReleaseRecord): AppManifest => {
  * `navigator.js` with a release live: its entry module's code (linked, and inline cargo: with its data `null`,
  * which `sail serve` fills in), or a pointer to it
  */
-export const liveNavigatorSource = async (distRoot: string, record: ReleaseRecord) =>
-  codeAtNavigator(record.manifest)
-    ? await fsp.readFile(path.join(distRoot, record.app, record.manifest.entry))
-    : createPointerSource(record.manifest.entry, record.manifest.exports)
+export const liveNavigatorSource = async (distRoot: string, record: ReleaseRecord, withShared = false) => {
+  const { manifest } = withShared ? withOwnModules(record) : record
+  return codeAtNavigator(manifest)
+    ? await fsp.readFile(path.join(distRoot, record.app, manifest.entry))
+    : createPointerSource(manifest.entry, manifest.exports)
+}
 
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
 /**
  * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json` and (runtime and inline
- * cargo) `cargo.js`.
+ * cargo) `cargo.js`. `withShared`: its own modules, pinned to its build's shared packages (`own`).
  * Nothing else changes: every module the release loads is in the dir already (check with
  * `releaseMissingFiles` first)
  */
-export const writeLiveFiles = async (distRoot: string, record: ReleaseRecord) => {
+export const writeLiveFiles = async (distRoot: string, record: ReleaseRecord, withShared = false) => {
   const appDir = path.join(distRoot, record.app)
   await fsp.mkdir(appDir, { recursive: true })
-  await fsp.writeFile(path.join(appDir, NAVIGATOR), await liveNavigatorSource(distRoot, record))
-  await fsp.writeFile(path.join(appDir, FILES.manifest), json(liveManifest(record)))
+  await fsp.writeFile(path.join(appDir, NAVIGATOR), await liveNavigatorSource(distRoot, record, withShared))
+  await fsp.writeFile(path.join(appDir, FILES.manifest), json(liveManifest(record, withShared)))
   const cargo = path.join(appDir, `${FILES.cargo}.js`)
   if (record.cargo)
     await fsp.copyFile(path.join(releaseDir(distRoot, record.app, record.id), `${FILES.cargo}.js`), cargo)
@@ -86,7 +102,7 @@ export const removeLiveFiles = async (distRoot: string, app: string) => {
  * Marks a release live (`live` the first time) and the one it replaces as replaced, then writes the app's
  * files from it. The caller checked its files
  */
-export const goLive = async (distRoot: string, record: ReleaseRecord, now: Date) => {
+export const goLive = async (distRoot: string, record: ReleaseRecord, now: Date, withShared = false) => {
   const previous = currentRelease(distRoot, record.app)
   if (previous !== null && previous !== record.id) {
     const replaced = readRecord(distRoot, record.app, previous)
@@ -94,7 +110,7 @@ export const goLive = async (distRoot: string, record: ReleaseRecord, now: Date)
   }
   const live = record.live ? record : { ...record, live: now.toISOString() }
   if (live !== record) await writeRecord(distRoot, live)
-  await writeLiveFiles(distRoot, live)
+  await writeLiveFiles(distRoot, live, withShared)
   return live
 }
 
@@ -110,19 +126,20 @@ const importMapOrigin = (distRoot: string) => {
 /**
  * After the releases changed: the index, and the import map the dir has (linked: the names-only
  * `importmap.js`; `--import-map`: the full map, composed again with the same origin). `overrides`: whether the
- * map carries the releases for `?mariner=`; by default what the map there now does (`sail build --overrides`)
+ * map carries the releases for `?mariner=`; `overlay`: whether it sets up the overlay. By default what the map
+ * there now does (`sail build --overrides`, `--overlay`)
  */
 export const refreshAfterReleases = async (
   distRoot: string,
   rootBase: string | undefined,
-  overrides = importMapOverrides(distRoot),
+  { overrides = importMapOverrides(distRoot), overlay = importMapOverlay(distRoot) }: MapWriteOptions = {},
 ) => {
   await indexReleases(distRoot)
   if (fullImportMapFiles(distRoot).length > 0) {
     const result = composeImportMap({ distRoot, rootBase, publicUrl: importMapOrigin(distRoot) })
-    await writeImportMap(distRoot, result.map, { overrides })
+    await writeImportMap(distRoot, result.map, { overrides, overlay, rootBase })
   } else if (linkModes(distRoot).pinned.length > 0 || readRecords(distRoot).size > 0) {
-    await writeNamesOnlyImportMap(distRoot, rootBase, { overrides })
+    await writeNamesOnlyImportMap(distRoot, rootBase, { overrides, overlay })
   }
 }
 
@@ -158,20 +175,30 @@ export const promoteRelease = async (options: {
   rootBase?: string
   app: string
   id: string
+  /** Its own modules, pinned to the shared packages of its build (`--with-shared`) */
+  withShared?: boolean
   now?: Date
 }): Promise<GoLiveResult> => {
   const { distRoot, app, id } = options
+  const withShared = options.withShared === true
   const now = options.now ?? new Date()
   const record = readRecord(distRoot, app, id)
   if (!record) throw new ReleaseError(`${app} has no release "${id}" in ${distRoot}`)
-  const missing = releaseMissingFiles(distRoot, record, options.rootBase)
+  if (withShared && !record.own) {
+    throw new ReleaseError(
+      record.manifest.links === 'pinned'
+        ? `${app}@${id} pins no shared package: it runs as it is, without --with-shared`
+        : `${app}@${id} loads the shared packages by their pointers (--import-map): --with-shared needs a linked build`,
+    )
+  }
+  const missing = releaseMissingFiles(distRoot, withShared ? withOwnModules(record) : record, options.rootBase)
   if (missing.length > 0)
     throw new ReleaseError(`${app}@${id} cannot go live: files it needs are not in the dir`, missing)
 
   const before = listedFiles(distRoot)
   const previous = currentRelease(distRoot, app)
   const canary = readCanary(distRoot, app)
-  await goLive(distRoot, record, now)
+  await goLive(distRoot, record, now, withShared)
   await writeCanary(distRoot, app, null)
   await refreshAfterReleases(distRoot, options.rootBase)
   return {
@@ -181,6 +208,49 @@ export const promoteRelease = async (options: {
     canaryStopped: canary?.release ?? null,
     touched: await touchUnlisted(distRoot, before, now),
   }
+}
+
+export type SharedGoLiveResult = Omit<RecordedSharedRelease, 'recorded'> & {
+  /** Files the link changed (pinned: every app and release now imports the package's modules) */
+  relinked: string[]
+  /** Files no manifest lists any more, marked for `sail link --prune`'s grace period */
+  touched: string[]
+}
+
+/**
+ * `sail rollback vue@3`/`sail promote vue@3 <id>`: makes a shared release live for every app. Its manifest
+ * goes back as the package's (with pointers, `--import-map`: they name its entries again), and in a linked
+ * dir every app, release and package that imports the package is linked to its modules again; then the shared
+ * index, the release index and the import map. Throws a {@link ReleaseError}, having changed nothing, when the
+ * release is not in the dir or a file it needs is missing. A later `sail build` builds the package from what
+ * is installed again
+ */
+export const promoteSharedRelease = async (options: {
+  distRoot: string
+  rootBase?: string
+  pkg: string
+  id: string
+  now?: Date
+}): Promise<SharedGoLiveResult> => {
+  const { distRoot, pkg, id } = options
+  const now = options.now ?? new Date()
+  const record = readSharedRecord(distRoot, pkg, id)
+  if (!record) throw new ReleaseError(`${pkg} has no release "${id}" in ${distRoot}`)
+  const missing = sharedReleaseMissingFiles(distRoot, record)
+  if (missing.length > 0) {
+    throw new ReleaseError(`${pkg} ${id} cannot go live: files it needs are not in the dir`, missing)
+  }
+  const before = listedFiles(distRoot)
+  const restored = await restoreSharedRelease(distRoot, record, now)
+  let relinked: string[] = []
+  if (record.manifest.links === 'pinned') {
+    // What pages loaded stays (their modules import the package's other build): `sail link --prune` takes it later
+    const result = await linkDist({ distRoot, rootBase: options.rootBase, mode: 'pinned', served: before })
+    relinked = result.changed
+  }
+  await indexSharedDir(distRoot)
+  await refreshAfterReleases(distRoot, options.rootBase)
+  return { ...restored, relinked, touched: await touchUnlisted(distRoot, before, now) }
 }
 
 /** Starts, changes or (share 0) stops an app's canary: `share` percent of users get the release (`sail serve`) */

@@ -23,8 +23,13 @@ export const FILES = {
    */
   island: 'mariner-island.js',
   /**
-   * The dev overlay's module, at the root of the dev server only (`/{rootBase}/mariner-overlay.js`): the dev
-   * `importmap.js` loads it when the overlay opens. Never in a build
+   * The record of a build's island runtime, next to it (`/{rootBase}/mariner-island.json`): the mariner-fe
+   * version that wrote it and its content-hashed copy (`mariner-island-[hash].js`), with integrity
+   */
+  islandRecord: 'mariner-island.json',
+  /**
+   * The dev overlay's module, at the root of the dev server (`/{rootBase}/mariner-overlay.js`), and of a build
+   * with `sail build --overlay`: the `importmap.js` loads it when the overlay opens
    */
   overlay: 'mariner-overlay.js',
   /**
@@ -44,6 +49,9 @@ export const FILES = {
   /** An app's canary, next to its releases (`_releases/{app}/canary.json`): which release, for what share */
   canary: 'canary.json',
 }
+
+/** A content-hashed copy of the island runtime at the root of a build (`mariner-island-[hash].js`), or its map */
+export const HASHED_ISLAND = /^mariner-island-[\w-]{8}\.js(\.map)?$/
 
 /** The files that mark an app's root (`mariner.config.{js,ts}`), and what discovery skips */
 export const DISCOVERY = {

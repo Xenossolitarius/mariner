@@ -65,6 +65,7 @@ const { linkResult } = vi.hoisted(() => ({
   linkResult: (overrides: Partial<LinkResult> = {}): LinkResult => ({
     mode: 'pinned',
     apps: ['app1'],
+    ownPins: [],
     packages: ['vue@3'],
     pinned: 3,
     changed: ['app1/navigator.js'],
@@ -89,13 +90,29 @@ vi.mock('../link/link', () => ({ linkDist: vi.fn(async () => linkResult()) }))
 vi.mock('../releases/files', () => ({ listedFiles: vi.fn(() => new Set()), touchUnlisted: vi.fn(async () => []) }))
 vi.mock('../releases/record', () => ({
   adoptLiveReleases: vi.fn(async (_distRoot: string, apps: string[]) => new Map(apps.map((app) => [app, null]))),
+  livesWithShared: vi.fn(() => new Set(['app1'])),
   recordReleases: vi.fn(async (options: { id?: string; promote: boolean }, apps: string[]) =>
     apps.map((name) => ({ name, id: options.id ?? 'r1', recorded: true, live: options.promote, previous: null })),
   ),
 }))
 vi.mock('../releases/records', () => ({ indexReleases: vi.fn(async () => null) }))
+vi.mock('../releases/shared-releases', () => ({
+  adoptSharedReleases: vi.fn(async () => new Map()),
+  recordSharedReleases: vi.fn(async () => []),
+}))
 vi.mock('../import-map/names-only', () => ({ writeNamesOnlyImportMap: vi.fn(async () => 'importmap.js') }))
-vi.mock('../island', () => ({ writeIslandRuntime: vi.fn(async () => true) }))
+const islandWrite = {
+  record: { version: 1, mariner: '3.0.0', file: 'mariner-island-abcdefgh.js', integrity: 'sha384-x', map: null },
+  own: true,
+  written: [],
+  previous: null,
+}
+vi.mock('../island', async (importOriginal) => ({
+  appsNewerThanIsland: (await importOriginal<typeof import('../island')>()).appsNewerThanIsland,
+  writeIslandRuntime: vi.fn(async () => islandWrite),
+}))
+vi.mock('../preview/panel-file', () => ({ writeBuildOverlay: vi.fn(async () => false) }))
+vi.mock('../shared/shared-dir', () => ({ readAppManifests: vi.fn(() => []) }))
 vi.mock('../import-map/import-map', () => ({
   composeImportMap: vi.fn(() => ({
     map: { imports: { 'navigator:app1': '/app1/navigator-abc.js' }, integrity: {} },
@@ -357,17 +374,20 @@ describe('createBuildServer', () => {
   it('reports the build as events, and resolves with the report', async () => {
     const { report, events } = await run({ ...makeOpts([makeProject('app1'), makeProject('app2')]), threads: 2 })
 
-    expect(events.map((event) => ('task' in event ? `${event.type} ${event.task}` : event.type))).toEqual([
-      'start',
-      'task-start app1',
-      'task-start app2',
+    // The two apps build at once: their events interleave in whatever order the workers finish, so each task's
+    // events are checked on their own (a task starts before it ends), and the steps after the builds in order
+    const names = events.map((event) => ('task' in event ? `${event.type} ${event.task}` : event.type))
+    expect(names[0]).toBe('start')
+    expect(names.slice(1, 5).toSorted()).toEqual([
       'task-end app1',
       'task-end app2',
-      'shared-start',
-      'shared-end',
-      'link',
-      'releases',
+      'task-start app1',
+      'task-start app2',
     ])
+    for (const task of ['app1', 'app2']) {
+      expect(names.indexOf(`task-start ${task}`)).toBeLessThan(names.indexOf(`task-end ${task}`))
+    }
+    expect(names.slice(5)).toEqual(['shared-start', 'shared-end', 'link', 'releases'])
     expect(events[0]).toEqual({ type: 'start', threads: 2, apps: [{ name: 'app1' }, { name: 'app2' }] })
     expect(report).toMatchObject({
       version: 1,
@@ -550,6 +570,54 @@ describe('createBuildServer', () => {
     })
   })
 
+  it("warns about each app of the dir built by a newer mariner-fe than the runtime: the app's own when built now", async () => {
+    const { readAppManifests } = await import('../shared/shared-dir')
+    vi.mocked(readAppManifests).mockReturnValueOnce([
+      { name: 'app1', mariner: '3.1.0' },
+      { name: 'old', mariner: '3.2.0-beta.1' },
+      { name: 'same', mariner: '3.0.0' },
+      { name: 'before', mariner: '2.9.0' },
+      { name: 'unknown' },
+    ] as never)
+    const { report } = await run(makeOpts([makeProject('app1')]))
+    expect(report.ok).toBe(true)
+    expect(report.apps[0].warnings).toEqual([
+      {
+        code: 'island',
+        message:
+          "built by mariner-fe 3.1.0, newer than the dir's mariner-island.js (3.0.0): run sail link with mariner-fe 3.1.0 or later",
+      },
+    ])
+    expect(report.warnings).toEqual([
+      {
+        source: 'old',
+        code: 'island',
+        message:
+          "built by mariner-fe 3.2.0-beta.1, newer than the dir's mariner-island.js (3.0.0): run sail link with mariner-fe 3.2.0-beta.1 or later",
+      },
+    ])
+  })
+
+  it('--overlay writes mariner-overlay.js and the map sets it up; without, it goes; failing to is a warning', async () => {
+    const { writeBuildOverlay } = await import('../preview/panel-file')
+    const { writeNamesOnlyImportMap } = await import('../import-map/names-only')
+    await run({ ...makeOpts([makeProject('app1')]), overlay: true })
+    expect(writeBuildOverlay).toHaveBeenLastCalledWith(expect.stringMatching(/dist$/), true)
+    expect(vi.mocked(writeNamesOnlyImportMap).mock.calls.at(-1)?.[2]).toEqual({ overrides: false, overlay: true })
+
+    await run({ ...makeOpts([makeProject('app1')]), importMap: true, overlay: true })
+    expect(vi.mocked(writeImportMap).mock.calls.at(-1)?.[2]).toMatchObject({ overlay: true })
+
+    await run(makeOpts([makeProject('app1')]))
+    expect(writeBuildOverlay).toHaveBeenLastCalledWith(expect.stringMatching(/dist$/), false)
+    expect(vi.mocked(writeNamesOnlyImportMap).mock.calls.at(-1)?.[2]).toEqual({ overrides: false, overlay: false })
+
+    vi.mocked(writeBuildOverlay).mockRejectedValueOnce(new Error('EACCES'))
+    const { report } = await run({ ...makeOpts([makeProject('app1')]), overlay: true })
+    expect(report.ok).toBe(true)
+    expect(report.warnings).toEqual([{ source: 'mariner-overlay.js', code: 'overlay', message: 'not written: EACCES' }])
+  })
+
   it('with --import-map, links to the pointers and leaves the findings to the import map', async () => {
     vi.mocked(linkDist).mockResolvedValueOnce(
       linkResult({ mode: 'pointer', pinned: 0, changed: [], missingNavigators: { shared: ['app1'] } }),
@@ -582,7 +650,12 @@ describe('createBuildServer', () => {
     expect(writeNamesOnlyImportMap).toHaveBeenCalledTimes(1)
 
     const named = await run({ ...makeOpts([makeProject('app1')]), release: { id: 'pr-123', promote: false } })
-    expect(vi.mocked(recordReleases).mock.calls.at(-1)?.[0]).toMatchObject({ id: 'pr-123', promote: false })
+    // An app live with its own shared modules (`sail rollback --with-shared`) stays so under --no-promote
+    expect(vi.mocked(recordReleases).mock.calls.at(-1)?.[0]).toMatchObject({
+      id: 'pr-123',
+      promote: false,
+      withShared: new Set(['app1']),
+    })
     expect(named.report.releases).toMatchObject({ promoted: false, apps: [{ id: 'pr-123', live: false }] })
   })
 
@@ -647,7 +720,7 @@ describe('createBuildServer', () => {
     expect(writeImportMap).toHaveBeenCalledWith(
       expect.stringMatching(/dist[\\/]cdn$/),
       { imports: {}, integrity: {} },
-      { overrides: false },
+      { overrides: false, overlay: false, rootBase: 'cdn' },
     )
     const missing = 'imports navigator:shared, which is not in the dist dir (build it too)'
     expect(report.apps[0].warnings).toEqual([

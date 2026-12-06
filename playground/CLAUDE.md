@@ -4,7 +4,7 @@ Example microfrontend apps for testing and demonstrating Mariner.
 
 ## Apps
 
-- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue). Its navigator takes a `title` prop (`App1Props`, given explicitly to `createVueNavigator`: type generation cannot read `App.vue`), shown in place of 'APP 1'
+- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue). Its navigator takes a `title` prop (`App.vue`'s `defineProps`, inferred: no explicit generic; `sail generate` reads it with Golar, `App1Props = NavigatorProps<typeof navigator>`), shown in place of 'APP 1'
 - `app2/` — Vue 3 SPA with env vars (`.env`, `.env.test`), imports `navigator:shared` and `navigator:js-test`
 - `app3/` — React 19 app with `createReactNavigator` (`main-navigator.tsx` wraps `App` in `<StrictMode>`); a `title` prop in place of 'Vite + React'
 - `shared/` — Pinia store consumed by other apps via `navigator:shared`. Exports only `pinia` and `useCounter` (no wildcard re-export).

@@ -4,6 +4,8 @@ import { contentTag } from '../utils/sha256'
 import type { CargoModule } from './cargo-cache'
 import { type BundledFile, bundledFiles, type MarinerFiles } from './files'
 import { CACHE_IMMUTABLE, createHandler, type MarinerCacheKey, type MarinerHandlerOptions } from './handler'
+import { createNamesOnlyImportMapScript } from '../import-map/scripts'
+import { hasOverlay } from '../import-map/overlay'
 
 // The fetch handler alone, over a bundled table (what the Nitro module gives it): no file system, no Node
 
@@ -92,6 +94,7 @@ const cargoTable = () => {
     '_releases/app1/v1/cargo.js': module('app1 v1'),
     'app2/cargo.js': module('app2 live'),
     '_releases/app2/v1/cargo.js': module('app2 v1'),
+    '_releases/app2/v0/cargo.js': module('app2 v0'),
   }
   return { runs, modules }
 }
@@ -156,6 +159,73 @@ describe('createHandler over bundled files', () => {
     expect((await get('/app1/navigator.js', {}, { method: 'POST' })).status).toBe(405)
   })
 
+  it('serves the island runtime: its content-hashed copies immutable, mariner-island.js revalidated; the map notes it', async () => {
+    const island = '/*! mariner-island.js · mariner-fe 3.0.0 */\nexport{}\n'
+    const files = {
+      ...DIST,
+      'mariner-island.js': island,
+      'mariner-island-AbCd1234.js': island,
+      'mariner-island-AbCd1234.js.map': '{}',
+      'mariner-island-0ld0ld00.js': '/*! mariner-island.js · mariner-fe 2.9.0 */\n',
+      'mariner-island.json': JSON.stringify({
+        version: 1,
+        mariner: '3.0.0',
+        file: 'mariner-island-AbCd1234.js',
+        integrity: 'sha384-island',
+        map: 'mariner-island-AbCd1234.js.map',
+      }),
+      'importmap.js': createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], fallback: '/' }),
+    }
+    const { get } = handlerOf({}, bundledFiles(table(files)))
+    expect((await get('/mariner-island.js')).headers.get('cache-control')).toBe('no-cache')
+    for (const url of [
+      '/mariner-island-AbCd1234.js',
+      '/mariner-island-AbCd1234.js.map',
+      '/mariner-island-0ld0ld00.js',
+    ]) {
+      expect((await get(url)).headers.get('cache-control'), url).toBe(CACHE_IMMUTABLE)
+    }
+    expect((await get('/mariner-island-AbCd1234.js.map')).headers.get('content-type')).toBe(
+      'application/json; charset=utf-8',
+    )
+    const map = await (await get('/importmap.js')).text()
+    expect(map).toContain('"file":"mariner-island-AbCd1234.js","integrity":"sha384-island","version":"3.0.0"')
+    expect(hasOverlay(map)).toBe(false)
+  })
+
+  it("keeps the overlay of the dir's map, with each app's releases as the dir has them now", async () => {
+    const files = {
+      ...DIST,
+      'importmap.js': createNamesOnlyImportMapScript({
+        apps: ['app1', 'app2'],
+        fallback: '/',
+        overlay: { app1: { live: 'v0', canary: null, recent: [] } },
+      }),
+    }
+    const { get } = handlerOf({}, bundledFiles(table(files)))
+    const map = await (await get('/importmap.js')).text()
+    expect(hasOverlay(map)).toBe(true)
+    const history = JSON.parse(/^\s*dev\.history = (.*)$/m.exec(map)![1]) as Record<string, unknown>
+    expect(history).toEqual({
+      app1: {
+        live: 'v2',
+        canary: null,
+        recent: [
+          { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+          { id: 'v1', at: '2026-12-01T00:00:00.000Z' },
+        ],
+      },
+      app2: {
+        live: 'v2',
+        canary: { release: 'v1', share: 50 },
+        recent: [
+          { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+          { id: 'v1', at: '2026-12-01T00:00:00.000Z' },
+        ],
+      },
+    })
+  })
+
   it('runs the cargo per request from the cargo modules, a release`s from its own (known by its tag alone)', async () => {
     const { get, runs, loads } = handlerOf({ overrides: true })
     for (let i = 0; i < 3; i++) expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'app1 live' })
@@ -182,6 +252,143 @@ describe('createHandler over bundled files', () => {
     const drawn = await get('/app2/navigator.js')
     expect(drawn.headers.get('set-cookie')).toMatch(
       /^mariner_seed=[\w-]+; Max-Age=2592000; Path=\/; SameSite=Lax; HttpOnly$/,
+    )
+  })
+
+  it("answers an inline release's copy with the data of a release that has it, made per request", async () => {
+    // app2's releases: v2 live, v1 its canary, v0 neither; each copy is its own release's code
+    const files = {
+      ...DIST,
+      'app2/navigator-2222bbbb.js': DIST['app2/navigator.js'],
+      'app2/navigator-22220000.js': `${CARGO_INLINE_LINE}export const navigator = "app2 v0"\n`,
+      '_releases/app2/v0/release.json': record(
+        'app2',
+        'v0',
+        '2026-11-30T00:00:00.000Z',
+        'inline',
+        'navigator-22220000.js',
+      ),
+      '_releases/app2/v0/cargo.js': null,
+    }
+    const { get, handler, runs } = handlerOf({}, bundledFiles(table(files)))
+    const live = await get('/app2/navigator-2222bbbb.js')
+    expect(await inlineData(live)).toEqual({ from: 'app2 live' })
+    expect(Object.fromEntries(live.headers)).toMatchObject({
+      'cache-control': 'no-store',
+      'content-type': 'application/javascript; charset=utf-8',
+      vary: 'Origin, Cookie, Mariner-Release',
+    })
+    expect(live.headers.get('etag')).toBeNull()
+    // The canary's copy: its data for anyone (the seed picks a side for navigator.js, not for a copy); no seed drawn
+    const canary = await get('/app2/navigator-22222222.js')
+    expect(await inlineData(canary)).toEqual({ from: 'app2 v1' })
+    expect(canary.headers.get('set-cookie')).toBeNull()
+    // A release neither live nor a canary: its code, with no data (overrides are off)
+    const old = await get('/app2/navigator-22220000.js', { 'Mariner-Release': 'app2@v0' })
+    expect(await old.text()).toBe('const __MARINER_CARGO__=null;\nexport const navigator = "app2 v0"\n')
+    expect(old.headers.get('cache-control')).toBe('no-store')
+    expect(runs).toEqual(['app2 live', 'app2 v1'])
+    // HEAD runs no cargo
+    expect((await get('/app2/navigator-2222bbbb.js', {}, { method: 'HEAD' })).status).toBe(200)
+    expect(runs).toHaveLength(2)
+    // Under a cache that keys what it reads (nothing, with overrides off), left to the cache
+    const cached = await handler(new Request('http://localhost/app2/navigator-2222bbbb.js'), {
+      cached: { cookies: [], headers: [], query: [] },
+    })
+    expect(cached.headers.get('cache-control')).toBeNull()
+
+    // With overrides on, an override naming the release runs its cargo
+    const overridden = handlerOf({ overrides: true }, bundledFiles(table(files)))
+    const named = await overridden.get('/app2/navigator-22220000.js', { 'Mariner-Release': 'app2@v0' })
+    expect(await inlineData(named)).toEqual({ from: 'app2 v0' })
+    const byCookie = await overridden.get('/app2/navigator-22220000.js', { Cookie: 'mariner_release=app2@v0' })
+    expect(await inlineData(byCookie)).toEqual({ from: 'app2 v0' })
+    // An override naming another release: the copy's own live release runs
+    const other = await overridden.get('/app2/navigator-2222bbbb.js', { 'Mariner-Release': 'app2@v1' })
+    expect(await inlineData(other)).toEqual({ from: 'app2 live' })
+  })
+
+  it('answers the release choice for a page without an import map: the apps another release could run, by entry', async () => {
+    const { get } = handlerOf({ overrides: true })
+    const choice = async (response: Response) =>
+      (await response.json()) as { entries: Record<string, string>; releases: Record<string, string> }
+    const inside = await get('/_mariner/choice', { Cookie: 'mariner_seed=a', Origin: 'https://host.test' })
+    expect(Object.fromEntries(inside.headers)).toMatchObject({
+      'access-control-allow-origin': 'https://host.test',
+      'access-control-allow-credentials': 'true',
+      'cache-control': 'no-store',
+      'content-type': 'application/json; charset=utf-8',
+      vary: 'Origin, Cookie, Mariner-Release',
+    })
+    const body = (await inside.json()) as Record<string, unknown>
+    // app1 runs its live release, nothing else can pick it: its navigator.js (not named); app2 has a canary
+    expect(body).toEqual({
+      version: 1,
+      entries: { app2: 'app2/navigator.js?mariner_seed=a' },
+      releases: { app1: 'v2', app2: expect.stringMatching(/^v[12]$/) },
+      cargo: { app1: 'runtime', app2: 'inline' },
+    })
+    expect(inside.headers.get('set-cookie')).toBeNull()
+    // An override: that release's entry
+    const overridden = await choice(await get('/_mariner/choice', { 'Mariner-Release': 'app1@v1' }))
+    expect(overridden.entries.app1).toBe('app1/navigator-11111111.js')
+    expect(overridden.releases.app1).toBe('v1')
+    // No seed yet: one is drawn and kept, and named in the inline app's URL
+    const drawn = await get('/_mariner/choice')
+    const seed = /^mariner_seed=([\w-]+);/.exec(drawn.headers.get('set-cookie') ?? '')?.[1]
+    expect(seed).toBeDefined()
+    expect((await choice(drawn)).entries.app2).toBe(`app2/navigator.js?mariner_seed=${seed}`)
+  })
+
+  it('with an origin: reads the dir over fetch, never a cargo.js; a cargo the server lacks is null, said once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const asked: string[] = []
+    const fetch = async (input: URL) => {
+      const file = input.pathname.slice(1)
+      asked.push(file)
+      const text = DIST[file]
+      return typeof text === 'string' ? new Response(text) : new Response(null, { status: 404 })
+    }
+    const index = {
+      version: 1,
+      apps: { app1: { releases: [{ id: 'v1' }, { id: 'v2' }] }, app2: { releases: [{ id: 'v1' }, { id: 'v2' }] } },
+    }
+    const origin: Record<string, string | null> = { ...DIST, '_releases/mariner-releases.json': JSON.stringify(index) }
+    const handler = createHandler({
+      origin: {
+        url: 'https://origin.test/',
+        fetch: async (input) => {
+          const text = origin[input.pathname.slice(1)]
+          asked.push(input.pathname.slice(1))
+          return typeof text === 'string' ? new Response(text) : fetch(input)
+        },
+      },
+      // The server has app1's live cargo only
+      cargo: async (file) => {
+        if (file !== 'app1/cargo.js') throw new Error(`${file} is not bundled`)
+        return { cargo: () => ({ from: 'server' }) }
+      },
+      releaseTtl: 0,
+      overrides: true,
+    })
+    const get = (url: string, headers: Record<string, string> = {}) =>
+      handler(new Request(`http://localhost${url}`, { headers }))
+    expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'server' })
+    expect(await data(await get('/app1/cargo-data.js', { 'Mariner-Release': 'app1@v1' }))).toBeNull()
+    const inline = await get('/app2/navigator.js', { Cookie: 'mariner_seed=a' })
+    expect(await inlineData(inline)).toBeNull()
+    expect(inline.headers.get('cache-control')).toBe('no-store')
+    await get('/app2/navigator.js', { Cookie: 'mariner_seed=b' })
+    expect(warn.mock.calls.map(([message]) => String(message))).toEqual([
+      expect.stringMatching(
+        /^\[mariner\] app1 has runtime cargo, but this server has no _releases\/app1\/v1\/cargo\.js/,
+      ),
+      expect.stringMatching(/^\[mariner\] app2 has inline cargo, but this server has no /),
+    ])
+    expect((await get('/app1/chunk-Ab12.js')).headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
+    expect(asked.some((file) => file.endsWith('cargo.js'))).toBe(false)
+    expect(() => createHandler({ dist: 'dist', origin: 'https://origin.test/' })).toThrow(
+      'Give the handler one of dist, files and origin',
     )
   })
 

@@ -78,8 +78,9 @@ describe('appFiles', () => {
     const vue = files()['navigator.ts']
     expect(vue).toContain("import { createVueNavigator } from 'mariner-fe/navigator/vue'")
     expect(vue).toContain("import App from './src/App.vue'")
-    expect(vue).toContain('export type Props = { title?: string }')
-    expect(vue).toContain('export const navigator = createVueNavigator<Props>(App)')
+    // App.vue's props, inferred: Golar (or vue-tsc) reads them, and so does sail generate
+    expect(vue).toContain('export const navigator = createVueNavigator(App)')
+    expect(vue).not.toContain('createVueNavigator<')
     expect(vue).toContain(`<mariner-island name="my-app"></mariner-island>`)
     expect(vue).toContain("navigator.mount('#my-app', { title: 'Hi' })")
     expect(files({ language: 'js' })['navigator.js']).toContain('export const navigator = createVueNavigator(App)')

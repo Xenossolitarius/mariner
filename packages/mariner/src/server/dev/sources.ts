@@ -3,8 +3,11 @@ import path from 'node:path'
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']
 
-/** Script files: what a TypeScript declaration bundle can come from (`.vue` files are typed by a shim) */
-const SCRIPT_FILE = /\.(?:[cm]?tsx?|[cm]?jsx?)$/
+/** Script files and Vue components: what a navigator's declarations can come from (`.vue` props: type generation reads them) */
+const SCRIPT_FILE = /\.(?:[cm]?tsx?|[cm]?jsx?|vue)$/
+
+/** A Vue single-file component */
+export const isVueFile = (file: string) => file.endsWith('.vue')
 
 /** The source file a relative import names (`./src` → `./src/index.ts`), or undefined */
 export const resolveSource = (from: string, specifier: string) => {
@@ -25,10 +28,11 @@ const SPECIFIERS = [
 ]
 
 /**
- * The files an app's declarations can come from: its navigator and the script files it imports through
- * relative imports, followed. Type generation keeps every other import an import (packages, `navigator:*`,
- * path aliases), so they are the files whose changes can change the declarations. A text scan: a
- * commented-out import counts too, which only means one generation too many. At most `limit` files
+ * The files an app's declarations can come from: its navigator and the script files and `.vue` components it
+ * imports through relative imports, followed (a component's imports too). Type generation keeps every other
+ * import an import (packages, `navigator:*`, path aliases), so they are the files whose changes can change the
+ * declarations. A text scan: a commented-out import counts too, which only means one generation too many. At
+ * most `limit` files
  */
 export const declarationSources = (entry: string, limit = 500): string[] => {
   const found = new Set([path.normalize(entry)])

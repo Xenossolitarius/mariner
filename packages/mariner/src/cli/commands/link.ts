@@ -1,8 +1,8 @@
 import { InvalidArgumentError, program } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
+import { FILES } from '../../constants'
 import { indexSharedDir } from '../../server/shared/shared-dir'
-import { ensureIsland } from '../steps/island'
 import { CliError } from '../errors'
 import {
   ALREADY_LINKED,
@@ -33,6 +33,8 @@ export type LinkCommandOptions = {
   json?: true
   /** `--overrides`/`--no-overrides`: whether `importmap.js` carries the releases for `?mariner=` (default: as it did) */
   overrides?: boolean
+  /** `--overlay`/`--no-overlay`: whether the dir has the overlay (default: as its `importmap.js` did) */
+  overlay?: boolean
 }
 
 /** `--keep <n>`: releases kept per app, a whole number from 1 */
@@ -69,7 +71,7 @@ export const link = async (options: LinkCommandOptions) => {
   // A dist dir merged from separate builds: index the shared packages it now holds
   if (!options.dryRun) await indexSharedDir(distRoot)
   const check = await linkDist({ distRoot, rootBase: options.rootBase, dryRun: true })
-  if (check.apps.length === 0 && check.releases.length === 0) {
+  if (check.apps.length === 0 && check.ownPins.length === 0 && check.releases.length === 0) {
     throw new CliError(NO_BUILT_NAVIGATORS(distRoot), NO_BUILD_HINT)
   }
   const problems = linkProblems(check)
@@ -81,17 +83,26 @@ export const link = async (options: LinkCommandOptions) => {
   const { listedFiles, touchUnlisted } = await import('../../server/releases/files')
   const listed = listedFiles(distRoot)
   // Read before the link: it replaces an --import-map build's map
-  const { importMapOverrides } = await import('../../server/import-map/names-only')
+  const { importMapOverlay, importMapOverrides } = await import('../../server/import-map/names-only')
   const overrides = options.overrides ?? importMapOverrides(distRoot)
+  const overlay = options.overlay ?? importMapOverlay(distRoot)
   // What the merged builds listed may have been served: a module renamed now stays for the pages that have it
   const result = await linkDist({ distRoot, rootBase: options.rootBase, served: listed })
   const warnings = linkWarnings(result)
   if (warnings.length > 0) ui.warn(LINK_WARNINGS(warnings))
-  // Not linked (no app imports it): written when the merge left it out, else left as it is
+  // Not linked (no app imports it): the newest runtime of the merged builds' and this sail's. A chunk of its own
+  const { ensureIsland, ensureOverlay } = await import('../steps/island')
   await ensureIsland(distRoot, dir)
+  await ensureOverlay(distRoot, dir, overlay)
+  // A dir with a release history: each shared package's build as linked is a release (one recorded before goes
+  // live again under its id)
+  if (fs.existsSync(path.join(distRoot, FILES.releasesDir))) {
+    const { recordSharedReleases } = await import('../../server/releases/shared-releases')
+    await recordSharedReleases({ distRoot, now: new Date() })
+  }
   // The release history of the merged dir, and its import map (linked: the names-only one)
   const { refreshAfterReleases } = await import('../../server/releases/restore')
-  await refreshAfterReleases(distRoot, options.rootBase || undefined, overrides)
+  await refreshAfterReleases(distRoot, options.rootBase || undefined, { overrides, overlay })
   await touchUnlisted(distRoot, listed)
   const changed = result.changed.length > 0 || result.pointersRemoved.length > 0 || result.removedImportMap
   const line = changed ? LINKED_DIST(dir, result) : ALREADY_LINKED(dir, result)
@@ -128,6 +139,11 @@ command.option(
   "importmap.js carries the releases, so ?mariner=<app>@<release> picks one (default: as the dir's map did)",
 )
 command.option('--no-overrides', 'importmap.js carries no releases and ignores ?mariner=')
+command.option(
+  '--overlay',
+  "Write mariner-overlay.js; importmap.js opens it on Alt+Shift+M or ?mariner-overlay (default: as the dir's map did)",
+)
+command.option('--no-overlay', 'Remove mariner-overlay.js; importmap.js has no overlay')
 jsonOption(command, 'With --prune: print the plan (kept releases, what goes) as JSON on stdout')
 addExamples(command, [
   ['sail link', 'link dist/ (after copying builds into it)'],
@@ -135,4 +151,5 @@ addExamples(command, [
   ['sail link --prune --dry-run', 'what a prune would delete'],
   ['sail link --prune --keep 10 --grace 14d', 'delete what is older and not needed'],
   ['sail link --no-overrides', 'turn ?mariner= off in a dir built with --overrides'],
+  ['sail link --no-overlay', 'take the overlay off a dir built with --overlay'],
 ]).action(link)

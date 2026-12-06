@@ -66,7 +66,7 @@ type NavigatorProps<N> = N extends Navigator<infer Props> ? Props : never
 import type { NavigatorProps } from 'mariner-fe/navigator'
 import { navigator } from 'navigator:app1'
 
-type App1Props = NavigatorProps<typeof navigator> // { title?: string }
+type App1Props = NavigatorProps<typeof navigator> // { readonly title?: string }
 ```
 
 ## createVueNavigator
@@ -78,9 +78,8 @@ import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import { pinia } from 'navigator:shared'
 import App from './src/App.vue'
 
-export type App1Props = { title?: string }
-
-export const navigator = createVueNavigator<App1Props>(App, { setup: (app) => app.use(pinia) })
+// The props are App.vue's: defineProps<{ title?: string }>()
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
 ### Signature
@@ -113,7 +112,7 @@ type VueNavigatorOptions = {
 
 ### Props
 
-Inferred from the component when TypeScript sees its type: a component made with `defineComponent`, a functional component, or a `.vue` file type-checked with Golar or Volar (`VueComponentProps<C>`; Vue's own `key`, `ref`, `class`, `style` are left out). A `.vue` file typed by a `declare module '*.vue'` shim says nothing, and takes `AnyProps`: give its props explicitly, `createVueNavigator<{ title?: string }>(App)`. [Type generation](../guide/type-generation) cannot read a `.vue` file's props either, so a navigator other apps should see typed gives them explicitly.
+Inferred from the component when TypeScript sees its type: a component made with `defineComponent`, a functional component, or a `.vue` file type-checked with Golar or vue-tsc (`VueComponentProps<C>`; Vue's own `key`, `ref`, `class`, `style` are left out). [Type generation](../guide/type-generation#vue-components) reads a `.vue` file's props as well (Vue's own declaration emit, else `@vue/compiler-sfc`), so other apps and islands see them with no generic. A `.vue` file typed by a `declare module '*.vue'` shim says nothing to the app's own code, and takes `AnyProps` there: give its props explicitly, `createVueNavigator<{ title?: string }>(App)`.
 
 ## createReactNavigator
 
@@ -303,14 +302,14 @@ type NavigatorErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
 
 The adapters and the island runtime measure what they do with `performance.measure()`, so the browser's Performance panel shows each app under Timings, and a `PerformanceObserver` can send them to monitoring:
 
-| Name                    | From               | Measures                                                         | `detail`                      |
-| ----------------------- | ------------------ | ---------------------------------------------------------------- | ----------------------------- |
-| `mariner:{app}:import`  | `<mariner-island>` | Loading the navigator module                                     | `{ app, src, release? }`      |
-| `mariner:{app}:mount`   | The adapters       | `mount`: until Vue mounted, until React committed the first time | `{ app, instance, release? }` |
-| `mariner:{app}:update`  | The adapters       | `update` until the new props are rendered (Vue: one per tick)    | `{ app, instance, release? }` |
-| `mariner:{app}:unmount` | The adapters       | `unmount`                                                        | `{ app, instance, release? }` |
+| Name                    | From               | Measures                                                         | `detail`                           |
+| ----------------------- | ------------------ | ---------------------------------------------------------------- | ---------------------------------- |
+| `mariner:{app}:import`  | `<mariner-island>` | Loading the navigator module                                     | `{ app, src, id?, release? }`      |
+| `mariner:{app}:mount`   | The adapters       | `mount`: until Vue mounted, until React committed the first time | `{ app, instance, id?, release? }` |
+| `mariner:{app}:update`  | The adapters       | `update` until the new props are rendered (Vue: one per tick)    | `{ app, instance, id?, release? }` |
+| `mariner:{app}:unmount` | The adapters       | `unmount`                                                        | `{ app, instance, id?, release? }` |
 
-`app` is the adapter's `name` option, else the island's `name`, else `navigator`. `release` is there when the page knows it ([`window.__MARINER__`](#the-release-on-the-page)). A failed mount is not measured (it is a `mariner:error`). Measuring never throws: without `performance.measure` it does nothing. See [Performance Measures](../guide/navigators#performance-measures).
+`app` is the adapter's `name` option, else the island's `name`, else `navigator`. `id` is the `id` of the element the app mounts in (an island's), when it has one: the [preview panel](../guide/preview#the-panel) shows each instance's last times by it. `release` is there when the page knows it ([`window.__MARINER__`](#the-release-on-the-page)). A failed mount is not measured (it is a `mariner:error`). Measuring never throws: without `performance.measure` it does nothing. See [Performance Measures](../guide/navigators#performance-measures).
 
 ## The Release on the Page
 
@@ -318,10 +317,12 @@ The adapters and the island runtime measure what they do with `performance.measu
 type MarinerPage = {
   releases?: Record<string, string>
   cargo?: Record<string, 'build' | 'runtime' | 'inline'>
+  island?: { url: string; integrity?: string; version: string } // MarinerIslandRuntime
+  nonce?: string // set by the page
 } // window.__MARINER__
 ```
 
-`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
+`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. Every `importmap.js` notes the [island runtime](../guide/islands#the-stable-name-or-the-hashed-one) its dir serves as `island` (a build's content-hashed copy with its integrity; `sail dev`'s readable one). `nonce` is the page's to set, for a page without `<meta property="csp-nonce">` ([CSP](../guide/csp#where-mariner-finds-the-nonce)). `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
 
 ## Errors
 

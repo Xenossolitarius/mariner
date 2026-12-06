@@ -12,6 +12,10 @@ import {
   cargoModes,
   createFullImportMapScript,
   liveReleaseIds,
+  mapPageOptions,
+  type MapPageOptions,
+  mapRoot,
+  type MapWriteOptions,
   releaseEntries,
   type ReleaseEntries,
 } from './names-only'
@@ -117,26 +121,38 @@ export const createImportMapScript = (
   releases?: ReleaseEntries,
   running?: Record<string, string>,
   cargo?: Record<string, CargoMode>,
-) => createFullImportMapScript(map, releases, appDirsOf(map.imports, Object.keys(releases ?? {})), running, cargo)
+  page?: MapPageOptions & { root?: string },
+) => createFullImportMapScript(map, releases, appDirsOf(map.imports, Object.keys(releases ?? {})), running, cargo, page)
 
 /**
  * Writes `importmap.json` and `importmap.js` into distRoot. With `overrides` (`sail build --import-map
- * --overrides`) the script carries the releases the dir keeps, for `?mariner=`; without, none
+ * --overrides`) the script carries the releases the dir keeps, for `?mariner=`; without, none. With `overlay`
+ * (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record)
  */
 export const writeImportMap = async (
   distRoot: string,
   map: ImportMap,
-  { overrides = false }: { overrides?: boolean } = {},
+  { overrides = false, overlay = false, rootBase }: MapWriteOptions & { rootBase?: string } = {},
 ) => {
   await fsp.mkdir(distRoot, { recursive: true })
   await fsp.writeFile(path.join(distRoot, `${FILES.importMap}.json`), JSON.stringify(map, null, 2) + '\n')
+  const apps = readAppManifests(distRoot).filter((manifest) => manifest.entry)
+  // The dir's URL where the script has no `currentScript`: from an app's dir in the map (its origin kept)
+  const root = mapRoot(
+    appDirsOf(
+      map.imports,
+      apps.map((manifest) => manifest.name),
+    ),
+    `${urlBase(rootBase)}/`,
+  )
   await fsp.writeFile(
     path.join(distRoot, `${FILES.importMap}.js`),
     createImportMapScript(
       map,
       overrides ? releaseEntries(distRoot, true) : undefined,
       liveReleaseIds(distRoot),
-      cargoModes(readAppManifests(distRoot).filter((manifest) => manifest.entry)),
+      cargoModes(apps),
+      { ...mapPageOptions(distRoot, overlay), root },
     ),
   )
 }

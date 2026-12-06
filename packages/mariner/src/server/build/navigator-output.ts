@@ -8,6 +8,7 @@ import { cargoModeOf, type CargoModes } from '../../config/cargo'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
 import type { MarinerProject } from '../../setup/setup'
+import { marinerPackage } from '../../utils/package-root'
 import { collectNavigatorImports, recordedImports } from '../check/imports'
 import { inlineSourceMap, type RawSourceMap, withInlineSourceMap } from '../link/sourcemap'
 import { loadParser } from '../link/specifiers'
@@ -255,6 +256,7 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           cargo,
           links,
           pins: {},
+          mariner: marinerPackage().json.version,
         }
         await fs.writeFile(path.join(appDir, FILES.manifest), JSON.stringify(manifest, null, 2) + '\n')
       }

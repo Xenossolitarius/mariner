@@ -101,7 +101,7 @@ This matches how semver carets treat versions: from 1.0 on the major version dec
 
 - Apps on Vue 3.4 and 3.5 both load `vue@3`. It is built from the highest version installed for those apps (3.5).
 - An app on Vue 2 and an app on Vue 3 load `vue@2` and `vue@3`, side by side.
-- Upgrading Vue from 3.5.1 to 3.5.2 keeps the line. The next `sail build` builds the new version (a new hash) and links every module of the dist dir to it, the apps built earlier included, without rebuilding them. With `--import-map`, it moves the pointer instead.
+- Upgrading Vue from 3.5.1 to 3.5.2 keeps the line. The next `sail build` builds the new version (a new hash) and links every module of the dist dir to it, the apps built earlier included, without rebuilding them. With `--import-map`, it moves the pointer instead. The build of 3.5.1 stays a [release](#releases-of-shared-packages) of `vue@3`: `sail rollback vue@3` puts it back.
 
 ## Version Checks
 
@@ -136,6 +136,18 @@ Shared packages are kept out of Vite's dependency pre-bundling for the apps that
 When each app is built by its own job and the outputs are copied into one directory, each job's `_shared/mariner-shared.json` overwrites the previous one, but every package keeps its own `mariner-package.json`. Run [`sail link`](./building#sail-link) on the merged directory: it rebuilds the index from the package manifests, then links everything to the packages the directory now has. (With `--import-map` builds, run [`sail map`](./import-maps#sail-map) instead: it writes the import map.)
 
 If two jobs build the same package line, the one copied last wins: its `mariner-package.json` (and pointer, with `--import-map`) replaces the other's, `sail link` points the other job's apps at it, and the [version check](#version-checks) names any app the winning version does not suit. Apps that go on one page should come from one linked directory: two builds of Vue on a page are two Vues.
+
+## Releases of Shared Packages
+
+Each build of a package's line that goes live is recorded as a [release](./releases#shared-packages) of it (`_releases/_shared/vue@3/{id}/`), as an app's builds are, and its modules stay in `_shared/vue@3/` under their hashed names:
+
+```bash
+sail releases _shared        # each package's releases: id, version, build time, the live one
+sail rollback vue@3          # the build before this one, for every app (every module relinked to it)
+sail promote vue@3 v1.4.0    # a release by id
+```
+
+A rollback of a package changes what every app on a page runs, at once, and lasts until the next `sail build`, which builds what is installed: pin the version (`pnpm add vue@3.5.1`) to stay on it. An app's rollback keeps the dir's packages, so the page keeps one copy of each; `sail rollback app1 <id> --with-shared` runs that release on the packages of its own build (a second copy for app1 alone), for an app that cannot run on the new ones. A package has no canary: a page loads one build of it.
 
 ## Deploying
 

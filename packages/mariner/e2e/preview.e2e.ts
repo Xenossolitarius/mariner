@@ -101,6 +101,32 @@ test.describe('preview pages — sail dev', () => {
     await expect(page.locator(island).getByText('Edited', { exact: true })).toBeVisible()
   })
 
+  test("shows each instance's last import, mount, update and unmount times next to its props", async ({ page }) => {
+    await page.goto(`${DEV}/_preview?apps=app1,app3`)
+    for (const id of ['mariner-preview-app1-1', 'mariner-preview-app3-1']) {
+      const timings = instance(page, id).locator('.timings')
+      await expect(timings.locator('[data-phase="import"]')).toHaveText(/^import [\d.]+ ms$/, { timeout: 15000 })
+      await expect(timings.locator('[data-phase="mount"]')).toHaveText(/^mount [\d.]+ ms$/)
+      await expect(timings.locator('[data-phase="update"]')).toHaveCount(0)
+    }
+
+    // An update: the app's update() measured, for this instance only
+    const vue = instance(page, 'mariner-preview-app1-1')
+    await vue.getByRole('textbox').fill('{ "title": "Timed" }')
+    await vue.getByRole('button', { name: 'Apply props' }).click()
+    await expect(page.locator('#mariner-preview-app1-1').getByText('Timed', { exact: true })).toBeVisible()
+    await expect(vue.locator('[data-phase="update"]')).toHaveText(/^update [\d.]+ ms$/)
+    await expect(instance(page, 'mariner-preview-app3-1').locator('[data-phase="update"]')).toHaveCount(0)
+
+    // Unmounted, then mounted again: the last of each
+    const react = instance(page, 'mariner-preview-app3-1')
+    await react.getByRole('button', { name: 'Unmount' }).click()
+    await expect(react.locator('[data-phase="unmount"]')).toHaveText(/^unmount [\d.]+ ms$/)
+    await react.getByRole('button', { name: 'Remount' }).click()
+    await expect(react.locator('.state')).toHaveText('mounted', { timeout: 15000 })
+    await expect(react.locator('.timings span')).toHaveText([/^import /, /^mount /, /^unmount /])
+  })
+
   test('adds an instance, unmounts one and remounts it', async ({ page }) => {
     await page.goto(`${DEV}/_preview/app1`)
     const first = '#mariner-preview-app1-1'
@@ -161,6 +187,49 @@ test.describe('preview pages — sail dev', () => {
     await panel(page).getByRole('button', { name: 'Clear' }).click()
     await expect(errors).toHaveCount(0)
     await expect(panel(page).locator('header .badge')).toBeHidden()
+  })
+
+  // Here, not in csp.e2e.ts: run in order with the host template tests, whose writes reload every open preview
+  test('under Trusted Types: the panel, the islands and importmap.js; trusted-types mariner vue', async ({ page }) => {
+    // The policy's complaints in the console, the page's uncaught errors (a sink refusing a string throws)
+    const messages: string[] = []
+    page.on('console', (message) => {
+      if (/Content Security Policy|Trusted ?Type/i.test(message.text())) messages.push(message.text())
+    })
+    page.on('pageerror', (error) => messages.push(error.message))
+    await page.addInitScript(() => {
+      const recorded: string[] = ((window as unknown as { violations: string[] }).violations = [])
+      document.addEventListener('securitypolicyviolation', (event) =>
+        recorded.push(event.violatedDirective + ' ' + (event.blockedURI || 'inline')),
+      )
+    })
+    // Trusted Types only (the preview page's scripts carry no nonce without a template that has one)
+    const url = `${DEV}/_preview?apps=app1,app3`
+    // A routed page is a public one to Chromium: it asks before the HMR WebSockets reach localhost
+    await page.context().grantPermissions(['local-network-access'])
+    await page.route(url, async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({
+        response,
+        headers: {
+          ...response.headers(),
+          'content-security-policy': "require-trusted-types-for 'script'; trusted-types mariner vue",
+        },
+      })
+    })
+    await page.goto(url)
+
+    await expect(page.locator('#mariner-preview-app1-1').getByText('APP 1', { exact: true })).toBeVisible({
+      timeout: 15000,
+    })
+    await expect(counter(page, '#mariner-preview-app3-1')).toBeVisible({ timeout: 15000 })
+    const block = instance(page, 'mariner-preview-app3-1')
+    await block.getByRole('textbox').fill('{ "title": "Typed" }')
+    await block.getByRole('button', { name: 'Apply props' }).click()
+    await expect(page.locator('#mariner-preview-app3-1 h1')).toHaveText('Typed')
+    await expect(block.locator('[data-phase="update"]')).toHaveText(/^update [\d.]+ ms$/)
+    expect(await page.evaluate(() => (window as unknown as { violations: string[] }).violations)).toEqual([])
+    expect(messages).toEqual([])
   })
 
   test('an unknown app: a 404 linking the apps there are', async ({ page }) => {

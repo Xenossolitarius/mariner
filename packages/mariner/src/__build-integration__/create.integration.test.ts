@@ -117,7 +117,7 @@ describe('sail create, built', () => {
     const navigator = (name: string, language: string) =>
       fs.readFileSync(path.join(workspace, 'apps', name, `navigator.${language}`), 'utf-8')
     expect(navigator('vue-ts', 'ts')).toContain("import { createVueNavigator } from 'mariner-fe/navigator/vue'")
-    expect(navigator('vue-ts', 'ts')).toContain('createVueNavigator<Props>(App)')
+    expect(navigator('vue-ts', 'ts')).toContain('createVueNavigator(App)')
     expect(navigator('vue-js', 'js')).toContain('createVueNavigator(App)')
     expect(navigator('react-ts', 'ts')).toContain("import { createReactNavigator } from 'mariner-fe/navigator/react'")
     expect(navigator('react-js', 'js')).toContain('createReactNavigator(App)')
@@ -132,10 +132,13 @@ describe('sail create, built', () => {
     }
   })
 
-  it('writes the <mariner-island> runtime next to the apps', () => {
-    expect(fs.readFileSync(path.join(workspace, 'dist', 'mariner-island.js'), 'utf-8')).toBe(
-      fs.readFileSync(path.join(pkgDir, 'dist/island/index.mjs'), 'utf-8'),
-    )
+  it('writes the <mariner-island> runtime next to the apps: minified, with a content-hashed copy and its record', () => {
+    const stable = fs.readFileSync(path.join(workspace, 'dist', 'mariner-island.js'), 'utf-8')
+    expect(stable).toContain(fs.readFileSync(path.join(pkgDir, 'dist/island/mariner-island.js'), 'utf-8'))
+    const record = JSON.parse(fs.readFileSync(path.join(workspace, 'dist', 'mariner-island.json'), 'utf-8')) as {
+      file: string
+    }
+    expect(fs.readFileSync(path.join(workspace, 'dist', record.file), 'utf-8')).toBe(stable)
   })
 
   it('bakes the cargo into the apps that have one', () => {

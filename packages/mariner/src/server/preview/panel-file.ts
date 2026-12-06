@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { FILES } from '../../constants'
 import { marinerPackage } from '../../utils/package-root'
 
 /**
@@ -16,3 +17,22 @@ export const overlayFile = () => path.join(marinerPackage().root, 'dist', 'overl
 
 /** The overlay's code, read when asked for */
 export const readOverlay = () => fs.promises.readFile(overlayFile())
+
+/**
+ * A build's overlay (`sail build --overlay`, and the commands that keep it): writes `{distRoot}/mariner-overlay.js`
+ * (a stable name, revalidated: a rebuild replaces it), or removes it when off. Resolves with whether it changed
+ * the dir
+ */
+export const writeBuildOverlay = async (distRoot: string, on: boolean, source = overlayFile()) => {
+  const target = path.join(distRoot, FILES.overlay)
+  if (!on) {
+    if (!fs.existsSync(target)) return false
+    await fs.promises.rm(target, { force: true })
+    return true
+  }
+  const code = await fs.promises.readFile(source)
+  if (fs.existsSync(target) && code.equals(await fs.promises.readFile(target))) return false
+  await fs.promises.mkdir(distRoot, { recursive: true })
+  await fs.promises.writeFile(target, code)
+  return true
+}

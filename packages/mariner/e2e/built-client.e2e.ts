@@ -565,6 +565,107 @@ test.describe('built output — --import-map: pointers and the import map (dist/
   })
 })
 
+test.describe('built output — the island runtime by its content-hashed name', () => {
+  const BUILD = 'http://localhost:4173'
+  /** The page's origin: another one, as a site loading the runtime from the build's server */
+  const HOST = 'http://localhost:4174'
+
+  type IslandRecord = { version: number; mariner: string; file: string; integrity: string; map: string | null }
+
+  for (const { label, base } of [
+    { label: 'linked (dist)', base: BUILD },
+    { label: '--import-map (dist/live)', base: `${BUILD}/live` },
+  ]) {
+    test(`${label}: mariner-island.json names the hashed copy of mariner-island.js, minified, with its sourcemap`, async ({
+      request,
+    }) => {
+      const record = (await (await request.get(`${base}/mariner-island.json`)).json()) as IslandRecord
+      expect(record).toMatchObject({ version: 1, file: expect.stringMatching(/^mariner-island-[\w-]{8}\.js$/) })
+      const stable = await (await request.get(`${base}/mariner-island.js`)).text()
+      const hashed = await request.get(`${base}/${record.file}`)
+      expect(hashed.headers()['content-type']).toContain('javascript')
+      const code = await hashed.text()
+      expect(code).toBe(stable)
+      expect(code.split('\n', 1)[0]).toBe(`/*! mariner-island.js · mariner-fe ${record.mariner} */`)
+      expect(record.integrity).toBe(`sha384-${crypto.createHash('sha384').update(code).digest('base64')}`)
+      // Minified: a few long lines, ending with the sourcemap's comment
+      expect(code.split('\n').length).toBeLessThan(10)
+      expect(code.trimEnd().endsWith(`//# sourceMappingURL=${record.map}`)).toBe(true)
+      const map = (await (await request.get(`${base}/${record.map}`)).json()) as { sources: string[] }
+      expect(map.sources).toEqual(['mariner-fe/island/index.mjs'])
+    })
+  }
+
+  test('a page on another origin imports the runtime by the name importmap.js gives it (window.__MARINER__.island)', async ({
+    page,
+    request,
+  }) => {
+    const record = (await (await request.get(`${BUILD}/mariner-island.json`)).json()) as IslandRecord
+    await page.context().grantPermissions(['local-network-access'])
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    const runtimes: string[] = []
+    page.on('request', (one) => {
+      if (/\/mariner-island[^/]*\.js$/.test(one.url())) runtimes.push(one.url())
+    })
+    await page.route(`${HOST}/hashed-island.html`, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html>
+          <script src="${BUILD}/importmap.js"></script>
+          <script type="module">
+            window.island = window.__MARINER__.island
+            await import(window.__MARINER__.island.url)
+          </script>
+          <mariner-island id="vue" name="app1" props='{"title":"Hashed app1"}'></mariner-island>
+          <mariner-island id="react" name="app3" props='{"title":"Hashed app3"}'></mariner-island>`,
+      }),
+    )
+    await page.goto(`${HOST}/hashed-island.html`)
+
+    await expect(page.locator('#vue').getByText('Hashed app1', { exact: true })).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('#react h1')).toHaveText('Hashed app3', { timeout: 15000 })
+    expect(await page.evaluate(() => (window as unknown as { island: unknown }).island)).toEqual({
+      url: `${BUILD}/${record.file}`,
+      integrity: record.integrity,
+      version: record.mariner,
+    })
+    // Only the hashed copy, and its islands' apps from its own dir
+    expect(runtimes).toEqual([`${BUILD}/${record.file}`])
+    expect(errors).toEqual([])
+  })
+
+  test('an --import-map page loads the hashed copy with a module script and its integrity', async ({
+    page,
+    request,
+  }) => {
+    const LIVE = `${BUILD}/live`
+    const record = (await (await request.get(`${LIVE}/mariner-island.json`)).json()) as IslandRecord
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await page.route(`${LIVE}/hashed-island.html`, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html>
+          <script src="${LIVE}/importmap.js"></script>
+          <script type="module" src="${LIVE}/${record.file}" integrity="${record.integrity}" crossorigin></script>
+          <mariner-island id="react" name="app3" props='{"title":"Live hashed app3"}'></mariner-island>`,
+      }),
+    )
+    await page.goto(`${LIVE}/hashed-island.html`)
+
+    await expect(page.locator('#react h1')).toHaveText('Live hashed app3', { timeout: 15000 })
+    expect(
+      await page.evaluate(() => (window as unknown as { __MARINER__: { island: unknown } }).__MARINER__.island),
+    ).toEqual({
+      url: `${LIVE}/${record.file}`,
+      integrity: record.integrity,
+      version: record.mariner,
+    })
+    expect(errors).toEqual([])
+  })
+})
+
 // <mariner-island> with the runtime `sail build` writes: dist/mariner-island.js (linked) and
 // dist/live/mariner-island.js (--import-map, rootBase live: its islands load /live/{name}/navigator.js)
 islandTests({

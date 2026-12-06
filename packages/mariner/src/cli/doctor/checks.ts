@@ -10,11 +10,20 @@ import { CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
 import { compareImports, versionName } from '../../server/check/compare'
 import { distVersions } from '../../server/check/sources'
 import { namesOnlyMapApps, takesOverrides } from '../../server/import-map/names-only'
+import { hasOverlay } from '../../server/import-map/overlay'
+import { appsNewerThanIsland, readIslandRecord } from '../../server/island'
 import { fullImportMapFiles, linkDist, linkModes, linkProblems } from '../../server/link/link'
 import { servesCargo } from '../../server/build/navigator-output'
 import { releaseMissingFiles } from '../../server/releases/files'
 import { hasInlineCargoLine } from '../../server/serve/inline-cargo'
-import { readCanary as readCanaryFile, readIndexFile, readRecords, releaseIndex } from '../../server/releases/records'
+import {
+  readCanary as readCanaryFile,
+  readIndexFile,
+  readRecord,
+  readRecords,
+  releaseIndex,
+} from '../../server/releases/records'
+import { readSharedRecords, sharedReleaseMissingFiles } from '../../server/releases/shared-releases'
 import { checkableRange, rangeMismatchMessage } from '../../server/shared/ranges'
 import {
   compareVersions,
@@ -457,7 +466,8 @@ export const linksCheck = async (context: DoctorContext): Promise<DoctorCheck> =
   if (problems.length > 0) {
     return check('links', 'build', 'fail', M.LINKS_MISSING(dir), problems, M.LINKS_MISSING_FIX)
   }
-  const apps = result.apps.length
+  // An app live with the shared packages of its build is built too (the link leaves it; its own check warns)
+  const apps = result.apps.length + result.ownPins.length
   if (mode === 'pointer') {
     return result.changed.length === 0
       ? check('links', 'build', 'ok', M.LINKS_POINTER_OK(dir, apps))
@@ -486,8 +496,11 @@ export const importMapCheck = (context: DoctorContext): DoctorCheck => {
   const scriptName = relative(context, script)
   const source = fs.existsSync(script) ? fs.readFileSync(script, 'utf8') : null
   const namesOnly = source === null ? null : namesOnlyMapApps(source)
-  // A map built with --overrides: fine for staging, said so for production
-  const overrides = source !== null && takesOverrides(source) ? [M.MAP_TAKES_OVERRIDES] : []
+  // A map built with --overrides or --overlay: fine for staging, said so for production
+  const overrides = [
+    ...(source !== null && takesOverrides(source) ? [M.MAP_TAKES_OVERRIDES] : []),
+    ...(source !== null && hasOverlay(source) ? [M.MAP_HAS_OVERLAY] : []),
+  ]
   const pinned = manifests.filter((manifest) => manifest.links === 'pinned').map((manifest) => manifest.name)
   if (pinned.length === manifests.length) {
     const full = fullImportMapFiles(context.distRoot)
@@ -527,6 +540,36 @@ export const importMapCheck = (context: DoctorContext): DoctorCheck => {
 }
 
 /**
+ * The island runtime of `{dist}/{rootBase}`: its record (`mariner-island.json`) and content-hashed copy are
+ * there, and no app was built by a newer mariner-fe than the runtime (such an app may use what it lacks)
+ */
+export const islandCheck = (context: DoctorContext): DoctorCheck => {
+  const dir = relative(context, context.distRoot)
+  if (!fs.existsSync(context.distRoot)) return check('island', 'build', 'skip', M.BUILD_NONE(dir))
+  const manifests = readAppManifests(context.distRoot)
+  if (manifests.length === 0) return check('island', 'build', 'skip', M.BUILD_NO_APPS(dir))
+  const name = relative(context, path.join(context.distRoot, FILES.island))
+  const record = readIslandRecord(context.distRoot)
+  if (!record || !fs.existsSync(path.join(context.distRoot, FILES.island))) {
+    return check('island', 'build', 'warn', M.ISLAND_MISSING(name), [], M.ISLAND_FIX)
+  }
+  if (!fs.existsSync(path.join(context.distRoot, record.file))) {
+    return check('island', 'build', 'warn', M.ISLAND_COPY_MISSING(name, record.file), [], M.ISLAND_FIX)
+  }
+  const newer = appsNewerThanIsland(record.mariner, manifests)
+  return newer.length === 0
+    ? check('island', 'build', 'ok', M.ISLAND_OK(name, record.mariner, record.file))
+    : check(
+        'island',
+        'build',
+        'warn',
+        M.ISLAND_OLDER(name, record.mariner),
+        newer.map(({ app, mariner }) => M.ISLAND_NEWER_APP(app, mariner)),
+        M.ISLAND_FIX,
+      )
+}
+
+/**
  * The releases of `{dist}/{rootBase}` (`_releases/`): each can go live (every file it needs is there), the live
  * one of each app has its record, a canary names a release there is, and the index matches the records
  */
@@ -535,14 +578,32 @@ export const releasesCheck = (context: DoctorContext): DoctorCheck => {
   if (!fs.existsSync(context.distRoot)) return check('releases', 'build', 'skip', M.BUILD_NONE(dir))
   const index = releaseIndex(context.distRoot)
   const apps = Object.keys(index.apps)
-  if (apps.length === 0) return check('releases', 'build', 'skip', M.RELEASES_NONE(dir))
+  if (apps.length === 0 && !index.shared) return check('releases', 'build', 'skip', M.RELEASES_NONE(dir))
   const problems: string[] = []
+  // An app live with the shared packages of its build: it works, with a copy of each of its own on the page
+  const ownPins: string[] = []
   const stored = readIndexFile(context.distRoot)
   if (JSON.stringify(stored) !== JSON.stringify(index)) problems.push(M.RELEASES_INDEX_STALE)
   for (const manifest of readAppManifests(context.distRoot)) {
     const live = manifest.release?.id
     if (live && !index.apps[manifest.name]?.releases.some((release) => release.id === live)) {
       problems.push(M.RELEASES_LIVE_UNRECORDED(manifest.name, live))
+    }
+    if (live && manifest.ownPins) {
+      const shared = readRecord(context.distRoot, manifest.name, live)?.own?.shared ?? {}
+      ownPins.push(
+        M.RELEASES_OWN_PINS(
+          manifest.name,
+          live,
+          Object.entries(shared).map(([pkg, id]) => `${pkg} ${id}`),
+        ),
+      )
+    }
+  }
+  for (const [pkg, records] of readSharedRecords(context.distRoot)) {
+    for (const record of records) {
+      const missing = sharedReleaseMissingFiles(context.distRoot, record)
+      if (missing.length > 0) problems.push(M.RELEASES_SHARED_FILES_MISSING(pkg, record.id, missing))
     }
   }
   for (const [app, records] of readRecords(context.distRoot)) {
@@ -555,12 +616,24 @@ export const releasesCheck = (context: DoctorContext): DoctorCheck => {
       problems.push(M.RELEASES_CANARY_MISSING(app, canary.release))
     }
   }
-  if (problems.length > 0) return check('releases', 'build', 'warn', M.RELEASES_PROBLEMS(dir), problems, M.RELEASES_FIX)
+  if (problems.length > 0) {
+    return check('releases', 'build', 'warn', M.RELEASES_PROBLEMS(dir), [...problems, ...ownPins], M.RELEASES_FIX)
+  }
+  if (ownPins.length > 0) {
+    return check('releases', 'build', 'warn', M.RELEASES_OWN_PINS_TITLE(dir), ownPins, M.RELEASES_OWN_PINS_FIX)
+  }
   const count = Object.values(index.apps).reduce((sum, app) => sum + app.releases.length, 0)
   const canaries = Object.entries(index.apps)
     .filter(([, app]) => app.canary)
     .map(([name, app]) => `${name}@${app.canary!.release} ${app.canary!.share}%`)
-  return check('releases', 'build', 'ok', M.RELEASES_OK(dir, count, apps.length, canaries))
+  const shared = Object.values(index.shared ?? {})
+  const sharedCount = shared.reduce((sum, pkg) => sum + pkg.releases.length, 0)
+  return check(
+    'releases',
+    'build',
+    'ok',
+    M.RELEASES_OK(dir, count, apps.length, canaries, { releases: sharedCount, packages: shared.length }),
+  )
 }
 
 /** The first bytes of a file (none when it cannot be read) */
@@ -675,6 +748,7 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
     async (context) => [
       await linksCheck(context),
       importMapCheck(context),
+      islandCheck(context),
       cargoCheck(context),
       releasesCheck(context),
       exportsCheck(context),

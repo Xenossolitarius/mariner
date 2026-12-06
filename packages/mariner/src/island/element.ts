@@ -15,10 +15,10 @@ export type IslandLoading = 'eager' | 'visible' | 'idle'
 export type IslandEventDetail = { name: string; src: string; release?: string }
 
 /**
- * Where an island failed: its `props` (the attribute, or its JSON script) are not a JSON object, it has
- * neither `name` nor `src`, the navigator module did not load (or not within `timeout`), it exports no
- * `navigator` with `mount`, `mount`, `update` or `unmount` threw, or the app failed later (`render`: what the
- * adapters report as `mariner:error`)
+ * Where an island failed: its `props` (the attribute, the script `props-from` names, or its JSON script child)
+ * are not a JSON object (or `props-from` names no such script), it has neither `name` nor `src`, the navigator
+ * module did not load (or not within `timeout`), it exports no `navigator` with `mount`, `mount`, `update` or
+ * `unmount` threw, or the app failed later (`render`: what the adapters report as `mariner:error`)
  */
 export type IslandErrorPhase = 'props' | 'src' | 'import' | 'navigator' | 'mount' | 'render' | 'update' | 'unmount'
 
@@ -81,9 +81,10 @@ export const navigatorUrl = (name: string | null, src: string | null) => {
 
 type NavigatorModule = { navigator?: unknown }
 
-/** How a navigator module is imported (tests replace it: Node cannot import a page's URLs) */
+/** How a navigator module is imported, and the release choice fetched (tests replace them: Node cannot import a page's URLs) */
 export const loader = {
   import: (url: string) => import(/* @vite-ignore */ /* webpackIgnore: true */ url) as Promise<NavigatorModule>,
+  fetch: (url: string) => fetch(url, { credentials: 'include' }),
 }
 
 /** Rejects when `promise` takes longer than `ms` (the promise itself goes on: a later island may use it) */
@@ -118,10 +119,73 @@ const releaseOf = (app: string): string | undefined => page()?.releases?.[app]
 /** The `cargo-data.js` URLs preloaded already */
 const preloaded = new Set<string>()
 
+/** The releases the server chose for this page, when it has no import map (app → entry URL): asked once */
+let choice: Promise<Record<string, string>> | undefined
+
+/** Whether the server at `base` has no release choice, remembered for the tab (`remember`); storage may be off */
+const noChoice = (base: string, remember?: boolean) => {
+  const key = `mariner-choice:${base}`
+  try {
+    if (remember) sessionStorage.setItem(key, '1')
+    return !!sessionStorage.getItem(key)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Asks the server which release each app runs for this page (`{base}_mariner/choice`, as `sail serve` and the
+ * Nitro module answer it), with credentials: its cookies go, where a module import from another origin sends
+ * none, so a canary keeps its side and an override applies. A server without it (a static host, `404`) is
+ * remembered for the tab, and its apps load their `navigator.js`
+ */
+const askChoice = async (base: string): Promise<Record<string, string>> => {
+  try {
+    const response = await loader.fetch(`${base}_mariner/choice`)
+    if (response.ok) {
+      const {
+        entries = {},
+        releases,
+        cargo,
+      } = (await response.json()) as MarinerPage & {
+        entries?: Record<string, string>
+      }
+      const noted = ((globalThis as { __MARINER__?: MarinerPage }).__MARINER__ ??= {})
+      noted.releases ??= releases
+      noted.cargo ??= cargo
+      for (const app in entries) entries[app] = new URL(entries[app], base).href
+      return entries
+    }
+  } catch {
+    // No answer, or not one: as a server without it
+  }
+  noChoice(base, true)
+  return {}
+}
+
+/**
+ * The page's CSP nonce, for what the island adds to the page: `<meta property="csp-nonce">` (Vite's
+ * convention), else `window.__MARINER__.nonce` (set by the page), else the runtime's own `<script>`, else the
+ * first script with one. The `nonce` property first: a browser hides the attribute once the page has a policy
+ */
+const pageNonce = (own: HTMLScriptElement | undefined) => {
+  const meta = document.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')
+  return (
+    meta?.nonce ||
+    meta?.getAttribute('nonce') ||
+    meta?.content ||
+    page()?.nonce ||
+    own?.nonce ||
+    document.querySelector<HTMLScriptElement>('script[nonce]')?.nonce ||
+    ''
+  )
+}
+
 /**
  * An app with runtime cargo (the import map notes it, `window.__MARINER__.cargo`): its `cargo-data.js` loads
- * with its navigator, not after it. A module preload with the credentials mode and nonce of this module's own
- * script, as the navigator's import of it will have, so that import reuses the module the preload fetched
+ * with its navigator, not after it. A module preload with the credentials mode of this module's own script, as
+ * the navigator's import of it will have, so that import reuses the module the preload fetched, and the page's
+ * nonce
  */
 const preloadCargo = (app: string, url: string) => {
   const href = new URL('cargo-data.js', url).href
@@ -129,22 +193,26 @@ const preloadCargo = (app: string, url: string) => {
   preloaded.add(href)
   const link = document.createElement('link')
   const script = [...document.scripts].find((one) => one.src === moduleUrl)
+  const nonce = pageNonce(script)
   link.rel = 'modulepreload'
   link.href = href
   if (script?.crossOrigin) link.crossOrigin = script.crossOrigin
-  if (script?.nonce) link.nonce = script.nonce
+  if (nonce) link.nonce = nonce
   document.head.append(link)
 }
 
 /**
- * Measures `mariner:{app}:{phase}` from `start` until now (`performance.measure`), with the release when the
- * page knows it; never throws. The island measures the import; the adapters measure `mount`, `update` and
- * `unmount` (React's until it committed)
+ * Measures `mariner:{app}:{phase}` from `start` until now (`performance.measure`), with the island's `id` when
+ * it has one and the release when the page knows it; never throws. The island measures the import; the
+ * adapters measure `mount`, `update` and `unmount` (React's until it committed)
  */
-const measure = (app: string, phase: string, start: number, src: string) => {
+const measure = (app: string, phase: string, start: number, src: string, id: string) => {
   try {
     const release = releaseOf(app)
-    performance.measure(`mariner:${app}:${phase}`, { start, detail: release ? { app, src, release } : { app, src } })
+    performance.measure(`mariner:${app}:${phase}`, {
+      start,
+      detail: { app, src, ...(id && { id }), ...(release && { release }) },
+    })
   } catch {
     // No performance timeline here: a measure is never worth an error
   }
@@ -172,6 +240,7 @@ export const resetIslands = () => {
   modules.clear()
   warnedV1.clear()
   preloaded.clear()
+  choice = undefined
   configuredBase = undefined
 }
 
@@ -245,16 +314,18 @@ const ElementBase: typeof HTMLElement =
 /**
  * `<mariner-island name="app1" props='{"title":"Hi"}' loading="visible">fallback</mariner-island>`: mounts
  * an app's navigator into itself (the light DOM, so the app's styles apply). The children are the
- * fallback: they show until the app replaces them, and stay when it fails. Without a `props` attribute (or
- * property), a `<script type="application/json">` child holds the props, read once before the app mounts. A
- * change to `props` (the attribute, as JSON, or the property, any object) updates the app; a change to `name`
- * or `src` mounts the other app; removing the element unmounts it (moving it within one task does not). `timeout` (ms)
- * gives up on a navigator module that takes longer. It dispatches `mariner-island:mount` once mounted and
- * `mariner-island:error` when anything fails, the errors the adapters report (`mariner:error`) included
- * (both bubble)
+ * fallback: they show until the app replaces them, and stay when it fails. Props come from the `props`
+ * attribute (JSON) or property (any object), whichever was set last; without either, from the
+ * `<script type="application/json">` whose id `props-from` names (anywhere in the island's document, read when
+ * the island starts and watched: a change to its text updates the app, so islands sharing one script update
+ * together); without that, from a `<script type="application/json">` child, read once before the app mounts.
+ * A change to `props` updates the app; a change to `name` or `src` mounts the other app; removing the element
+ * unmounts it (moving it within one task does not). `timeout` (ms) gives up on a navigator module that takes
+ * longer. It dispatches `mariner-island:mount` once mounted and `mariner-island:error` when anything fails,
+ * the errors the adapters report (`mariner:error`) included (both bubble)
  */
 export class MarinerIslandElement<Name extends string = string> extends ElementBase {
-  static observedAttributes = ['name', 'src', 'props']
+  static observedAttributes = ['name', 'src', 'props', 'props-from']
 
   #props: AnyProps = {}
   /** The `props` property was set: a props script does not count */
@@ -276,6 +347,8 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   #blockedByProps = false
   /** The adapter reported that the app's mount failed (it put the fallback back itself) */
   #appFailed = false
+  /** Watches the script `props-from` names, while the island runs */
+  #watching: MutationObserver | null = null
 
   constructor() {
     super()
@@ -302,8 +375,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     this.#props = { ...(value ?? {}) }
     this.#propsSet = true
     this.#propsError = null
-    if (this.#started && this.#blockedByProps) this.#restart()
-    else this.#update()
+    this.#propsChanged()
   }
 
   connectedCallback() {
@@ -336,22 +408,75 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   }
 
   attributeChangedCallback(attribute: string, previous: string | null, value: string | null) {
-    if (previous === value) return
+    // `props-from` set again, even to the same id, reads the script again (one the page replaced)
+    if (previous === value && attribute !== 'props-from') return
     if (attribute === 'props') {
-      try {
-        this.#props = parseProps(value)
-        this.#propsError = null
-      } catch (error) {
-        this.#propsError = error
+      // Removed: back to the script `props-from` names, when the island has one
+      if (value === null && this.#started && !this.#propsSet && this.hasAttribute('props-from')) this.#readSource()
+      else this.#take(() => parseProps(value))
+      this.#propsChanged()
+      return
+    }
+    if (attribute === 'props-from') {
+      if (this.#started && !this.#ownProps()) {
+        this.#readSource()
+        this.#propsChanged()
       }
-      if (!this.#started) return
-      if (this.#propsError) this.#report('props', this.#propsError)
-      else if (this.#blockedByProps) this.#restart()
-      else this.#update()
       return
     }
     // `name` or `src`: another app. Unmount this one, then load that one
     if (this.#started) this.#restart()
+  }
+
+  /** Props given to the island itself, the `props` attribute or property: they win over `props-from` and a script */
+  #ownProps() {
+    return this.#propsSet || this.hasAttribute('props')
+  }
+
+  /** New props from `read`, or why there are none (nothing mounts until there are) */
+  #take(read: () => AnyProps) {
+    try {
+      this.#props = read()
+      this.#propsError = null
+    } catch (error) {
+      this.#propsError = error
+    }
+  }
+
+  /** The props changed while the island runs: a bad value is reported, valid ones start an island they blocked, else update the app */
+  #propsChanged() {
+    if (!this.#started) return
+    if (this.#propsError) this.#report('props', this.#propsError)
+    else if (this.#blockedByProps) this.#restart()
+    else this.#update()
+  }
+
+  /**
+   * Reads the props from the `<script type="application/json">` whose id `props-from` names (in the island's
+   * document, or its shadow root), and watches it until the island stops: a change to its text is new props
+   * (unless the island got a `props` attribute or property since). No such script is a `props` error
+   */
+  #readSource() {
+    this.#watching?.disconnect()
+    this.#watching = null
+    const id = this.getAttribute('props-from') ?? ''
+    const found = (this.getRootNode() as Partial<Pick<Document, 'getElementById'>>).getElementById?.(id)
+    const script = found && isPropsScript(found) ? found : null
+    this.#take(() => {
+      if (!script) {
+        throw new Error(
+          `props-from: no <script type="application/json"> with id "${id}"${id[0] === '#' ? ' (an id, without #)' : ''}`,
+        )
+      }
+      return parseProps(script.textContent)
+    })
+    if (!script) return
+    this.#watching = new MutationObserver(() => {
+      if (this.#ownProps()) return
+      this.#take(() => parseProps(script.textContent))
+      this.#propsChanged()
+    })
+    this.#watching.observe(script, { childList: true, characterData: true, subtree: true })
   }
 
   #restart() {
@@ -388,19 +513,16 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   }
 
   #begin(run: number) {
+    const fromSource = !this.#ownProps() && this.hasAttribute('props-from')
     // The children are the fallback; an app loaded before left the element empty: show them again
     if (this.#fallback === null) {
       this.#fallback = [...this.childNodes]
-      // The props a template wrote as a JSON script, when nothing else gave any (the attribute wins)
+      // The props a template wrote as a JSON script child, when nothing else gives any
       const script = this.#fallback.find(isPropsScript)
-      if (script && !this.#propsSet && !this.hasAttribute('props')) {
-        try {
-          this.#props = parseProps(script.textContent)
-        } catch (error) {
-          this.#propsError = error
-        }
-      }
+      if (script && !this.#ownProps() && !fromSource) this.#take(() => parseProps(script.textContent))
     } else if (!this.hasChildNodes()) this.replaceChildren(...this.#fallback)
+    // Props from the script `props-from` names: read (and watched) at every start
+    if (fromSource) this.#readSource()
 
     const url = navigatorUrl(this.getAttribute('name'), this.getAttribute('src'))
     this.#url = url ?? ''
@@ -426,9 +548,20 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
 
   async #load(run: number, url: string) {
     let module: NavigatorModule
+    const name = this.getAttribute('name') ?? ''
+    // No import map on the page (it notes the releases, or dev's the runtime): the server's choice for it
+    if (!this.getAttribute('src')) {
+      const noted = page()
+      const base = islandBase()
+      choice ??= noted?.releases || noted?.island || noChoice(base) ? undefined : askChoice(base)
+      if (choice) {
+        url = (await choice)[name] ?? url
+        if (run !== this.#run) return
+      }
+    }
     const start = now()
     const timeout = Number(this.getAttribute('timeout'))
-    preloadCargo(this.getAttribute('name') ?? '', url)
+    preloadCargo(name, url)
     try {
       module = await (timeout > 0 ? withTimeout(importNavigator(url), timeout, url) : importNavigator(url))
     } catch (error) {
@@ -437,7 +570,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     }
     // Removed (its stop may be a microtask away), or switched to another app, while it loaded
     if (run !== this.#run || !this.isConnected) return
-    measure(this.getAttribute('name') || 'navigator', 'import', start, url)
+    measure(this.getAttribute('name') || 'navigator', 'import', start, url, this.id)
 
     const { navigator } = module
     if (!isNavigator(navigator)) {
@@ -524,6 +657,8 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     this.#blockedByProps = false
     this.#cancelWait?.()
     this.#cancelWait = null
+    this.#watching?.disconnect()
+    this.#watching = null
     const handle = this.#handle
     this.#handle = null
     if (!handle) return

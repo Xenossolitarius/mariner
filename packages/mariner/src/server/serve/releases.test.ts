@@ -391,6 +391,36 @@ describe('sail serve and releases: inline cargo', () => {
   })
 })
 
+describe('sail serve and releases: the release index (--release-index)', () => {
+  it("is off by default; on, each app's live release, canary and releases: names and declarations, no cargo", async () => {
+    expect((await request('/_mariner/releases')).status).toBe(404)
+    canary(linkedDir(), 25)
+    try {
+      const answer = await request('/_mariner/releases', {}, { releaseIndex: true })
+      expect(answer.status).toBe(200)
+      expect(answer.headers['cache-control']).toBe('no-store')
+      expect(answer.headers['content-type']).toContain('application/json')
+      const index = JSON.parse(answer.body!)
+      expect(index.version).toBe(1)
+      expect(index.apps.app1).toEqual({
+        manifest: { name: 'app1', exports: ['navigator'] },
+        live: 'v2',
+        canary: { release: 'v1', share: 25 },
+        releases: [
+          { id: 'v1', at: '2026-12-01T00:00:00.000Z', manifest: { name: 'app1', exports: ['navigator'] } },
+          { id: 'v2', at: '2026-12-02T00:00:00.000Z', manifest: { name: 'app1', exports: ['navigator'] } },
+        ],
+      })
+      expect(index.apps.app2).toMatchObject({ live: null, canary: null, releases: [] })
+      // Nothing of the cargo, the files or the integrity
+      expect(answer.body).not.toMatch(/cargo|integrity|files/)
+      expect((await request('/_mariner/releases', { method: 'HEAD' }, { releaseIndex: true })).body).toBeUndefined()
+    } finally {
+      canary(linkedDir(), null)
+    }
+  })
+})
+
 describe('sail serve and releases: CORS', () => {
   it('echoes the origin with credentials (never * with them); * without an origin; always varies by origin', async () => {
     const cross = await request('/app1/navigator.js', { headers: { Origin: 'http://localhost:4174' } })

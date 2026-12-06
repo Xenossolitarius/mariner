@@ -3,6 +3,7 @@ import { execFileSync, execSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 
 // Tests the unbuild output: file structure, sizes, exports, types, and CLI bundle.
 // Rebuilds the package before running.
@@ -244,6 +245,13 @@ describe('package build — bundle sizes', () => {
     // dependency resolution (~31 KB)
     expect(buildWorker).toBeLessThan(36 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
+    // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
+    // only for a navigator that reaches .vue files
+    const types = fileContent('server/generate-types/worker.mjs')
+    expect(types).not.toContain('golar')
+    expect(relativeImports('server/generate-types/worker.mjs').dynamic).toEqual([
+      expect.stringMatching(/vue-declarations\.mjs$/),
+    ])
   })
 })
 
@@ -317,10 +325,45 @@ describe('package build — externals', () => {
     expect(packageImports('island/index.mjs')).toEqual([])
     expect(relativeImports('island/index.mjs')).toEqual({ static: [], dynamic: [] })
     expect(code).not.toMatch(/^\s*import\s/m)
-    expect(code).not.toMatch(/\bfrom\s*["']/)
+    // (`'props-from'` is an attribute's name, no import)
+    expect(code).not.toMatch(/(?:^|[\s}])from\s*["']/m)
     // Its one import() is of a navigator's URL, which bundlers must leave alone
     expect(code).toContain('/* @vite-ignore */')
-    expect(fileSize('island/index.mjs')).toBeLessThan(12 * 1024)
+    // Readable (an app's bundler minifies it, sail dev serves it): not what a built page downloads
+    expect(fileSize('island/index.mjs')).toBeLessThan(16 * 1024)
+  })
+
+  it('the island runtime a build writes is minified, self-contained, with a sourcemap back to the readable entry', () => {
+    const code = fileContent('island/mariner-island.js')
+    const readable = fileSize('island/index.mjs')
+    const size = fileSize('island/mariner-island.js')
+    const gzipped = gzipSync(code).length
+    console.log(
+      `    📄 island/mariner-island.js: ${formatKB(size)} (${formatKB(gzipped)} gzip; readable ${formatKB(readable)})`,
+    )
+    expect(packageImports('island/mariner-island.js')).toEqual([])
+    expect(relativeImports('island/mariner-island.js')).toEqual({ static: [], dynamic: [] })
+    // Minified, a static import would be `import{…}from"…"` or `import"…"` after a `;` or `}` (`` `import` `` is a
+    // phase's name, `props-from` an attribute's)
+    expect(code).not.toMatch(/(?:^|[;}])import\s*[{*"'`]/m)
+    expect(code).not.toMatch(/(?:^|[\s}])from\s*["'`]/m)
+    expect(code).toMatch(/\bimport\(\w+\)/)
+    // No banner and no sourceMappingURL: sail build adds both (the version is stamped after the package build)
+    expect(code).not.toContain('sourceMappingURL')
+    expect(code.split('\n').filter(Boolean)).toHaveLength(1)
+    // ~7.5 KB, ~3 KB gzipped (the readable entry: ~13 KB, ~4 KB)
+    expect(size).toBeLessThan(8 * 1024)
+    expect(size).toBeLessThan(readable * 0.7)
+    expect(gzipped).toBeLessThan(3.5 * 1024)
+    const map = JSON.parse(fileContent('island/mariner-island.js.map')) as {
+      file: string
+      sources: string[]
+      sourcesContent: string[]
+      mappings: string
+    }
+    expect(map).toMatchObject({ file: 'mariner-island.js', sources: ['mariner-fe/island/index.mjs'] })
+    expect(map.sourcesContent[0]).toBe(fileContent('island/index.mjs'))
+    expect(map.mappings.length).toBeGreaterThan(100)
   })
 
   it('the preview panel is self-contained too: sail dev and sail serve --preview serve it as one file', () => {
@@ -334,7 +377,7 @@ describe('package build — externals', () => {
     expect(fileSize('preview/index.mjs')).toBeLessThan(16 * 1024)
   })
 
-  it('the dev overlay is self-contained as well, and sail dev only serves it: no build writes it', () => {
+  it('the overlay is self-contained as well: sail dev serves it, sail build --overlay writes it', () => {
     const code = fileContent('overlay/index.mjs')
     expect(packageImports('overlay/index.mjs')).toEqual([])
     expect(relativeImports('overlay/index.mjs')).toEqual({ static: [], dynamic: [] })
@@ -342,7 +385,7 @@ describe('package build — externals', () => {
     expect(code).toContain('mariner-dev-overlay')
     expect(fileExists('overlay/index.d.mts')).toBe(false)
     expect(fileSize('overlay/index.mjs')).toBeLessThan(16 * 1024)
-    // The library and the build's code never name it: a built importmap.js has no overlay
+    // What pages load never names it: the island, the navigators, an app's build
     for (const file of ['index.mjs', 'island/index.mjs', 'navigator/index.mjs', 'server/build/worker.mjs']) {
       expect(fileContent(file)).not.toContain('mariner-overlay')
     }
@@ -631,6 +674,13 @@ describe('package build — type declarations', () => {
     }
   })
 
+  it("index.d.mts exports the types of sail check's --json report, with --types", () => {
+    const dts = fileContent('index.d.mts')
+    for (const name of ['CheckReport', 'TypeCheckReport', 'TypeProblem', 'TypeSkip', 'TypesReport', 'AppTypes']) {
+      expect(dts, name).toMatch(new RegExp(`\\b${name}\\b`))
+    }
+  })
+
   it('navigator types export the contract types and defineNavigator; the adapters have their own', () => {
     const dts = fileContent('navigator/index.d.mts')
     for (const name of [
@@ -726,7 +776,13 @@ describe('package build — the serve handler and the Nitro module', () => {
     expect(pkg.exports['./nitro']).toEqual({ types: './dist/nitro/index.d.mts', import: './dist/nitro/index.mjs' })
     expect(pkg.peerDependenciesMeta.nitro).toEqual({ optional: true })
     expect(pkg.peerDependencies.nitro).toBe(`^${pkg.devDependencies.nitro}`)
-    for (const name of ['createMarinerHandler', 'MarinerFiles', 'MarinerHandlerOptions', 'toNodeListener']) {
+    for (const name of [
+      'createMarinerHandler',
+      'MarinerFiles',
+      'MarinerHandlerOptions',
+      'toNodeListener',
+      'ReleaseIndexAnswer',
+    ]) {
       expect(fileContent('server/index.d.mts'), name).toContain(name)
     }
     expect(fileContent('nitro/index.d.mts')).toContain('MarinerNitroOptions')

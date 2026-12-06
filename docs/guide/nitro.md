@@ -9,6 +9,8 @@
 - **Deployment anywhere Nitro deploys**: a Node server, Bun, Deno, Cloudflare Workers and the other Nitro presets. The dist dir and every cargo go into the server build, so the server reads no files at run time.
 - **Route rules** over Mariner's URLs: a cache for `cargo-data.js`, headers per app, redirects, proxies, CORS.
 
+Or, with [`origin`](#an-origin-instead-of-the-files), the server reads the dist dir from the static host it was uploaded to, and only chooses the releases in front of it.
+
 Everything else is what `sail serve` answers, from the same code: cache headers, `ETag` and `304`, `Vary`, CORS, releases, canaries, overrides (signed too), `runtime` and `inline` cargo, the island runtime, `importmap.js`, and `_releases/` never served.
 
 ## Setup
@@ -50,6 +52,9 @@ The module's options are `sail serve`'s, under the same names as the handler's (
 | `canary`         | `_releases/{app}/canary.json` (`sail promote --canary`) | the dir's `canary.json` files       | Canaries by app, in place of the dir's: `{ app1: { release: 'v1', share: 10 } }`, `null` for none                                                                                                            |
 | `preview`        | `--preview`                                             | `false`                             | The [preview pages](./preview), with `mariner.host.html` from `rootDir` (or `{ template }`). Node-compatible presets only (they read the template from disk); elsewhere the module warns and leaves them out |
 | `cors`           | (always on)                                             | `true`                              | Mariner's CORS. `false`: none from Mariner, for a `cors` route rule to answer                                                                                                                                |
+| `origin`         | (none)                                                  | none                                | The dist dir on a static host, read at run time ([below](#an-origin-instead-of-the-files)): `https://static.example.com/cdn/`                                                                                |
+| `originHeaders`  | (none)                                                  | none                                | Headers for every request to the origin, written into the build. A secret: `SAIL_ORIGIN_AUTHORIZATION` in the server's environment, sent as `Authorization`                                                  |
+| `releaseTtl`     | (1 s)                                                   | `1000` with `origin`                | With `origin`: how long the release history and the origin's files that may change are used before they are read again, in ms                                                                                |
 
 ```ts
 mariner({
@@ -71,13 +76,29 @@ The module mounts two handlers on `/{rootBase}/**`: a middleware, then Mariner's
 
 Releases, canaries and overrides work as in `sail serve`, with one difference: the files are the build's, so a rollback, a promote or a canary change takes effect with the next server build (or set `canary` in the options).
 
+## An Origin Instead of the Files
+
+```ts
+mariner({
+  origin: 'https://static.example.com/cdn/', // what sail build wrote to dist/cdn/, uploaded as it is
+  rootBase: 'cdn',
+  dist: './dist', // a local copy of the dir, for its cargo modules only (leave it out with build cargo)
+})
+```
+
+With `origin` the server build holds no files: the handler reads them from the static host at run time (see [Releases at the edge](./releases#at-the-edge)): each file when first asked for, the content-hashed ones kept (up to 32 MiB), the others asked again with `If-None-Match` after `releaseTtl` (1 s). So a `sail rollback`, `sail promote` or canary change on the uploaded dir applies within a second or two, with no new server build, and the bundle stays small (on Workers too).
+
+The server never imports code from the origin. The cargo modules (runtime and inline cargo, each release's too) come from the local `{dist}/{rootBase}` when the server is built, as without `origin`: build the server where the build is, and rebuild it when the cargo changes. Without a local dir the module warns, and runtime and inline cargo answer `null`. Apps with `build` cargo need nothing.
+
+A private bucket: give its credentials in the server's environment, `SAIL_ORIGIN_AUTHORIZATION` (sent as `Authorization` on every request to the origin, read at run time), or headers that are not secret in `originHeaders`. A file the origin refuses (`401`, `403`) counts as missing, and the server warns once.
+
 ## Cache Rules and Mariner's Headers
 
 A Nitro `cache` rule keeps a response per key: the path, the request headers in `varies`, the cookies in `allowCookies`, the query parameters in `allowQuery`. What Mariner answers under one:
 
 | Response                                                         | Without a rule      | Under a cache rule                                                                                                                                                         |
 | ---------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Content-hashed files                                             | `immutable`         | Kept; Mariner's `immutable` stays                                                                                                                                          |
+| Content-hashed files (`mariner-island-[hash].js` too)            | `immutable`         | Kept; Mariner's `immutable` stays                                                                                                                                          |
 | `navigator.js`, `importmap.js`, `mariner-island.js`, other files | `no-cache` + `ETag` | Never kept (the cache keeps nothing `no-cache`); Mariner's `no-cache` stays, the `304`s still answered. Mariner warns once per path: the rule does nothing there           |
 | `cargo-data.js`, an `inline` app's `navigator.js`                | `no-store`          | Kept when the rule keys everything the release choice reads; Mariner leaves `Cache-Control` to the rule. Else `no-store`, kept by nothing, and Mariner warns once per path |
 
@@ -171,7 +192,7 @@ routeRules: {
 
 ## Limits
 
-- The server build holds the whole dist dir (shared dependencies and every release's hashed files included): a large dir makes a large server bundle, which matters on Workers, whose scripts have a size limit. [Pruning](./releases#pruning) old releases keeps it down.
-- A change to the dist dir needs a new server build: the server never reads the dir again.
+- The server build holds the whole dist dir (shared dependencies and every release's hashed files included): a large dir makes a large server bundle, which matters on Workers, whose scripts have a size limit. [Pruning](./releases#pruning) old releases keeps it down, and `origin` leaves the files out.
+- A change to the dist dir needs a new server build: the server never reads the dir again (with `origin`, only a change to the cargo does).
 - As in `sail serve`, no `cargo.js` is ever served, an app's or a release's (`404`): it is server code, which the handler runs and a browser never gets. Still keep secrets in the server's environment rather than the cargo's source: the dist dir is a deploy artifact.
 - Nitro's dev server (`nitro dev`) is not tested: build the server (`sail dev` is the development server for the apps).

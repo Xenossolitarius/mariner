@@ -143,6 +143,78 @@ export const islandTests = (target: IslandTarget) => {
       expect(errors).toEqual([])
     })
 
+    test('props-from: islands share a JSON script elsewhere on the page, and follow its text', async ({ page }) => {
+      const errors = pageErrors(page)
+      await open(
+        page,
+        `<mariner-island id="vue" name="app1" props-from="shared-props"><p class="fallback">Loading app1</p></mariner-island>
+         <mariner-island id="react" name="app3" props-from="shared-props"></mariner-island>
+         <mariner-island id="own" name="app3" props-from="shared-props" props='{"title":"Own app3"}'></mariner-island>
+         <mariner-island id="missing" name="app1" props-from="later-props"><p class="fallback">No props for app1</p></mariner-island>
+         <script type="application/json" id="shared-props">{"title":"Shared"}</script>`,
+      )
+
+      // The script comes after the islands in the document: read once it is parsed
+      await expect(page.locator('#vue').getByText('Shared', { exact: true })).toBeVisible({ timeout: 15000 })
+      await expect(page.locator('#react h1')).toHaveText('Shared', { timeout: 15000 })
+      // The props attribute wins over props-from
+      await expect(page.locator('#own h1')).toHaveText('Own app3', { timeout: 15000 })
+      // No such script: a props error, the fallback stays, nothing loads
+      await expect(page.locator('#missing .fallback')).toBeVisible()
+      await expect
+        .poll(async () =>
+          (await islandEvents(page))
+            .filter((event) => event.type === 'mariner-island:error')
+            .map(({ name, phase }) => `${name} ${phase}`),
+        )
+        .toEqual(['app1 props'])
+
+      await counter(page, '#vue').click()
+      await counter(page, '#react').click()
+      await page.evaluate(() => {
+        for (const button of document.querySelectorAll('mariner-island button')) button.setAttribute('data-kept', '')
+      })
+
+      // A change to the script's text updates every island that reads it, and keeps their state
+      await page.evaluate(() => {
+        document.getElementById('shared-props')!.textContent = JSON.stringify({ title: 'Changed' })
+      })
+      await expect(page.locator('#vue').getByText('Changed', { exact: true })).toBeVisible()
+      await expect(page.locator('#react h1')).toHaveText('Changed')
+      await expect(page.locator('#own h1')).toHaveText('Own app3')
+      await expect(counter(page, '#vue')).toHaveText('count is 1')
+      await expect(counter(page, '#react')).toHaveText('count is 1')
+      await expect(counter(page, '#vue')).toHaveAttribute('data-kept', '')
+      await expect(counter(page, '#react')).toHaveAttribute('data-kept', '')
+
+      // Not JSON: a props error for each, and the apps keep what they had
+      await page.evaluate(() => {
+        document.getElementById('shared-props')!.textContent = '{ "title": '
+      })
+      await expect
+        .poll(async () =>
+          (await islandEvents(page))
+            .filter((event) => event.type === 'mariner-island:error')
+            .map(({ name, phase }) => `${name} ${phase}`)
+            .sort(),
+        )
+        .toEqual(['app1 props', 'app1 props', 'app3 props'])
+      await expect(page.locator('#react h1')).toHaveText('Changed')
+
+      // The missing script added later: setting props-from again reads it and mounts the app
+      await page.evaluate(() => {
+        const script = document.createElement('script')
+        script.type = 'application/json'
+        script.id = 'later-props'
+        script.textContent = JSON.stringify({ title: 'Found later' })
+        document.body.append(script)
+        document.querySelector('#missing')!.setAttribute('props-from', 'later-props')
+      })
+      await expect(page.locator('#missing').getByText('Found later', { exact: true })).toBeVisible({ timeout: 15000 })
+      expect((await islandEvents(page)).filter((event) => event.type === 'mariner-island:mount')).toHaveLength(4)
+      expect(errors).toEqual([])
+    })
+
     test('two islands of one app are two instances, each with its own state, from one import', async ({ page }) => {
       const errors = pageErrors(page)
       const app1Navigators = requestsEnding(page, '/app1/navigator.js')
@@ -374,7 +446,12 @@ export const islandTests = (target: IslandTarget) => {
       const detail = await page.evaluate(
         () => (performance.getEntriesByName('mariner:app3:mount')[0] as PerformanceMeasure).detail as unknown,
       )
-      expect(detail).toEqual({ app: 'app3', instance: 1 })
+      // The island's id: the preview panel finds the instance's times by it
+      expect(detail).toEqual({ app: 'app3', instance: 1, id: 'react' })
+      const imported = await page.evaluate(
+        () => (performance.getEntriesByName('mariner:app3:import')[0] as PerformanceMeasure).detail as unknown,
+      )
+      expect(imported).toMatchObject({ id: 'react' })
       expect(errors).toEqual([])
     })
 

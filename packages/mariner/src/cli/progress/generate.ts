@@ -9,6 +9,7 @@ import {
   NO_TYPES_FOR_JS,
   TYPES_NOT_WRITTEN,
   TYPES_WRITTEN,
+  VUE_DECLARATIONS,
   WAITING,
 } from '../messages'
 import { style } from '../ui'
@@ -76,20 +77,28 @@ export const createGeneratePrinter = (options: GeneratePrinterOptions): Generate
         const kept = (outputs.get(event.task) ?? []).filter((line) => line.trim())
         outputs.delete(event.task)
         const name = event.task.padEnd(nameWidth)
+        // A navigator with .vue components: the tool that read them, and why a fallback ran
+        const tool = event.tool && event.tool !== 'typescript' ? `  ${VUE_DECLARATIONS(event.tool)}` : ''
         if (list) {
+          const note = event.note ? [`${bar}      ${s('yellow', event.note)}`] : []
           const lines =
             event.error === undefined
-              ? [`${bar}  ${s('green', SYMBOLS.ok)} ${s('bold', name)}  ${s('dim', formatDuration(event.ms))}`]
+              ? [
+                  `${bar}  ${s('green', SYMBOLS.ok)} ${s('bold', name)}  ${s('dim', formatDuration(event.ms) + tool)}`,
+                  ...note,
+                ]
               : [
                   `${bar}  ${s('red', SYMBOLS.fail)} ${s('bold', name)}  ${s('red', FAILED_IN(event.ms))}`,
                   ...kept.map((line) => `${bar}      ${s('dim', line)}`),
                   ...stripVTControlCharacters(event.error)
                     .split('\n')
                     .map((line) => `${bar}      ${s('red', line)}`),
+                  ...note,
                 ]
           list.end(event.task, lines.join('\n'))
         } else if (event.error === undefined) {
-          say(`done     ${name}  ${formatDuration(event.ms)}`)
+          say(`done     ${name}  ${formatDuration(event.ms)}${tool}`)
+          if (event.note) err.write(`note: ${event.task}: ${event.note}\n`)
         } else {
           say(`failed   ${name}  ${FAILED_IN(event.ms)}`)
           for (const line of kept) err.write(`  ${line}\n`)

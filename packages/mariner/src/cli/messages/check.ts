@@ -1,4 +1,5 @@
 import { type CheckOrigin, type CheckReport, type ImportProblem, versionName } from '../../server/check/compare'
+import type { TypeProblem, TypeSkip } from '../../server/check/types'
 import { plural } from '../progress/format'
 import { style } from '../ui'
 
@@ -7,6 +8,44 @@ import { style } from '../ui'
 /** One problem, as `sail check` lists it */
 export const IMPORT_PROBLEM = (problem: ImportProblem) =>
   `${versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)} imports ${problem.missing.join(', ')} from navigator:${problem.provider}, which ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} does not export`
+
+/** A name kept with another type (`--types`), with TypeScript's message under it */
+export const TYPE_PROBLEM = (problem: TypeProblem) => {
+  const consumer = versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)
+  const provider = versionName(problem.provider, problem.providerVersion, problem.providerOrigin)
+  const what = problem.props
+    ? `${consumer} mounts navigator:${problem.provider}'s navigator with props ${provider} does not take`
+    : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
+  return `${what}:\n${elaboration(problem.message)
+    .map((line) => `  ${line}`)
+    .join('\n')}`
+}
+
+/** TypeScript's message, its long elaborations cut to the first lines and the last (where the types differ): `--json` has it whole */
+const elaboration = (message: string) => {
+  const lines = message.split('\n')
+  return lines.length > 6 ? [...lines.slice(0, 2), '…', ...lines.slice(-3)] : lines
+}
+
+/** A comparison of types `--types` could not make */
+export const TYPE_SKIP = (skip: TypeSkip) => {
+  const version = versionName(skip.app, skip.version, skip.origin)
+  switch (skip.reason) {
+    case 'no-declarations':
+      return `${version}: no declarations in its manifest (a JavaScript app, or built without sail build --types): its types are not compared`
+    case 'not-built-against':
+      return `${version} was built without navigator:${skip.provider}'s declarations (a JavaScript app, or its declarations failed): the types it imports from it are not compared`
+    case 'not-declared':
+      return `${version}: ${skip.name} is not in its declarations${skip.provider !== skip.app ? ` of navigator:${skip.provider}` : ''}: its type is not compared`
+  }
+}
+
+export const NO_TYPESCRIPT = 'sail check --types needs TypeScript, and none is installed here'
+
+export const NO_TYPESCRIPT_HINT =
+  'Install typescript in the workspace (the one the apps build with), then run sail check --types again'
+
+export const TYPE_CHECK_FAILED_HINT = 'Build the apps again with sail build --types, then run sail check --types again'
 
 export const CHECK_INTRO = (dir: string, against?: string) => `Checking ${dir}${against ? ` against ${against}` : ''}`
 
@@ -19,13 +58,20 @@ export const CHECK_UNRECORDED = (app: string, version: string, origin: CheckOrig
   `${versionName(app, version, origin)}: its manifest records no imports (built before sail check could check them): build it again`
 
 export const CHECK_OK = (report: CheckReport) =>
-  `${style('green', '✓')} Every import is exported: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked`
+  report.types
+    ? `${style('green', '✓')} Every import is exported, with the type it was built against: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked (types: ${plural(report.types.names, 'name')} of ${plural(report.types.checked, 'pair')}, TypeScript ${report.types.typescript})`
+    : `${style('green', '✓')} Every import is exported: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked`
 
 export const CHECK_FAILED = (report: CheckReport) =>
-  `${plural(report.problems.length, 'import')} not exported (${plural(report.checked, 'pair')} checked)`
+  [
+    report.problems.length > 0 && `${plural(report.problems.length, 'import')} not exported`,
+    report.types?.problems.length && `${plural(report.types.problems.length, 'type')} changed`,
+  ]
+    .filter(Boolean)
+    .join(', ') + ` (${plural(report.checked, 'pair')} checked)`
 
 export const CHECK_FAILED_HINT =
-  'Export the names again, or build and deploy the importing apps without them first; then run sail check again'
+  'Export the names again (with their types), or build and deploy the importing apps without them first; then run sail check again'
 
 export const AGAINST_FAILED_HINT =
   'Pass a dist dir, or the URL the apps are served from (its {app}/mariner-manifest.json)'

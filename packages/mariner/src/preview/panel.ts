@@ -4,7 +4,7 @@
 import type { AnyProps } from '../navigator/types'
 import type { IslandErrorDetail, MarinerIslandElement } from '../island/element'
 import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelCargo, type PanelConfig } from './shared'
-import { cargoData, cargoText, describeError as describe, element } from './ui'
+import { cargoData, cargoText, describeError as describe, element, MEASURED_PHASES, pageNonce, roundMs } from './ui'
 
 export { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelCargo, type PanelConfig } from './shared'
 
@@ -75,6 +75,8 @@ code { flex: 1; color: #4b5563; }
 textarea { width: 100%; min-height: 48px; resize: vertical; padding: 4px; border: 1px solid #d1d5db; border-radius: 4px; }
 pre { margin: 0; max-height: 160px; overflow: auto; background: #f9fafb; padding: 4px; border-radius: 4px; white-space: pre-wrap; }
 .error { color: #dc2626; }
+.timings { display: flex; gap: 8px; flex-wrap: wrap; color: #4b5563; }
+.timings:empty::before { content: 'No measures yet'; color: #9ca3af; }
 button { font: inherit; padding: 1px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #f9fafb; color: #111827; cursor: pointer; }
 header button { background: transparent; color: inherit; border-color: #4b5563; }
 ol { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
@@ -101,7 +103,34 @@ const islandsOf = (doc: Document, app?: string) =>
 
 const propsText = (props: unknown) => JSON.stringify(props ?? {}, null, 2)
 
-/** The panel's controls of one island: its props, unmount and remount */
+/**
+ * The last measure of each phase per island, by its id: what the adapters and the island runtime measured
+ * (`mariner:{app}:{phase}`, the detail naming the island's `id`)
+ */
+export type IslandTimings = Map<string, Map<string, number>>
+
+/** Adds `mariner:*` measures to the timings; returns the ids of the islands whose timings changed */
+export const takeMeasures = (timings: IslandTimings, entries: PerformanceEntryList) => {
+  const changed = new Set<string>()
+  for (const entry of entries) {
+    const phase = /^mariner:.+:([^:]+)$/.exec(entry.name)?.[1]
+    const id = ((entry as PerformanceMeasure).detail as { id?: unknown } | null)?.id
+    if (!phase || typeof id !== 'string' || !(MEASURED_PHASES as readonly string[]).includes(phase)) continue
+    const phases = timings.get(id) ?? new Map<string, number>()
+    phases.set(phase, roundMs(entry.duration))
+    timings.set(id, phases)
+    changed.add(id)
+  }
+  return changed
+}
+
+/** One island's last measures, next to its props: `import 12.3 ms`, `mount 4.1 ms`, … (the phases measured) */
+const timingsOf = (doc: Document, phases: Map<string, number> | undefined) =>
+  MEASURED_PHASES.filter((phase) => phases?.has(phase)).map((phase) =>
+    element(doc, 'span', { 'data-phase': phase }, `${phase} ${phases!.get(phase)} ms`),
+  )
+
+/** The panel's controls of one island: its props, its last measures, unmount and remount */
 const instanceControls = (doc: Document, island: MarinerIslandElement, signal: AbortSignal) => {
   const state = element(doc, 'span', { class: 'state' }, 'loading')
   const toggle = element(doc, 'button', { type: 'button', 'data-action': 'unmount' }, 'Unmount')
@@ -109,6 +138,7 @@ const instanceControls = (doc: Document, island: MarinerIslandElement, signal: A
   editor.value = propsText(island.props)
   const apply = element(doc, 'button', { type: 'button', 'data-action': 'apply' }, 'Apply props')
   const problem = element(doc, 'span', { class: 'error', role: 'alert' })
+  const timings = element(doc, 'div', { class: 'timings', 'aria-label': `Measures of ${island.id}` })
   const block = element(
     doc,
     'div',
@@ -116,6 +146,7 @@ const instanceControls = (doc: Document, island: MarinerIslandElement, signal: A
     element(doc, 'div', { class: 'row' }, element(doc, 'code', {}, `#${island.id}`), state, toggle),
     editor,
     element(doc, 'div', { class: 'row' }, apply, problem),
+    timings,
   )
 
   // Unmounted: the island is out of the page, a marker holds its place
@@ -161,14 +192,14 @@ const instanceControls = (doc: Document, island: MarinerIslandElement, signal: A
     },
     { signal },
   )
-  return { block, place: () => marker ?? island }
+  return { block, timings, place: () => marker ?? island }
 }
 
 /**
  * Renders the panel into `<mariner-preview-panel>` (a shadow root: the page's CSS and the panel's never
- * meet): per app its islands (props editor, unmount/remount), another instance, its cargo, and every
- * error recorded. Reloads the page when the server says so (the host template changed). Started again, it
- * replaces the panel it started before
+ * meet): per app its islands (props editor, the last `import`, `mount`, `update` and `unmount` measures,
+ * unmount/remount), another instance, its cargo, and every error recorded. Reloads the page when the server
+ * says so (the host template changed). Started again, it replaces the panel it started before
  */
 export const startPreviewPanel = (doc: Document = document) => {
   stopPanel?.()
@@ -204,11 +235,26 @@ export const startPreviewPanel = (doc: Document = document) => {
   )
   const body = element(doc, 'div', { class: 'body' })
   panel.append(body)
-  // With the page's CSP nonce (Vite's `<meta property="csp-nonce">`): a strict `style-src` applies it then
-  const nonce = doc.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')
+  // With the page's CSP nonce: a strict `style-src` applies it then
+  const nonce = pageNonce(doc, import.meta.url)
   const styles = element(doc, 'style', {}, STYLES)
-  if (nonce?.nonce) styles.setAttribute('nonce', nonce.nonce)
+  if (nonce) styles.setAttribute('nonce', nonce)
   root.append(styles, panel)
+
+  // Each island's last measures, shown in its instance's controls (the islands the panel adds too)
+  const timings: IslandTimings = new Map()
+  const timingViews = new Map<string, HTMLElement>()
+  const showTimings = (ids: Iterable<string>) => {
+    for (const id of ids) timingViews.get(id)?.replaceChildren(...timingsOf(doc, timings.get(id)))
+  }
+  takeMeasures(timings, view.performance?.getEntriesByType?.('measure') ?? [])
+  let measures: PerformanceObserver | null = null
+  try {
+    measures = new view.PerformanceObserver((list) => showTimings(takeMeasures(timings, list.getEntries())))
+    measures.observe({ type: 'measure' })
+  } catch {
+    // No measure entries in this browser: the panel shows the ones there were when it started
+  }
 
   const collapsedKey = 'mariner-preview-collapsed'
   const setCollapsed = (collapsed: boolean) => {
@@ -246,6 +292,8 @@ export const startPreviewPanel = (doc: Document = document) => {
       const controls = instanceControls(doc, island, signal)
       placed.push({ island, place: controls.place })
       instances.append(controls.block)
+      timingViews.set(island.id, controls.timings)
+      showTimings([island.id])
     }
     for (const island of islandsOf(doc, app)) add(island)
 
@@ -357,6 +405,7 @@ export const startPreviewPanel = (doc: Document = document) => {
     controller.abort()
     errorListeners.delete(showErrors)
     events?.close()
+    measures?.disconnect()
   }
   return root
 }

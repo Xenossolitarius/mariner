@@ -79,7 +79,14 @@ describe('routeOptions', () => {
     expect(routeOptions({}, { rootDir: root, node: true })).toEqual({ overrides: false })
     expect(
       routeOptions(
-        { rootBase: 'cdn', overrides: true, overrideSecret: 's', canary: { app1: null }, cors: false },
+        {
+          rootBase: 'cdn',
+          overrides: true,
+          overrideSecret: 's',
+          canary: { app1: null },
+          cors: false,
+          releaseIndex: true,
+        },
         { rootDir: root, node: false, cacheDefaults: { varies: ['mariner-release'], maxAge: 10 } as never },
       ),
     ).toEqual({
@@ -87,6 +94,7 @@ describe('routeOptions', () => {
       overrides: true,
       overrideSecret: 's',
       canary: { app1: null },
+      releaseIndex: true,
       cacheDefaults: { varies: ['mariner-release'] },
     })
   })
@@ -170,5 +178,20 @@ describe('mariner (the module)', () => {
       { route: '/**', handler: '#mariner/handler' },
     ])
     expect(() => missing.options.virtual['#mariner/files']()).toThrow(/No build at .*nowhere: run sail build first/)
+  })
+
+  it('with an origin: bundles no files, only the cargo of a local build (none, and says so, without one)', () => {
+    const { options } = setup(
+      mariner({ rootBase: 'cdn', origin: 'https://static.test/cdn/', originHeaders: { 'X-Key': 'k' } }),
+    )
+    expect(options.virtual['#mariner/files']()).toBe('export const files = {\n}\n')
+    expect(options.virtual['#mariner/cargo']()).toContain('"app1/cargo.js": cargo1,')
+    expect(options.virtual['#mariner/handler']()).toContain(
+      '"rootBase":"cdn","origin":"https://static.test/cdn/","originHeaders":{"X-Key":"k"}',
+    )
+    const none = setup(mariner({ dist: 'nowhere', origin: 'https://static.test/' }))
+    expect(none.options.virtual['#mariner/files']()).toBe('export const files = {\n}\n')
+    expect(none.options.virtual['#mariner/cargo']()).toBe('export const cargo = {\n}\n')
+    expect(none.warnings).toEqual([expect.stringContaining('runtime and inline cargo of the origin')])
   })
 })

@@ -40,8 +40,11 @@ For each app on the page:
 | Unmount, Remount | Takes the island out of the page (the app's `unmount` runs) and puts it back where it was (a fresh mount)                                                                               |
 | Add instance     | Another island of the app after the last one, with its props: a second instance, with its own state                                                                                     |
 | Cargo            | The app's last [cargo](./cargo) run: when it ran, how long it took, the data or the error. Read without running the cargo again; **Refresh** reads it again                             |
+| Times            | Per instance, under its props: the last `import`, `mount`, `update` and `unmount`, in milliseconds (`import 12.4 ms · mount 3.1 ms`), as the island and the adapters measured them      |
 
-Each instance shows its state (`loading`, `mounted`, `unmounted`, or the phase that failed). The errors list collects every `mariner-island:error` on the page and the page's uncaught errors and rejections, with a count in the panel's header; **Clear** empties it. The links at the bottom open the other apps' previews.
+Each instance shows its state (`loading`, `mounted`, `unmounted`, or the phase that failed).
+
+The times are the [performance measures](./navigators#performance-measures) (`mariner:{app}:{phase}`) whose detail names the instance's island by its `id`: the island measures the navigator's import, the adapters (`mariner-fe/navigator/vue`, `/react`) the mount, each update and the unmount. A navigator written by hand measures nothing, so only its `import` shows. Each phase shows its last measure: after **Apply props** the `update`, after **Unmount** the `unmount`, after **Remount** a new `mount`. The errors list collects every `mariner-island:error` on the page and the page's uncaught errors and rejections, with a count in the panel's header; **Clear** empties it. The links at the bottom open the other apps' previews.
 
 On a page of your own (a host page loading `sail dev`'s `importmap.js`) the [dev overlay](./dev-server#the-dev-overlay) shows the same about the apps on it, read-only, with the performance measures.
 
@@ -96,7 +99,7 @@ sail serve --preview
 # http://localhost:3000/_preview
 ```
 
-The islands load the built navigators, with the same template (`mariner.host.html` in the directory `sail serve` runs from) and the same panel. The page loads the build's `importmap.js` first when it has one (an [`--import-map`](./import-maps) build); a linked build has none and needs none. Built React apps need no preamble.
+The islands load the built navigators, with the same template (`mariner.host.html` in the directory `sail serve` runs from) and the same panel. The page loads the build's `importmap.js` first (a linked build's names-only map, or an [`--import-map`](./import-maps) build's), and shows the same times as in `sail dev`. Built React apps need no preamble.
 
 `--preview` is off by default: `sail serve` is a production server, and its preview pages and the template's folder are for you, not for the site's visitors. An app named `_preview` keeps its URLs: then `sail serve` serves no previews (and `sail doctor` fails the name).
 

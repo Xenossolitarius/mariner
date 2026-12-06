@@ -24,6 +24,11 @@ export type MarinerFiles = {
   stat: (file: string) => Promise<MarinerFileInfo | null>
   /** The names of what a directory holds (files and directories); empty when there is none */
   list: (dir: string) => Promise<string[]>
+  /**
+   * Optional: the handler says which paths are content-hashed (they never change) each time it reads the dir.
+   * A remote implementation keeps those without asking again
+   */
+  immutable?: (paths: ReadonlySet<string>) => void
 }
 
 /** A file of a bundled table: its size and tag, known when it was bundled, and its bytes when asked */

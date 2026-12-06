@@ -19,3 +19,21 @@ export const canaryOf = (canary: CanaryConfig | null | undefined): CanaryConfig 
 /** Oldest first, by build time (then id) */
 export const byTime = (a: { at: string; id: string }, b: { at: string; id: string }) =>
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id)
+
+/**
+ * The release as its build linked it (`own`): its own modules, pinned to the shared packages of its build, in
+ * place of the ones the link step keeps pinned to the dir's. A release without `own` as it is
+ */
+export const withOwnModules = (record: ReleaseRecord): ReleaseRecord =>
+  record.own
+    ? {
+        ...record,
+        manifest: {
+          ...record.manifest,
+          entry: record.own.entry,
+          files: record.own.files,
+          integrity: record.own.integrity,
+          pins: record.own.pins,
+        },
+      }
+    : record

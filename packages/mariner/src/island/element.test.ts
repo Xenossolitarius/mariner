@@ -60,8 +60,11 @@ let errors: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
   resetIslands()
   setIslandBase('https://mfe.test/')
+  // A server without a release choice, known for the tab: the islands import navigator.js at once
+  sessionStorage.setItem('mariner-choice:https://mfe.test/', '1')
   imports = vi.fn()
   vi.spyOn(loader, 'import').mockImplementation((url) => imports(url))
+  vi.spyOn(loader, 'fetch').mockRejectedValue(new TypeError('no choice in unit tests'))
   errors = vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -734,6 +737,192 @@ describe('props from a JSON script', () => {
   })
 })
 
+describe('props from a script props-from names', () => {
+  afterEach(() => {
+    document.head.replaceChildren()
+    performance.clearMeasures()
+  })
+
+  const shared = (id: string, props: string) => {
+    document.body.insertAdjacentHTML('beforeend', `<script type="application/json" id="${id}">${props}</script>`)
+    return document.getElementById(id) as HTMLScriptElement
+  }
+
+  it('islands sharing one script mount with its props, and update together (never mounting again) when it changes', async () => {
+    const { navigator, mounts } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const script = shared('cart-props', '{"title":"one"}')
+    const first = island(`<mariner-island name="app1" props-from="cart-props"></mariner-island>`)
+    const second = island(`<mariner-island name="app2" props-from="cart-props"></mariner-island>`)
+    await settle()
+    expect(mounts.map(({ props }) => props)).toEqual([{ title: 'one' }, { title: 'one' }])
+    expect(first.props).toEqual({ title: 'one' })
+
+    script.textContent = '{"title":"two"}'
+    await settle()
+    expect(mounts.map(({ update }) => update.mock.calls)).toEqual([[[{ title: 'two' }]], [[{ title: 'two' }]]])
+    expect(navigator.mount).toHaveBeenCalledTimes(2)
+    expect(second.textContent).toBe('app: two')
+    // Each island has its own copy: a change to one is not the other's
+    expect(first.props).not.toBe(second.props)
+
+    // A text node changed in place is a change too
+    script.firstChild!.nodeValue = '{"title":"three"}'
+    await settle()
+    expect(first.textContent).toBe('app: three')
+  })
+
+  it('the props attribute or property wins over props-from, which wins over a JSON script child', async () => {
+    const { navigator, mounts } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const script = shared('p', '{"title":"from"}')
+    island(`<mariner-island name="a" props='{"title":"attribute"}' props-from="p"></mariner-island>`)
+    const property = document.createElement(ISLAND_TAG) as MarinerIslandElement
+    property.setAttribute('name', 'b')
+    property.setAttribute('props-from', 'p')
+    property.props = { title: 'property' }
+    document.body.append(property)
+    const child = island(
+      `<mariner-island name="c" props-from="p"><script type="application/json">{"title":"child"}</script></mariner-island>`,
+    )
+    await settle()
+    expect(mounts.map(({ props }) => props)).toEqual([{ title: 'attribute' }, { title: 'property' }, { title: 'from' }])
+
+    // The script changing does not touch an island with props of its own
+    script.textContent = '{"title":"changed"}'
+    await settle()
+    expect(mounts[0].update).not.toHaveBeenCalled()
+    expect(mounts[1].update).not.toHaveBeenCalled()
+    expect(child.textContent).toBe('app: changed')
+  })
+
+  it('removing the props attribute goes back to the script; setting props-from again reads it again', async () => {
+    const { navigator, mounts } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    shared('p', '{"title":"script"}')
+    const element = island(`<mariner-island name="a" props='{"title":"own"}' props-from="p"></mariner-island>`)
+    await settle()
+    element.removeAttribute('props')
+    await settle()
+    expect(mounts[0].update).toHaveBeenLastCalledWith({ title: 'script' })
+
+    // The page replaced the script: the island still watches the old one until props-from is set again
+    document.getElementById('p')!.remove()
+    shared('p', '{"title":"replaced"}')
+    await settle()
+    expect(element.textContent).toBe('app: script')
+    element.setAttribute('props-from', 'p')
+    await settle()
+    expect(element.textContent).toBe('app: replaced')
+    expect(navigator.mount).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a script later in the page until it is parsed (DOMContentLoaded)', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const state = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+    const element = island(`<mariner-island name="a" props-from="later"></mariner-island>`)
+    shared('later', '{"title":"below"}')
+    state.mockReturnValue('interactive')
+    document.dispatchEvent(new Event('DOMContentLoaded'))
+    await settle()
+    expect(navigator.mount).toHaveBeenCalledWith(element, { title: 'below' })
+  })
+
+  it('in a shadow root, the id is looked up there', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    shared('p', '{"title":"document"}')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = host.attachShadow({ mode: 'open' })
+    root.innerHTML = `<script type="application/json" id="p">{"title":"shadow"}</script><mariner-island name="a" props-from="p"></mariner-island>`
+    await settle()
+    expect(navigator.mount.mock.calls[0][1]).toEqual({ title: 'shadow' })
+  })
+
+  describe('fails in phase props, nothing loaded until it is right', () => {
+    const failures = () => {
+      const failed: IslandErrorDetail[] = []
+      document.addEventListener('mariner-island:error', (event) => failed.push(event.detail))
+      return failed
+    }
+
+    it('no element with the id, one that is not a JSON script, or a selector given for an id', async () => {
+      imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+      const failed = failures()
+      document.body.insertAdjacentHTML('beforeend', '<div id="div-props">{"title":"x"}</div>')
+      island(`<mariner-island name="a" props-from="nowhere"></mariner-island>`)
+      island(`<mariner-island name="b" props-from="div-props"></mariner-island>`)
+      island(`<mariner-island name="c" props-from="#hash"></mariner-island>`)
+      await settle()
+      expect(failed.map(({ phase, error }) => [phase, (error as Error).message])).toEqual([
+        ['props', 'props-from: no <script type="application/json"> with id "nowhere"'],
+        ['props', 'props-from: no <script type="application/json"> with id "div-props"'],
+        ['props', 'props-from: no <script type="application/json"> with id "#hash" (an id, without #)'],
+      ])
+      expect(imports).not.toHaveBeenCalled()
+    })
+
+    it('a script added later is found when props-from is set again', async () => {
+      const { navigator } = fakeNavigator()
+      imports.mockResolvedValue({ navigator })
+      const failed = failures()
+      const element = island(`<mariner-island name="a" props-from="late">fallback</mariner-island>`)
+      await settle()
+      expect(failed).toHaveLength(1)
+      shared('late', '{"title":"here"}')
+      element.setAttribute('props-from', 'late')
+      await settle()
+      expect(navigator.mount).toHaveBeenCalledWith(element, { title: 'here' })
+    })
+
+    it('invalid JSON: a mounted app stays as it is, and valid text updates it', async () => {
+      const { navigator, mounts } = fakeNavigator()
+      imports.mockResolvedValue({ navigator })
+      const failed = failures()
+      const script = shared('p', '{"title":"ok"}')
+      const element = island(`<mariner-island name="a" props-from="p"></mariner-island>`)
+      await settle()
+      script.textContent = '{broken'
+      await settle()
+      expect(failed.map(({ phase }) => phase)).toEqual(['props'])
+      expect(mounts[0].update).not.toHaveBeenCalled()
+      expect(element.textContent).toBe('app: ok')
+      script.textContent = '{"title":"fixed"}'
+      await settle()
+      expect(mounts[0].update).toHaveBeenCalledWith({ title: 'fixed' })
+    })
+
+    it('invalid JSON before the mount: nothing loads until the script is right', async () => {
+      const { navigator } = fakeNavigator()
+      imports.mockResolvedValue({ navigator })
+      const script = shared('p', '[1]')
+      const element = island(`<mariner-island name="a" props-from="p">fallback</mariner-island>`)
+      await settle()
+      expect(imports).not.toHaveBeenCalled()
+      script.textContent = '{"title":"now"}'
+      await settle()
+      expect(navigator.mount).toHaveBeenCalledWith(element, { title: 'now' })
+    })
+  })
+
+  it('stops watching once unmounted', async () => {
+    const { navigator, mounts } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const script = shared('p', '{"title":"a"}')
+    const element = island(`<mariner-island name="a" props-from="p"></mariner-island>`)
+    await settle()
+    element.remove()
+    await settle()
+    expect(mounts[0].unmount).toHaveBeenCalledOnce()
+    script.textContent = '{"title":"b"}'
+    await settle()
+    expect(mounts[0].update).not.toHaveBeenCalled()
+    expect(navigator.mount).toHaveBeenCalledOnce()
+  })
+})
+
 describe('runtime cargo preload', () => {
   afterEach(() => {
     delete (globalThis as { __MARINER__?: unknown }).__MARINER__
@@ -777,6 +966,20 @@ describe('runtime cargo preload', () => {
     expect(preloads()).toEqual([
       { href: 'https://mfe.test/app1/cargo-data.js', crossOrigin: 'use-credentials', nonce: 'n0nce' },
     ])
+  })
+
+  it('without a meta tag or its own script: the nonce the page set (window.__MARINER__.nonce), else the first script with one', async () => {
+    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime', app2: 'runtime' }, nonce: 'page-n0nce' } })
+    const other = document.createElement('script')
+    other.nonce = 'script-n0nce'
+    document.head.append(other)
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    delete (globalThis as { __MARINER__?: { nonce?: string } }).__MARINER__!.nonce
+    island(`<mariner-island name="app2"></mariner-island>`)
+    await settle()
+    expect(preloads().map(({ nonce }) => nonce)).toEqual(['page-n0nce', 'script-n0nce'])
   })
 
   it('preloads nothing without the import map (no cargo modes noted), nor before a lazy island loads', async () => {
@@ -885,5 +1088,97 @@ describe('mountIsland', () => {
       .parameter(1)
       .toHaveProperty('props')
       .toEqualTypeOf<{ title?: string } | undefined>()
+  })
+})
+
+describe('the release choice, on a page without an import map', () => {
+  afterEach(() => {
+    delete (globalThis as { __MARINER__?: unknown }).__MARINER__
+    sessionStorage.clear()
+  })
+
+  const answer = (body: unknown, status = 200) =>
+    vi.mocked(loader.fetch).mockResolvedValue(new Response(JSON.stringify(body), { status }))
+
+  it("asks the server once per page, with credentials, and imports the release it chose; the others' navigator.js", async () => {
+    sessionStorage.clear()
+    vi.mocked(loader.fetch).mockRestore()
+    const fetchSpy = vi.fn(async () =>
+      Response.json({
+        version: 1,
+        entries: { app1: 'app1/navigator-AbCd1234.js', app2: 'app2/navigator.js?mariner_seed=s33d' },
+        releases: { app1: 'v3', app2: 'v1', app3: 'v7' },
+        cargo: { app1: 'runtime' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    const mounted: IslandEventDetail[] = []
+    document.addEventListener('mariner-island:mount', (event) => mounted.push(event.detail))
+    island(`<mariner-island name="app1"></mariner-island>`)
+    island(`<mariner-island name="app2"></mariner-island>`)
+    island(`<mariner-island name="app3"></mariner-island>`)
+    island(`<mariner-island src="https://other.test/x/navigator.js"></mariner-island>`)
+    await settle()
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledWith('https://mfe.test/_mariner/choice', { credentials: 'include' })
+    expect(imports.mock.calls.map(([url]) => url).sort()).toEqual([
+      'https://mfe.test/app1/navigator-AbCd1234.js',
+      'https://mfe.test/app2/navigator.js?mariner_seed=s33d',
+      'https://mfe.test/app3/navigator.js',
+      'https://other.test/x/navigator.js',
+    ])
+    // The page notes what the server said (the adapters' measures and errors, the cargo preload)
+    expect((globalThis as { __MARINER__?: unknown }).__MARINER__).toEqual({
+      releases: { app1: 'v3', app2: 'v1', app3: 'v7' },
+      cargo: { app1: 'runtime' },
+    })
+    // The events keep the island's navigator URL, with the release
+    expect(mounted.find((detail) => detail.name === 'app1')).toEqual({
+      name: 'app1',
+      src: 'https://mfe.test/app1/navigator.js',
+      release: 'v3',
+    })
+  })
+
+  it('asks nothing on a page whose import map chose (or in dev, where the map notes the runtime)', async () => {
+    sessionStorage.clear()
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    Object.assign(globalThis, { __MARINER__: { releases: { app1: 'v2' } } })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    resetIslands()
+    setIslandBase('https://mfe.test/')
+    Object.assign(globalThis, {
+      __MARINER__: { island: { url: 'https://mfe.test/mariner-island.js', version: '3.0.0' } },
+    })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    expect(loader.fetch).not.toHaveBeenCalled()
+    expect(imports).toHaveBeenCalledTimes(2)
+    expect(imports).toHaveBeenLastCalledWith('https://mfe.test/app1/navigator.js')
+  })
+
+  it('remembers for the tab a server without one (a static host), and imports navigator.js', async () => {
+    sessionStorage.clear()
+    answer({}, 404)
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    expect(imports).toHaveBeenLastCalledWith('https://mfe.test/app1/navigator.js')
+    expect(sessionStorage.getItem('mariner-choice:https://mfe.test/')).toBe('1')
+    // The next page of the tab asks nothing
+    resetIslands()
+    setIslandBase('https://mfe.test/')
+    island(`<mariner-island name="app1"></mariner-island>`)
+    expect(loader.fetch).toHaveBeenCalledOnce()
+    // An answer that is not JSON (a host's fallback page) counts as none too
+    sessionStorage.clear()
+    resetIslands()
+    setIslandBase('https://mfe.test/')
+    vi.mocked(loader.fetch).mockResolvedValue(new Response('<!doctype html>', { status: 200 }))
+    island(`<mariner-island name="app1"></mariner-island>`)
+    await settle()
+    expect(imports).toHaveBeenLastCalledWith('https://mfe.test/app1/navigator.js')
+    expect(sessionStorage.getItem('mariner-choice:https://mfe.test/')).toBe('1')
   })
 })

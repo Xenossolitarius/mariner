@@ -111,7 +111,21 @@ A linked build (the default) needs no map: its pages import `navigator.js` by UR
 </script>
 ```
 
-It writes no `importmap.json`. Built with `--overrides`, both kinds of `importmap.js` also carry each app's [releases](./releases), for `?mariner=app1@pr-123` overrides on the host page (off by default). `sail serve` answers both per request, with the releases a canary or an override chose. Both insert the map with the page's [CSP nonce](./csp). The kinds are told apart by the first line, `// mariner-import-map: names-only`: `sail link` and `sail build` replace a full map left in a linked dir with the names-only one (the build warns), `sail map` refuses a linked dir, and `sail doctor` flags a full map in a linked dir and a names-only map that no longer names every app.
+It writes no `importmap.json`. Built with `--overrides`, both kinds of `importmap.js` also carry each app's [releases](./releases), for `?mariner=app1@pr-123` overrides on the host page (off by default). `sail serve` answers both per request, with the releases a canary or an override chose. Both insert the map with the page's [CSP nonce](./csp), through the [Trusted Types](./csp#trusted-types) policy `mariner`.
+
+### What the Map Tells the Page
+
+Every `importmap.js` (a build's, `sail serve`'s, `sail dev`'s) keeps what it knows on `window.__MARINER__` (the `MarinerPage` type of `mariner-fe/navigator`), adding to an object the page may have put there first:
+
+| Field      | What                                                                                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `releases` | The release each app runs (a build's map: the live ones; `sail serve`'s: the request's), which the adapters and islands put in their errors and measures                                                         |
+| `cargo`    | Each app's [cargo mode](./cargo#cargo-modes), for the island's preload of a `runtime` app's `cargo-data.js` (a build's map)                                                                                      |
+| `island`   | The [island runtime](./islands#the-stable-name-or-the-hashed-one): `{ url, integrity, version }`, the content-hashed `mariner-island-[hash].js` next to the map (`sail dev`: its readable runtime, no integrity) |
+| `nonce`    | Not set by Mariner: the page's own, read by Mariner's scripts when the page has no `<meta property="csp-nonce">` ([CSP](./csp#where-mariner-finds-the-nonce))                                                    |
+| `dev`      | What the [overlay](./dev-server#the-dev-overlay) records: `sail dev`'s map, and a build's with `--overlay`                                                                                                       |
+
+A build with [`--overlay`](./building#the-overlay-on-a-build) has a map that opens the overlay (its second or third line is `// mariner-overlay: on`); without it, the map has no overlay at all. The kinds are told apart by the first line, `// mariner-import-map: names-only`: `sail link` and `sail build` replace a full map left in a linked dir with the names-only one (the build warns), `sail map` refuses a linked dir, and `sail doctor` flags a full map in a linked dir and a names-only map that no longer names every app.
 
 ## Serving From Another Origin
 
@@ -138,7 +152,7 @@ sail map --dist dist --rootBase mfe --public-url https://cdn.example.com
 
 `sail map` first indexes `_shared/` again from each package's `mariner-package.json` (merging overwrote `_shared/mariner-shared.json`), and the [release](./releases) index from the records in `_releases/`, then composes the map from each app's `mariner-manifest.json` and the index. It fails (exit code 1) and writes nothing when an app imports a navigator or a shared package the directory does not have. It warns, and still writes the map, when an app's declared range does not accept the shared version (see [Version Checks](./shared-dependencies#version-checks)).
 
-Like `sail build --import-map`, it leaves the directory with the [`<mariner-island>`](./islands) runtime: a `mariner-island.js` one of the merged builds brought is kept as it is, and the running `mariner-fe`'s is written when none did.
+Like `sail build --import-map`, it leaves the directory with the [`<mariner-island>`](./islands) runtime: the newest of the ones the merged builds brought and the running `mariner-fe`'s ([Versions](./islands#versions)), with its record, which the map names. `--overlay`/`--no-overlay` turn the [overlay](./building#the-overlay-on-a-build) on or off; without either, the map keeps what it had, as with `--overrides`.
 
 `sail map` refuses a linked directory (one `sail build` wrote without `--import-map`): its code imports the hashed modules itself, so a full map would change nothing it loads. Build with `--import-map` for the map, or link a merged linked directory with [`sail link`](./building#sail-link), which writes its names-only `importmap.js` again.
 

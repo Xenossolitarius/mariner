@@ -92,7 +92,7 @@ released: 8 apps (sail releases lists them) · 4 ms
 Done in 444 ms
 ```
 
-With `--import-map`, the line after the releases is `import map: dist/importmap.json · 21 entries`, and there is no `linked: …` line.
+With `--import-map`, the line after the releases is `import map: dist/importmap.json · 21 entries`, and there is no `linked: …` line. With [`--types`](#declarations-types), a line before `linked: …` names the apps whose declarations were written: `declarations: app1, app2, … · 477 ms` (`· built against shared` when it also generated apps it did not build).
 
 On stderr: `warning: app2: cargo failed in 13 ms, …`, `error: checkout: …` after the failed build's output, and `Build failed: 1 of 3 apps · …`.
 
@@ -138,6 +138,7 @@ sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
   "links": "pinned",
   "link": { "status": "linked", "mode": "pinned", "pinned": 9, "relinked": 7, "apps": 8, "packages": 4, "ms": 25 },
   "importMap": null,
+  "types": null,
   "releases": {
     "status": "recorded",
     "promoted": true,
@@ -149,24 +150,25 @@ sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
 }
 ```
 
-| Field                          | Meaning                                                                                                                                                                                                                          |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`                      | The report's shape (`1`)                                                                                                                                                                                                         |
-| `ok`                           | `false` when an app, the shared dependencies, the link step, the import map or the releases failed (the exit code is then `1`)                                                                                                   |
-| `threads`                      | Worker threads (`0` when only shared fleets were built)                                                                                                                                                                          |
-| `apps[]`                       | In build order. `fleet`: the shared fleet it was built with. `status`: `built` or `failed` (with `error`)                                                                                                                        |
-| `apps[].entry`                 | The entry module, as linked: `file`, `bytes`, `gzip` (level 9, as Vite measures). `null` for a failed app                                                                                                                        |
-| `apps[].files`, `apps[].bytes` | The app's files (entry, chunks, assets) and their total size                                                                                                                                                                     |
-| `apps[].warnings[]`            | `{ code, message }`; `code`: `vite`, `cargo`, `shared-range`, `missing-navigator`, `missing-shared`, `missing-file` (a file its manifest lists that the dist dir does not have) or `breaking-export` ([below](#breaking-export)) |
-| `shared`                       | `status`: `built`, `failed` (with `error`) or `skipped` (an app failed); `packages`: each built `name@line` with its `version` and the apps that share it                                                                        |
-| `links`                        | `pinned` (the default) or `pointer` (`--import-map`)                                                                                                                                                                             |
-| `link`                         | The link step over the dist dir: `status` (`linked` or `failed`, with `error`), `pinned` (imports of shared packages that name a hashed module), `relinked` (modules it rewrote), `apps`, `packages`                             |
-| `importMap`                    | `null` without `--import-map`. Else `status`: `written`, `failed` or `skipped`; `path` (relative to the working directory), `entries` (its `imports`), `apps` (every built app of the dist dir)                                  |
-| `releases`                     | `null` with `--no-release`. Else `status`: `recorded`, `failed` (with `error`) or `skipped`; `promoted`; `apps[]`: `name`, `id`, `recorded` (`false`: the output is the live release's), `live`, `previous`                      |
-| `warnings[]`                   | Warnings no app of this build is responsible for: `{ source, code, message }`, `source` being a shared fleet, `_shared`, a shared package (`link-cycle`), or an app of the dist dir not built now                                |
-| `totals`                       | `apps`, `built`, `failed`, `warnings` (every warning, the apps' included), `errors`                                                                                                                                              |
+| Field                          | Meaning                                                                                                                                                                                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                      | The report's shape (`1`)                                                                                                                                                                                                                                                                                 |
+| `ok`                           | `false` when an app, the shared dependencies, the link step, the import map, the releases or the declarations (`--types`) failed (the exit code is then `1`)                                                                                                                                             |
+| `threads`                      | Worker threads (`0` when only shared fleets were built)                                                                                                                                                                                                                                                  |
+| `apps[]`                       | In build order. `fleet`: the shared fleet it was built with. `status`: `built` or `failed` (with `error`)                                                                                                                                                                                                |
+| `apps[].entry`                 | The entry module, as linked: `file`, `bytes`, `gzip` (level 9, as Vite measures). `null` for a failed app                                                                                                                                                                                                |
+| `apps[].files`, `apps[].bytes` | The app's files (entry, chunks, assets) and their total size; declarations (`--types`) are not counted                                                                                                                                                                                                   |
+| `apps[].warnings[]`            | `{ code, message }`; `code`: `vite`, `cargo`, `shared-range`, `missing-navigator`, `missing-shared`, `missing-file` (a file its manifest lists that the dist dir does not have), `breaking-export` ([below](#breaking-export)), and with `--types` `breaking-type` and `types` (its declarations failed) |
+| `shared`                       | `status`: `built`, `failed` (with `error`) or `skipped` (an app failed); `packages`: each built `name@line` with its `version` and the apps that share it                                                                                                                                                |
+| `links`                        | `pinned` (the default) or `pointer` (`--import-map`)                                                                                                                                                                                                                                                     |
+| `link`                         | The link step over the dist dir: `status` (`linked` or `failed`, with `error`), `pinned` (imports of shared packages that name a hashed module), `relinked` (modules it rewrote), `apps`, `packages`                                                                                                     |
+| `importMap`                    | `null` without `--import-map`. Else `status`: `written`, `failed` or `skipped`; `path` (relative to the working directory), `entries` (its `imports`), `apps` (every built app of the dist dir)                                                                                                          |
+| `types`                        | `null` without `--types`. Else `status`: `written` or `failed` (with `error`); `apps[]`: `name`, `file`, `against` (the apps whose declarations it recorded), `tool` (`golar`, `vue-tsc`, … when not plain TypeScript); `providers` (apps generated, not built); `ms`                                    |
+| `releases`                     | `null` with `--no-release`. Else `status`: `recorded`, `failed` (with `error`) or `skipped`; `promoted`; `apps[]`: `name`, `id`, `recorded` (`false`: the output is the live release's), `live`, `previous`                                                                                              |
+| `warnings[]`                   | Warnings no app of this build is responsible for: `{ source, code, message }`, `source` being a shared fleet, `_shared`, a shared package (`link-cycle`), or an app of the dist dir not built now                                                                                                        |
+| `totals`                       | `apps`, `built`, `failed`, `warnings` (every warning, the apps' included), `errors`                                                                                                                                                                                                                      |
 
-An island runtime that could not be written is a warning too: `source` `mariner-island.js`, `code` `island`.
+The [island runtime](./islands#the-runtime) and the overlay have warnings of their own, under `warnings[]` with `source` `mariner-island.js`: `code` `island` when the runtime could not be written, or when an app of the dist dir was built by a newer mariner-fe than its runtime ([Versions](./islands#versions)); `code` `overlay` when `mariner-overlay.js` could not be written or removed.
 
 Paths and times are relative and in milliseconds. The types ship with `mariner-fe`:
 
@@ -345,7 +347,26 @@ The app is built importing the shared packages by their stable URLs (`/_shared/v
 
 Apps are never pinned to each other: `/shared/navigator.js` stays as it is. A page loads one copy of each app's module whichever apps import it, and a new build of an app reaches every app that imports it.
 
-Caching follows: `navigator.js` changes with every build of its app, so serve it with `no-cache`, and so is `mariner-island.js`, the island runtime, whose URL stays the same too. Everything else the build writes is content-hashed (chunks, assets, every module of `_shared/`): cache it forever. [`sail serve`](./serve-mode#caching) does both.
+Caching follows: `navigator.js` changes with every build of its app, so serve it with `no-cache`, and so is `mariner-island.js`, the island runtime, whose URL stays the same too. Everything else the build writes is content-hashed (chunks, assets, every module of `_shared/`, `mariner-island-[hash].js`): cache it forever. [`sail serve`](./serve-mode#caching) does both.
+
+### The Island Runtime
+
+Every build writes the [`<mariner-island>`](./islands) runtime at the root of the dist dir, in both link modes:
+
+| File                           | What                                                                                                                                                                  |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mariner-island.js`            | The runtime, minified (about 8 kB, 3.3 kB gzipped), its first line naming the mariner-fe that built it; revalidated (a stable URL)                                    |
+| `mariner-island-[hash].js`     | The same bytes under a content-hashed name: cache it forever                                                                                                          |
+| `mariner-island-[hash].js.map` | Its sourcemap (both files end with `//# sourceMappingURL=` it), to the readable source                                                                                |
+| `mariner-island.json`          | The record: `{ version, mariner, file, integrity, map }`, what a server reads to write the hashed tag; every `importmap.js` carries it as `window.__MARINER__.island` |
+
+The package entry `mariner-fe/island` stays readable (a bundler that imports it minifies it with the rest); `sail dev` serves that readable file. A build keeps the copies it replaces (a cached page may ask for one); `sail link --prune` deletes them after the grace period. See [The Stable Name or the Hashed One](./islands#the-stable-name-or-the-hashed-one) and [Versions](./islands#versions).
+
+### The Overlay on a Build
+
+`sail build --overlay` gives the build the [overlay](./dev-server#on-a-build) `sail dev` has: it writes `mariner-overlay.js` at the root of the dist dir and an `importmap.js` (names-only or `--import-map`) that opens it with <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> or `?mariner-overlay`. On a build it shows each app's releases (live, canary, the newest ten, the one the page runs) in place of the cargo, with the islands, errors and measures.
+
+It is off by default and decided at build time, not by a URL: a build without `--overlay` removes a `mariner-overlay.js` an earlier one wrote, and its map has no shortcut. The choice is kept as `--overrides` is: the map's `// mariner-overlay: on` line, which `sail link`, `sail map`, `sail rollback`, `sail promote` and `sail link --prune` keep when they write the map again (`sail link`/`sail map --overlay` and `--no-overlay` change it), and `sail serve` writes per request with the releases it has then. Use it for a staging or preview deployment.
 
 ### What Linking Means for Deployments
 
@@ -367,7 +388,7 @@ It indexes `_shared/` again from each package's `mariner-package.json` (merging 
 
 `sail link --prune` then deletes what nothing kept needs: old releases (past `--keep`, default 5 per app, and `--grace`, default `7d`) and the files only they or earlier builds loaded. `--dry-run` lists it; `--json` prints the plan. It never touches host pages, static files or anything Mariner did not write. See [Pruning](./releases#pruning).
 
-The island runtime is not linked (no app imports it): a `mariner-island.js` one of the merged builds brought is kept as it is, and when none did, `sail link` writes the running `mariner-fe`'s.
+The island runtime is not linked (no app imports it): each merged build brought its `mariner-island-[hash].js`, and `sail link` makes the newest of them (or the running `mariner-fe`'s, when it is newer) the dir's `mariner-island.js` and record, then warns about apps built by a newer mariner-fe than that ([Versions](./islands#versions)).
 
 ### Import Map Mode
 
@@ -404,7 +425,8 @@ The cost is a pointer request per app and per shared entry on pages without the 
   },
   "cargo": null,
   "links": "pinned",
-  "pins": { "/_shared/vue@3/index.js": "/_shared/vue@3/index-muxI2Ppv.js" }
+  "pins": { "/_shared/vue@3/index.js": "/_shared/vue@3/index-muxI2Ppv.js" },
+  "mariner": "3.0.0"
 }
 ```
 
@@ -422,10 +444,33 @@ The cost is a pointer request per app and per shared entry on pages without the 
 | `links`      | `pinned` (linked, the default) or `pointer` (`--import-map`)                                                                                                   |
 | `pins`       | What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead                                                    |
 | `release`    | The [release](./releases) that is live: `{ id, at }` (none with `--no-release`)                                                                                |
+| `mariner`    | The mariner-fe version that built the app (compared with the [island runtime's](./islands#versions))                                                           |
 
 Paths are relative to the app's directory; chunks of a shared fleet start with `../chunks/`.
 
 Every build also produces Vite's standard `.vite/manifest.json`.
+
+### Declarations (`--types`)
+
+`sail build --types` also writes each TypeScript app's declarations into its directory, for [`sail check --types`](./check#types):
+
+| File                    | What it is                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `navigator-[hash].d.ts` | The app's own declarations: what [`sail generate`](./type-generation) writes for it, `.vue` props included                          |
+| `imports-[hash].d.ts`   | The apps it imports, as it was built against them: their `declare module 'navigator:…'` blocks, as `.mariner/mariner.d.ts` has them |
+
+The manifest names them in `types` (`{ file, against: { file, apps } }`) and in `files`, so each release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. No page loads them, and the build report's sizes leave them out. A JavaScript app gets none; an app whose declarations fail gets a `types` warning and the build goes on.
+
+They come from type generation run during the build, for the TypeScript apps built and the TypeScript apps of the workspace they import (built now or not: what the importer was built against is the workspace's source). Then the build compares the types as `sail check --types` does and warns `breaking-type` ([below](#breaking-export)).
+
+It is opt-in because it costs a type generation. On the playground (7 TypeScript apps, 3 of them with `.vue` props read by Golar; an Apple M5, 4 threads, warm):
+
+| Build                | Without `--types` | With `--types` | Declarations step                       |
+| -------------------- | ----------------- | -------------- | --------------------------------------- |
+| `sail build --all`   | 0.63–0.68 s       | 1.12–1.16 s    | 0.42–0.48 s                             |
+| `sail build -n app1` | 0.29 s            | 0.59 s         | 0.25 s (app1 and the 2 apps it imports) |
+
+`sail check --types` on that dir then takes 0.17 s (8 names of 5 pairs).
 
 ### CSS Injection
 
@@ -473,6 +518,8 @@ The shared dependencies are rebuilt, and the whole dist dir linked, for every ap
 ### `breaking-export`
 
 A build of some apps compares, after the link step, what every app of the dist dir imports from the others with what they export (as [`sail check`](./check) does). When an app it built no longer exports a name another app imports, that app gets a `breaking-export` warning (`no longer exports useCounter, which app1 imports (sail check)`); when an app it built imports a name another app does not export, the importer gets it. It is a warning, not a failure: the other app may be rebuilt next. Before a deploy, run `sail check --against` the deployed apps.
+
+With [`--types`](#declarations-types), the same holds for types: an app it built that changed the type of a name another app imports, or a navigator's props, gets a `breaking-type` warning (`changed the type of formatPrice, which app1 imports (sail check --types): Type '…' is not assignable to type '…'.`), and an app it built that was built against another type than the one the provider has gets it (`imports formatPrice from navigator:shared, whose type in shared is another …`).
 
 ## Root Base Path
 

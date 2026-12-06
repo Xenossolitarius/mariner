@@ -5,18 +5,12 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/navigator-output'
+import { releaseTime } from './ids'
 import { byTime, canaryOf, isRecordOf } from './record-shape'
+import { sharedReleaseIndex } from './shared-releases'
 import type { AppReleases, CanaryConfig, ReleaseIndex, ReleaseRecord, ReleaseSummary } from './types'
 
-export { CURRENT, isReleaseId, RELEASE_ID, releaseIdProblem } from './ids'
-
-/** `20261206-101500`: a build's time, in UTC, as the default id starts */
-export const releaseTime = (date: Date) =>
-  date
-    .toISOString()
-    .replace(/\.\d+Z$/, '')
-    .replace(/[-:]/g, '')
-    .replace('T', '-')
+export { CURRENT, isReleaseId, RELEASE_ID, releaseIdProblem, releaseTime } from './ids'
 
 /** The default id of a release: the build's time and a hash of its code (`20261206-101500-3fa94c1e`) */
 export const defaultReleaseId = (date: Date, code: string | Buffer) =>
@@ -75,7 +69,8 @@ export const readRecords = (distRoot: string): Map<string, ReleaseRecord[]> => {
   const dir = releasesDir(distRoot)
   if (!fs.existsSync(dir)) return records
   for (const appEntry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!appEntry.isDirectory()) continue
+    // `_shared`: the shared packages' releases (shared-releases.ts)
+    if (!appEntry.isDirectory() || appEntry.name === FILES.sharedDir) continue
     const app = appEntry.name
     const list: ReleaseRecord[] = []
     for (const entry of fs.readdirSync(path.join(dir, app), { withFileTypes: true })) {
@@ -99,7 +94,10 @@ export const releaseSummary = (record: ReleaseRecord): ReleaseSummary => ({
   ...(record.cargo && { cargo: true }),
 })
 
-/** The release history of a dist dir, from its records, each app's manifest and canary (nothing written) */
+/**
+ * The release history of a dist dir, from its records, each app's manifest and canary, and the shared
+ * packages' releases (nothing written)
+ */
 export const releaseIndex = (distRoot: string): ReleaseIndex => {
   const apps: Record<string, AppReleases> = {}
   const records = readRecords(distRoot)
@@ -112,7 +110,8 @@ export const releaseIndex = (distRoot: string): ReleaseIndex => {
       releases: [...list].reverse().map(releaseSummary),
     }
   }
-  return { version: 1, apps }
+  const shared = sharedReleaseIndex(distRoot)
+  return { version: 1, apps, ...(Object.keys(shared).length > 0 && { shared }) }
 }
 
 /**
@@ -122,7 +121,7 @@ export const releaseIndex = (distRoot: string): ReleaseIndex => {
 export const indexReleases = async (distRoot: string): Promise<ReleaseIndex | null> => {
   const index = releaseIndex(distRoot)
   const file = indexFile(distRoot)
-  if (Object.keys(index.apps).length === 0) {
+  if (Object.keys(index.apps).length === 0 && !index.shared) {
     await fsp.rm(file, { force: true })
     return null
   }
@@ -137,7 +136,10 @@ export const readIndexFile = (distRoot: string) => readJsonSync<ReleaseIndex>(in
  * The release that went live before `current`: the one with the latest `live` time before it (a release that
  * never went live is skipped), else the newest built before it. Undefined when there is none
  */
-export const previousRelease = (records: ReleaseRecord[], current: string | null) => {
+export const previousRelease = <T extends { id: string; at: string; live?: string }>(
+  records: T[],
+  current: string | null,
+) => {
   const now = records.find((record) => record.id === current)
   const others = records.filter((record) => record.id !== current)
   if (!now) return others.at(-1)

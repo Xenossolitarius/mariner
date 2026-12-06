@@ -27,8 +27,9 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
   if (!manifest?.entry) return { entry: null, files: 0, bytes: 0, cargo: null }
 
   const content = await fsp.readFile(path.join(appDir, manifest.entry))
-  // The entry is in `files` when it is content-hashed (--import-map); by default it is navigator.js
-  const files = [...new Set([manifest.entry, ...manifest.files])]
+  // The entry is in `files` when it is content-hashed (--import-map); by default it is navigator.js. Not the
+  // declarations (`--types`): no page loads them
+  const files = [...new Set([manifest.entry, ...manifest.files])].filter((file) => !file.endsWith('.d.ts'))
   let bytes = 0
   for (const file of files) {
     bytes += await fsp.stat(path.join(appDir, file)).then(

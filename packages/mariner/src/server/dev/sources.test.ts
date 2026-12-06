@@ -31,7 +31,7 @@ describe('resolveSource', () => {
 })
 
 describe('declarationSources', () => {
-  it("follows the navigator's relative imports, however written, to the script files they name", () => {
+  it("follows the navigator's relative imports, however written, to the script files and components they name", () => {
     const navigator = write(
       'b/navigator.ts',
       [
@@ -49,7 +49,13 @@ describe('declarationSources', () => {
     )
     write('b/src/props.ts', "import type { Base } from '../shared/base'\nexport type Props = Base")
     write('b/shared/base.ts', "import type { Props } from '../src/props'\nexport type Base = { title?: string }")
-    write('b/src/App.vue', '<template />')
+    // A component's own imports are followed too (its props may name them)
+    write(
+      'b/src/App.vue',
+      "<script setup lang=\"ts\">\nimport Child from './Child.vue'\nimport type { Theme } from './theme'\n</script>",
+    )
+    write('b/src/Child.vue', '<template />')
+    write('b/src/theme.ts')
     write('b/src/style.css', '')
     write('b/src/setup.ts')
     write('b/src/reexported.mts')
@@ -62,6 +68,9 @@ describe('declarationSources', () => {
       [
         'navigator.ts',
         'shared/base.ts',
+        'src/App.vue',
+        'src/Child.vue',
+        'src/theme.ts',
         'src/helper.ts',
         'src/lazy.tsx',
         'src/props.ts',

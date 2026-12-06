@@ -32,6 +32,10 @@ export type BuildCommandOptions = SelectionOptions & {
   publicUrl?: string
   /** `--overrides`: the built import map takes `?mariner=` */
   overrides?: true
+  /** `--overlay`: the build writes `mariner-overlay.js`, its import map opens it */
+  overlay?: true
+  /** `--types`: each TypeScript app's declarations next to its code, for `sail check --types` */
+  types?: true
   threads?: number
   json?: true
 }
@@ -87,6 +91,8 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
       importMap: options.importMap,
       publicUrl: options.publicUrl,
       overrides: options.overrides === true,
+      overlay: options.overlay === true,
+      types: options.types === true,
       release: buildRelease(options),
       threads: options.threads,
       onEvent: printer.event,
@@ -142,6 +148,16 @@ command.option(
   '--overrides',
   'Let ?mariner=app1@<release> on a page pick any release the dir keeps: importmap.js carries them (off by default; for a staging dir)',
 )
+// No env var: what pages can open belongs on the command line
+command.option(
+  '--overlay',
+  'Write mariner-overlay.js: importmap.js opens it on Alt+Shift+M or ?mariner-overlay (errors, measures, releases; off by default)',
+)
+// No env var: what the build writes belongs on the command line
+command.option(
+  '--types',
+  "Write each TypeScript app's declarations next to its code, and the other apps' it was built against, for sail check --types",
+)
 jsonOption(command, 'Print the build report as JSON on stdout (the progress goes to stderr), for CI')
 yesOption(command)
 addExamples(command, [
@@ -154,4 +170,6 @@ addExamples(command, [
   ['sail build --all --json > build.json', 'the report for CI: apps, sizes, warnings, shared, link'],
   ['sail build -n app1 --release pr-123 --no-promote', 'record pr-123 of app1 for testers; the live one stays'],
   ['sail build --all --overrides', 'importmap.js takes ?mariner=<app>@<release> (a staging dir)'],
+  ['sail build --all --overlay', 'the overlay on built pages: Alt+Shift+M (a staging dir)'],
+  ['sail build --all --types', 'declarations next to each app, so sail check --types compares types'],
 ]).action(build)

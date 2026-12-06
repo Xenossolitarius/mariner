@@ -15,6 +15,7 @@ import {
   hmrCheck,
   hostTemplateCheck,
   importMapCheck,
+  islandCheck,
   linksCheck,
   namesCheck,
   navigatorsCheck,
@@ -463,6 +464,58 @@ describe('build', () => {
     )
   })
 
+  it('says when the map takes overrides or has the overlay', () => {
+    write('dist/a/mariner-manifest.json', { name: 'a', entry: 'navigator.js', links: 'pinned' })
+    touch('dist/a/mariner-manifest.json', -60)
+    write(
+      'dist/importmap.js',
+      createNamesOnlyImportMapScript({
+        apps: ['a'],
+        releases: {},
+        fallback: '/',
+        overlay: { a: { live: null, canary: null, recent: [] } },
+      }),
+    )
+    expect(importMapCheck(context()).details).toEqual([
+      expect.stringContaining('it takes ?mariner= overrides'),
+      expect.stringContaining('it has the overlay (built with --overlay)'),
+    ])
+  })
+
+  it('checks the island runtime: its record and copy are there, and no app was built by a newer mariner-fe', () => {
+    expect(islandCheck(context())).toMatchObject({ status: 'skip', title: 'No build in dist' })
+    write('dist/a/mariner-manifest.json', { name: 'a', mariner: '3.0.0' })
+    expect(islandCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist/mariner-island.js (the <mariner-island> runtime) is missing or has no record',
+      fix: expect.stringContaining('sail link'),
+    })
+    write('dist/mariner-island.js', '/*! mariner-island.js · mariner-fe 3.0.0 */\n')
+    const record = {
+      version: 1,
+      mariner: '3.0.0',
+      file: 'mariner-island-AbCdEfGh.js',
+      integrity: 'sha384-x',
+      map: null,
+    }
+    write('dist/mariner-island.json', record)
+    expect(islandCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist/mariner-island.js names mariner-island-AbCdEfGh.js, which is not there',
+    })
+    write('dist/mariner-island-AbCdEfGh.js', '/*! mariner-island.js · mariner-fe 3.0.0 */\n')
+    expect(islandCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist/mariner-island.js: mariner-fe 3.0.0 (mariner-island-AbCdEfGh.js, immutable)',
+    })
+    write('dist/b/mariner-manifest.json', { name: 'b', mariner: '3.1.0' })
+    expect(islandCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist/mariner-island.js is mariner-fe 3.0.0, older than what built some apps',
+      details: ['b: built by mariner-fe 3.1.0'],
+    })
+  })
+
   it("checks the cargo: the configs' modes, and what a runtime or inline build needs; names the apps sail serve runs", () => {
     expect(cargoCheck(context())).toMatchObject({ status: 'skip' })
     const built = (name: string, cargo: string | null, code = 'export const navigator = 1\n') => {
@@ -557,6 +610,48 @@ describe('build', () => {
       status: 'ok',
       title: 'dist: 2 releases of 1 app, canary a@v2 10%',
     })
+
+    // A shared package's releases: counted, and each must have its files
+    const sharedRecord = (id: string, file: string) =>
+      write(`dist/_releases/_shared/vue@3/${id}/release.json`, {
+        version: 1,
+        package: 'vue@3',
+        id,
+        at: '2026-12-01T10:00:00.000Z',
+        manifest: { name: 'vue', version: '3.5.0', line: '3', entries: { vue: file }, files: [file] },
+      })
+    sharedRecord('s1', 'vue@3/index-Vvvvvvv1.js')
+    sharedRecord('s2', 'vue@3/index-Vvvvvvv2.js')
+    write('dist/_shared/vue@3/index-Vvvvvvv2.js', 'export default 2')
+    await indexReleases(at('dist'))
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'warn',
+      details: ['vue@3 s1: 1 file missing (_shared/vue@3/index-Vvvvvvv1.js)'],
+    })
+    write('dist/_shared/vue@3/index-Vvvvvvv1.js', 'export default 1')
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 2 releases of 1 app, 2 releases of 1 shared package, canary a@v2 10%',
+    })
+
+    // An app live with the shared packages of its build (sail rollback --with-shared): said, with the way back
+    record('v1', {
+      own: { entry: 'navigator-Aaaaaaaa.js', files: [], integrity: {}, pins: {}, shared: { 'vue@3': 's1' } },
+    })
+    write('dist/a/mariner-manifest.json', {
+      ...manifest,
+      entry: 'navigator.js',
+      files: [],
+      release: { id: 'v1', at: '' },
+      ownPins: true,
+    })
+    await indexReleases(at('dist'))
+    expect(releasesCheck(context())).toMatchObject({
+      status: 'warn',
+      title: 'dist: an app runs its own shared packages (sail rollback --with-shared)',
+      details: ['a: v1 runs with the shared packages of its build (vue@3 s1), its own copy of each on a page'],
+      fix: expect.stringContaining('sail promote <app> <id> (without --with-shared)'),
+    })
   })
 
   it("checks each app's imports of the others against their exports, as sail check does", () => {
@@ -592,7 +687,13 @@ describe('build', () => {
   })
 
   /** A built app: navigator.js is its code (linked), or a pointer to `navigator-h.js` (--import-map) */
-  const app = (name: string, links: 'pinned' | 'pointer', code: string, pins: Record<string, string> = {}) => {
+  const app = (
+    name: string,
+    links: 'pinned' | 'pointer',
+    code: string,
+    pins: Record<string, string> = {},
+    extra: Record<string, unknown> = {},
+  ) => {
     const entry = links === 'pinned' ? 'navigator.js' : 'navigator-Hh00Hh00.js'
     write(`dist/${name}/${entry}`, code)
     if (links === 'pointer') write(`dist/${name}/navigator.js`, `export * from "./${entry}"\n`)
@@ -609,6 +710,7 @@ describe('build', () => {
       cargo: null,
       links,
       pins,
+      ...extra,
     })
   }
   /** vue@3 in `_shared/`: its hashed entry, and its pointer (--import-map) */
@@ -640,6 +742,20 @@ describe('build', () => {
     expect(await linksCheck(context())).toMatchObject({
       status: 'ok',
       title: 'dist: 1 built app, linked to _shared (1 import pinned)',
+    })
+    // An app live with the shared modules of its build (--with-shared) is built too; the link leaves it be
+    app(
+      'b',
+      'pinned',
+      'import { ref } from "/_shared/vue@3/index-Oo00Oo00.js"\nexport const navigator = ref\n',
+      {},
+      {
+        ownPins: true,
+      },
+    )
+    expect(await linksCheck(context())).toMatchObject({
+      status: 'ok',
+      title: 'dist: 2 built apps, linked to _shared (1 import pinned)',
     })
   })
 
@@ -741,6 +857,7 @@ describe('DOCTOR_GROUPS', () => {
       'types',
       'links',
       'import-map',
+      'island',
       'cargo',
       'releases',
       'exports',

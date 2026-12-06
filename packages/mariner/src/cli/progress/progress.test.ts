@@ -173,6 +173,7 @@ const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): B
     link: { status: 'linked', mode: 'pinned', pinned: 21, relinked: 2, apps: 3, packages: 1, ms: 4 },
     importMap: null,
     releases: null,
+    types: null,
     warnings: [],
     totals: { apps: apps.length, built: apps.length - failed, failed, warnings, errors: failed },
     ...overrides,
@@ -451,6 +452,30 @@ describe('createBuildPrinter, live', () => {
     expect(screen().split('\n').at(-1)).toBe('✖  link failed: Cannot parse a/x.js')
   })
 
+  it('--types: a running line while the declarations are written, then theirs above the link line', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.event({ type: 'task-start', task: 'app1', apps: ['app1'] })
+    printer.event({ type: 'task-end', task: 'app1', apps: [app('app1')], warnings: [] })
+    printer.event({ type: 'types-start' })
+    vi.advanceTimersByTime(80)
+    expect(screen().split('\n').slice(2)).toEqual([
+      '│  ◐ types    writing the declarations (sail check --types)  0 ms',
+      '│  built: app1',
+    ])
+    printer.event({
+      type: 'types-end',
+      types: { status: 'written', apps: [{ name: 'app1', file: 'n.d.ts', against: [] }], providers: [], ms: 120 },
+    })
+    printer.event({ type: 'link', link: linked, warnings: [], apps: [app('app1')] })
+    printer.stop()
+    expect(screen().split('\n').slice(2, 5)).toEqual([
+      '│  ✔ app1   6.54 kB  gz  3.06 kB   181 ms',
+      '◇  declarations: app1 · 120 ms',
+      '◇  linked: 21 imports pinned · 2 modules rewritten',
+    ])
+  })
+
   it('prints a line a worker printed before any task above the list', () => {
     const { printer, screen } = live()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
@@ -506,6 +531,43 @@ describe('createBuildPrinter, plain', () => {
       ].join('\n'),
     )
     expect(out() + err()).not.toContain('\x1b[')
+  })
+
+  it('--types: the declarations after the apps, before the link step; a failure on stderr', () => {
+    const typed: BuildEvent[] = [
+      { type: 'start', threads: 1, apps: [{ name: 'app1' }] },
+      { type: 'task-start', task: 'app1', apps: ['app1'] },
+      { type: 'task-end', task: 'app1', apps: [app('app1')], warnings: [] },
+      { type: 'shared-end', shared: { status: 'built', ms: 9, packages: [] }, warnings: [] },
+      { type: 'types-start' },
+      {
+        type: 'types-end',
+        types: {
+          status: 'written',
+          apps: [{ name: 'app1', file: 'navigator-x.d.ts', against: ['shared'] }],
+          providers: ['shared'],
+          ms: 480,
+        },
+      },
+      { type: 'link', link: linked, warnings: [], apps: [app('app1')] },
+    ]
+    const { out, printer } = plain()
+    for (const event of typed) printer.event(event)
+    expect(out().split('\n').slice(1, 5)).toEqual([
+      'built   app1   6.54 kB  gz  3.06 kB   181 ms',
+      '_shared: none · 9 ms',
+      'declarations: app1 · built against shared · 480 ms',
+      'linked: 21 imports pinned · 2 modules rewritten · 4 ms',
+    ])
+
+    const failed = plain()
+    for (const event of typed.slice(0, 5)) failed.printer.event(event)
+    failed.printer.event({
+      type: 'types-end',
+      types: { status: 'failed', apps: [], providers: [], ms: 3, error: 'no worker' },
+    })
+    failed.printer.event(typed[6])
+    expect(failed.err()).toBe('error: declarations failed: no worker\n')
   })
 
   it("names the shared fleet, the shared packages' versions and the link step", () => {
@@ -657,5 +719,36 @@ describe('createGeneratePrinter', () => {
       ].join('\n'),
     )
     expect(err.raw()).toBe('')
+  })
+
+  it(".vue components: the tool that read them after the time, a fallback's note under the row (stderr when plain)", () => {
+    const note = ".vue props read with @vue/compiler-sfc (install vue-tsc for Vue's own declarations)"
+    const vue: GenerateEvent[] = [
+      { type: 'start', threads: 2, apps: ['app1', 'app2'], skipped: [] },
+      { type: 'task-start', task: 'app1' },
+      { type: 'task-start', task: 'app2' },
+      { type: 'task-end', task: 'app1', ms: 374, tool: 'golar' },
+      { type: 'task-end', task: 'app2', ms: 290, tool: 'compiler-sfc', note },
+    ]
+    const term = terminal()
+    const list = createTaskList({ output: term.output, capture: false, interval: 60_000, now: () => 0 })
+    const live = createGeneratePrinter({ live: true, stdout: term.output, list })
+    for (const event of vue) live.event(event)
+    live.stop()
+    expect(term.screen().split('\n').slice(2)).toEqual([
+      '│  ✔ app1  374 ms  .vue: golar',
+      '│  ✔ app2  290 ms  .vue: compiler-sfc',
+      `│      ${note}`,
+    ])
+
+    const out = recorder()
+    const err = recorder()
+    const plain = createGeneratePrinter({ live: false, stdout: out.output, stderr: err.output })
+    for (const event of vue) plain.event(event)
+    expect(out.raw().split('\n').slice(1, 3)).toEqual([
+      'done     app1  374 ms  .vue: golar',
+      'done     app2  290 ms  .vue: compiler-sfc',
+    ])
+    expect(err.raw()).toBe(`note: app2: ${note}\n`)
   })
 })

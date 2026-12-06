@@ -4,7 +4,15 @@ vi.mock('../ui/terminal', () => ({ isInteractive: vi.fn(() => false) }))
 
 import type { ReleasesReport } from '../../server/build/events'
 import type { PruneReport } from '../../server/releases/prune'
-import { NOTHING_TO_PRUNE, PRUNED, RELEASES_LIST, RELEASES_RECORDED } from '../messages/releases'
+import {
+  NOTHING_TO_PRUNE,
+  PRUNE_LIST,
+  PRUNED,
+  RELEASES_LIST,
+  RELEASES_RECORDED,
+  ROLLED_BACK,
+  SHARED_ROLLED_BACK,
+} from '../messages/releases'
 import { buildRelease } from './build'
 import { parseGrace, parseKeep } from './link'
 import { parseReleaseId } from './options'
@@ -153,6 +161,50 @@ describe('the release messages', () => {
     ])
   })
 
+  it('names the shared releases a build recorded, and lists each package after the apps', () => {
+    expect(
+      RELEASES_RECORDED({
+        ...report([app('app1', 'pr-1')]),
+        shared: [
+          { package: 'vue@3', id: 'pr-1', recorded: true, previous: 's0' },
+          { package: 'pinia@3', id: 's0', recorded: false, previous: 's0' },
+        ],
+      }),
+    ).toBe('released: app1@pr-1 · shared: vue@3 pr-1')
+    const text = RELEASES_LIST(
+      {
+        version: 1,
+        apps: {},
+        shared: {
+          'vue@3': {
+            current: 's2',
+            releases: [
+              { id: 's2', at: '2026-12-02T10:00:00.000Z', live: '2026-12-02T10:00:00.000Z', packageVersion: '3.5.13' },
+              { id: 'pr-1', at: '2026-12-01T10:00:00.000Z', live: '2026-12-01T10:00:00.000Z', packageVersion: '3.5.0' },
+            ],
+          },
+        },
+      },
+      {},
+      { 'vue@3': { 'pr-1': ['_shared/vue@3/index-Vvvvvvvv.js'] } },
+    )
+    expect(text.split('\n')).toEqual([
+      'vue@3 (shared)',
+      '  ● s2    3.5.13  2026-12-02 10:00 UTC  live',
+      '  ○ pr-1  3.5.0   2026-12-01 10:00 UTC  1 file missing',
+    ])
+  })
+
+  it('says what a rollback runs with: the shared packages of its build (--with-shared), or a package for every app', () => {
+    expect(ROLLED_BACK('app1', 'v1', 'v2', null, ['vue@3 s1'])).toBe(
+      'app1 is back on v1, with the shared packages of its build (vue@3 s1) (was v2)',
+    )
+    expect(ROLLED_BACK('app1', 'v1', 'v2', null)).toBe('app1 is back on v1 (was v2)')
+    expect(SHARED_ROLLED_BACK('vue@3', 's1', 's2')).toBe(
+      'vue@3 is back on s1 for every app (was s2) (the next sail build builds it from what is installed again)',
+    )
+  })
+
   it('sail link --prune says what it deleted (or would), what it kept and what waits for the grace period', () => {
     const prune: PruneReport = {
       dryRun: true,
@@ -160,6 +212,8 @@ describe('the release messages', () => {
       graceMs: 0,
       kept: [{ app: 'app1', id: 'v3', why: ['live'] }],
       releases: [{ app: 'app1', id: 'v1' }],
+      sharedKept: [],
+      sharedReleases: [],
       files: ['app1/navigator-11111111.js'],
       bytes: 2048,
       held: ['app1/chunk-2222aaaa.js'],
@@ -173,5 +227,14 @@ describe('the release messages', () => {
     expect(NOTHING_TO_PRUNE('dist', { ...prune, files: [], releases: [], held: [] })).toBe(
       'Nothing to delete in dist (kept 1 release)',
     )
+    const shared = { ...prune, dryRun: false, held: [], sharedReleases: [{ package: 'vue@3', id: 's1' }] }
+    expect(PRUNED('dist', shared)).toBe(
+      'Deleted from dist: 1 file (2.05 kB) · 1 release · 1 shared release (kept 1 release)',
+    )
+    expect(PRUNE_LIST(shared).split('\n')).toEqual([
+      '  - release app1@v1',
+      '  - release vue@3 s1',
+      '  - app1/navigator-11111111.js',
+    ])
   })
 })

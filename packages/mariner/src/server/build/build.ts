@@ -10,13 +10,15 @@ import { readJsonSync } from '../../utils/json'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { createDevLogger, fleetSource } from '../dev/logger'
-import { writeIslandRuntime } from '../island'
+import { appsNewerThanIsland, writeIslandRuntime } from '../island'
+import { writeBuildOverlay } from '../preview/panel-file'
 import { composeImportMap, normalizePublicUrl, writeImportMap } from '../import-map/import-map'
 import { resolveCargo } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { type BuildServerOptions, groupsOf, navigatorNames } from '../options'
 import { buildSharedDeps } from '../shared/build-shared'
+import { readAppManifests } from '../shared/shared-dir'
 import { normalizeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { findCommonRoot } from '../utils/common-root'
@@ -37,6 +39,7 @@ import {
   type ReleasesReport,
   type SharedBuildReport,
   type SourcedWarning,
+  type TypesReport,
   SHARED_TASK,
 } from './events'
 import { buildFleet } from './fleet'
@@ -426,21 +429,99 @@ const exportsStep = async (context: BuildContext, built: string[]) => {
 }
 
 /**
- * Writes `dist/{rootBase}/mariner-island.js`, the `<mariner-island>` runtime (a stable URL: `sail serve` sends
- * it `no-cache`), in either link mode. Not a module of any app, so the link step never touches it. A failure
- * is a warning: the apps work without it
+ * `--types`: the declarations of the TypeScript apps built now (and of the workspace's apps they import, as
+ * they are built against them), next to their code and in their manifests. Its warnings are the apps'
+ */
+const typesStep = async (context: BuildContext, built: string[]) => {
+  context.emit({ type: 'types-start' })
+  const { writeBuildTypes } = await import('./types-step')
+  const written = await writeBuildTypes(context.options, context.distRoot, built)
+  context.emit({ type: 'types-end', types: written.types })
+  return written
+}
+
+/**
+ * `--types`: what the apps built now change for the others in the dir in their types (`sail check --types`
+ * over the dir): a name kept with a type another app was not built against. Warnings, as `exportsStep`'s;
+ * nothing when the types cannot be compared (no TypeScript in the workspace, a declaration it cannot read)
+ */
+const typesCheckStep = async (context: BuildContext, built: string[]) => {
+  if (built.length === 0) return []
+  try {
+    const { installedTool } = await import('../generate-types/emitter')
+    const typescript = installedTool('typescript', process.cwd(), 'tsc')
+    if (!typescript?.bin) return []
+    const { typeWarnings } = await import('../check/compare')
+    const { distVersions } = await import('../check/sources')
+    const { checkTypes } = await import('../check/types')
+    const roots = new Map(
+      [...(context.options.setup?.projects ?? []), ...context.options.projects].map((project) => [
+        project.mariner,
+        project.root,
+      ]),
+    )
+    const types = await checkTypes(distVersions(context.distRoot, 'dist', { types: true }), {
+      typescript: { bin: typescript.bin, version: typescript.version },
+      appRoot: (app) => roots.get(app),
+    })
+    return typeWarnings(types, new Set(built))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Writes the dir's `<mariner-island>` runtime (`mariner-island.js`, `mariner-island-[hash].js`, its map and the
+ * record `mariner-island.json`), in either link mode: the newest of this mariner-fe's and the one the dir has.
+ * Not a module of any app, so the link step never touches it. A failure is a warning (the apps work without
+ * it), and so is an app of the dir built by a newer mariner-fe than the runtime
  */
 const islandStep = async (context: BuildContext): Promise<{ app: string; warning: BuildWarning }[]> => {
   try {
-    await writeIslandRuntime(context.distRoot)
-    return []
+    const { record } = await writeIslandRuntime(context.distRoot)
+    return islandVersionWarnings(record.mariner, readAppManifests(context.distRoot))
   } catch (error) {
     return [{ app: FILES.island, warning: { code: 'island', message: `not written: ${errorMessage(error)}` } }]
   }
 }
 
-/** The releases of a build: what the dir had live before it, and the files its manifests listed */
-type ReleaseContext = { previous: Map<string, string | null>; listed: Set<string>; now: Date }
+/** Each app of the dir built by a newer mariner-fe than its island runtime: a warning of that app's */
+export const islandVersionWarnings = (
+  runtime: string,
+  manifests: { name: string; mariner?: string }[],
+): { app: string; warning: BuildWarning }[] =>
+  appsNewerThanIsland(runtime, manifests).map(({ app, mariner }) => ({
+    app,
+    warning: {
+      code: 'island',
+      message: `built by mariner-fe ${mariner}, newer than the dir's ${FILES.island} (${runtime}): run sail link with mariner-fe ${mariner} or later`,
+    },
+  }))
+
+/** `--overlay`: writes `mariner-overlay.js`; without, removes one an earlier build wrote. A failure is a warning */
+const overlayStep = async (context: BuildContext): Promise<{ app: string; warning: BuildWarning }[]> => {
+  const on = context.options.overlay === true
+  try {
+    await writeBuildOverlay(context.distRoot, on)
+    return []
+  } catch (error) {
+    const message = `${on ? 'not written' : 'not removed'}: ${errorMessage(error)}`
+    return [{ app: FILES.overlay, warning: { code: 'overlay', message } }]
+  }
+}
+
+/**
+ * The releases of a build: what the dir had live before it (each app's, each shared package's), and the files
+ * its manifests listed
+ */
+type ReleaseContext = {
+  previous: Map<string, string | null>
+  previousShared: Map<string, string | null>
+  /** The apps live with their own shared modules (`sail rollback --with-shared`) */
+  withShared: Set<string>
+  listed: Set<string>
+  now: Date
+}
 
 /**
  * Before the apps build: an app live without a record is recorded as it is (so it can come back), and
@@ -450,9 +531,19 @@ const beforeBuild = async (context: BuildContext, apps: string[]): Promise<Relea
   const { listedFiles } = await import('../releases/files')
   const listed = listedFiles(context.distRoot)
   const now = new Date()
-  if (context.options.release === false) return { previous: new Map(), listed, now }
-  const { adoptLiveReleases } = await import('../releases/record')
-  return { previous: await adoptLiveReleases(context.distRoot, apps), listed, now }
+  if (context.options.release === false) {
+    return { previous: new Map(), previousShared: new Map(), withShared: new Set(), listed, now }
+  }
+  const { adoptLiveReleases, livesWithShared } = await import('../releases/record')
+  const { adoptSharedReleases } = await import('../releases/shared-releases')
+  return {
+    withShared: livesWithShared(context.distRoot, apps),
+    previous: await adoptLiveReleases(context.distRoot, apps),
+    // The shared packages the build may replace: recorded first, so `sail rollback vue@3` can put them back
+    previousShared: await adoptSharedReleases(context.distRoot, now),
+    listed,
+    now,
+  }
 }
 
 /**
@@ -472,13 +563,27 @@ const releaseStep = async (
   try {
     const { recordReleases } = await import('../releases/record')
     const { indexReleases } = await import('../releases/records')
+    const { recordSharedReleases } = await import('../releases/shared-releases')
+    // The shared packages first: an app's release notes the shared releases it pins
+    const shared = await recordSharedReleases({
+      distRoot: context.distRoot,
+      id: option.id,
+      now: releases.now,
+      previous: releases.previousShared,
+    })
     const apps = await recordReleases(
-      { distRoot: context.distRoot, id: option.id, promote: promoted, now: releases.now },
+      {
+        distRoot: context.distRoot,
+        id: option.id,
+        promote: promoted,
+        now: releases.now,
+        withShared: releases.withShared,
+      },
       built,
       releases.previous,
     )
     await indexReleases(context.distRoot)
-    return { status: 'recorded', promoted, apps, ms: since(started) }
+    return { status: 'recorded', promoted, apps, ...(shared.length > 0 && { shared }), ms: since(started) }
   } catch (error) {
     return { status: 'failed', promoted, apps: [], ms: since(started), error: errorMessage(error) }
   }
@@ -493,6 +598,7 @@ const namesOnlyMapStep = async (context: BuildContext): Promise<{ app: string; w
     const { writeNamesOnlyImportMap } = await import('../import-map/names-only')
     await writeNamesOnlyImportMap(context.distRoot, context.options.rootBase, {
       overrides: context.options.overrides === true,
+      overlay: context.options.overlay === true,
     })
     return []
   } catch (error) {
@@ -511,7 +617,11 @@ const writeMap = async (context: BuildContext) => {
   const file = relativePath(path.join(distRoot, `${FILES.importMap}.json`))
   try {
     const result = composeImportMap({ distRoot, rootBase: options.rootBase, publicUrl: options.publicUrl })
-    await writeImportMap(distRoot, result.map, { overrides: options.overrides === true })
+    await writeImportMap(distRoot, result.map, {
+      overrides: options.overrides === true,
+      overlay: options.overlay === true,
+      rootBase: options.rootBase,
+    })
     const importMap: ImportMapReport = {
       status: 'written',
       path: file,
@@ -621,13 +731,23 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     warnings.push(...built.warnings)
   }
 
+  // Before the link step and the releases: the manifests name the declarations they record
+  const builtNow = apps.filter((report) => report.status === 'built').map((report) => report.name)
+  let types: TypesReport | null = null
+  if (options.types) {
+    const written = await typesStep(context, builtNow)
+    types = written.types
+    attribute(written.warnings)
+  }
+
   // Always, whatever failed: the apps that did build must link to what the dir has
   const linked = await linkStep(context, releaseContext.listed)
   const link = linked.link
   // Reported with the link step's findings: its line is where the build's last warnings show
-  linked.warnings.push(...(await islandStep(context)))
-  const builtApps = apps.filter((report) => report.status === 'built').map((report) => report.name)
+  linked.warnings.push(...(await islandStep(context)), ...(await overlayStep(context)))
+  const builtApps = builtNow
   linked.warnings.push(...(await exportsStep(context, builtApps)))
+  if (options.types) linked.warnings.push(...(await typesCheckStep(context, builtApps)))
   attribute(linked.warnings)
   // What the report says of each app built now: its output as linked
   for (const report of apps) {
@@ -665,7 +785,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
   const { touchUnlisted } = await import('../releases/files')
   await touchUnlisted(distRoot, releaseContext.listed, new Date()).catch(() => [])
 
-  const stepErrors = [shared.status, link.status, importMap?.status, releases?.status].filter(
+  const stepErrors = [shared.status, link.status, importMap?.status, releases?.status, types?.status].filter(
     (status) => status === 'failed',
   ).length
   const totals = reportTotals(apps, warnings, stepErrors)
@@ -684,6 +804,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     link,
     importMap,
     releases,
+    types,
     warnings,
     totals,
   }

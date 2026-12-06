@@ -26,7 +26,7 @@ const findAppTypeDirs = async (typeDir: string) => {
 }
 
 /** An app's declarations as the body of `declare module 'navigator:<app>'`, indented */
-const moduleBlock = (app: string, declarations: string) => {
+export const moduleBlock = (app: string, declarations: string) => {
   const body = declarations
     .replaceAll('declare ', '') // already inside a declare module
     .split('\n')
@@ -46,6 +46,11 @@ export const readModuleBlocks = async (file: string) => {
   } catch {
     return new Map<string, string>()
   }
+  return moduleBlocksOf(text)
+}
+
+/** The apps' blocks in a text of `declare module 'navigator:…'` blocks, as `moduleBlock` writes them, by app */
+export const moduleBlocksOf = (text: string) => {
   const pattern = new RegExp(`^declare module '${NAVIGATOR_MODULE_PREFIX}([^']+)' \\{\\n[\\s\\S]*?\\n\\}$`, 'gm')
   return new Map([...text.matchAll(pattern)].map((match): [string, string] => [match[1], match[0]]))
 }

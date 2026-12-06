@@ -59,6 +59,16 @@ describe('appOutputStats', () => {
     expect(await appOutputStats(dir)).toMatchObject({ entry: { file: 'navigator.js', bytes: 28 }, files: 2, bytes: 38 })
   })
 
+  it('leaves the declarations out (sail build --types): no page loads them', async () => {
+    fs.writeFileSync(path.join(dir, 'navigator.js'), 'export const navigator = {}\n')
+    fs.writeFileSync(path.join(dir, 'navigator-aaaaaaaa.d.ts'), 'x'.repeat(500))
+    fs.writeFileSync(
+      path.join(dir, 'mariner-manifest.json'),
+      JSON.stringify({ entry: 'navigator.js', files: ['navigator-aaaaaaaa.d.ts'], links: 'pinned' }),
+    )
+    expect(await appOutputStats(dir)).toMatchObject({ files: 1, bytes: 28 })
+  })
+
   it('has no entry and no files without a manifest', async () => {
     expect(await appOutputStats(path.join(dir, 'missing'))).toEqual({ entry: null, files: 0, bytes: 0, cargo: null })
   })

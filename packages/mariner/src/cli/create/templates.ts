@@ -121,13 +121,9 @@ const vueNavigator = (plan: AppPlan) => {
     '',
     ...mountHint(plan),
     ...(ts
-      ? [
-          "// The props, given here: the declarations other apps get (sail generate) cannot read App.vue's",
-          'export type Props = { title?: string }',
-          '',
-          'export const navigator = createVueNavigator<Props>(App)',
-        ]
-      : ['export const navigator = createVueNavigator(App)']),
+      ? ["// The props are App.vue's (its defineProps): { title?: string }, in other apps' types too (sail generate)"]
+      : []),
+    'export const navigator = createVueNavigator(App)',
     '',
   ].join('\n')
 }

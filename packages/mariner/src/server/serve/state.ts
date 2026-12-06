@@ -1,8 +1,18 @@
-import { FILES } from '../../constants'
+import { FILES, HASHED_ISLAND } from '../../constants'
+import type { OverlayReleases } from '../../preview/shared'
 import type { AppManifest } from '../build/manifest'
 import type { ImportMap } from '../import-map/import-map'
-import { appDirsOf, isNamesOnlyImportMap, releaseEntriesOf, type ReleaseEntries } from '../import-map/scripts'
-import { byTime, canaryOf, isRecordOf } from '../releases/record-shape'
+import { hasOverlay, overlayHistory } from '../import-map/overlay'
+import {
+  appDirsOf,
+  type IslandNote,
+  islandNoteOf,
+  islandRecordOf,
+  isNamesOnlyImportMap,
+  releaseEntriesOf,
+  type ReleaseEntries,
+} from '../import-map/scripts'
+import { byTime, canaryOf, isRecordOf, withOwnModules } from '../releases/record-shape'
 import type { CanaryConfig, ReleaseRecord } from '../releases/types'
 import type { SharedManifest } from '../shared/types'
 import { insideDist, type MarinerFiles, readJson } from './files'
@@ -25,6 +35,11 @@ export type ServeState = {
   cargo: Set<string>
   /** Paths (in the dist dir) of the content-hashed files: the live apps', every release's, the shared packages' */
   immutable: Set<string>
+  /**
+   * An inline cargo release's copy of its `navigator.js` (`{app}/navigator-[hash].js`), by path: the releases
+   * that have it (the same code may be released more than once). Never immutable: the handler fills its data in
+   */
+  inlineCopies: Map<string, ReleaseRecord[]>
   /** The dir has an `importmap.js` (of any kind) */
   importMapScript: boolean
   /** The kind of `importmap.js` the dir has: a linked dir's names-only map, an `--import-map` build's, or none */
@@ -38,6 +53,10 @@ export type ServeState = {
   /** The releases the maps carry for `?mariner=` (with their entry's integrity in the full map) */
   entries: ReleaseEntries
   fullEntries: ReleaseEntries
+  /** The dir's island runtime (`mariner-island.json`), as the maps note it for the page */
+  island?: IslandNote
+  /** The dir's `importmap.js` has the overlay (`sail build --overlay`): what it lists of each app's releases */
+  overlay?: Record<string, OverlayReleases>
 }
 
 const NAVIGATOR = `${FILES.navigator}.js`
@@ -46,6 +65,8 @@ const NAVIGATOR = `${FILES.navigator}.js`
 const readRecords = async (files: MarinerFiles) => {
   const records = new Map<string, ReleaseRecord[]>()
   for (const app of await files.list(FILES.releasesDir)) {
+    // The shared packages' releases: their files only (readSharedFiles)
+    if (app === FILES.sharedDir) continue
     const ids = await files.list(`${FILES.releasesDir}/${app}`)
     const list = await Promise.all(
       ids.map(async (id) => {
@@ -60,6 +81,32 @@ const readRecords = async (files: MarinerFiles) => {
 }
 
 /**
+ * The files of the shared packages' releases (`_releases/_shared/{name}@{line}/{id}/release.json`), relative to
+ * the shared dir: content-hashed like the live ones (a page may run an earlier build: a rollback, an app on
+ * its own pins)
+ */
+const readSharedFiles = async (files: MarinerFiles) => {
+  const dir = `${FILES.releasesDir}/${FILES.sharedDir}`
+  const found: string[] = []
+  const packages: string[] = []
+  for (const name of await files.list(dir)) {
+    // A scope (`@vue`): its packages one level down
+    if (!name.startsWith('@')) packages.push(name)
+    else for (const scoped of await files.list(`${dir}/${name}`)) packages.push(`${name}/${scoped}`)
+  }
+  for (const pkg of packages) {
+    for (const id of await files.list(`${dir}/${pkg}`)) {
+      const record = await readJson<{ manifest?: { files?: string[] } }>(
+        files,
+        `${dir}/${pkg}/${id}/${FILES.releaseRecord}`,
+      )
+      found.push(...(record?.manifest?.files ?? []))
+    }
+  }
+  return found
+}
+
+/**
  * Reads the dist dir: the app manifests, the release records and canaries, the import map, the shared index.
  * `canary`: canaries the handler was given (app → one, or null for none), in place of the app's `canary.json`
  */
@@ -67,7 +114,8 @@ export const loadServeState = async (
   files: MarinerFiles,
   canary: Record<string, CanaryConfig | null> = {},
 ): Promise<ServeState> => {
-  const dirs = (await files.list('')).filter((name) => name !== FILES.sharedDir && name !== FILES.releasesDir)
+  const names = await files.list('')
+  const dirs = names.filter((name) => name !== FILES.sharedDir && name !== FILES.releasesDir)
   const found = await Promise.all(
     dirs.map(async (app) => ({
       app,
@@ -93,8 +141,11 @@ export const loadServeState = async (
   for (const [app, list] of records) {
     const served = apps.get(app) ?? { manifest: null, live: null, records: new Map(), canary: null }
     for (const record of list) {
-      served.records.set(record.id, record)
+      // Live with the shared packages of its build (`--with-shared`): its own modules are what it runs
+      const runs = record.id === served.live && served.manifest?.ownPins ? withOwnModules(record) : record
+      served.records.set(record.id, runs)
       addFiles(app, record.manifest)
+      if (record.own) addFiles(app, record.own)
     }
     served.canary = Object.hasOwn(canary, app)
       ? canaryOf(canary[app])
@@ -103,28 +154,64 @@ export const loadServeState = async (
   }
   // navigator.js is never immutable: its URL stays the same from release to release
   for (const app of apps.keys()) immutable.delete(`${app}/${NAVIGATOR}`)
+  // Nor an inline cargo release's copy of it: a request for it gets that release's data
+  const inlineCopies = new Map<string, ReleaseRecord[]>()
+  for (const [app, served] of apps) {
+    for (const record of served.records.values()) {
+      const copy = record.manifest.cargo === 'inline' ? insideDist(app, record.manifest.entry) : null
+      if (!copy) continue
+      immutable.delete(copy)
+      inlineCopies.set(copy, [...(inlineCopies.get(copy) ?? []), record])
+    }
+  }
+  // Each app's releases as they run (an app live with its own shared modules: those)
+  const running = new Map([...records.keys()].map((app) => [app, [...apps.get(app)!.records.values()]]))
   const shared = await readJson<SharedManifest>(files, `${FILES.sharedDir}/${FILES.sharedManifest}`)
-  for (const file of shared?.files ?? []) {
+  for (const file of [...(shared?.files ?? []), ...(await readSharedFiles(files))]) {
     const inside = insideDist(FILES.sharedDir, file)
     if (inside) immutable.add(inside)
   }
+
+  // The island runtime's content-hashed copies (a page may hold an earlier one's URL): immutable
+  for (const name of names) if (HASHED_ISLAND.test(name)) immutable.add(name)
+  const island = islandNoteOf(islandRecordOf(await readJson<unknown>(files, FILES.islandRecord)))
 
   const script = await files.read(`${FILES.importMap}.js`)
   const source = script ? new TextDecoder().decode(script.subarray(0, 256)) : null
   const fullMap = await readJson<ImportMap>(files, `${FILES.importMap}.json`)
   const map = source === null ? null : isNamesOnlyImportMap(source) ? 'names-only' : fullMap ? 'full' : null
+  const overlay =
+    map && source !== null && hasOverlay(source)
+      ? overlayHistory(
+          new Map(
+            [...apps]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([app, served]) => [
+                app,
+                {
+                  live: served.live,
+                  canary: served.canary,
+                  releases: [...served.records.values()].map(({ id, at }) => ({ id, at })),
+                },
+              ]),
+          ),
+        )
+      : undefined
   return {
+    ...(island && { island }),
+    ...(overlay && { overlay }),
     apps,
     navigators: found.filter((one) => one.navigator).map((one) => one.app),
     cargo: new Set(found.filter((one) => one.cargo).map((one) => one.app)),
     immutable,
+    inlineCopies,
     importMapScript: script !== null,
     map,
     fullMap: map === 'full' ? fullMap : null,
     dirs: map === 'full' && fullMap ? appDirsOf(fullMap.imports, [...apps.keys()]) : {},
     namesOnlyApps: manifests.filter(({ manifest }) => manifest.entry).map(({ app }) => app),
-    entries: map === 'names-only' ? releaseEntriesOf(records) : {},
-    fullEntries: map === 'full' ? releaseEntriesOf(records, true) : {},
+    entries: map === 'names-only' ? releaseEntriesOf(running) : {},
+    fullEntries: map === 'full' ? releaseEntriesOf(running, true) : {},
   }
 }
 

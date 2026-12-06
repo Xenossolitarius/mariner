@@ -6,6 +6,7 @@ import type { AppManifest } from '../build/navigator-output'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { urlBase } from '../utils/paths'
 import { readRecords, recordFile } from './records'
+import { readSharedRecords } from './shared-releases'
 import type { ReleaseRecord } from './types'
 
 const posix = path.posix
@@ -16,8 +17,8 @@ export const manifestFiles = (dir: string, manifest: Pick<AppManifest, 'entry' |
 
 /**
  * Every file a Mariner manifest of the dist dir lists, relative to it: each app's (entry and `files`), each
- * release's, each shared package's. What a build, a link or a rollback stops listing is a file a page may
- * still load for a while (see {@link touchUnlisted})
+ * release's (and its own modules, `own`), each shared package's and each of their releases'. What a build, a
+ * link or a rollback stops listing is a file a page may still load for a while (see {@link touchUnlisted})
  */
 export const listedFiles = (distRoot: string) => {
   const files = new Set<string>()
@@ -25,9 +26,16 @@ export const listedFiles = (distRoot: string) => {
     if (manifest.entry) for (const file of manifestFiles(manifest.name, manifest)) files.add(file)
   }
   for (const records of readRecords(distRoot).values()) {
-    for (const record of records) for (const file of manifestFiles(record.app, record.manifest)) files.add(file)
+    for (const record of records) {
+      for (const file of manifestFiles(record.app, record.manifest)) files.add(file)
+      if (record.own) for (const file of manifestFiles(record.app, record.own)) files.add(file)
+    }
   }
-  for (const manifest of readSharedPackageManifests(path.join(distRoot, FILES.sharedDir))) {
+  const shared = [
+    ...readSharedPackageManifests(path.join(distRoot, FILES.sharedDir)),
+    ...[...readSharedRecords(distRoot).values()].flat().map((record) => record.manifest),
+  ]
+  for (const manifest of shared) {
     for (const file of manifest.files) files.add(posix.normalize(`${FILES.sharedDir}/${file}`))
   }
   return files

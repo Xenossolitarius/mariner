@@ -18,6 +18,32 @@ export const element = <K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+/**
+ * The page's CSP nonce, for the `<style>` a panel adds: `<meta property="csp-nonce">` (Vite's convention),
+ * else `window.__MARINER__.nonce` (set by the page), else the `<script>` that loaded `own` (the module's own
+ * URL), else the first script with one. The `nonce` property first: a browser hides the attribute
+ */
+export const pageNonce = (doc: Document, own?: string) => {
+  const meta = doc.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')
+  const page = (doc.defaultView as (Window & { __MARINER__?: { nonce?: string } }) | null)?.__MARINER__
+  const script = own === undefined ? undefined : [...doc.scripts].find((one) => one.src === own)
+  return (
+    meta?.nonce ||
+    meta?.getAttribute('nonce') ||
+    meta?.content ||
+    page?.nonce ||
+    script?.nonce ||
+    doc.querySelector<HTMLScriptElement>('script[nonce]')?.nonce ||
+    ''
+  )
+}
+
+/** The phases the adapters and the island measure (`mariner:{app}:{phase}`), in the order an app goes through them */
+export const MEASURED_PHASES = ['import', 'mount', 'update', 'unmount'] as const
+
+/** A measure's duration as the panels show it: milliseconds, one decimal */
+export const roundMs = (ms: number) => Math.round(ms * 10) / 10
+
 /** What an app's cargo is, as `{preview}/@cargo/{app}` answers it */
 export const cargoText = (cargo: PanelCargo) => {
   if (cargo.cargo === false) return 'No cargo'

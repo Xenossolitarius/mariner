@@ -14,28 +14,84 @@ The island imports `https://mfe.example.com/app1/navigator.js`, calls its [navig
 
 ## The Runtime
 
-`mariner-island.js` defines the element. It is one module script with no imports (about 10 kB, 3 kB gzipped), served next to the apps:
+`mariner-island.js` defines the element. It is one module script with no imports (about 8 kB minified, 3.3 kB gzipped), served next to the apps:
 
-| Command                 | Where                                                                                                             |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `sail dev`              | `http://localhost:3000/mariner-island.js` (`/{rootBase}/mariner-island.js`)                                       |
-| `sail build`            | `dist/{rootBase}/mariner-island.js`, in a linked build and with `--import-map` alike                              |
-| `sail serve`            | Served from the dist dir with `Cache-Control: no-cache`: its URL stays the same from build to build               |
-| `sail link`, `sail map` | A merged dist dir keeps the `mariner-island.js` it has; when none of the merged builds brought one, they write it |
+| Command                 | Where                                                                                                                                                                                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sail dev`              | `http://localhost:3000/mariner-island.js` (`/{rootBase}/mariner-island.js`), readable, read from mariner-fe's own build on each request                                                                  |
+| `sail build`            | `dist/{rootBase}/mariner-island.js`, minified, and the same bytes as `mariner-island-[hash].js` with its sourcemap and the record `mariner-island.json`, in a linked build and with `--import-map` alike |
+| `sail serve`            | `mariner-island.js` with `Cache-Control: no-cache` (its URL stays the same from build to build), `mariner-island-[hash].js` `immutable`                                                                  |
+| `sail link`, `sail map` | A dist dir merged from separate builds gets the newest runtime it has (or the running `sail`'s, when it is newer): see [Versions](#versions)                                                             |
 
 The [dev index page](./dev-server#dev-index-page) (`http://localhost:3000/`) shows the runtime's script tag and an island tag for every app, and links each app's [preview page](./preview), where it runs as an island. No app can take the runtime's URL: app names contain no dots.
 
 Load it with a module script from where the apps are served: the `name` of an island resolves next to the runtime.
 
+### The Stable Name or the Hashed One
+
+A build writes the runtime twice, the same bytes under two names:
+
+| File                       | Cache                                                       | Use it                                                                                                                                                                         |
+| -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mariner-island.js`        | Revalidated (`no-cache` in `sail serve`)                    | In templates and static HTML, which cannot know a hash: the URL never changes, a new build is picked up at once                                                                |
+| `mariner-island-[hash].js` | `immutable` in `sail serve` and the [Nitro module](./nitro) | When the page learns the name at run time, or its server renders it from the record: cached for good, with an integrity to check (`<script integrity>`, an `Integrity-Policy`) |
+
+The hashed name is in two places:
+
+- **`window.__MARINER__.island`**, set by every build's `importmap.js` (linked and `--import-map`, `sail serve`'s too): `{ url, integrity, version }`, the full URL next to the map. A page that loads the map can import the runtime by it:
+
+  ```html
+  <script src="https://mfe.example.com/importmap.js"></script>
+  <script type="module">
+    await import(window.__MARINER__.island.url)
+  </script>
+  ```
+
+  `sail dev`'s map sets it too, to its own readable `mariner-island.js` (`{ url, version }`, no integrity).
+
+- **`mariner-island.json`** in the dist dir, for a server that renders the tag:
+
+  ```json
+  {
+    "version": 1,
+    "mariner": "3.0.0",
+    "file": "mariner-island-Ab3dE7fG.js",
+    "integrity": "sha384-…",
+    "map": "mariner-island-Ab3dE7fG.js.map"
+  }
+  ```
+
+  ```html
+  <script
+    type="module"
+    src="https://mfe.example.com/mariner-island-Ab3dE7fG.js"
+    integrity="sha384-…"
+    crossorigin
+  ></script>
+  ```
+
+Both files end with `//# sourceMappingURL=mariner-island-[hash].js.map`: the browser's DevTools show the readable source. A runtime that stops being current stays in the dir (a cached page may still ask for it); [`sail link --prune`](./releases#pruning) deletes it after the grace period.
+
+### Versions
+
+The runtime's first line names the mariner-fe that built it (`/*! mariner-island.js · mariner-fe 3.0.0 */`), as does the record (`mariner`), and each app's `mariner-manifest.json` names the mariner-fe that built the app (`mariner`). In a dir merged from builds of different versions, each brings its own `mariner-island-[hash].js`: `sail link` and `sail map` make the newest one (by semver, the running `sail`'s own among them) the dir's `mariner-island.js` and record, whatever order the builds were copied in.
+
+An app built by a newer mariner-fe than the dir's runtime may rely on what that runtime does not have yet. `sail build`, `sail link` and [`sail doctor`](../api/cli#sail-doctor) warn then, naming the apps (here `sail link`):
+
+```text
+dist/mariner-island.js is mariner-fe 3.0.0, older than what built cart (3.1.0): run sail link with mariner-fe 3.1.0 or later
+```
+
 ## Attributes
 
-| Attribute | Meaning                                                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`    | The app: its navigator is `{base}/{name}/navigator.js`, `base` being the directory of the runtime's URL                                       |
-| `src`     | A navigator URL instead of `name` (resolved against the page), for a navigator served elsewhere. When both are given, `src` is the one loaded |
-| `props`   | The app's props as a JSON object. Missing or blank: `{}` (or the island's JSON script child: see [Props](#props))                             |
-| `loading` | When the app loads: `eager` (the default), `visible` or `idle`. See [Loading](#loading)                                                       |
-| `timeout` | Gives up on a navigator module that has not loaded after so many milliseconds (`timeout="8000"`): an `import` error, the fallback stays       |
+| Attribute    | Meaning                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`       | The app: its navigator is `{base}/{name}/navigator.js`, `base` being the directory of the runtime's URL                                                      |
+| `src`        | A navigator URL instead of `name` (resolved against the page), for a navigator served elsewhere. When both are given, `src` is the one loaded                |
+| `props`      | The app's props as a JSON object. Missing or blank: `{}` (or the script `props-from` names, or the island's JSON script child: see [Props](#props))          |
+| `props-from` | The `id` of a `<script type="application/json">` elsewhere on the page holding the props: see [From a Script Elsewhere](#from-a-script-elsewhere-props-from) |
+| `loading`    | When the app loads: `eager` (the default), `visible` or `idle`. See [Loading](#loading)                                                                      |
+| `timeout`    | Gives up on a navigator module that has not loaded after so many milliseconds (`timeout="8000"`): an `import` error, the fallback stays                      |
 
 How `name` resolves:
 
@@ -65,6 +121,39 @@ A change to the attribute or the property calls the app's `update` with the new 
 
 A `props` attribute that is not a JSON object is an error (`props` phase): nothing mounts until the props are valid, and a mounted app keeps the props it has.
 
+Where the props come from, first match wins:
+
+1. The `props` attribute or property (whichever was set last)
+2. The `<script type="application/json">` that `props-from` names
+3. A `<script type="application/json">` child of the island
+4. None: `{}`
+
+### From a Script Elsewhere: `props-from`
+
+`props-from` names a JSON script anywhere in the island's document by its `id`. Several islands can read one script, and they follow it: a change to its text updates every island that reads it.
+
+```html
+<script type="application/json" id="product">
+  { "sku": "A-100", "currency": "EUR" }
+</script>
+
+<mariner-island name="gallery" props-from="product"></mariner-island>
+<mariner-island name="buy-box" props-from="product"></mariner-island>
+```
+
+- **A bare id**, as `<label for>` and `aria-labelledby` take one, not a selector: `props-from="product"`, not `"#product"`. Ids are what a template already writes, an id names one element, and the lookup (`getElementById`) cannot match more than meant. An island in a shadow root looks in that shadow root.
+- **The element must be a `<script type="application/json">`** (not one whose `data-mariner` names something else, such as `cargo`). An id that names nothing, or another element, is an error in the `props` phase: nothing mounts, the fallback stays.
+- **When it is read.** When the island starts loading, which is once the page is parsed (`DOMContentLoaded`): a script further down the page than the island is found. From then on the island watches the script (a `MutationObserver` on its text) until the app unmounts: new text is new props, passed to the app's `update` (state kept). Text that is not a JSON object is a `props` error; the app keeps the props it had.
+- **What it does not follow.** The island holds the element it found. A script added after the island started, or one that replaces it under the same id, is not seen: set `props-from` again (even to the same id) and the island looks the id up again. That is also how an island whose script was missing recovers.
+- A `props` attribute or property wins while it is there; remove the attribute and the island reads the script again.
+
+```js
+// Every island reading #product updates
+document.getElementById('product').textContent = JSON.stringify({ sku: 'A-200', currency: 'EUR' })
+```
+
+On a page that requires [Trusted Types](./csp#trusted-types), a script's `textContent` takes only a `TrustedScript`: change its text node instead (`script.firstChild.data = json`), or set the text through a policy of the page's own.
+
 ### From a Script Child
 
 A server template can also write the props as the island's child, a `<script type="application/json">`, instead of an attribute:
@@ -79,7 +168,7 @@ A server template can also write the props as the island's child, a `<script typ
 ```
 
 - The script must be a **direct child** of the island; the first one counts. A browser never runs a script of type `application/json`, and it shows nothing: the rest of the children are the fallback as usual.
-- It is read **once**, when the island starts loading. A `props` attribute or a `props` property wins: with either, the script is ignored. To change the props later, set the attribute or the property.
+- It is read **once**, when the island starts loading. A `props` attribute or a `props` property wins, and so does `props-from`: with any of them, the script is ignored. To change the props later, set the attribute or the property (or use [`props-from`](#from-a-script-elsewhere-props-from), which follows its script).
 - Text that is not a JSON object is an error in the `props` phase, as for the attribute.
 - A `<script type="application/json" data-mariner="cargo">` is not props: `data-mariner` names what a script is for, and only `props` (or none) is read as props. (The `cargo` value is kept for a later version that may carry cargo in the page.)
 
@@ -229,16 +318,16 @@ Both events bubble, so a listener on `document` sees every island:
 
 `name` is the island's `name` attribute and `src` the navigator URL it loads. `release` is the [release](./releases) the page's `importmap.js` says the app runs, when it says one (a build's map does; `sail dev`'s has none).
 
-| `phase`     | What failed                                                                |
-| ----------- | -------------------------------------------------------------------------- |
-| `props`     | The `props` attribute (or the props script) is not a JSON object           |
-| `src`       | The island has neither `name` nor `src`                                    |
-| `import`    | The navigator module did not load (a 404, a network error, a syntax error) |
-| `navigator` | The module exports no `navigator` with a `mount` function                  |
-| `mount`     | The navigator's `mount` threw, or the app's first render failed            |
-| `render`    | The app failed later: a render, a lifecycle hook, a Vue watcher or handler |
-| `update`    | The app's `update` threw                                                   |
-| `unmount`   | The app's `unmount` threw                                                  |
+| `phase`     | What failed                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------ |
+| `props`     | The `props` attribute (or the props script) is not a JSON object, or `props-from` names no JSON script |
+| `src`       | The island has neither `name` nor `src`                                                                |
+| `import`    | The navigator module did not load (a 404, a network error, a syntax error)                             |
+| `navigator` | The module exports no `navigator` with a `mount` function                                              |
+| `mount`     | The navigator's `mount` threw, or the app's first render failed                                        |
+| `render`    | The app failed later: a render, a lifecycle hook, a Vue watcher or handler                             |
+| `update`    | The app's `update` threw                                                                               |
+| `unmount`   | The app's `unmount` threw                                                                              |
 
 On an error the fallback stays, the event is dispatched, and the console says what failed: `[mariner-island] app1: import failed` with the error. An `import` error after a `timeout` is a `TimeoutError` (`https://mfe.example.com/app1/navigator.js did not load within 8000 ms`).
 
@@ -283,7 +372,7 @@ It returns `{ element, ready, update, unmount }`. `ready` settles with the islan
 
 ## Performance
 
-Each island measures how long its navigator module took to load: `mariner:{name}:import` (`performance.measure`, with `{ app, src }` as its detail, and `release` when the page's map names one), shown under Timings in the browser's Performance panel. The adapters measure the mounts, updates and unmounts. See [Performance Measures](./navigators#performance-measures). In development, the [dev overlay](./dev-server#the-dev-overlay) lists them per app on any page.
+Each island measures how long its navigator module took to load: `mariner:{name}:import` (`performance.measure`, with `{ app, src }` as its detail, the island's `id` when it has one, and `release` when the page's map names one), shown under Timings in the browser's Performance panel. The adapters measure the mounts, updates and unmounts, with the `id` of the element they mount in (the island). See [Performance Measures](./navigators#performance-measures). In development, the [dev overlay](./dev-server#the-dev-overlay) lists them per app on any page, and the [preview panel](./preview#the-panel) shows each instance's last ones next to its props.
 
 ## Typed Islands
 
@@ -337,6 +426,22 @@ A page on another origin loads the runtime by its full URL, and its islands reso
 ```
 
 Module scripts from another origin need CORS headers: `sail dev` and `sail serve` send them on every response. Another server or CDN serving the dist dir must send them too (`Access-Control-Allow-Origin`).
+
+### Release Choice Without a Map
+
+A page with the build's `importmap.js` gets each app's [release](./releases) from the map: an override, the canary side of this browser, or the live one, pinned by the entry's URL. A page with the island runtime alone has no map, and its islands' module imports (to another origin) send no cookies, so the server could not tell which side of a canary the browser is on. The runtime then asks: once per page load, before the first island imports its app, it fetches `{base}_mariner/choice` (next to the runtime) **with credentials**. `sail serve`, the Nitro module and a handler at the edge answer with the entry of every app whose release the request decides (a canary, an override), as JSON, and set the seed cookie on a first visit, so the browser keeps its side across loads:
+
+```json
+{ "version": 1, "entries": { "app1": "app1/navigator-3fa94c1e.js" }, "releases": { "app1": "v1.4.1" }, "cargo": {} }
+```
+
+Apps the answer leaves out (live for everyone) load their `navigator.js`; the releases go to `window.__MARINER__.releases` (measures and errors carry them). A server without the endpoint (a static host: a `404`) is remembered for the tab (`sessionStorage`), and the islands load `navigator.js` from then on. `sail dev` answers with no entries. The request is skipped when the page has a map (it notes the releases) and for an island with `src`.
+
+What it needs:
+
+- **The cookie to reach the server.** The fetch is credentialed, so the seed and override cookies go same-site (`www.example.com` → `mfe.example.com`, or two ports of one host) and cross-site only where the browser allows third-party cookies; the server answers credentialed CORS. Cross-site in Safari or Firefox, a canary picks a side per load: use the map and `?mariner=`.
+- **CSP**: `connect-src` must allow the apps' origin, as `script-src` does.
+- **One choice per page**: an app's `navigator.js` that another app imports by URL (`navigator:*` without a map is a URL) is decided again by the server, without the cookie. Where apps import each other and a canary matters, use the map.
 
 ## React Apps in Development
 

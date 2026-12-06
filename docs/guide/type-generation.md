@@ -36,9 +36,13 @@ declare module 'navigator:shared' {
 }
 
 declare module 'navigator:app1' {
+  import { NavigatorProps } from 'mariner-fe/navigator'
   export const cargo: { greeting: string; timestamp: number }
-  export type App1Props = { title?: string }
-  export const navigator: import('mariner-fe/navigator').Navigator<App1Props>
+  // App.vue's defineProps<{ title?: string }>()
+  export const navigator: import('mariner-fe/navigator').Navigator<{
+    readonly title?: string
+  }>
+  export type App1Props = NavigatorProps<typeof navigator>
 }
 
 /** The props of each app's navigator, for typed <mariner-island> elements (`MarinerIslandElement<'app1'>`) */
@@ -49,7 +53,7 @@ interface MarinerIslands {
 
 ## Navigator Props
 
-A navigator's type carries its props: `Navigator<App1Props>` above. Another app that mounts app1 through `navigator:app1` gets them checked:
+A navigator's type carries its props: `Navigator<{ readonly title?: string }>` above. Another app that mounts app1 through `navigator:app1` gets them checked:
 
 ```ts
 import { navigator } from 'navigator:app1'
@@ -58,7 +62,29 @@ navigator.mount('#app1', { title: 'Hello' }) // ✅
 navigator.mount('#app1', { title: 42 }) // ❌ Type 'number' is not assignable to type 'string'
 ```
 
-The props are what the navigator's adapter infers or is given (see [Typing Props](./navigators#typing-props)). A Vue navigator should give them explicitly (`createVueNavigator<App1Props>(App)`): the declarations are built without the Vue compiler, so they cannot read a `.vue` file's `defineProps`, and the navigator would take any props. A React navigator's are its component's. `NavigatorProps<typeof navigator>` extracts them.
+The props are what the navigator's adapter infers or is given (see [Typing Props](./navigators#typing-props)): a React navigator's are its component's, a Vue navigator's its component's `defineProps` or `props` option, a `.vue` file's included (see [`.vue` Components](#vue-components)). `NavigatorProps<typeof navigator>` extracts them.
+
+## `.vue` Components
+
+TypeScript alone sees a `.vue` file only through a `declare module '*.vue'` shim, which says nothing about its props. When a navigator's declarations can come from `.vue` files (it imports one, or a script it imports does), `sail generate` writes them with a tool that reads Vue, the app's own, picked from what the app has installed:
+
+| The app has                                                                        | Tool              | What runs                                                                                       |
+| ---------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------- |
+| TypeScript 7.1+, a `contentMappers` entry for `.vue` in its `tsconfig.json`        | `content-mappers` | `tsc --runExternalCode --declaration` (Vue's content mapper, `@vue/content-mapper`)             |
+| TypeScript 7, `golar` and `@golar/vue`, a `golar.config.ts` importing `@golar/vue` | `golar`           | `golar tsc --declaration` (what `sail create` sets up for a Vue app on TypeScript 7)            |
+| TypeScript 5 or 6 and `vue-tsc`                                                    | `vue-tsc`         | `vue-tsc --declaration` (what `sail create` sets up before TypeScript 7)                        |
+| none of those, `vue` installed                                                     | `compiler-sfc`    | each component's props read with the app's `@vue/compiler-sfc`, into a sidecar TypeScript reads |
+
+Each of the first three writes the whole program's declarations (`--emitDeclarationOnly --noCheck`, with the app's `tsconfig.json`) into a temp dir, and the navigator's are bundled from there as for any app. The fallback parses each component the navigator reaches with `@vue/compiler-sfc` and writes, in a temp dir (never next to your files), a sidecar per component: `DefineComponent<Props>` for `defineProps<Props>()` (`withDefaults` too), `defineComponent({ props })` for runtime props (`defineProps({ … })`, the Options API's `props`), with the component's imports and type declarations copied so an imported props type still resolves. A generic component (`<script setup generic="T">`) or a default export it cannot read takes any props, as the shim did.
+
+The task list names the tool after the time (`✔ app1  374 ms  .vue: golar`); the fallback adds a note with what would give Vue's own declarations:
+
+```
+✔ app1  290 ms  .vue: compiler-sfc
+  .vue props read with @vue/compiler-sfc (install golar and @golar/vue, with a golar.config.ts importing @golar/vue for Vue's own declarations)
+```
+
+So a Vue navigator needs no explicit generic for other apps: `createVueNavigator(App)` is enough, and `navigator:app1` mounts with `App.vue`'s props. In `sail dev`, saving a `.vue` file the navigator reaches generates the app's declarations again. Inside the app itself, its props are what its own type-check sees: with Golar or vue-tsc, the component's; under a shim alone, give them explicitly (`createVueNavigator<{ title?: string }>(App)`).
 
 ## Typed Islands
 
@@ -82,7 +108,7 @@ Do not edit `.mariner/mariner.d.ts` manually. It is regenerated each time you ru
 1. **Discovery**: All apps are discovered via `mariner.config.{ts,js}` scanning
 2. **Filtering**: JavaScript navigators (`navigator.js`) are skipped — only TypeScript navigators are processed
 3. **Worker pool**: Each TypeScript app is sent to a worker thread for parallel processing
-4. **Type extraction**: Each worker bundles the navigator's declarations with Rolldown and [`rolldown-plugin-dts`](https://github.com/sxzz/rolldown-plugin-dts), using your project's TypeScript and the app's `tsconfig.json`. Package imports such as `vue` or `pinia` stay as imports
+4. **Type extraction**: Each worker bundles the navigator's declarations with Rolldown and [`rolldown-plugin-dts`](https://github.com/sxzz/rolldown-plugin-dts), using your project's TypeScript and the app's `tsconfig.json` (with `.vue` files, from the declarations a Vue-aware tool wrote: see [`.vue` Components](#vue-components)). Package imports such as `vue` or `pinia` stay as imports
 5. **Per-app output**: Individual `index.d.ts` files are written to `.mariner/{appname}/`
 6. **Combination**: All per-app declarations are read and wrapped in `declare module 'navigator:{appname}'` blocks
 7. **Final output**: Combined declarations are written to `.mariner/mariner.d.ts`
@@ -162,7 +188,7 @@ Re-run `sail generate` when:
 - Changing the types of existing exports, a navigator's props included
 - Switching a navigator from `.js` to `.ts`
 
-`sail dev` does it for the apps it runs: when a TypeScript app's navigator, or a script its relative imports reach, changes, it generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping the other apps' (see [Types Follow the Navigators](./dev-server#types-follow-the-navigators); `--no-types` turns it off). <kbd>t</kbd> generates every app that runs. [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
+`sail dev` does it for the apps it runs: when a TypeScript app's navigator, or a script or `.vue` component its relative imports reach, changes, it generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping the other apps' (see [Types Follow the Navigators](./dev-server#types-follow-the-navigators); `--no-types` turns it off). <kbd>t</kbd> generates every app that runs. [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
 
 You do **not** need to re-run when:
 
@@ -194,6 +220,8 @@ git add .mariner/
 ::: tip
 Include `sail generate` in your CI pipeline or as a pre-commit hook to keep type definitions in sync with your code. Stale type definitions can mask breaking changes in navigator exports.
 :::
+
+`.mariner/mariner.d.ts` checks the apps of one workspace against each other as they are now. Apps built and deployed separately need the types they were built against: `sail build --types` writes each app's declarations next to its code, and [`sail check --types`](./check#types) compares each imported name's type with what the importer was built against, before a deploy.
 
 ## Troubleshooting
 

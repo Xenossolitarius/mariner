@@ -14,16 +14,23 @@ const BUILD = 'http://localhost:4173'
 const DEV = 'http://localhost:3000'
 
 /**
- * A page served with the policy (as a header) at `{origin}/__csp.html`: the nonce meta tag, a recorder of
- * policy violations, then `head` and `body`. No inline style attribute anywhere: the policy blocks those
+ * A page served with the policy (as a header) at `{origin}/__csp.html`: the nonce meta tag (unless `meta` is
+ * false), a recorder of policy violations, then `head` and `body`. No inline style attribute anywhere: the
+ * policy blocks those
  */
-const open = async (page: Page, origin: string, head: string, body: string) => {
+const open = async (
+  page: Page,
+  origin: string,
+  head: string,
+  body: string,
+  { meta = true, policy = POLICY }: { meta?: boolean; policy?: string } = {},
+) => {
   const url = `${origin}/__csp.html`
   const html = `<!doctype html>
     <html>
       <head>
         <meta charset="utf-8" />
-        <meta property="csp-nonce" nonce="${NONCE}" />
+        ${meta ? `<meta property="csp-nonce" nonce="${NONCE}" />` : ''}
         <title>csp</title>
         <script nonce="${NONCE}">
           window.violations = []
@@ -37,19 +44,23 @@ const open = async (page: Page, origin: string, head: string, body: string) => {
     </html>`
   await page.context().grantPermissions(['local-network-access'])
   await page.route(url, (route) =>
-    route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': POLICY }, body: html }),
+    route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': policy }, body: html }),
   )
   await page.goto(url)
 }
 
 const violations = (page: Page) => page.evaluate(() => (window as unknown as { violations: string[] }).violations)
 
-/** The console's CSP complaints (a refused inline script or style is reported there too) */
+/**
+ * The console's CSP and Trusted Types complaints (a refused inline script or style is reported there too, and
+ * Mariner's own warning when it gets no policy), and the page's uncaught errors (a sink refusing a string throws)
+ */
 const cspMessages = (page: Page) => {
   const messages: string[] = []
   page.on('console', (message) => {
-    if (/Content Security Policy/i.test(message.text())) messages.push(message.text())
+    if (/Content Security Policy|Trusted ?Type/i.test(message.text())) messages.push(message.text())
   })
+  page.on('pageerror', (error) => messages.push(error.message))
   return messages
 }
 
@@ -129,4 +140,107 @@ test.describe('a strict Content Security Policy (nonce, strict-dynamic)', () => 
     expect(await violations(page)).toEqual([])
     expect(messages).toEqual([])
   })
+})
+
+/**
+ * Trusted Types on top of the policy: every script text Mariner inserts (the import map, `sail dev`'s React
+ * refresh module) goes through its `mariner` policy, and nothing else of Mariner's reaches a sink. Vue makes a
+ * policy of its own (`vue`, for the static HTML it inserts), so a page with a Vue app allows both names
+ */
+const TRUSTED_TYPES = `${POLICY}; require-trusted-types-for 'script'; trusted-types mariner`
+const TRUSTED_TYPES_VUE = `${TRUSTED_TYPES} vue`
+
+test.describe('no nonce meta tag, and Trusted Types', () => {
+  test('a linked build: a page module imports the island runtime and a React app; trusted-types mariner', async ({
+    page,
+  }) => {
+    const messages = cspMessages(page)
+    await open(
+      page,
+      BUILD,
+      // The island runtime by import(): no script element of its own (no document.currentScript, no src to
+      // match), no meta tag, no window.__MARINER__.nonce: the nonce comes from the page's first nonced script
+      `<script src="${BUILD}/importmap.js" nonce="${NONCE}"></script>
+       <script type="module" nonce="${NONCE}">
+         await import('${BUILD}/mariner-island.js')
+         const { navigator } = await import('navigator:app3')
+         navigator.mount('#app3', { title: 'Strict app3' })
+       </script>`,
+      `<div id="app3"></div>
+       <mariner-island id="react" name="app3" props-from="react-props"></mariner-island>
+       <script type="application/json" id="react-props">{"title":"Island app3"}</script>`,
+      { meta: false, policy: TRUSTED_TYPES },
+    )
+
+    await expect(page.locator('#app3 h1')).toHaveText('Strict app3', { timeout: 15000 })
+    await expect(page.locator('#react h1')).toHaveText('Island app3', { timeout: 15000 })
+    // The apps' CSS went in with the nonce, and the map (through the mariner policy)
+    expect(await logoPadding(page, '#app3')).toBe('24px')
+    expect(await logoPadding(page, '#react')).toBe('24px')
+    expect(await page.locator('script[type="importmap"]').evaluate((map) => (map as HTMLScriptElement).nonce)).toBe(
+      NONCE,
+    )
+    expect(
+      await page.evaluate(() => (window as unknown as { __MARINER__: { nonce?: string } }).__MARINER__.nonce),
+    ).toBe(undefined)
+    // The island follows its script under the policy too. Its text changes through its text node: a script's
+    // textContent wants a TrustedScript, and new children are reported (Chromium)
+    await page.evaluate(() => {
+      ;(document.getElementById('react-props')!.firstChild as Text).data = JSON.stringify({ title: 'Changed app3' })
+    })
+    await expect(page.locator('#react h1')).toHaveText('Changed app3')
+    expect(await violations(page)).toEqual([])
+    expect(messages).toEqual([])
+  })
+
+  test('an --import-map build: Vue and React apps, the nonce from window.__MARINER__.nonce; trusted-types mariner vue', async ({
+    page,
+  }) => {
+    const messages = cspMessages(page)
+    await open(
+      page,
+      BUILD,
+      `<script nonce="${NONCE}">window.__MARINER__ = { nonce: '${NONCE}' }</script>
+       <script src="${BUILD}/live/importmap.js" nonce="${NONCE}"></script>
+       ${MOUNT_APPS}`,
+      APP_DIVS,
+      { meta: false, policy: TRUSTED_TYPES_VUE },
+    )
+
+    await expect(page.locator('#app1').getByText('Strict app1', { exact: true })).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('#app3 h1')).toHaveText('Strict app3', { timeout: 15000 })
+    expect(await logoPadding(page, '#app1')).toBe('24px')
+    expect(await logoPadding(page, '#app3')).toBe('24px')
+    expect(await violations(page)).toEqual([])
+    expect(messages).toEqual([])
+  })
+
+  test('sail dev: importmap.js (the map, React’s refresh module) and the overlay; trusted-types mariner vue', async ({
+    page,
+  }) => {
+    const messages = cspMessages(page)
+    await open(page, DEV, `<script src="${DEV}/importmap.js" nonce="${NONCE}"></script>${MOUNT_APPS}`, APP_DIVS, {
+      meta: false,
+      policy: TRUSTED_TYPES_VUE,
+    })
+
+    await expect(page.locator('#app1').getByText('Strict app1', { exact: true })).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('#app3 h1')).toHaveText('Strict app3', { timeout: 15000 })
+    expect(await logoPadding(page, '#app3')).toBe('24px')
+    // React's refresh module went in through the policy: Fast Refresh is set up
+    expect(await page.evaluate(() => typeof (window as unknown as { $RefreshReg$?: unknown }).$RefreshReg$)).toBe(
+      'function',
+    )
+
+    // The overlay loads with import() (no script URL to trust), its styles with the nonce
+    await page.keyboard.press('Alt+Shift+KeyM')
+    const overlay = page.locator('mariner-dev-overlay')
+    await expect(overlay.locator('.overlay')).toBeVisible({ timeout: 15000 })
+    await expect(overlay.locator('[data-app="app3"]')).toContainText(/navigator\.js at \d+ ms/)
+    expect(await overlay.locator('.overlay').evaluate((section) => getComputedStyle(section).width)).toBe('380px')
+    expect(await violations(page)).toEqual([])
+    expect(messages).toEqual([])
+  })
+
+  // The preview pages under Trusted Types: preview.e2e.ts (its host template tests reload every open preview)
 })

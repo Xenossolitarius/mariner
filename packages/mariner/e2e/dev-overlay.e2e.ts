@@ -115,7 +115,11 @@ test.describe('the dev overlay', () => {
     expect(await violations(page)).toEqual([])
   })
 
-  test('a build has none: its importmap.js names no overlay, the shortcut does nothing', async ({ page, request }) => {
+  // sail build --overlay opts in (releases.e2e.ts): a build without it, as dist/ and dist/live are, has none
+  test('a build has none by default: its importmap.js names no overlay, the shortcut does nothing', async ({
+    page,
+    request,
+  }) => {
     for (const map of [`${BUILD}/importmap.js`, `${BUILD}/live/importmap.js`]) {
       const script = await (await request.get(map)).text()
       expect(script).toContain('importmap')

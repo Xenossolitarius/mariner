@@ -1,9 +1,10 @@
-// The dev overlay. This folder is built into one browser module with no imports (`dist/overlay/index.mjs`),
-// which `sail dev` serves at `/{rootBase}/mariner-overlay.js` and its `importmap.js` loads the first time the
-// overlay opens: from outside it, import types only. It shows what `importmap.js` recorded since the page
-// started (`window.__MARINER__.dev`), the islands on the page and the `mariner:*` performance measures
+// The overlay. This folder is built into one browser module with no imports (`dist/overlay/index.mjs`), which
+// `sail dev` serves at `/{rootBase}/mariner-overlay.js` (and `sail build --overlay` writes there) and its
+// `importmap.js` loads the first time the overlay opens: from outside it, import types only. It shows what
+// `importmap.js` recorded since the page started (`window.__MARINER__.dev`), the islands on the page and the
+// `mariner:*` performance measures; each app's cargo in dev, its releases on a build
 import type { MarinerPage } from '../navigator/types'
-import { type DevOverlayPage, OVERLAY_TAG, type PanelCargo } from '../preview/shared'
+import { type DevOverlayPage, OVERLAY_TAG, type OverlayReleases, type PanelCargo } from '../preview/shared'
 import { cargoData, cargoText, describeError, element } from '../preview/ui'
 
 export { OVERLAY_TAG } from '../preview/shared'
@@ -72,22 +73,38 @@ header strong { flex: 1; font-weight: 600; }
 code, pre { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre { margin: 0; max-height: 160px; overflow: auto; background: #f9fafb; padding: 4px; border-radius: 4px; white-space: pre-wrap; }
 ul, ol { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.tag { padding: 0 5px; border-radius: 4px; background: #e0f2fe; color: #075985; }
 button { font: inherit; padding: 1px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #f9fafb; color: #111827; cursor: pointer; }
 header button { background: transparent; color: inherit; border-color: #93c5fd; }
 summary { cursor: pointer; }
 `
 
+/** What the overlay of a build says of an app's releases, in one line: the live one, a canary */
+export const releasesLine = (history: OverlayReleases | undefined) =>
+  !history
+    ? 'No releases recorded'
+    : [
+        history.live ? `live ${history.live}` : 'no live release',
+        history.canary ? `canary ${history.canary.release} (${history.canary.share}%)` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+
 /**
  * Renders the overlay into `<mariner-dev-overlay>` (a shadow root, its `<style>` with the page's CSP nonce)
  * at the end of the page, hidden until `importmap.js` shows it: the navigators the page loaded (version,
- * release), their islands and mounted instances, their cargo, the errors recorded and the `mariner:*`
- * measures. It updates as they change. Without `window.__MARINER__.dev` (no dev `importmap.js`) it does nothing
+ * release), their islands and mounted instances, their cargo (`sail dev`) or their releases (a build's
+ * overlay: the live one, a canary, the newest the dir keeps, the one the page runs), the errors recorded and
+ * the `mariner:*` measures. It updates as they change. Without `window.__MARINER__.dev` (no `importmap.js`
+ * with the overlay) it does nothing
  */
 export const startOverlay = (doc: Document = document) => {
   const view = (doc.defaultView ?? window) as Window & PageGlobal
   const dev = view.__MARINER__?.dev
   if (!dev) return null
 
+  // A build's overlay (`sail build --overlay`): its releases in place of the cargo
+  const build = dev.mode === 'build'
   doc.querySelector(OVERLAY_TAG)?.remove()
   const host = doc.createElement(OVERLAY_TAG)
   host.hidden = true
@@ -107,12 +124,17 @@ export const startOverlay = (doc: Document = document) => {
     element(
       doc,
       'section',
-      { class: 'overlay', part: 'overlay', role: 'dialog', 'aria-label': 'Mariner dev overlay' },
+      {
+        class: 'overlay',
+        part: 'overlay',
+        role: 'dialog',
+        'aria-label': build ? 'Mariner overlay' : 'Mariner dev overlay',
+      },
       element(
         doc,
         'header',
         {},
-        element(doc, 'strong', {}, 'Mariner dev'),
+        element(doc, 'strong', {}, build ? 'Mariner' : 'Mariner dev'),
         badge,
         element(doc, 'span', { class: 'hint' }, 'Alt+Shift+M'),
         close,
@@ -149,12 +171,8 @@ export const startOverlay = (doc: Document = document) => {
     update()
   }
 
-  const appBlock = (app: string, measures: OverlayMeasure[], islands: Element[]) => {
-    const own = measures.filter((measure) => measure.app === app)
-    const release = view.__MARINER__?.releases?.[app] ?? own.findLast((measure) => measure.release)?.release
-    const mounted = mountedInstances(measures, app)
-    const last = own.findLast((measure) => measure.phase !== 'import') ?? own.at(-1)
-    const loadedAt = dev.loaded[app]
+  /** Dev: the app's cargo, read when its block opens */
+  const cargoBlock = (app: string) => {
     const read = cargo.get(app)
     const cargoState = !read
       ? 'Open to read it'
@@ -163,6 +181,57 @@ export const startOverlay = (doc: Document = document) => {
         : cargoText(read)
     const refresh = element(doc, 'button', { type: 'button', 'data-action': 'cargo' }, 'Refresh')
     refresh.addEventListener('click', () => void readCargo(app))
+    return details(
+      `cargo:${app}`,
+      'Cargo',
+      element(doc, 'div', { class: 'row' }, element(doc, 'span', { class: 'state' }, cargoState), refresh),
+      ...(read && !('failed' in read) && cargoData(read) ? [element(doc, 'pre', {}, cargoData(read))] : []),
+    )
+  }
+
+  /** A build: the app's releases as its map knows them, the one the page runs marked */
+  const releasesBlock = (app: string, running: string | undefined) => {
+    const history = dev.history?.[app]
+    const tags = (id: string) =>
+      [
+        id === history?.live ? 'live' : '',
+        id === history?.canary?.release ? `canary ${history.canary.share}%` : '',
+        id === running ? 'this page' : '',
+      ].filter(Boolean)
+    return [
+      element(doc, 'div', { class: 'muted', 'data-history': '' }, releasesLine(history)),
+      ...(history && history.recent.length > 0
+        ? [
+            details(
+              `releases:${app}`,
+              `Releases (${history.recent.length})`,
+              element(
+                doc,
+                'ol',
+                { class: 'releases' },
+                ...history.recent.map(({ id, at }) =>
+                  element(
+                    doc,
+                    'li',
+                    { 'data-release-id': id, ...(id === running && { 'data-running': '' }) },
+                    element(doc, 'code', {}, id),
+                    ...tags(id).flatMap((tag) => [' ', element(doc, 'span', { class: 'tag' }, tag)]),
+                    element(doc, 'span', { class: 'muted' }, ` ${new Date(at).toLocaleString()}`),
+                  ),
+                ),
+              ),
+            ),
+          ]
+        : []),
+    ]
+  }
+
+  const appBlock = (app: string, measures: OverlayMeasure[], islands: Element[]) => {
+    const own = measures.filter((measure) => measure.app === app)
+    const release = view.__MARINER__?.releases?.[app] ?? own.findLast((measure) => measure.release)?.release
+    const mounted = mountedInstances(measures, app)
+    const last = own.findLast((measure) => measure.phase !== 'import') ?? own.at(-1)
+    const loadedAt = dev.loaded[app]
     return element(
       doc,
       'div',
@@ -207,12 +276,7 @@ export const startOverlay = (doc: Document = document) => {
             ),
           ]
         : []),
-      details(
-        `cargo:${app}`,
-        'Cargo',
-        element(doc, 'div', { class: 'row' }, element(doc, 'span', { class: 'state' }, cargoState), refresh),
-        ...(read && !('failed' in read) && cargoData(read) ? [element(doc, 'pre', {}, cargoData(read))] : []),
-      ),
+      ...(build ? releasesBlock(app, release) : [cargoBlock(app)]),
     )
   }
 

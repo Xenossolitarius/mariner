@@ -18,7 +18,13 @@ type RefreshGlobals = {
 
 const globals = window as unknown as RefreshGlobals
 
-/** Runs the script as a classic script of the page would, `document.currentScript` being the tag that loaded it */
+/** What the scripts `run` ran loaded with `import()` (the URLs) */
+const imported = vi.fn((_url: string) => Promise.resolve({}))
+
+/**
+ * Runs the script as a classic script of the page would, `document.currentScript` being the tag that loaded it.
+ * Its `import()` calls go to {@link imported} (jsdom loads no module)
+ */
 const run = (source: string, src?: string) => {
   const tag = document.createElement('script')
   if (src) tag.src = src
@@ -26,7 +32,7 @@ const run = (source: string, src?: string) => {
   const current = vi.spyOn(document, 'currentScript', 'get').mockReturnValue(src ? tag : null)
   try {
     // oxlint-disable-next-line typescript/no-implied-eval -- the generated script, run as the page would
-    new Function(source)()
+    new Function('__import', source.replace(/\bimport\(/g, '__import('))(imported)
   } finally {
     current.mockRestore()
   }
@@ -37,6 +43,7 @@ const importMapOf = () =>
   JSON.parse(document.querySelector('script[type="importmap"]')!.textContent!) as { imports: Record<string, string> }
 
 afterEach(() => {
+  imported.mockClear()
   document.head.replaceChildren()
   delete globals.$RefreshReg$
   delete globals.$RefreshSig$
@@ -180,6 +187,90 @@ describe('createDevClientScript', () => {
     expect(hook.__mariner).toBe(true)
   })
 
+  it('puts the map and the refresh module through the Trusted Types policy "mariner", created once', () => {
+    const createScript = vi.fn((text: string) => ({ trusted: text }))
+    const createPolicy = vi.fn(() => ({ createScript }))
+    const page = window as unknown as { trustedTypes?: unknown }
+    page.trustedTypes = { createPolicy }
+    // jsdom takes any value as text: the policy's object is what the browser checks
+    const text = vi.spyOn(HTMLScriptElement.prototype, 'textContent', 'set')
+    try {
+      run(
+        createDevClientScript({ apps: ['app3'], refresh: ['app3/@react-refresh'], url: 'http://x/importmap.js' }),
+        'http://x/importmap.js',
+      )
+      expect(createPolicy).toHaveBeenCalledOnce()
+      expect(createPolicy).toHaveBeenCalledWith('mariner', { createScript: expect.any(Function) })
+      expect(createScript.mock.calls.map(([script]) => script.split('\n')[0])).toEqual([
+        '{"imports":{"navigator:app3":"http://x/app3/navigator.js"}}',
+        'import { injectIntoGlobalHook as inject0 } from "http://x/app3/@react-refresh"',
+      ])
+      expect(text.mock.calls.map(([value]) => typeof value)).toEqual(['object', 'object'])
+    } finally {
+      text.mockRestore()
+      delete page.trustedTypes
+    }
+  })
+
+  it('without the policy (not allowed by the CSP), says so and sets the text: the browser decides', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const page = window as unknown as { trustedTypes?: unknown }
+    page.trustedTypes = {
+      createPolicy: () => {
+        throw new TypeError('Policy "mariner" disallowed')
+      },
+    }
+    try {
+      run(createDevClientScript({ apps: ['app1'], refresh: [], url: 'http://x/importmap.js' }), 'http://x/importmap.js')
+      expect(importMapOf().imports['navigator:app1']).toBe('http://x/app1/navigator.js')
+      expect(warn).toHaveBeenCalledWith(
+        'Mariner: no Trusted Types policy "mariner" (allow it with trusted-types mariner):',
+        expect.any(TypeError),
+      )
+    } finally {
+      delete page.trustedTypes
+      warn.mockRestore()
+    }
+  })
+
+  it("gives Vite's dev client the page's nonce: a csp-nonce meta tag when the page has none", () => {
+    const page = window as unknown as { __MARINER__?: { nonce?: string } }
+    page.__MARINER__ = { nonce: 'page-nonce' }
+    const source = createDevClientScript({ apps: ['app1'], refresh: [], url: 'http://x/importmap.js' })
+    run(source, 'http://x/importmap.js')
+    const metas = () => [...document.head.querySelectorAll('meta[property="csp-nonce"]')]
+    expect(metas().map((meta) => meta.getAttribute('nonce'))).toEqual(['page-nonce'])
+    expect(document.querySelector('script[type="importmap"]')!.getAttribute('nonce')).toBe('page-nonce')
+
+    // One there already: the page's, left as it is
+    run(source, 'http://x/importmap.js')
+    expect(metas()).toHaveLength(1)
+
+    // No nonce anywhere: no meta tag
+    delete page.__MARINER__
+    document.head.replaceChildren()
+    run(source, 'http://x/importmap.js')
+    expect(metas()).toEqual([])
+  })
+
+  it("notes the island runtime for the page: the dev server's, readable, with mariner-fe's version", () => {
+    const page = window as unknown as { __MARINER__?: { island?: unknown } }
+    run(
+      createDevClientScript({
+        apps: ['app1'],
+        refresh: [],
+        url: 'http://localhost:3000/mfe/importmap.js',
+        island: { version: '3.0.0' },
+      }),
+      'http://192.168.1.20:3000/mfe/importmap.js',
+    )
+    expect(page.__MARINER__?.island).toEqual({
+      url: 'http://192.168.1.20:3000/mfe/mariner-island.js',
+      version: '3.0.0',
+    })
+    delete page.__MARINER__
+  })
+
   it("says how to load it, with the dev server's URL", () => {
     expect(createDevClientScript({ apps: [], refresh: [], url: 'http://localhost:3000/importmap.js' })).toContain(
       '// <script src="http://localhost:3000/importmap.js"></script>',
@@ -199,7 +290,8 @@ describe('createDevClientScript: the dev overlay', () => {
     target.dispatchEvent(
       new KeyboardEvent('keydown', { altKey: true, shiftKey: true, code: 'KeyM', bubbles: true, ...init }),
     )
-  const overlayScripts = () => [...document.head.querySelectorAll<HTMLScriptElement>('script[type="module"]')]
+  /** The overlay modules the script loaded (`import()`, no script element: nothing for Trusted Types) */
+  const overlayLoads = () => imported.mock.calls.map(([url]) => url)
 
   afterEach(() => {
     delete page.__MARINER__
@@ -218,6 +310,7 @@ describe('createDevClientScript: the dev overlay', () => {
   it('keeps the apps, their versions and where the dev server is, as the page reached it', () => {
     const dev = start('http://192.168.1.20:3000/mfe/importmap.js')
     expect(dev).toMatchObject({
+      mode: 'dev',
       dir: 'http://192.168.1.20:3000/mfe/',
       apps: ['app1', 'app3'],
       versions: { app1: '1.2.0' },
@@ -272,24 +365,24 @@ describe('createDevClientScript: the dev overlay', () => {
     expect(dev.errors.at(-1)!.message).toBe('e59')
   })
 
-  it('Alt+Shift+M loads the overlay module once, with the nonce; again closes it; never while typing in a field', () => {
+  it('Alt+Shift+M imports the overlay module once (no script element), keeps the nonce for it; again closes it; never while typing in a field', () => {
     const meta = document.createElement('meta')
     meta.setAttribute('property', 'csp-nonce')
     meta.setAttribute('nonce', 'n0nce')
     document.head.append(meta)
     const dev = start()
+    expect(dev.nonce).toBe('n0nce')
 
     const input = document.createElement('input')
     document.body.append(input)
     press(input)
     press(document.body, { ctrlKey: true })
-    expect(overlayScripts()).toHaveLength(0)
+    expect(overlayLoads()).toEqual([])
 
     press()
     expect(dev.open).toBe(true)
-    expect(overlayScripts().map((script) => [script.src, script.getAttribute('nonce')])).toEqual([
-      ['http://localhost:3000/mariner-overlay.js', 'n0nce'],
-    ])
+    expect(overlayLoads()).toEqual(['http://localhost:3000/mariner-overlay.js'])
+    expect(document.querySelectorAll('script[type="module"]')).toHaveLength(0)
     expect(sessionStorage.getItem('mariner-overlay')).toBe('1')
 
     // Once the module is there, it shows and hides the overlay itself
@@ -298,13 +391,29 @@ describe('createDevClientScript: the dev overlay', () => {
     press()
     press()
     expect(render.mock.calls).toEqual([[false], [true]])
-    expect(overlayScripts()).toHaveLength(1)
+    expect(overlayLoads()).toHaveLength(1)
+  })
+
+  it('a module that fails to load is said, and the next open tries again', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    imported.mockRejectedValueOnce(new Error('404'))
+    const dev = start()
+    press()
+    await vi.waitFor(() => expect(dev.loading).toBe(false))
+    expect(error).toHaveBeenCalledWith(
+      'Mariner: the overlay did not load from http://localhost:3000/mariner-overlay.js',
+      expect.any(Error),
+    )
+    press()
+    press()
+    expect(overlayLoads()).toHaveLength(2)
+    error.mockRestore()
   })
 
   it('opens as the page loads with ?mariner-overlay, or when it was open before a reload; =0 closes it', () => {
     window.history.replaceState(null, '', '/?x=1&mariner-overlay')
     expect(start().open).toBe(true)
-    expect(overlayScripts()).toHaveLength(1)
+    expect(overlayLoads()).toHaveLength(1)
 
     delete page.__MARINER__
     document.head.replaceChildren()
@@ -316,7 +425,7 @@ describe('createDevClientScript: the dev overlay', () => {
     document.head.replaceChildren()
     window.history.replaceState(null, '', '/?mariner-overlay=0')
     expect(start().open).toBeUndefined()
-    expect(overlayScripts()).toHaveLength(0)
+    expect(overlayLoads()).toHaveLength(2)
     expect(sessionStorage.getItem('mariner-overlay')).toBe('')
   })
 

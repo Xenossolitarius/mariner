@@ -26,6 +26,8 @@ export type ServeCommandOptions = {
   preview?: true
   /** `--overrides`: testers pick releases (off by default) */
   overrides?: true
+  /** `--release-index`: `/_mariner/releases` for `sail check --against <url>` (off by default) */
+  releaseIndex?: true
   yes?: true
 }
 
@@ -53,6 +55,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     preview: options.preview,
     overrides: options.overrides === true,
     overrideSecret: secret,
+    releaseIndex: options.releaseIndex === true,
   })
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve)
@@ -85,6 +88,10 @@ command.option(
   '--overrides',
   `Let testers pick releases: the Mariner-Release header, the /_mariner/override cookie, ?mariner= in the import map (off by default; with ${ENV.overrideSecret} set, only values sail releases sign made)`,
 )
+command.option(
+  '--release-index',
+  "Answer /_mariner/releases: each app's live release, canary and kept releases (names and declarations, no cargo), for sail check --against <url> (off by default)",
+)
 yesOption(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
@@ -93,4 +100,5 @@ addExamples(command, [
   ['sail serve --rootBase mfe', 'a build made with --rootBase mfe'],
   ['sail serve --overrides', 'testers pick releases (a staging server)'],
   [`${ENV.overrideSecret}=… sail serve --overrides`, 'only signed overrides (sail releases sign)'],
+  ['sail serve --release-index', 'sail check --against <url> sees canaries and releases'],
 ]).action(serve)

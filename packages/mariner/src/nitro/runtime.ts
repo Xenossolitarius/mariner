@@ -53,12 +53,22 @@ export const cacheKeyOf = (rule: CacheRuleLike): MarinerCacheKey => {
 
 export type MarinerRouteOptions = {
   rootBase?: string
+  /** The dist dir's URL, read over fetch (the files are not bundled, only the cargo) */
+  origin?: string
+  /** Headers for the origin (with `Authorization` from the environment, `SAIL_ORIGIN_AUTHORIZATION`) */
+  originHeaders?: Record<string, string>
+  /** The environment variable the origin's `Authorization` is read from at run time */
+  originAuthorizationEnv?: string
+  /** With an origin: how long what was read of it is used, in ms (default 1000) */
+  releaseTtl?: number
   overrides?: boolean
   /** The secret (baked in at build time); without one, `SAIL_OVERRIDE_SECRET` from the environment, read at run time */
   overrideSecret?: string
   /** The environment variable the secret is read from at run time */
   overrideSecretEnv?: string
   canary?: Record<string, CanaryConfig | null>
+  /** `/{rootBase}/_mariner/releases` (`sail serve --release-index`) */
+  releaseIndex?: boolean
   preview?: MarinerPreviewOptions | false
   /** The dist dir's files, bundled (path → size, tag, lazy import) */
   files: Record<string, BundledFile>
@@ -89,17 +99,29 @@ const bundledCargo =
 export const createMarinerRoute = (options: MarinerRouteOptions) => {
   let handler: MarinerHandler | undefined
   const handlerOptions = (): MarinerHandlerOptions => {
-    const secret = options.overrideSecret ?? environment()[options.overrideSecretEnv ?? 'SAIL_OVERRIDE_SECRET']
+    const env = environment()
+    const secret = options.overrideSecret ?? env[options.overrideSecretEnv ?? 'SAIL_OVERRIDE_SECRET']
+    const authorization = env[options.originAuthorizationEnv ?? 'SAIL_ORIGIN_AUTHORIZATION']
+    const ttl = options.releaseTtl ?? 1000
     return {
-      files: bundledFiles(options.files),
+      ...(options.origin
+        ? {
+            origin: {
+              url: options.origin,
+              headers: { ...options.originHeaders, ...(authorization && { Authorization: authorization }) },
+              ttl,
+            },
+            releaseTtl: ttl,
+          }
+        : // The files are the build's: they never change while it runs
+          { files: bundledFiles(options.files), releaseTtl: Number.POSITIVE_INFINITY }),
       cargo: bundledCargo(options.cargo),
       rootBase: options.rootBase,
       overrides: options.overrides === true,
       ...(secret && { overrideSecret: secret }),
       ...(options.canary && { canary: options.canary }),
+      ...(options.releaseIndex && { releaseIndex: true }),
       ...(options.preview && { preview: options.preview }),
-      // The files are the build's: they never change while it runs
-      releaseTtl: Number.POSITIVE_INFINITY,
       cors: false,
     }
   }

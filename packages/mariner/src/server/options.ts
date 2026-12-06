@@ -73,11 +73,23 @@ export type BuildServerOptions = ServerOptions & {
    */
   overrides?: boolean
   /**
+   * `--overlay`: the build writes `mariner-overlay.js` and its `importmap.js` sets up the overlay (Alt+Shift+M,
+   * `?mariner-overlay`), with each app's releases in place of the cargo. Off by default: no overlay file, and
+   * the map never reads the shortcut or the parameter
+   */
+  overlay?: boolean
+  /**
    * The release each app built is recorded as (`_releases/{app}/{id}/`, on by default): `id` (`--release`;
    * default the build's time and a hash of the app's code), `promote: false` (`--no-promote`: the release
    * live before stays live). `false` (`--no-release`): nothing is recorded
    */
   release?: false | { id?: string; promote?: boolean }
+  /**
+   * `--types`: each TypeScript app's declarations, and the other apps' as it is built against them, are
+   * written next to its code and named in its manifest (`types`), for `sail check --types`; the build warns
+   * (`breaking-type`) when an app it built changes the type of a name another app of the dir imports
+   */
+  types?: boolean
   /** Build worker threads */
   threads?: number
   /**
@@ -102,6 +114,11 @@ export type GenerateTypesOptions = ServerOptions & {
    * only when every app succeeded
    */
   keep?: string[]
+  /**
+   * Where each app's declarations go (`{typesDir}/{app}/index.d.ts`), left uncombined: `sail build --types`.
+   * Default: `.mariner/` in the working directory, combined into `.mariner/mariner.d.ts`
+   */
+  typesDir?: string
 }
 
 /** The selected apps by group: `fleetGroups`, or one isolated group per app */

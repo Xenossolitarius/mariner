@@ -81,6 +81,21 @@ test.describe('preview pages — sail serve --preview', () => {
     await expect(cargo.locator('.state')).toHaveText('In navigator.js since the build (cargo mode build)')
   })
 
+  test("shows each instance's last measured times of the built apps", async ({ page }) => {
+    await page.goto(`${SERVE}/_preview?apps=app1,app3`)
+    const timings = (id: string) => panel(page).locator(`.instance[data-island="${id}"] .timings`)
+    for (const id of ['mariner-preview-app1-1', 'mariner-preview-app3-1']) {
+      await expect(timings(id).locator('[data-phase="import"]')).toHaveText(/^import [\d.]+ ms$/, { timeout: 15000 })
+      await expect(timings(id).locator('[data-phase="mount"]')).toHaveText(/^mount [\d.]+ ms$/)
+    }
+    const block = panel(page).locator('.instance[data-island="mariner-preview-app3-1"]')
+    await block.getByRole('textbox').fill('{ "title": "Timed build" }')
+    await block.getByRole('button', { name: 'Apply props' }).click()
+    await expect(page.locator('#mariner-preview-app3-1 h1')).toHaveText('Timed build')
+    await expect(timings('mariner-preview-app3-1').locator('[data-phase="update"]')).toHaveText(/^update [\d.]+ ms$/)
+    await expect(timings('mariner-preview-app1-1').locator('[data-phase="update"]')).toHaveCount(0)
+  })
+
   test("the build's own files are served as they are", async ({ request }) => {
     const navigator = await request.get(`${SERVE}/app1/navigator.js`)
     expect(navigator.headers()['cache-control']).toBe('no-cache')

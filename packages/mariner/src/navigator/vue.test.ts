@@ -248,11 +248,11 @@ describe('createVueNavigator', () => {
   })
 
   describe('performance measures', () => {
-    it('measures mount, update (until Vue rendered: one per tick) and unmount, with the app and the instance', async () => {
+    it('measures mount, update (until Vue rendered: one per tick) and unmount, with the app, the instance and the element id', async () => {
       const element = host('app')
       const mounted = createVueNavigator(Counter, { name: 'timed-vue' }).mount(element, { title: 'a' })
       expect(measures('mariner:timed-vue:mount')).toHaveLength(1)
-      expect(measures('mariner:timed-vue:mount')[0].detail).toEqual({ app: 'timed-vue', instance: 1 })
+      expect(measures('mariner:timed-vue:mount')[0].detail).toEqual({ app: 'timed-vue', instance: 1, id: 'app' })
 
       mounted.update({ title: 'b' })
       mounted.update({ title: 'c' })
@@ -262,6 +262,10 @@ describe('createVueNavigator', () => {
 
       mounted.unmount()
       expect(measures('mariner:timed-vue:unmount')).toHaveLength(1)
+
+      // An element without an id: none in the detail
+      createVueNavigator(Counter, { name: 'timed-vue' }).mount(document.createElement('div'), { title: 'x' }).unmount()
+      expect(measures('mariner:timed-vue:mount')[1].detail).toEqual({ app: 'timed-vue', instance: 2 })
     })
 
     it("names the release the page's import map gives the app (window.__MARINER__), and none without one", () => {
@@ -272,9 +276,14 @@ describe('createVueNavigator', () => {
         expect(measures('mariner:released-vue:mount')[0].detail).toEqual({
           app: 'released-vue',
           instance: 1,
+          id: 'released',
           release: 'canary-2',
         })
-        expect(measures('mariner:unreleased-vue:mount')[0].detail).toEqual({ app: 'unreleased-vue', instance: 1 })
+        expect(measures('mariner:unreleased-vue:mount')[0].detail).toEqual({
+          app: 'unreleased-vue',
+          instance: 1,
+          id: 'unreleased',
+        })
       } finally {
         delete (globalThis as { __MARINER__?: unknown }).__MARINER__
       }

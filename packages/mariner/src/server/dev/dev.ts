@@ -3,7 +3,7 @@ import http from 'node:http'
 import type https from 'node:https'
 import path from 'node:path'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
-import { FILES, MARINER_ENV_PREFIX, PREVIEW_DIR } from '../../constants'
+import { FILES, MARINER_DIR, MARINER_ENV_PREFIX, PREVIEW_DIR } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { loadMarinerConfigFile } from '../../setup/utils'
 import { exportsNavigator } from '../generate-types/combine'
@@ -19,6 +19,7 @@ import { createSharedDev, type SharedDev } from '../shared/dev-shared'
 import { normalizeShared } from '../shared/packages'
 import { handleCors, listen } from '../utils/http'
 import { urlBase } from '../utils/paths'
+import { marinerPackage } from '../../utils/package-root'
 import { DEV_SERVER_DEFAULTS, getHmrPortBase } from './defaults'
 import { createDevClientScript, devClientPath, refreshRuntimes, usesReactRefresh } from './dev-client'
 import { type DevEventListener, SERVER_SOURCE, SHARED_SOURCE } from './events'
@@ -137,6 +138,11 @@ export type HandlerOptions = {
    */
   devClient?: { path: string; render: () => string }
   /**
+   * The release choice the island runtime asks for on a page without an import map (`/{rootBase}/_mariner/choice`):
+   * dev has no releases, so every app loads its navigator.js. `no-store`
+   */
+  choice?: { path: string }
+  /**
    * The preview pages (`/{rootBase}/_preview/…`): asked after the apps and the fleet mounts, so an app
    * named `_preview` keeps its URLs (and hides the previews)
    */
@@ -146,9 +152,12 @@ export type HandlerOptions = {
   requestLog?: () => boolean
 }
 
+/** The release choice in dev: no releases, every app on its navigator.js */
+const DEV_CHOICE = JSON.stringify({ version: 1, entries: {}, releases: {} })
+
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
-  const { sharedDev, index, island, overlay, devClient, preview, onEvent, requestLog } = options
+  const { sharedDev, index, island, overlay, devClient, choice, preview, onEvent, requestLog } = options
   // mariner-fe's own browser modules: before the apps, though none can take their URLs (app names have no dots)
   const builtFiles = [island, overlay].filter((file) => file !== undefined)
   // Requests a shared fleet's Vite makes below its own mount (/@vite/, /node_modules/, app files, …)
@@ -203,6 +212,14 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
       res
         .writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
         .end(req.method === 'HEAD' ? undefined : devClient.render())
+      return
+    }
+
+    if (choice && url.split('?')[0] === choice.path && (req.method === 'GET' || req.method === 'HEAD')) {
+      answeredBy(SERVER_SOURCE)
+      res
+        .writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(req.method === 'HEAD' ? undefined : DEV_CHOICE)
       return
     }
 
@@ -486,6 +503,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       },
       island: { path: islandPath, read: readIslandRuntime },
       overlay: { path: `${root}/${FILES.overlay}`, read: readOverlay },
+      choice: { path: `${root}/${MARINER_DIR}/choice` },
       devClient: {
         path: clientPath,
         render: () =>
@@ -494,6 +512,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
             refresh: refreshRuntimes(routes, root),
             url: `${url}${clientPath}`,
             overlay: { versions: appVersions(current), preview: PREVIEW_DIR },
+            island: { version: marinerPackage().json.version },
           }),
       },
       preview,

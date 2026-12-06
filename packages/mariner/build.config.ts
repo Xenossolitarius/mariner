@@ -1,4 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { defineBuildConfig } from 'obuild/config'
+import { minifySync } from 'rolldown/utils'
 
 // license: obuild now strips comments from bundled code, so THIRD-PARTY-LICENSES.md is where the
 // bundled dependencies' licenses ship; keep it a plain, readable file instead of the default .gz
@@ -17,6 +20,28 @@ const bundleOf = (input: unknown) => {
   if (/preview[\\/]+index\.ts/.test(files)) return 'preview'
   if (/overlay[\\/]+index\.ts/.test(files)) return 'overlay'
   return /worker\.ts/.test(files) ? 'workers' : 'library'
+}
+
+/**
+ * The island runtime as pages load it from a build (`sail build` copies it to `mariner-island.js` and
+ * `mariner-island-[hash].js`): `dist/island/index.mjs` (the `mariner-fe/island` entry, readable: an app's
+ * bundler minifies it, `sail dev` serves it) minified, with a sourcemap back to it (its text included). No
+ * banner and no `sourceMappingURL` comment: `sail build` adds both, with the version and the hashed name
+ */
+const minifyIsland = (pkgDir: string) => {
+  const dir = path.join(pkgDir, 'dist', 'island')
+  const result = minifySync('index.mjs', fs.readFileSync(path.join(dir, 'index.mjs'), 'utf8'), {
+    module: true,
+    compress: true,
+    mangle: { toplevel: true },
+    sourcemap: true,
+  })
+  if (result.errors.length > 0 || !result.map) {
+    throw new Error(`mariner-island.js: ${result.errors.map((error) => error.message).join('; ') || 'no sourcemap'}`)
+  }
+  fs.writeFileSync(path.join(dir, 'mariner-island.js'), `${result.code.trimEnd()}\n`)
+  const map = { ...result.map, file: 'mariner-island.js', sources: ['mariner-fe/island/index.mjs'] }
+  fs.writeFileSync(path.join(dir, 'mariner-island.js.map'), JSON.stringify(map))
 }
 
 export default defineBuildConfig({
@@ -105,6 +130,9 @@ export default defineBuildConfig({
     },
   ],
   hooks: {
+    end(ctx) {
+      minifyIsland(ctx.pkgDir)
+    },
     // obuild keeps every `#…` import external, meant for a package's own "imports" map. mariner-fe has
     // none, so a bundled dependency's internal `#…` import left external breaks the published CLI
     // (ERR_PACKAGE_IMPORT_NOT_DEFINED: chalk's `#ansi-styles` once did). Let Rolldown resolve them

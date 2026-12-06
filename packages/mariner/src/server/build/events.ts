@@ -1,4 +1,5 @@
 import type { CargoMode } from '../../config/cargo'
+import type { DeclarationTool } from '../generate-types/emitter'
 import type { LinkMode } from '../link/types'
 
 /** How bad a line of a build's output is: Vite's log types */
@@ -6,6 +7,9 @@ export type BuildLogLevel = 'info' | 'warn' | 'error'
 
 /** The task of the shared dependencies' build (`dist/{rootBase}/_shared/`) */
 export const SHARED_TASK = '_shared'
+
+/** The task of the declarations step (`--types`), in the CLI's task list */
+export const TYPES_TASK = '_types'
 
 /**
  * Why a build warned. `vite`: a warning of the app's Vite build (a plugin's, Rolldown's); `cargo`: the
@@ -15,9 +19,13 @@ export const SHARED_TASK = '_shared'
  * `link-cycle`: shared packages import each other, so those imports keep a pointer URL; `missing-file`: the
  * app's (or package's) manifest lists a file the dist dir does not have; `import-map-removed`: a pinned
  * build removed the import map an `--import-map` build left in the dist dir; `island`: `mariner-island.js`
- * (the `<mariner-island>` runtime) could not be written into the dist dir; `import-map`: a linked build's
+ * (the `<mariner-island>` runtime) could not be written into the dist dir, or an app of it was built by a
+ * newer mariner-fe than the runtime it has; `overlay`: `mariner-overlay.js` (`--overlay`) could not be
+ * written or removed; `import-map`: a linked build's
  * names-only `importmap.js` could not be written; `breaking-export`: an app no longer exports a name another
- * app of the dist dir (or its canary) imports, or imports one the other does not export (`sail check`)
+ * app of the dist dir (or its canary) imports, or imports one the other does not export (`sail check`);
+ * `breaking-type` (`--types`): a name another app imports kept with a type that app was not built against,
+ * or the reverse (`sail check --types`); `types` (`--types`): the app's declarations could not be written
  */
 export type BuildWarningCode =
   | 'vite'
@@ -29,8 +37,11 @@ export type BuildWarningCode =
   | 'missing-file'
   | 'import-map-removed'
   | 'island'
+  | 'overlay'
   | 'import-map'
   | 'breaking-export'
+  | 'breaking-type'
+  | 'types'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }
 
@@ -114,6 +125,21 @@ export type ImportMapReport = {
   error?: string
 }
 
+/**
+ * `--types`: each TypeScript app's declarations written next to its code (`navigator-[hash].d.ts`, and
+ * `imports-[hash].d.ts`: the apps it imports as its build saw them), named in its manifest's `types`
+ */
+export type TypesReport = {
+  /** `failed`: type generation could not run (no app got declarations); an app's own failure is its `types` warning */
+  status: 'written' | 'failed'
+  /** The built apps that got declarations, with the apps they were built against */
+  apps: { name: string; file: string; against: string[]; tool?: DeclarationTool }[]
+  /** The workspace's apps generated only for what the built apps import (not built now) */
+  providers: string[]
+  ms: number
+  error?: string
+}
+
 /** One app's release, recorded by the build */
 export type AppReleaseReport = {
   name: string
@@ -135,8 +161,23 @@ export type ReleasesReport = {
   /** The releases went live (false: `--no-promote`) */
   promoted: boolean
   apps: AppReleaseReport[]
+  /**
+   * The shared packages' releases (`_releases/_shared/{name}@{line}/{id}/`): a package the build changed is a
+   * new release, live for every app (`--no-promote` too: the shared dir has one build of each)
+   */
+  shared?: SharedReleaseReport[]
   ms: number
   error?: string
+}
+
+export type SharedReleaseReport = {
+  /** `vue@3` */
+  package: string
+  id: string
+  /** A record was written (false: the package's build is the live release's, or an earlier one's) */
+  recorded: boolean
+  /** The release live before the build (null: none) */
+  previous: string | null
 }
 
 /**
@@ -172,6 +213,8 @@ export type BuildReport = {
   importMap: ImportMapReport | null
   /** The releases recorded (null: `--no-release`) */
   releases: ReleasesReport | null
+  /** The declarations written: `--types` only (null without it) */
+  types: TypesReport | null
   /** Warnings no single app of this build is responsible for (a shared fleet's own, the shared dependencies') */
   warnings: SourcedWarning[]
   totals: { apps: number; built: number; failed: number; warnings: number; errors: number }
@@ -218,6 +261,10 @@ export type BuildEvent =
     }
   /** After `link` (unless `--no-release`): the release each app built was recorded, live or not */
   | { type: 'releases'; releases: ReleasesReport }
+  /** `--types`: the declarations step starts (after the shared dependencies, before the link step) */
+  | { type: 'types-start' }
+  /** Its outcome; its warnings are the apps' (on their rows) */
+  | { type: 'types-end'; types: TypesReport }
   /**
    * `--import-map` only, after `link`: the import map was written (or skipped, or failed). `warnings`: what
    * it found about the apps (range mismatches, missing navigators or shared packages), by app

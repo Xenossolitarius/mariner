@@ -5,6 +5,7 @@ import {
   cargoModes,
   createFullImportMapScript,
   createNamesOnlyImportMapScript,
+  mapRoot,
   OVERRIDE_PARAMETER,
   withChosenReleases,
 } from '../import-map/scripts'
@@ -25,10 +26,12 @@ import { JS, MIME_TYPES } from '../utils/mime'
 import { bytesOf, contentTag } from '../utils/sha256'
 import { escapeRegExp, urlBase } from '../utils/url'
 import { callCargo, type CargoLoader, createCargoCache } from './cargo-cache'
+import { releaseIndexOf } from './release-index'
 import { insideDist, type MarinerFiles } from './files'
 import { cargoLiteral, injectInlineCargo } from './inline-cargo'
 import { answerOverride } from './override'
 import type { PreviewFetch, PreviewFetchOptions } from './preview-fetch'
+import { type MarinerOrigin, originFiles } from './remote-files'
 import { createStateCache, loadServeState, type ServeState } from './state'
 
 // The serve handler: a dist dir answered as `(Request) => Promise<Response>`, on any runtime with fetch's
@@ -63,7 +66,18 @@ export type MarinerHandlerOptions = {
    * it). Give `cargo` with them
    */
   files?: MarinerFiles
-  /** How a `cargo.js` is imported, with `files` (with `dist`: Node's `import()`, once per version of the file) */
+  /**
+   * Or the dir on another server, read over fetch: a static host, a bucket, a CDN (`{dist}/{rootBase}` as
+   * uploaded: `https://static.example.com/cdn/`), with how to read it (`{ url, headers }`: an `Authorization`
+   * for a private bucket). The handler in front of it (at the edge) chooses the releases. It never imports
+   * code from the origin: runtime and inline cargo run from `cargo` (the cargo modules, bundled with the
+   * server), and without it their data is `null`
+   */
+  origin?: MarinerOrigin
+  /**
+   * How a `cargo.js` is imported, with `files` or `origin` (with `dist`: Node's `import()`, once per version of
+   * the file). With `origin`, a cargo is there when this resolves for its path
+   */
   cargo?: CargoLoader
   /** The URL path the dir is served under (`sail build --rootBase`): `cdn` for `/cdn/…`; default none */
   rootBase?: string
@@ -88,6 +102,12 @@ export type MarinerHandlerOptions = {
   releaseTtl?: number
   /** `sail serve --preview`: the preview pages at `/{rootBase}/_preview/…` (Node only; off by default) */
   preview?: boolean | MarinerPreviewOptions
+  /**
+   * `sail serve --release-index`: `/{rootBase}/_mariner/releases` answers each app's versions (live, canary,
+   * every release kept: the names they export and import, their declarations' files; no cargo), so `sail
+   * check --against <url>` sees canaries and releases. Off by default (404)
+   */
+  releaseIndex?: boolean
   /**
    * Mariner's CORS (default on): any origin may load the files, a request with an `Origin` gets it back with
    * credentials allowed, every answer varies by `Origin`, preflights are answered. Off: no CORS headers at all
@@ -187,6 +207,14 @@ export type HandlerParts = {
 
 const noCargo: CargoLoader = () => Promise.reject(new Error('the handler was given files without a cargo loader'))
 
+/** What of a request a response made for it reads besides the overrides' header and cookie */
+type RequestReads = { query: boolean; seed: boolean }
+const CARGO_DATA_READS: RequestReads = { query: false, seed: true }
+const INLINE_NAVIGATOR_READS: RequestReads = { query: true, seed: true }
+const INLINE_COPY_READS: RequestReads = { query: false, seed: false }
+/** No cargo run (HEAD, or a release without one): the data is `null` */
+const NO_RUN = { literal: 'null', failed: false }
+
 /**
  * The handler of a built dist dir, as `sail serve` answers it: the apps' files (content-hashed ones
  * immutable), `navigator.js` and the import maps of the release each request runs (an override, a canary, the
@@ -195,11 +223,13 @@ const noCargo: CargoLoader = () => Promise.reject(new Error('the handler was giv
  * `dist` with `parts.disk`
  */
 export const createHandler = (options: MarinerHandlerOptions, parts: HandlerParts = {}): MarinerHandler => {
-  if (!options.files && !parts.disk) {
+  const sources = [options.dist, options.files, options.origin].filter((source) => source !== undefined)
+  if (sources.length > 1) throw new Error('[mariner] Give the handler one of dist, files and origin')
+  if (!options.files && !options.origin && !parts.disk) {
     throw new Error('[mariner] A dist dir on disk needs createMarinerHandler (mariner-fe/server): else give files')
   }
-  const disk = options.files ? null : parts.disk!(options.dist ?? 'dist', options.rootBase ?? '')
-  const files = options.files ?? disk!.files
+  const disk = options.files || options.origin ? null : parts.disk!(options.dist ?? 'dist', options.rootBase ?? '')
+  const files = options.origin ? originFiles(options.origin, options.cargo) : (options.files ?? disk!.files)
   const load = options.cargo ?? disk?.cargo ?? noCargo
   const root = urlBase(options.rootBase)
   const overrides = options.overrides === true
@@ -207,6 +237,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const accept = secret ? signedRelease(secret) : plainRelease
   const cors = options.cors !== false
   const overridePath = `${root}/${MARINER_DIR}/override`
+  const choicePath = `${root}/${MARINER_DIR}/choice`
+  const releaseIndexPath = `${root}/${MARINER_DIR}/releases`
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
   const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${FILES.cargo}\\.js$`)
@@ -220,6 +252,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const releaseCargo = createCargoCache(load, 32)
   const state = createStateCache(async () => {
     const read = await loadServeState(files, options.canary)
+    files.immutable?.(read.immutable)
     // Only the cargo files the dir still has stay
     liveCargo.keep(new Set([...read.cargo].map((app) => `${app}/${FILES.cargo}.js`)))
     releaseCargo.keep(
@@ -238,6 +271,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const lastRuns = new Map<string, PanelCargoRun>()
   // What a cache rule left unkeyed, said once per path
   const warned = new Set<string>()
+  // With an origin: the apps whose cargo this server does not have, said once each
+  const missingCargo = new Set<string>()
+  const cargoMissing = (app: string, mode: string, file: string) => {
+    if (missingCargo.has(app)) return
+    missingCargo.add(app)
+    console.warn(
+      `[mariner] ${app} has ${mode} cargo, but this server has no ${file}: a handler over an origin never imports code from it, so the data is null. Give the handler the cargo modules (cargo; the Nitro module bundles them), or build ${app} with build cargo`,
+    )
+  }
 
   /**
    * Runs a cargo module for a request: its data as a JavaScript literal, `null` when it fails (or its data
@@ -261,6 +303,14 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const ms = Math.round(performance.now() - started)
     lastRuns.set(app, { data, ms, at: Date.now(), ...(error !== undefined && { error }) })
     return { literal, failed: error !== undefined }
+  }
+
+  /** An inline cargo release's run: its cargo's data, or `null` when there is none (over an origin: said) */
+  const inlineRun = async (app: string, file: string, live: boolean) => {
+    if (await files.stat(file)) return runRequestCargo(app, file, live ? liveCargo : releaseCargo)
+    if (!options.origin) return NO_RUN
+    cargoMissing(app, 'inline', file)
+    return { literal: 'null', failed: true }
   }
 
   const loadPreview = parts.preview
@@ -298,19 +348,22 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     return !!served && !!canary && canary.release !== served.live && served.records.has(canary.release)
   }
 
-  /** What a response the release choice decides reads that the cache in front does not key */
-  const unkeyed = (cached: MarinerCacheKey, current: ServeState, app: string, inline: boolean) => {
+  /**
+   * What a response the release choice decides reads that the cache in front does not key. `reads`: the query
+   * (an inline cargo `navigator.js`), the canary seed (all but an inline release's copy)
+   */
+  const unkeyed = (cached: MarinerCacheKey, current: ServeState, app: string, reads: RequestReads) => {
     const cookie = (name: string) => cached.cookies === true || cached.cookies.includes(name)
     const query = (name: string) => cached.query === true || cached.query.includes(name)
     const missing: string[] = []
     if (overrides) {
       if (!cached.headers.includes(RELEASE_HEADER)) missing.push(`the ${RELEASE_HEADER} header`)
       if (!cookie(RELEASE_COOKIE)) missing.push(`the ${RELEASE_COOKIE} cookie`)
-      if (inline && !query(OVERRIDE_PARAMETER)) missing.push(`?${OVERRIDE_PARAMETER}=`)
+      if (reads.query && !query(OVERRIDE_PARAMETER)) missing.push(`?${OVERRIDE_PARAMETER}=`)
     }
-    if (canaryOn(current, app)) {
+    if (reads.seed && canaryOn(current, app)) {
       if (!cookie(SEED_COOKIE)) missing.push(`the ${SEED_COOKIE} cookie`)
-      if (inline && !query(SEED_COOKIE)) missing.push(`?${SEED_COOKIE}=`)
+      if (reads.query && !query(SEED_COOKIE)) missing.push(`?${SEED_COOKIE}=`)
     }
     return missing
   }
@@ -438,9 +491,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
      * A response made for this request (`cargo-data.js`, an inline cargo `navigator.js`): never kept, or under a
      * cache that keys everything its choice read (and when it set no cookie and its cargo ran), left to it
      */
-    const perRequest = (body: Uint8Array, app: string, inline: boolean, failed: boolean) => {
+    const perRequest = (body: Uint8Array, app: string, reads: RequestReads, failed: boolean) => {
       headers.set('Content-Type', JS)
-      const missing = cached ? unkeyed(cached, current, app, inline) : []
+      const missing = cached ? unkeyed(cached, current, app, reads) : []
       if (cached && missing.length === 0 && !failed && !drewSeed()) headers.delete('Vary')
       else {
         headers.set('Cache-Control', 'no-store')
@@ -462,6 +515,28 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const file = insideDist(record.app, record.manifest.entry)
       const [body, info] = file ? await Promise.all([files.read(file), files.stat(file)]) : [null, null]
       return body ? { body, etag: info?.etag } : null
+    }
+
+    /**
+     * An inline cargo release's copy of its navigator.js (`navigator-[hash].js`, `copies`: the releases with that
+     * code): the code with the data of a release that has it and that the request runs or may run (an override it
+     * names, the live release, the canary's), from that release's cargo; another release's copy gets `null`, as
+     * a URL alone never runs a release's cargo. Made per request, as navigator.js is: never immutable
+     */
+    const inlineCopy = async (file: string, copies: ReleaseRecord[]) => {
+      const app = copies[0].app
+      const served = current.apps.get(app)
+      const code = served ? await files.read(file) : null
+      if (!served || !code) return empty(404)
+      const canary = canaryOn(current, app) ? served.canary!.release : undefined
+      const runs = [header?.get(app), cookie?.get(app), served.live ?? undefined, canary]
+        .map((id) => copies.find((record) => record.id === id))
+        .find((record) => record !== undefined)
+      const live = runs?.id === served.live
+      const cargoFile = live ? `${app}/${FILES.cargo}.js` : `${FILES.releasesDir}/${app}/${runs?.id}/${FILES.cargo}.js`
+      // HEAD runs no cargo
+      const run = head || !runs?.cargo ? NO_RUN : await inlineRun(app, cargoFile, live)
+      return perRequest(injectInlineCargo(code, run.literal), app, INLINE_COPY_READS, run.failed)
     }
 
     if (pathname === overridePath) {
@@ -503,7 +578,12 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const mode = (fromRelease ? record?.manifest : served?.manifest)?.cargo
       if (mode !== 'inline' && mode !== 'build' && (await files.stat(file))) {
         const run = await runRequestCargo(app, file, fromRelease ? releaseCargo : liveCargo)
-        return perRequest(bytesOf(`export default ${run.literal};\n`), app, false, run.failed)
+        return perRequest(bytesOf(`export default ${run.literal};\n`), app, CARGO_DATA_READS, run.failed)
+      }
+      // Over an origin, a runtime cargo the server does not have: null, never the origin's code
+      if (options.origin && mode === 'runtime') {
+        cargoMissing(app, mode, file)
+        return perRequest(bytesOf('export default null;\n'), app, CARGO_DATA_READS, true)
       }
     }
 
@@ -526,11 +606,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
           keepSeed()
           const file = live ? `${app}/${FILES.cargo}.js` : `${FILES.releasesDir}/${app}/${chosen!.id}/${FILES.cargo}.js`
           // HEAD runs no cargo: it gets the headers alone
-          const run =
-            !head && (await files.stat(file))
-              ? await runRequestCargo(app, file, live ? liveCargo : releaseCargo)
-              : { literal: 'null', failed: false }
-          return perRequest(injectInlineCargo(code, run.literal), app, true, run.failed)
+          const run = head ? NO_RUN : await inlineRun(app, file, live)
+          return perRequest(injectInlineCargo(code, run.literal), app, INLINE_NAVIGATOR_READS, run.failed)
         }
       }
       if (choice && choice.id !== served.live) {
@@ -542,21 +619,63 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       keepSeed()
     }
 
-    const mapMatch = importMapFile.exec(pathname)
-    if (mapMatch && current.map) {
-      // The import map: the releases the request runs, for every app at once (cross-app imports included).
-      // Each is named by its content-hashed entry, the live one too: a module script of another origin
-      // fetches without cookies, so a stable navigator.js URL would be chosen again, without the seed
-      // (an inline cargo release: its navigator.js, with the choice in its URL)
+    /**
+     * The release the request runs of every app (each with its record), and the URLs an inline cargo
+     * release goes by (app → `navigator.js` with the choice in its query)
+     */
+    const chooseAll = () => {
       const chosen = new Map<string, ReleaseRecord>()
+      const why = new Map<string, ReleaseChoice['why']>()
       const inline: Record<string, string> = {}
       for (const [app, served] of current.apps) {
         const choice = choose(app)
         const record = served.records.get(choice?.id ?? '')
         if (!choice || !record) continue
         chosen.set(app, record)
+        why.set(app, choice.why)
         if (record.manifest.cargo === 'inline') inline[app] = inlineEntry(app, choice)
       }
+      return { chosen, why, inline }
+    }
+
+    if (pathname === releaseIndexPath) {
+      if (options.releaseIndex !== true) return empty(404)
+      headers.set('Content-Type', MIME_TYPES['.json'])
+      headers.set('Cache-Control', 'no-store')
+      return new Response(head ? null : JSON.stringify(releaseIndexOf(current)), { status: 200, headers })
+    }
+
+    if (pathname === choicePath) {
+      // The releases the request runs, for the island runtime on a page without an import map (it asks with
+      // credentials, so the cookies come: a module import of another origin sends none). An app the request
+      // could get another release of (an override, a canary on) is named by its entry, relative to the dir;
+      // the others load their navigator.js, as before (one module per app, whoever imports it)
+      const { chosen, why, inline } = chooseAll()
+      keepSeed()
+      const entries: Record<string, string> = {}
+      for (const [app, record] of chosen) {
+        if (why.get(app) === 'live' && !canaryOn(current, app)) continue
+        entries[app] = `${app}/${mapEntry(app, record, inline).entry}`
+      }
+      const body = JSON.stringify({
+        version: 1,
+        entries,
+        releases: Object.fromEntries([...chosen].map(([app, record]) => [app, record.id])),
+        cargo: chosenCargo(current, chosen),
+      })
+      headers.set('Content-Type', MIME_TYPES['.json'])
+      headers.set('Cache-Control', 'no-store')
+      headers.set('Vary', releaseVary)
+      return new Response(head ? null : body, { status: 200, headers })
+    }
+
+    const mapMatch = importMapFile.exec(pathname)
+    if (mapMatch && current.map) {
+      // The import map: the releases the request runs, for every app at once (cross-app imports included).
+      // Each is named by its content-hashed entry, the live one too: a module script of another origin
+      // fetches without cookies, so a stable navigator.js URL would be chosen again, without the seed
+      // (an inline cargo release: its navigator.js, with the choice in its URL)
+      const { chosen, inline } = chooseAll()
       keepSeed()
       // ?mariner= only with overrides on and no secret: a static script cannot check a signature
       const kind = mapMatch[1] as 'js' | 'json'
@@ -570,6 +689,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const file = insideDist(pathname.slice(root.length))
     // Checked again on the resolved path: `/app1/x%2f..%2fcargo.js` only becomes `app1/cargo.js` here
     if (file && isServerOnly(file)) return empty(404)
+    const copies = file ? current.inlineCopies.get(file) : undefined
+    if (copies) return inlineCopy(file!, copies)
     const info = file ? await files.stat(file) : null
     const content = file && info ? await files.read(file) : null
     if (!file || !info || !content) return empty(404)
@@ -599,6 +720,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   })
 }
 
+/** The cargo mode of each app's chosen release (else its live manifest's), for the page: the apps with a cargo */
+const chosenCargo = (current: ServeState, chosen: Map<string, ReleaseRecord>) =>
+  cargoModes(
+    [...current.apps].map(([app, served]) => ({
+      name: app,
+      cargo: (chosen.get(app)?.manifest ?? served.manifest)?.cargo ?? null,
+    })),
+  )
+
 /**
  * The import map for a request: the names-only map of a linked dir (the chosen releases as `chosen`, its URLs
  * built in the page) or the full map (the chosen releases mapped in, with their integrity)
@@ -616,15 +746,13 @@ const importMapBody = (
   // The id of each app's release, for the page's measures and errors (window.__MARINER__.releases)
   const running = Object.fromEntries([...chosen].map(([app, record]) => [app, record.id]))
   // The cargo mode of each app's release (the island preloads a runtime app's cargo-data.js)
-  const cargo = cargoModes(
-    [...current.apps].map(([app, served]) => ({
-      name: app,
-      cargo: (chosen.get(app)?.manifest ?? served.manifest)?.cargo ?? null,
-    })),
-  )
+  const cargo = chosenCargo(current, chosen)
+  // The island runtime and the overlay (with the releases as the dir has them now), as the dir's map has them
+  const page = { island: current.island, overlay: current.overlay }
   if (current.map === 'names-only') {
     if (kind === 'json') return null // a linked dir has no importmap.json
     return createNamesOnlyImportMapScript({
+      ...page,
       apps: current.namesOnlyApps,
       ...(overrides && { releases: current.entries }),
       chosen: Object.fromEntries([...chosen].map(([app, record]) => [app, mapEntry(app, record, inline).entry])),
@@ -641,5 +769,8 @@ const importMapBody = (
   )
   return kind === 'json'
     ? JSON.stringify(map, null, 2) + '\n'
-    : createFullImportMapScript(map, overrides ? current.fullEntries : undefined, current.dirs, running, cargo)
+    : createFullImportMapScript(map, overrides ? current.fullEntries : undefined, current.dirs, running, cargo, {
+        ...page,
+        root: mapRoot(current.dirs, `${root}/`),
+      })
 }

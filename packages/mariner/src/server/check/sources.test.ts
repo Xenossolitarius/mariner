@@ -49,6 +49,50 @@ describe('distVersions', () => {
       { app: 'shared', version: 'canary v3', origin: 'dist', exports: [] },
     ])
   })
+
+  it('with releases (--all-releases): every other release the dir keeps, as `release {id}`', () => {
+    writeJson('shared/mariner-manifest.json', manifest('shared', ['pinia'], { release: { id: 'v2', at: 'x' } }))
+    const record = (id: string, exports: string[]) =>
+      writeJson(`_releases/shared/${id}/release.json`, {
+        app: 'shared',
+        id,
+        at: `2026-12-0${id.slice(1)}T10:00:00.000Z`,
+        manifest: manifest('shared', exports),
+      })
+    record('v1', ['pinia', 'old'])
+    record('v2', ['pinia'])
+    record('v3', [])
+    writeJson('_releases/shared/canary.json', { release: 'v3', share: 10 })
+
+    expect(distVersions(distRoot, 'dist', { releases: true }).map((version) => version.version)).toEqual([
+      'live',
+      'canary v3',
+      'release v1',
+    ])
+  })
+
+  it("with types: each version's declarations and what it was built against, from its manifest's files", () => {
+    const against = "declare module 'navigator:shared' {\n\n  export const pinia: number;\n}\n"
+    fs.mkdirSync(path.join(distRoot, 'app1'), { recursive: true })
+    fs.writeFileSync(path.join(distRoot, 'app1/navigator-aaaaaaaa.d.ts'), 'export declare const navigator: number;\n')
+    fs.writeFileSync(path.join(distRoot, 'app1/imports-bbbbbbbb.d.ts'), against)
+    const types = { file: 'navigator-aaaaaaaa.d.ts', against: { file: 'imports-bbbbbbbb.d.ts', apps: ['shared'] } }
+    writeJson('app1/mariner-manifest.json', manifest('app1', ['navigator'], { types }))
+    // Named but not there (a merged dir that lost it): no declarations
+    writeJson(
+      'app2/mariner-manifest.json',
+      manifest('app2', ['navigator'], { types: { file: 'navigator-cccccccc.d.ts' } }),
+    )
+
+    const [app1, app2] = distVersions(distRoot, 'dist', { types: true })
+    expect(app1.types).toEqual({
+      declarations: 'export declare const navigator: number;\n',
+      against: { shared: "declare module 'navigator:shared' {\n\n  export const pinia: number;\n}" },
+    })
+    expect(app2.types).toBeUndefined()
+    // Without types: none read
+    expect(distVersions(distRoot)[0].types).toBeUndefined()
+  })
 })
 
 describe('deployedVersions', () => {
@@ -75,12 +119,58 @@ describe('deployedVersions', () => {
 
     expect(versions.map((version) => `${version.app}:${version.origin}`)).toEqual(['app2:deployed', 'shared:deployed'])
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      // A static host: no release index (sail serve --release-index), so the live apps by their manifests
+      'https://cdn.test/mfe/_mariner/releases',
       'https://cdn.test/mfe/importmap.json',
       'https://cdn.test/mfe/importmap.js',
       'https://cdn.test/mfe/app1/mariner-manifest.json',
       'https://cdn.test/mfe/app2/mariner-manifest.json',
       'https://cdn.test/mfe/shared/mariner-manifest.json',
     ])
+  })
+
+  it('a server with a release index (sail serve --release-index): live, canary and, with releases, every release', async () => {
+    const indexed = (exports: string[], types?: unknown) => ({ name: 'x', exports, ...(types ? { types } : {}) })
+    const index = {
+      version: 1,
+      apps: {
+        shared: {
+          manifest: indexed(['pinia'], { file: 'navigator-aaaaaaaa.d.ts' }),
+          live: 'v2',
+          canary: { release: 'v3', share: 10 },
+          releases: [
+            { id: 'v1', at: 'a', manifest: indexed(['pinia', 'old']) },
+            { id: 'v2', at: 'b', manifest: indexed(['pinia'], { file: 'navigator-aaaaaaaa.d.ts' }) },
+            { id: 'v3', at: 'c', manifest: indexed([]) },
+          ],
+        },
+      },
+    }
+    const served: Record<string, string> = {
+      'https://cdn.test/mfe/_mariner/releases': JSON.stringify(index),
+      'https://cdn.test/mfe/shared/navigator-aaaaaaaa.d.ts': 'export declare const pinia: number;\n',
+    }
+    const fetcher = vi.fn(async (url: string) => ({
+      ok: url in served,
+      status: url in served ? 200 : 404,
+      text: async () => served[url] ?? '',
+    }))
+
+    const versions = await deployedVersions('https://cdn.test/mfe', ['app1'], fetcher, { types: true, releases: true })
+    expect(versions.map((version) => [version.app, version.version, version.exports])).toEqual([
+      ['shared', 'live', ['pinia']],
+      ['shared', 'release v1', ['pinia', 'old']],
+      ['shared', 'canary v3', []],
+    ])
+    expect(versions[0].types).toEqual({ declarations: 'export declare const pinia: number;\n', against: {} })
+    // The index names every app: no import map, no manifest fetched
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      'https://cdn.test/mfe/_mariner/releases',
+      'https://cdn.test/mfe/shared/navigator-aaaaaaaa.d.ts',
+    ])
+    // Without releases: live and canary
+    const live = await deployedVersions('https://cdn.test/mfe', [], fetcher)
+    expect(live.map((version) => version.version)).toEqual(['live', 'canary v3'])
   })
 
   it('fails on a path that is not there, a network error and a manifest that is not JSON', async () => {

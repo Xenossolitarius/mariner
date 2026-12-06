@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import type { MarinerIslandElement } from '../island/element'
-import { parsePropsInput, recordErrors, resetPanel, startPreviewPanel, PANEL_TAG, type PanelConfig } from './panel'
+import {
+  type IslandTimings,
+  parsePropsInput,
+  recordErrors,
+  resetPanel,
+  startPreviewPanel,
+  PANEL_TAG,
+  type PanelConfig,
+  takeMeasures,
+} from './panel'
 
 const config: PanelConfig = {
   mode: 'dev',
@@ -60,7 +69,62 @@ describe('parsePropsInput', () => {
   })
 })
 
+describe('takeMeasures', () => {
+  it("keeps each island's last import, mount, update and unmount, by the id its measures name", () => {
+    const timings: IslandTimings = new Map()
+    const entry = (name: string, duration: number, detail: unknown) =>
+      ({ name, duration, detail, entryType: 'measure' }) as unknown as PerformanceMeasure
+    const changed = takeMeasures(timings, [
+      entry('mariner:app1:import', 12.34, { app: 'app1', src: '/app1/navigator.js', id: 'one' }),
+      entry('mariner:app1:mount', 4.06, { app: 'app1', instance: 1, id: 'one' }),
+      entry('mariner:app1:update', 1, { app: 'app1', instance: 1, id: 'one' }),
+      entry('mariner:app1:update', 2.25, { app: 'app1', instance: 1, id: 'one' }),
+      entry('mariner:app2:mount', 3, { app: 'app2', instance: 1, id: 'two' }),
+      // No id (an element without one), another phase, not Mariner's: left out
+      entry('mariner:app2:mount', 9, { app: 'app2', instance: 2 }),
+      entry('mariner:app2:render', 9, { id: 'two' }),
+      entry('other', 9, { id: 'two' }),
+    ])
+    expect([...changed]).toEqual(['one', 'two'])
+    expect(Object.fromEntries([...timings].map(([id, phases]) => [id, Object.fromEntries(phases)]))).toEqual({
+      one: { import: 12.3, mount: 4.1, update: 2.3 },
+      two: { mount: 3 },
+    })
+  })
+})
+
 describe('startPreviewPanel', () => {
+  it("shows each island's last measures next to its props, as they come", async () => {
+    performance.clearMeasures()
+    performance.measure('mariner:app1:mount', {
+      start: 0,
+      duration: 4,
+      detail: { app: 'app1', id: 'mariner-preview-app1-1' },
+    })
+    const root = page(island('app1') + island('app1', 2))
+    const timings = (id: string) =>
+      [...root.querySelectorAll(`[data-island="${id}"] .timings [data-phase]`)].map((span) => span.textContent)
+    expect(root.querySelector('[data-island="mariner-preview-app1-1"] .timings')!.getAttribute('aria-label')).toBe(
+      'Measures of mariner-preview-app1-1',
+    )
+    expect(timings('mariner-preview-app1-1')).toEqual(['mount 4 ms'])
+    expect(timings('mariner-preview-app1-2')).toEqual([])
+
+    performance.measure('mariner:app1:import', {
+      start: 0,
+      duration: 10,
+      detail: { app: 'app1', id: 'mariner-preview-app1-2' },
+    })
+    performance.measure('mariner:app1:update', {
+      start: 0,
+      duration: 1.5,
+      detail: { app: 'app1', id: 'mariner-preview-app1-1' },
+    })
+    await vi.waitFor(() => expect(timings('mariner-preview-app1-1')).toEqual(['mount 4 ms', 'update 1.5 ms']))
+    expect(timings('mariner-preview-app1-2')).toEqual(['import 10 ms'])
+    performance.clearMeasures()
+  })
+
   it("gives its styles the page's CSP nonce (Vite's meta tag), when there is one", () => {
     expect(page(island('app1')).querySelector('style')!.hasAttribute('nonce')).toBe(false)
     resetPanel()

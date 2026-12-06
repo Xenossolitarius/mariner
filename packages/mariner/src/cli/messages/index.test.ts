@@ -39,6 +39,8 @@ import {
   SELECTION_HINT,
   PORT_HINT,
   NEXT_TIME,
+  LINKED_DIST,
+  ALREADY_LINKED,
 } from './index'
 import { isInteractive } from '../ui/terminal'
 import { stripVTControlCharacters } from 'node:util'
@@ -154,6 +156,24 @@ describe('CLI messages', () => {
   describe('SELECTED_MODE_MESSAGE', () => {
     it('returns a message with the mode', () => {
       expect(SELECTED_MODE_MESSAGE('staging')).toContain('Selected mode: staging')
+    })
+  })
+
+  describe('sail link', () => {
+    const result = {
+      apps: ['app1'],
+      ownPins: [] as string[],
+      packages: ['vue@3'],
+      pinned: 2,
+      changed: ['app1/navigator.js'],
+    }
+    it('counts the apps and packages it links, and names an app it leaves on the shared packages of its build', () => {
+      expect(stripVTControlCharacters(LINKED_DIST('dist', result))).toBe(
+        'Linked dist: 2 imports pinned, 1 module rewritten (1 app, 1 shared package)',
+      )
+      expect(stripVTControlCharacters(ALREADY_LINKED('dist', { ...result, ownPins: ['app2'] }))).toBe(
+        'dist is linked: nothing to change (2 imports pinned, 1 app, 1 shared package; left on the shared packages of its build: app2)',
+      )
     })
   })
 

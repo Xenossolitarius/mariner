@@ -146,7 +146,7 @@ It runs at once and adds two things:
 - When a React app runs (a Vite server with `@vitejs/plugin-react` or `-swc`), what React Fast Refresh needs before the app loads: the globals plugin-react's modules check, and every React app's refresh runtime (`/app3/@react-refresh`, a shared fleet's once) injected into React's global hook. Without a React app, none of it
 - The [dev overlay](#the-dev-overlay), hidden: what it shows is recorded from here on, and its code loads the first time it opens
 
-It is the URL of an [`--import-map` build's](./import-maps) `importmap.js`, so a page loads the same tag in development and against such a build. It loads nothing else: the island runtime is a tag of its own (`/mariner-island.js`), in development and in production alike. On a page that runs [es-module-shims in shim mode](./import-maps#es-module-shims) the map goes in as an `importmap-shim`, as a build's does.
+It is the URL of an [`--import-map` build's](./import-maps) `importmap.js`, so a page loads the same tag in development and against such a build. It loads nothing else: the island runtime is a tag of its own (`/mariner-island.js`), in development and in production alike; `window.__MARINER__.island` names it (`{ url, version }`, the readable runtime), as a build's map names its hashed copy. The map's text goes in through the [Trusted Types](./csp#trusted-types) policy `mariner`, and on a page without `<meta property="csp-nonce">` the script adds one with the nonce it found (Vite's dev client reads the apps' style nonce from there only). On a page that runs [es-module-shims in shim mode](./import-maps#es-module-shims) the map goes in as an `importmap-shim`, as a build's does.
 
 ### The Dev Overlay
 
@@ -161,7 +161,11 @@ It shows, for each app whose navigator the page loaded:
 
 Then the apps running that the page has not loaded, the last errors (`mariner:error` from the adapters and `mariner-island:error` from islands, once per error, with the app, the phase and the release when known; <kbd>Clear</kbd> empties them), and the page's `mariner:*` measures, newest first.
 
-`importmap.js` records all of it from the moment it runs, before any app: errors that happen before you open the overlay are there when you do. The overlay itself is a module (`/mariner-overlay.js`) that loads the first time it opens, into a shadow root (the page's CSS and the overlay's never meet), with the page's [CSP nonce](./csp) on its script and its `<style>`. It is for development only: `sail build` writes no overlay, and a build's `importmap.js` has no shortcut.
+`importmap.js` records all of it from the moment it runs, before any app: errors that happen before you open the overlay are there when you do. The overlay itself is a module (`/mariner-overlay.js`) that `importmap.js` loads with `import()` the first time it opens (no script element: the nonce of `importmap.js` trusts it, and [Trusted Types](./csp#trusted-types) have nothing to check), into a shadow root (the page's CSS and the overlay's never meet), with the page's [CSP nonce](./csp) on its `<style>`.
+
+#### On a Build
+
+A build has no overlay unless it asks for one: [`sail build --overlay`](./building#the-overlay-on-a-build) writes `mariner-overlay.js` into the dist dir and an `importmap.js` that opens it the same way (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>, `?mariner-overlay`). Without the flag (the default) the map has no shortcut and no recorder, and a URL alone opens nothing, so production stays as it was. On a build the overlay shows each app's [releases](./releases) where `sail dev`'s shows the cargo: the live one, a canary and its share, the newest ten the dir keeps, and the one this page runs (`this page`), with the errors, islands and measures as in development.
 
 ### Several React Apps
 
@@ -400,8 +404,8 @@ When a TypeScript app's navigator changes, or a file its declarations come from 
 
 - Only the app that changed is generated, with any app whose files are newer than `.mariner/mariner.d.ts` (changed while `sail dev` was not running): once the file is written, every block in it is as new as its app's files, so [`sail doctor`](../api/cli#sail-doctor)'s "types older than a navigator" check keeps its meaning
 - An app that fails (an import that does not resolve) keeps its last declarations; nothing is written when no app succeeded, so the file's age still shows it is behind
-- Styles, `.vue` components (typed through their shim, not their props) and files outside the app's imports never start one; packages, `navigator:*` and path aliases stay imports in the declarations, so their changes do not either
-- It costs a worker for about 150 ms per change (types are bundled as `sail generate` does), so it is on by default; `sail dev --no-types` turns it off, and `t` still generates on demand
+- A `.vue` component the navigator's imports reach starts one too (its props are in the declarations, see [`.vue` Components](./type-generation#vue-components)); styles and files outside the app's imports never do; packages, `navigator:*` and path aliases stay imports in the declarations, so their changes do not either
+- It costs a worker for about 150 ms per change (types are bundled as `sail generate` does; an app with `.vue` components about 400 ms with Golar), so it is on by default; `sail dev --no-types` turns it off, and `t` still generates on demand
 
 Without a terminal there are no shortcuts: the dev server never reads stdin and never switches the terminal to raw mode, so it runs the same under a process manager, in CI or in a test runner. On exit (`q`, <kbd>Ctrl</kbd>+<kbd>C</kbd>) the terminal is restored.
 

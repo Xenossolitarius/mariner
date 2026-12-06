@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DevOverlayPage } from '../preview/shared'
-import { marinerMeasures, mountedInstances, OVERLAY_TAG, startOverlay } from './overlay'
+import { marinerMeasures, mountedInstances, OVERLAY_TAG, releasesLine, startOverlay } from './overlay'
 
 type Page = { __MARINER__?: { releases?: Record<string, string>; dev?: DevOverlayPage } }
 const page = window as unknown as Page
 
 const devPage = (overrides: Partial<DevOverlayPage> = {}): DevOverlayPage => {
   const dev: DevOverlayPage = {
+    mode: 'dev',
     dir: 'http://localhost:3000/',
     apps: ['app1', 'app2', 'app3'],
     versions: { app1: '1.2.0', app3: '0.4.0' },
@@ -158,6 +159,64 @@ describe('startOverlay', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it("a build's overlay shows each app's releases in place of the cargo: live, canary, the one the page runs", () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    devPage({
+      open: true,
+      mode: 'build',
+      versions: {},
+      preview: undefined,
+      history: {
+        app1: {
+          live: 'r2',
+          canary: { release: 'r3', share: 10 },
+          recent: [
+            { id: 'r3', at: '2026-12-03T10:00:00.000Z' },
+            { id: 'r2', at: '2026-12-02T10:00:00.000Z' },
+            { id: 'r1', at: '2026-12-01T10:00:00.000Z' },
+          ],
+        },
+      },
+    })
+    page.__MARINER__!.releases = { app1: 'r3', app3: 'x' }
+    measure('mariner:app1:mount', { app: 'app1', instance: 1 })
+    measure('mariner:app3:mount', { app: 'app3', instance: 1 })
+    try {
+      startOverlay()
+      expect(text('header strong')).toBe('Mariner')
+      expect(shadow().querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Mariner overlay')
+      expect(text('[data-app="app1"] [data-release]')).toBe('release r3')
+      expect(text('[data-app="app1"] [data-history]')).toBe('live r2 · canary r3 (10%)')
+      expect(text('[data-app="app1"] summary')).toBe('Releases (3)')
+      const rows = [...shadow().querySelectorAll('[data-app="app1"] [data-release-id]')]
+      expect(
+        rows.map((row) => [
+          row.getAttribute('data-release-id'),
+          [...row.querySelectorAll('.tag')].map((tag) => tag.textContent),
+        ]),
+      ).toEqual([
+        ['r3', ['canary 10%', 'this page']],
+        ['r2', ['live']],
+        ['r1', []],
+      ])
+      expect(rows[0].hasAttribute('data-running')).toBe(true)
+      // An app the map knows no release of
+      expect(text('[data-app="app3"] [data-history]')).toBe('No releases recorded')
+      // No cargo: nothing to read from a preview server
+      expect(shadow().querySelector('[data-action="cargo"]')).toBeNull()
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('says the live release and a canary in one line', () => {
+    expect(releasesLine(undefined)).toBe('No releases recorded')
+    expect(releasesLine({ live: null, canary: null, recent: [] })).toBe('no live release')
+    expect(releasesLine({ live: 'a', canary: null, recent: [] })).toBe('live a')
   })
 
   it('close asks importmap.js to hide it (remembered for the tab)', () => {

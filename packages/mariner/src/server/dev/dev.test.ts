@@ -397,6 +397,21 @@ describe('createHandler', () => {
     })
   })
 
+  describe('release choice (_mariner/choice)', () => {
+    it('answers that every app loads its navigator.js: dev has no releases', () => {
+      const res = mockRes()
+      createHandler([mockRoute('/cdn/app1')], { choice: { path: '/cdn/_mariner/choice' } })(
+        mockReq('/cdn/_mariner/choice'),
+        res,
+      )
+      expect(res.writeHead).toHaveBeenCalledWith(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      })
+      expect(JSON.parse(String(res.end.mock.calls[0][0]))).toEqual({ version: 1, entries: {}, releases: {} })
+    })
+  })
+
   describe('dev import map (importmap.js)', () => {
     const devClient = (render = vi.fn(() => '/* client */')) => ({ path: '/cdn/importmap.js', render })
 

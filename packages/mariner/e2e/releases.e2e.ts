@@ -182,6 +182,96 @@ for (const { label, origin, root } of SERVERS) {
   })
 }
 
+// The overlay of a build: the --import-map dir was built with --overlay (and a canary promoted since: the map
+// keeps it), the linked one without (the default). On a build it lists the releases in place of the cargo
+test.describe('releases — the overlay of a build (sail build --overlay)', () => {
+  const MAP = 'http://localhost:4401/e2e-releases-map'
+  const LINKED = 'http://localhost:4400/e2e-releases'
+  const overlayPage = (base: string) => `<!doctype html>
+    <script src="${base}/importmap.js"></script>
+    <script type="module">
+      import { MARINER_GLOBAL_VARIABLE } from 'navigator:envs'
+      document.body.dataset.ran = MARINER_GLOBAL_VARIABLE
+    </script>`
+  const overlayRequests = (page: Page) => {
+    const urls: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.endsWith('/mariner-overlay.js')) urls.push(request.url())
+    })
+    return urls
+  }
+  const releaseIds = (page: Page) =>
+    page
+      .locator('mariner-dev-overlay [data-app="envs"] li[data-release-id]')
+      .evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.releaseId))
+
+  test('Alt+Shift+M opens it: the live release, the canary, the newest ones, the one the page runs', async ({
+    page,
+    context,
+  }) => {
+    await context.addCookies([{ name: 'mariner_seed', value: seedIn(false), url: 'http://localhost:4401/' }])
+    const requests = overlayRequests(page)
+    pages.set('/overlay', overlayPage(MAP))
+    await page.goto(`${HOST}overlay`)
+    await expect(page.locator('body')).toHaveAttribute('data-ran', 'release-v2', { timeout: 15000 })
+    // Hidden by default: its module is not even loaded
+    await expect(page.locator('mariner-dev-overlay')).toHaveCount(0)
+    expect(requests).toEqual([])
+
+    await page.keyboard.press('Alt+Shift+KeyM')
+    const overlay = page.locator('mariner-dev-overlay')
+    await expect(overlay.getByRole('dialog', { name: 'Mariner overlay' })).toBeVisible({ timeout: 15000 })
+    expect(requests).toEqual([`${MAP}/mariner-overlay.js`])
+    const envs = overlay.locator('[data-app="envs"]')
+    await expect(envs.locator('[data-release]')).toHaveText('release v2')
+    await expect(envs.locator('[data-history]')).toHaveText('live v2 · canary v3 (50%)')
+    await envs.locator('summary', { hasText: 'Releases (3)' }).click()
+    expect(await releaseIds(page)).toEqual(['v3', 'v2', 'v1'])
+    await expect(envs.locator('li[data-running]')).toHaveAttribute('data-release-id', 'v2')
+    await expect(envs.locator('li[data-release-id="v2"] .tag')).toHaveText(['live', 'this page'])
+    await expect(envs.locator('li[data-release-id="v3"] .tag')).toHaveText(['canary 50%'])
+    await expect(envs.locator('li[data-release-id="v1"] .tag')).toHaveCount(0)
+    // No cargo on a build's overlay
+    await expect(envs.locator('summary', { hasText: 'Cargo' })).toHaveCount(0)
+
+    await page.keyboard.press('Alt+Shift+KeyM')
+    await expect(overlay.locator('.overlay')).toBeHidden()
+  })
+
+  test("?mariner-overlay opens it as the page loads; on the canary's side the page runs the canary", async ({
+    page,
+    context,
+  }) => {
+    await context.addCookies([{ name: 'mariner_seed', value: seedIn(true), url: 'http://localhost:4401/' }])
+    pages.set('/overlay', overlayPage(MAP))
+    await page.goto(`${HOST}overlay?mariner-overlay`)
+    await expect(page.locator('body')).toHaveAttribute('data-ran', 'release-v3', { timeout: 15000 })
+    const envs = page.locator('mariner-dev-overlay [data-app="envs"]')
+    await expect(envs.locator('[data-release]')).toHaveText('release v3', { timeout: 15000 })
+    await envs.locator('summary', { hasText: 'Releases (3)' }).click()
+    await expect(envs.locator('li[data-running]')).toHaveAttribute('data-release-id', 'v3')
+    await expect(envs.locator('li[data-release-id="v3"] .tag')).toHaveText(['canary 50%', 'this page'])
+  })
+
+  test('off by default: a build without --overlay has no overlay, and the shortcut does nothing', async ({
+    page,
+    request,
+  }) => {
+    expect(await (await request.get(`${MAP}/importmap.js`)).text()).toContain('// mariner-overlay: on')
+    expect(await (await request.get(`${LINKED}/importmap.js`)).text()).not.toContain('mariner-overlay')
+    expect((await request.get(`${LINKED}/mariner-overlay.js`)).status()).toBe(404)
+
+    const requests = overlayRequests(page)
+    pages.set('/no-overlay', overlayPage(LINKED))
+    await page.goto(`${HOST}no-overlay?mariner-overlay`)
+    await expect(page.locator('body')).toHaveAttribute('data-ran', /^release-v[23]$/, { timeout: 15000 })
+    await page.keyboard.press('Alt+Shift+KeyM')
+    await page.waitForTimeout(300)
+    await expect(page.locator('mariner-dev-overlay')).toHaveCount(0)
+    expect(requests).toEqual([])
+  })
+})
+
 // The linked dir again, served without --overrides (4402: the default) and with a secret (4403: signed only)
 test.describe('releases — sail serve, overrides off by default; signed with a secret', () => {
   const ROOT = '/e2e-releases'

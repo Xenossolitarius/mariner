@@ -123,11 +123,11 @@ export function createReactNavigator<Props extends object = Record<string, never
 
       const boundary: BoundaryProps = {
         onMount: () => {
-          measure(name, 'mount', start, instance)
+          measure(name, 'mount', start, instance, element)
           settle.resolve()
         },
         onUpdate: () => {
-          if (updating !== undefined) measure(name, 'update', updating, instance)
+          if (updating !== undefined) measure(name, 'update', updating, instance, element)
           updating = undefined
         },
         onError: (error, info, committed) => fail(committed ? 'render' : 'mount', error, info.componentStack ?? ''),
@@ -166,7 +166,7 @@ export function createReactNavigator<Props extends object = Record<string, never
           } catch (error) {
             report('unmount', error)
           }
-          measure(name, 'unmount', begin, instance)
+          measure(name, 'unmount', begin, instance, element)
         },
       }
       return handle

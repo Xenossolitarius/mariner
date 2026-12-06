@@ -10,6 +10,8 @@ import {
   SHARED_TASK,
   type SharedBuildReport,
   type SourcedWarning,
+  TYPES_TASK,
+  type TypesReport,
 } from '../../server/build/events'
 import {
   BUILD_DONE,
@@ -17,6 +19,9 @@ import {
   BUILD_FAILED,
   BUILDING,
   BUILT_UNLINKED,
+  BUILD_TYPES_BUILDING,
+  BUILD_TYPES_FAILED,
+  BUILD_TYPES_WRITTEN,
   FAILED_IN,
   FLEET_BUILT,
   IMPORT_MAP_AT,
@@ -157,6 +162,7 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   let shared: SharedBuildReport | undefined
   let sharedWarnings: SourcedWarning[] = []
   let link: LinkReport | undefined
+  let types: TypesReport | undefined
 
   const held = createHeldRows()
   const footer = () => {
@@ -258,9 +264,27 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         }
         return
       }
+      case 'types-start':
+        outputs.start(TYPES_TASK)
+        list.start(TYPES_TASK, BUILD_TYPES_BUILDING)
+        return
+      case 'types-end':
+        // Its line follows the apps' rows, which wait for the link step
+        outputs.take(TYPES_TASK)
+        types = event.types
+        list.end(TYPES_TASK)
+        return
       case 'link': {
         link = event.link
         printHeld(event.apps)
+        if (types) {
+          list.print(
+            types.status === 'failed'
+              ? `${s('red', SYMBOLS.fail)}  ${s('red', BUILD_TYPES_FAILED(types.error ?? ''))}`
+              : `${s('green', S_STEP_SUBMIT)}  ${BUILD_TYPES_WRITTEN(types)}`,
+          )
+          types = undefined
+        }
         const lines: string[] = []
         const failure = `${s('red', SYMBOLS.fail)}  ${s('red', LINK_FAILED(event.link.error ?? ''))}`
         if (event.link.mode === 'pointer') {
@@ -345,6 +369,7 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
   const outputs = createOutputs()
   let nameWidth = 0
   let shared: SharedBuildReport | undefined
+  let types: TypesReport | undefined
   let sharedWarnings: SourcedWarning[] = []
   let sharedSaid = false
   const held = createHeldRows()
@@ -400,9 +425,21 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         }
         return
       }
+      case 'types-start':
+        outputs.start(TYPES_TASK)
+        return
+      case 'types-end':
+        outputs.take(TYPES_TASK)
+        types = event.types
+        return
       case 'link': {
         const { link } = event
         sayHeld(event.apps)
+        if (types) {
+          if (types.status === 'failed') complain(`error: ${BUILD_TYPES_FAILED(types.error ?? '')}`)
+          else say(BUILD_TYPES_WRITTEN(types))
+          types = undefined
+        }
         if (link.mode === 'pinned' && shared?.status === 'skipped') complain(`warning: ${SHARED_SKIPPED_LINKED}`)
         if (link.status === 'failed') complain(`error: ${LINK_FAILED(link.error ?? '')}`)
         else if (link.mode === 'pinned') say(LINK_PINNED_IN(link.pinned, link.relinked, link.ms))

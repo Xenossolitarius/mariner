@@ -11,9 +11,8 @@ Import `createVueNavigator` from `mariner-fe/navigator/vue` and give it your roo
 import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
-export type Props = { title?: string }
-
-export const navigator = createVueNavigator<Props>(App)
+// The props are App.vue's: { title?: string }
+export const navigator = createVueNavigator(App)
 ```
 
 Each `mount` creates its own Vue app (`createApp`) rendering the component, so a page can mount the app several times, each instance with its own state. `mount` returns the instance's `{ update, unmount }`:
@@ -48,7 +47,7 @@ const count = ref(0)
 
 The props are a `shallowReactive` object: `update` replaces its keys, and the component re-renders with its state kept (`count` stays where it was). Props the component does not declare fall through as attributes, as with any Vue component.
 
-TypeScript infers the props from the component when it sees its type (`defineComponent`, or a `.vue` file checked with Golar or Volar). A `.vue` file typed by a `declare module '*.vue'` shim says nothing about its props, and [type generation](./type-generation) cannot read them either, so give them explicitly, as above: `createVueNavigator<Props>(App)`. See [Typing Props](./navigators#typing-props).
+TypeScript infers the props from the component when it sees its type: a component made with `defineComponent`, or a `.vue` file in an app that type-checks with Golar (TypeScript 7) or vue-tsc (TypeScript 5/6), as `sail create` sets up. [Type generation](./type-generation#vue-components) reads them too, so other apps and [islands](./islands#typed-islands) get the navigator's props from `defineProps` or the component's `props` option, with no generic. Where TypeScript sees the component only through a `declare module '*.vue'` shim, the navigator takes any props in the app's own code; give them explicitly there, `createVueNavigator<{ title?: string }>(App)`. See [Typing Props](./navigators#typing-props).
 
 ## Plugins and App Config: `setup`
 

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import path from 'node:path'
 import { generateTypes, createTypeGeneratorServer, isExternalTypeImport } from './generate-types'
+import { emittedDeclaration, emitterCommand } from './vue-declarations'
+import type { EmitterFacts } from './emitter'
 import type { ServerOptions } from '../options'
 import type { TaskHooks } from '../worker-pool'
 import type { GenerateEvent } from './events'
@@ -92,12 +94,82 @@ describe('generateTypes', () => {
     expect(bundle.close).toHaveBeenCalled()
   })
 
+  it('a navigator without .vue components: TypeScript, reported to the pool', async () => {
+    withConfig()
+    const emit = vi.fn()
+
+    expect(await generateTypes(makeOpts(), makeProject(), emit)).toEqual({ tool: 'typescript' })
+    expect(emit).toHaveBeenCalledWith({ type: 'declarations', tool: 'typescript' })
+  })
+
+  it('writes to {typesDir}/<app> when given one (sail build --types)', async () => {
+    withConfig()
+
+    await generateTypes({ ...makeOpts(), typesDir: '/tmp/types' }, makeProject())
+
+    expect(bundle.write).toHaveBeenCalledWith({ dir: path.join('/tmp/types', 'shared'), format: 'es' })
+  })
+
   it('returns early when config is not found', async () => {
     vi.mocked(loadMarinerConfigFile).mockResolvedValue(null)
 
     await generateTypes(makeOpts(), makeProject())
 
     expect(rolldown).not.toHaveBeenCalled()
+  })
+})
+
+describe('the Vue-aware emitters', () => {
+  const facts: EmitterFacts = {
+    vue: true,
+    typescript: { dir: '/ws/node_modules/typescript', version: '7.1.0', bin: '/ws/node_modules/typescript/bin/tsc' },
+    tsconfig: '/ws/app/tsconfig.json',
+    golar: { dir: '/ws/node_modules/golar', version: '0.1.11', bin: '/ws/node_modules/golar/dist/bin.js' },
+    golarVue: true,
+    golarConfig: true,
+    vueTsc: { dir: '/ws/node_modules/vue-tsc', version: '3.4.0', bin: '/ws/node_modules/vue-tsc/bin/vue-tsc.js' },
+    contentMappers: true,
+    compilerSfc: '/ws/node_modules/vue',
+  }
+  const tscArgs = [
+    '--noEmit',
+    'false',
+    '--declaration',
+    '--emitDeclarationOnly',
+    '--declarationMap',
+    'false',
+    '-p',
+    '/ws/app/tsconfig.json',
+    '--outDir',
+    '/tmp/out',
+    '--rootDir',
+    '/',
+    '--noCheck',
+  ]
+
+  it("each runs tsc's declaration emit over the whole program, unchecked, every file under its path from the root", () => {
+    expect(emitterCommand('golar', facts, '/tmp/out')).toEqual({
+      script: '/ws/node_modules/golar/dist/bin.js',
+      args: ['tsc', ...tscArgs],
+    })
+    expect(emitterCommand('content-mappers', facts, '/tmp/out')).toEqual({
+      script: '/ws/node_modules/typescript/bin/tsc',
+      args: ['--runExternalCode', ...tscArgs],
+    })
+    // TypeScript before 5.6 takes no --noCheck on the command line
+    const old = { ...facts, typescript: { ...facts.typescript!, version: '5.4.5' } }
+    expect(emitterCommand('vue-tsc', old, '/tmp/out')).toEqual({
+      script: '/ws/node_modules/vue-tsc/bin/vue-tsc.js',
+      args: tscArgs.slice(0, -1),
+    })
+  })
+
+  it("emittedDeclaration: where tsc put the navigator's declaration", () => {
+    expect(emittedDeclaration('/tmp/out', '/ws/app/navigator.ts')).toBe(path.join('/tmp/out', 'ws/app/navigator.d.ts'))
+    expect(emittedDeclaration('/tmp/out', '/ws/app/navigator.mts')).toBe(
+      path.join('/tmp/out', 'ws/app/navigator.d.mts'),
+    )
+    expect(emittedDeclaration('/tmp/out', '/ws/app/navigator.tsx')).toBe(path.join('/tmp/out', 'ws/app/navigator.d.ts'))
   })
 })
 

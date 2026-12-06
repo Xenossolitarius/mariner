@@ -3,7 +3,8 @@
  * MARINER_GLOBAL_MODE, so a page can tell which code ran) built with the built CLI into dist/e2e-releases
  * (linked) and dist/e2e-releases-map (--import-map, with --public-url: its map is for pages of another origin),
  * each with --overrides (a staging dir: the built importmap.js takes ?mariner=): v1, v2 (live), and v3
- * (recorded, not promoted), then v3 a canary for 50% of users. Both are served with sail serve's server with
+ * (recorded, not promoted), then v3 a canary for 50% of users. The --import-map dir also with --overlay (its
+ * importmap.js opens the overlay; the linked one has none, the default). Both are served with sail serve's server with
  * overrides on, on ports 4400 and 4401; the linked dir also with overrides off (the default) on 4402, and with
  * a secret (signed overrides only) on 4403. The dirs are removed when the server stops (playwright.config.ts
  * stops it with SIGTERM).
@@ -49,7 +50,7 @@ for (const [kind, rootBase] of Object.entries(RELEASE_DIRS)) {
         rootBase,
         '--release',
         release,
-        ...(kind === 'map' ? ['--import-map', '--public-url', 'http://localhost:4401'] : []),
+        ...(kind === 'map' ? ['--import-map', '--public-url', 'http://localhost:4401', '--overlay'] : []),
         '--overrides',
         ...flags,
       ],

@@ -20,6 +20,7 @@ const report = (ok: boolean): BuildReport => ({
   link: { status: 'linked', mode: 'pinned', pinned: 0, relinked: 0, apps: 0, packages: 0, ms: 1 },
   importMap: null,
   releases: null,
+  types: null,
   warnings: [],
   totals: { apps: 0, built: 0, failed: 0, warnings: 0, errors: ok ? 0 : 1 },
 })

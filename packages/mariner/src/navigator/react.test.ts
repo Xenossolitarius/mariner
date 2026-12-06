@@ -286,6 +286,7 @@ describe('createReactNavigator', () => {
       expect(measures('mariner:released-react:mount')[0].detail).toEqual({
         app: 'released-react',
         instance: 1,
+        id: 'app',
         release: 'pr-7',
       })
 
@@ -301,7 +302,7 @@ describe('createReactNavigator', () => {
   })
 
   describe('performance measures', () => {
-    it('measures mount and update until React committed, and unmount, with the app and the instance', async () => {
+    it('measures mount and update until React committed, and unmount, with the app, the instance and the element id', async () => {
       const element = host('app')
       let mounted!: MountedNavigator<{ title?: string }>
       await act(async () => {
@@ -310,7 +311,7 @@ describe('createReactNavigator', () => {
         expect(measures('mariner:timed-react:mount')).toHaveLength(0)
       })
       expect(measures('mariner:timed-react:mount')).toHaveLength(1)
-      expect(measures('mariner:timed-react:mount')[0].detail).toEqual({ app: 'timed-react', instance: 1 })
+      expect(measures('mariner:timed-react:mount')[0].detail).toEqual({ app: 'timed-react', instance: 1, id: 'app' })
 
       await act(async () => {
         mounted.update({ title: 'b' })

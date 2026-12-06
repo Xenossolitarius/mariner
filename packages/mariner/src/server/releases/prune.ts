@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { FILES } from '../../constants'
+import { FILES, HASHED_ISLAND } from '../../constants'
+import { readIslandRecord } from '../island'
 import { importSpecifiers, loadParser } from '../link/specifiers'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { urlBase } from '../utils/paths'
@@ -9,7 +10,8 @@ import { manifestFiles } from './files'
 import { DEFAULT_GRACE, DEFAULT_KEEP, parseDuration } from './prune-options'
 import { readCanary, readRecords, releaseDir } from './records'
 import { refreshAfterReleases } from './restore'
-import type { ReleaseRecord } from './types'
+import { packageKey, readSharedRecords, sharedRecordFile } from './shared-releases'
+import type { ReleaseRecord, SharedReleaseRecord } from './types'
 
 export { DEFAULT_GRACE, DEFAULT_KEEP, parseDuration } from './prune-options'
 
@@ -29,8 +31,8 @@ export type PruneOptions = {
   now?: Date
 }
 
-/** Why a release is kept */
-export type KeptReason = 'live' | 'canary' | 'latest' | 'grace'
+/** Why a release is kept (`pinned`: a shared release a kept app release pins, `own`) */
+export type KeptReason = 'live' | 'canary' | 'latest' | 'grace' | 'pinned'
 
 export type PruneReport = {
   dryRun: boolean
@@ -40,6 +42,10 @@ export type PruneReport = {
   kept: { app: string; id: string; why: KeptReason[] }[]
   /** The releases whose records go (`_releases/{app}/{id}/`) */
   releases: { app: string; id: string }[]
+  /** The shared releases kept, with why (per package as per app, and those a kept release pins) */
+  sharedKept: { package: string; id: string; why: KeptReason[] }[]
+  /** The shared releases whose records go (`_releases/_shared/{package}/{id}/`) */
+  sharedReleases: { package: string; id: string }[]
   /** The files that go, relative to the dist dir */
   files: string[]
   /** Their size, in bytes */
@@ -69,7 +75,7 @@ const walk = (distRoot: string, dir: string): string[] => {
 
 /** The releases an app keeps: its live one, its canary, the newest `keep` by build time and any within the grace period */
 const keptReleases = (
-  records: ReleaseRecord[],
+  records: { id: string; at: string; live?: string; replaced?: string }[],
   live: string | null,
   canary: string | null,
   keep: number,
@@ -96,10 +102,12 @@ const keptReleases = (
 /**
  * `sail link --prune`: deletes what Mariner wrote into a linked dist dir that nothing kept needs. Kept: per
  * app, the live release, a canary, the newest `keep` releases and any built or live within the grace
- * period; every file one of them or a live app lists, the shared packages' current files, and every module
- * of the dir those import. What goes: the other content-hashed modules (and their maps) of the app dirs and
- * of `chunks/`, files a manifest or a record lists that nothing kept needs, the other files of `_shared/`,
- * and the records of the releases not kept. A file is deleted only once it is older than the grace period
+ * period; per shared package, the same (the live release, the newest `keep`, the grace period) and every
+ * release a kept app release pins as built (`own`); every file one of them or a live app lists, the shared
+ * packages' current files, and every module of the dir those import. What goes: the other content-hashed modules (and their maps) of the app dirs and
+ * of `chunks/`, files a manifest or a record lists that nothing kept needs, the other files of `_shared/`, the
+ * island runtime's copies before the current one (`mariner-island-[hash].js`), and the records of the releases
+ * not kept. A file is deleted only once it is older than the grace period
  * (by its time: a build, link or rollback marks a file when it stops listing it). Nothing else is touched:
  * no page, static asset, `index.html` or unknown file
  */
@@ -141,9 +149,32 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
     need(`${manifest.name}/${FILES.navigator}.js`)
     manifestFiles(manifest.name, manifest).forEach(need)
   }
+  // The shared releases each package keeps: as an app's, and those a kept release pins as built (`own`)
+  const sharedRecords = readSharedRecords(distRoot)
+  const pinnedShared = new Set<string>()
   for (const { app, id } of kept) {
     const record = records.get(app)!.find((one) => one.id === id)!
     manifestFiles(app, record.manifest).forEach(need)
+    if (record.own) {
+      manifestFiles(app, record.own).forEach(need)
+      for (const [pkg, shared] of Object.entries(record.own.shared)) pinnedShared.add(`${pkg}\0${shared}`)
+    }
+  }
+  const sharedKept: PruneReport['sharedKept'] = []
+  const sharedGone: SharedReleaseRecord[] = []
+  for (const [pkg, list] of sharedRecords) {
+    const live = packages.find((manifest) => packageKey(manifest) === pkg)?.release?.id ?? null
+    const ids = keptReleases(list, live, null, keep, since.toISOString())
+    for (const record of list) {
+      const why = ids.get(record.id) ?? []
+      if (pinnedShared.has(`${pkg}\0${record.id}`)) why.push('pinned')
+      if (why.length === 0) {
+        sharedGone.push(record)
+        continue
+      }
+      sharedKept.push({ package: pkg, id: record.id, why })
+      for (const file of record.manifest.files) need(posix.normalize(`${FILES.sharedDir}/${file}`))
+    }
   }
   for (const manifest of packages) {
     for (const file of manifest.files) need(posix.normalize(`${FILES.sharedDir}/${file}`))
@@ -170,6 +201,9 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
     }
   }
   for (const file of [...needed]) needed.add(`${file}.map`)
+  // The island runtime's current copy (`mariner-island.json`); the copies before it go like hashed modules
+  const island = readIslandRecord(distRoot)
+  if (island) for (const file of [island.file, island.map]) if (file) needed.add(file)
 
   // What Mariner wrote: the files a manifest or a record lists, the content-hashed modules of the app
   // dirs and `chunks/`, everything in `_shared/` but its manifests and pointers
@@ -186,6 +220,9 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
     }
   }
   for (const file of listed) if (file.startsWith('chunks/') || appDirs.has(file.split('/')[0])) candidates.add(file)
+  for (const name of fs.existsSync(distRoot) ? fs.readdirSync(distRoot) : []) {
+    if (HASHED_ISLAND.test(name)) candidates.add(name)
+  }
   for (const file of walk(distRoot, FILES.sharedDir)) {
     const name = posix.basename(file)
     if (name === FILES.sharedManifest || name === FILES.sharedPackageManifest) continue
@@ -212,13 +249,38 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
   // A release goes with its record when none of its files is held (otherwise a later prune takes both)
   const heldSet = new Set(held)
   const releases = gone
-    .filter((record) => !manifestFiles(record.app, record.manifest).some((file) => heldSet.has(file)))
+    .filter(
+      (record) =>
+        ![
+          ...manifestFiles(record.app, record.manifest),
+          ...(record.own ? manifestFiles(record.app, record.own) : []),
+        ].some((file) => heldSet.has(file)),
+    )
     .map((record) => ({ app: record.app, id: record.id }))
-  const report: PruneReport = { dryRun: !!options.dryRun, keep, graceMs, kept, releases, files, bytes, held }
+  const sharedReleases = sharedGone
+    .filter(
+      (record) => !record.manifest.files.some((file) => heldSet.has(posix.normalize(`${FILES.sharedDir}/${file}`))),
+    )
+    .map((record) => ({ package: record.package, id: record.id }))
+  const report: PruneReport = {
+    dryRun: !!options.dryRun,
+    keep,
+    graceMs,
+    kept,
+    releases,
+    sharedKept,
+    sharedReleases,
+    files,
+    bytes,
+    held,
+  }
   if (options.dryRun) return report
 
   for (const file of files) await fsp.rm(path.join(distRoot, file), { force: true })
   for (const { app, id } of releases) await fsp.rm(releaseDir(distRoot, app, id), { recursive: true, force: true })
+  for (const { package: pkg, id } of sharedReleases) {
+    await fsp.rm(path.dirname(sharedRecordFile(distRoot, pkg, id)), { recursive: true, force: true })
+  }
   await removeEmptyDirs(sharedDir, false)
   await removeEmptyDirs(path.join(distRoot, FILES.releasesDir), false)
   await refreshAfterReleases(distRoot, options.rootBase)

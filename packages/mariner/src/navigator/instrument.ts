@@ -38,17 +38,18 @@ export const reportError = (element: Element, detail: NavigatorErrorDetail) => {
 export const now = () => (typeof performance === 'undefined' ? 0 : performance.now())
 
 /**
- * Measures `mariner:{app}:{phase}` from `start` until now, with `{ app, instance }` as its detail, and the
- * app's `release` when the page knows it (DevTools' Performance panel shows it under Timings; a
+ * Measures `mariner:{app}:{phase}` from `start` until now, with `{ app, instance }` as its detail, the `id` of
+ * the element the app mounts in when it has one (an island's: the preview panel finds its instance by it), and
+ * the app's `release` when the page knows it (DevTools' Performance panel shows it under Timings; a
  * `PerformanceObserver` of `measure` entries gets it). Never throws: without `performance` (or `measure`
  * options, in an old browser) it does nothing
  */
-export const measure = (app: string, phase: string, start: number, instance: number) => {
+export const measure = (app: string, phase: string, start: number, instance: number, element: Element) => {
   try {
     const release = releaseOf(app)
     performance.measure(`mariner:${app}:${phase}`, {
       start,
-      detail: release ? { app, instance, release } : { app, instance },
+      detail: { app, instance, ...(element.id && { id: element.id }), ...(release && { release }) },
     })
   } catch {
     // No performance timeline here: a measure is never worth an error

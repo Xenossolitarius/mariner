@@ -24,8 +24,16 @@ import {
   RELEASES_LIST,
   ROLLED_BACK,
   UNKNOWN_APP,
+  UNKNOWN_PACKAGE,
   UNKNOWN_RELEASE,
   UNKNOWN_RELEASE_HINT,
+  SHARED_ALREADY_LIVE,
+  SHARED_NO_CANARY,
+  SHARED_NO_CANARY_HINT,
+  SHARED_PROMOTED,
+  SHARED_ROLLED_BACK,
+  WITH_SHARED_CANARY,
+  WITH_SHARED_PACKAGE,
 } from '../messages/releases'
 import { ENV } from '../commands/options'
 import { ui, writeStdout } from '../ui'
@@ -34,6 +42,15 @@ import { ui, writeStdout } from '../ui'
 // them runs (the commands and their options are registered in commands/releases.ts and commands/link.ts)
 
 export type DistOptions = { rootBase: string; dist: string }
+
+/** The shared dir's name, as `sail releases _shared` takes it */
+const SHARED_DIR = '_shared'
+
+/** What `sail rollback` and `sail promote` take besides the dir: `--with-shared` (an app's own pinned packages) */
+export type RestoreOptions = DistOptions & { withShared?: true }
+
+/** `vue@3`, `@vue/shared@3`: a shared package (an app's name has no `@`); `_shared`: every one */
+const isPackage = (name: string) => name.lastIndexOf('@') > 0
 
 /** The dist dir a command works on: `{dist}/{rootBase}`, which must exist */
 const distDir = (options: DistOptions) => {
@@ -56,6 +73,53 @@ const appReleases = async (distRoot: string, dir: string, app: string) => {
   return { records: list, live: currentRelease(distRoot, app) }
 }
 
+/** A shared package of the dir with its releases: a `CliError` naming the packages there are otherwise */
+const packageReleases = async (distRoot: string, dir: string, pkg: string) => {
+  const { readSharedRecords, readPackageManifest } = await import('../../server/releases/shared-releases')
+  const records = readSharedRecords(distRoot)
+  const list = records.get(pkg)
+  if (!list) throw new CliError(UNKNOWN_PACKAGE(dir, pkg, [...records.keys()]), NO_RELEASES_HINT)
+  return { records: list, live: readPackageManifest(distRoot, pkg)?.release?.id ?? null }
+}
+
+/** A shared release goes live for every app: `sail rollback vue@3 [id]`, `sail promote vue@3 <id>` */
+const restoreShared = async (
+  distRoot: string,
+  dir: string,
+  pkg: string,
+  id: string | undefined,
+  options: RestoreOptions & { canary?: number },
+  done: typeof SHARED_ROLLED_BACK,
+) => {
+  if (options.withShared) throw new CliError(WITH_SHARED_PACKAGE, UNKNOWN_RELEASE_HINT)
+  if (options.canary !== undefined) throw new CliError(SHARED_NO_CANARY, SHARED_NO_CANARY_HINT)
+  const { records, live } = await packageReleases(distRoot, dir, pkg)
+  const { previousRelease } = await import('../../server/releases/records')
+  const target = id ?? previousRelease(records, live)?.id
+  if (target === undefined) throw new CliError(NO_PREVIOUS_RELEASE(pkg, live), NO_PREVIOUS_RELEASE_HINT)
+  if (!records.some((record) => record.id === target)) {
+    throw new CliError(
+      UNKNOWN_RELEASE(
+        pkg,
+        target,
+        records.map((record) => record.id),
+      ),
+      UNKNOWN_RELEASE_HINT,
+    )
+  }
+  if (target === live) {
+    ui.outro(SHARED_ALREADY_LIVE(pkg, target))
+    return
+  }
+  const { promoteSharedRelease } = await import('../../server/releases/restore')
+  try {
+    const result = await promoteSharedRelease({ distRoot, rootBase: options.rootBase || undefined, pkg, id: target })
+    ui.outro(done(pkg, target, result.previous))
+  } catch (error) {
+    throw await releaseFailure(error)
+  }
+}
+
 /** A failed rollback or promote: the files it lacks, or why */
 const releaseFailure = async (error: unknown) => {
   const { ReleaseError } = await import('../../server/releases/restore')
@@ -70,10 +134,20 @@ export const releases = async (app: string | undefined, options: DistOptions & {
   const { distRoot, dir } = distDir(options)
   const { releaseIndex, readRecords } = await import('../../server/releases/records')
   const { releaseMissingFiles } = await import('../../server/releases/files')
+  const { readSharedRecords, sharedReleaseMissingFiles } = await import('../../server/releases/shared-releases')
   const index = releaseIndex(distRoot)
-  if (app !== undefined) {
+  // `_shared`: every shared package's; `vue@3`: one package's; an app's name: that app's
+  if (app === SHARED_DIR || (app !== undefined && isPackage(app))) {
+    index.apps = {}
+    if (app !== SHARED_DIR) {
+      if (!index.shared?.[app]) await packageReleases(distRoot, dir, app) // throws: no such package
+      index.shared = { [app]: index.shared![app] }
+    }
+    if (!index.shared) throw new CliError(NO_RELEASES(dir, SHARED_DIR), NO_RELEASES_HINT)
+  } else if (app !== undefined) {
     if (!index.apps[app]) await appReleases(distRoot, dir, app) // throws: no such app, or none
     index.apps = { [app]: index.apps[app] }
+    delete index.shared
   }
   // What each release lacks (it cannot go live without it)
   const missing: Record<string, string[]> = {}
@@ -84,25 +158,36 @@ export const releases = async (app: string | undefined, options: DistOptions & {
       if (files.length > 0) missing[`${name}@${record.id}`] = files
     }
   }
+  // A shared package's, by package and release
+  const sharedMissing: Record<string, Record<string, string[]>> = {}
+  for (const [pkg, list] of readSharedRecords(distRoot)) {
+    if (!index.shared?.[pkg]) continue
+    for (const record of list) {
+      const files = sharedReleaseMissingFiles(distRoot, record)
+      if (files.length > 0) (sharedMissing[pkg] ??= {})[record.id] = files
+    }
+  }
   if (options.json) {
-    writeStdout(`${JSON.stringify({ ...index, missing }, null, 2)}\n`)
+    writeStdout(`${JSON.stringify({ ...index, missing, sharedMissing }, null, 2)}\n`)
     return
   }
-  if (Object.keys(index.apps).length === 0) throw new CliError(NO_RELEASES(dir), NO_RELEASES_HINT)
-  ui.outro(RELEASES_LIST(index, missing))
+  if (Object.keys(index.apps).length === 0 && !index.shared) throw new CliError(NO_RELEASES(dir), NO_RELEASES_HINT)
+  ui.outro(RELEASES_LIST(index, missing, sharedMissing))
 }
 
 /**
  * `sail rollback <app> [id]`: the app goes back to a release by rewriting its own files from it. Without an
  * id: while a canary runs, the canary stops (the live release stays); otherwise the release live before
  */
-export const rollback = async (app: string, id: string | undefined, options: DistOptions) => {
+export const rollback = async (app: string, id: string | undefined, options: RestoreOptions) => {
   const { distRoot, dir } = distDir(options)
+  if (isPackage(app)) return restoreShared(distRoot, dir, app, id, options, SHARED_ROLLED_BACK)
+  const withShared = options.withShared === true
   const { records, live } = await appReleases(distRoot, dir, app)
   const { previousRelease, readCanary } = await import('../../server/releases/records')
   const { promoteRelease, setCanary } = await import('../../server/releases/restore')
   const canary = readCanary(distRoot, app)
-  if (id === undefined && canary) {
+  if (id === undefined && canary && !withShared) {
     await setCanary({ distRoot, rootBase: options.rootBase || undefined, app, id: canary.release, share: 0 })
     ui.outro(CANARY_ROLLED_BACK(app, canary.release, live))
     return
@@ -119,24 +204,49 @@ export const rollback = async (app: string, id: string | undefined, options: Dis
       UNKNOWN_RELEASE_HINT,
     )
   }
-  if (target === live && !canary) {
+  if (target === live && !canary && (await ownPinsLive(distRoot, app)) === withShared) {
     ui.outro(ALREADY_LIVE(app, target))
     return
   }
   try {
-    const result = await promoteRelease({ distRoot, rootBase: options.rootBase || undefined, app, id: target })
-    ui.outro(ROLLED_BACK(app, target, result.previous === target ? null : result.previous, result.canaryStopped))
+    const result = await promoteRelease({
+      distRoot,
+      rootBase: options.rootBase || undefined,
+      app,
+      id: target,
+      withShared,
+    })
+    const previous = result.previous === target ? null : result.previous
+    ui.outro(
+      ROLLED_BACK(app, target, previous, result.canaryStopped, await pinnedShared(distRoot, app, target, withShared)),
+    )
   } catch (error) {
     throw await releaseFailure(error)
   }
+}
+
+/** The app's live release runs with the shared packages of its build (`--with-shared`) */
+const ownPinsLive = async (distRoot: string, app: string) => {
+  const { readAppManifest } = await import('../../server/releases/records')
+  return readAppManifest(distRoot, app)?.ownPins === true
+}
+
+/** With `--with-shared`: the shared releases the release runs with (`vue@3 s1`), for the line */
+const pinnedShared = async (distRoot: string, app: string, id: string, withShared: boolean) => {
+  if (!withShared) return []
+  const { readRecord } = await import('../../server/releases/records')
+  return Object.entries(readRecord(distRoot, app, id)?.own?.shared ?? {}).map(([pkg, shared]) => `${pkg} ${shared}`)
 }
 
 /**
  * `sail promote <app> <id>`: the release goes live (and the app's canary ends). `--canary <percent>`:
  * the release is a canary for that share of users instead (`sail serve`); `--canary 0` stops it
  */
-export const promote = async (app: string, id: string, options: DistOptions & { canary?: number }) => {
+export const promote = async (app: string, id: string, options: RestoreOptions & { canary?: number }) => {
   const { distRoot, dir } = distDir(options)
+  if (isPackage(app)) return restoreShared(distRoot, dir, app, id, options, SHARED_PROMOTED)
+  const withShared = options.withShared === true
+  if (withShared && options.canary !== undefined) throw new CliError(WITH_SHARED_CANARY, UNKNOWN_RELEASE_HINT)
   const { records, live } = await appReleases(distRoot, dir, app)
   if (!records.some((record) => record.id === id)) {
     throw new CliError(
@@ -160,8 +270,8 @@ export const promote = async (app: string, id: string, options: DistOptions & { 
       )
       return
     }
-    const result = await promoteRelease({ distRoot, rootBase, app, id })
-    ui.outro(PROMOTED(app, id, live, result.canaryStopped))
+    const result = await promoteRelease({ distRoot, rootBase, app, id, withShared })
+    ui.outro(PROMOTED(app, id, live, result.canaryStopped, await pinnedShared(distRoot, app, id, withShared)))
   } catch (error) {
     throw await releaseFailure(error)
   }
@@ -218,7 +328,7 @@ export const pruneStep = async (options: PruneOptions, distRoot: string, dir: st
     writeStdout(`${JSON.stringify(report, null, 2)}\n`)
     return
   }
-  if (report.files.length === 0 && report.releases.length === 0) {
+  if (report.files.length === 0 && report.releases.length === 0 && report.sharedReleases.length === 0) {
     ui.outro(NOTHING_TO_PRUNE(dir, report))
     return
   }

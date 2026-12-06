@@ -98,12 +98,14 @@ export default defineConfig({
       },
     },
     {
-      // A strict Content Security Policy over the builds (dist/, dist/live) and the dev server
+      // A strict Content Security Policy over the builds (dist/, dist/live) and the dev server: with the nonce
+      // meta tag, and without it under Trusted Types (require-trusted-types-for 'script'; trusted-types mariner)
       name: 'csp',
       testMatch: 'csp.e2e.ts',
     },
     {
-      // Releases, canaries and overrides: sail serve's server over builds of their own (e2e/releases-entry.ts)
+      // Releases, canaries and overrides: sail serve's server over builds of their own (e2e/releases-entry.ts),
+      // and the overlay of a build (sail build --overlay)
       name: 'releases',
       testMatch: 'releases.e2e.ts',
     },
@@ -114,13 +116,21 @@ export default defineConfig({
       testMatch: 'cargo-modes.e2e.ts',
     },
     {
+      // Mariner's handler at the edge: over a static server of a build of its own, read over fetch
+      // (createMarinerHandler({ origin }), e2e/edge-entry.ts): canaries, overrides, island pages without
+      // importmap.js, and a shared package's rollback
+      name: 'edge',
+      testMatch: 'edge.e2e.ts',
+    },
+    {
       // mariner-fe/nitro (experimental): a Nitro node server over a build of its own, with cache rules over the
       // cargo (e2e/nitro-entry.ts)
       name: 'nitro',
       testMatch: 'nitro.e2e.ts',
     },
     {
-      // The dev overlay (sail dev's importmap.js) on a host page of another origin, and none in a build
+      // The dev overlay (sail dev's importmap.js) on a host page of another origin, and none in a build without
+      // --overlay
       name: 'dev-overlay',
       testMatch: 'dev-overlay.e2e.ts',
     },
@@ -162,8 +172,8 @@ export default defineConfig({
       timeout: 30000,
     },
     {
-      // Builds the envs app into dist/e2e-releases and dist/e2e-releases-map, serves them on 4400 and 4401;
-      // SIGTERM removes the dirs
+      // Builds the envs app into dist/e2e-releases and dist/e2e-releases-map (with --overlay), serves them on 4400
+      // and 4401; SIGTERM removes the dirs
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/releases-entry.ts')}`,
       cwd: monorepoRoot,
       port: 4401,
@@ -176,6 +186,16 @@ export default defineConfig({
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/cargo-modes-entry.ts')}`,
       cwd: monorepoRoot,
       port: 4501,
+      reuseExistingServer: true,
+      timeout: 60000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds a workspace in the temp dir, serves its dist dir statically on 4701 and the handler over it on 4702;
+      // SIGTERM removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/edge-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4702,
       reuseExistingServer: true,
       timeout: 60000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },

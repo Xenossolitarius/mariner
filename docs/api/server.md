@@ -13,7 +13,9 @@ type MarinerHandler = {
 }
 ```
 
-It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`) run per request, the override endpoint, CORS, and, with `preview`, the preview pages. `_releases/` and each app's `cargo.js` (server code) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise).
+It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), and, with `preview`, the preview pages. `_releases/` and each app's `cargo.js` (server code) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise).
+
+The dir is on disk (`dist`), in files you give it (`files`), or on another server it reads over fetch (`origin`: a static host, a bucket, a CDN). With `origin` the handler runs at the edge, in front of the host the build was uploaded to; see [Releases at the edge](/guide/releases#at-the-edge).
 
 ```ts
 import http from 'node:http'
@@ -29,6 +31,7 @@ http.createServer(toNodeListener(handler)).listen(4000)
 type MarinerHandlerOptions = {
   dist?: string
   files?: MarinerFiles
+  origin?: MarinerOrigin
   cargo?: CargoLoader
   rootBase?: string
   overrides?: boolean
@@ -37,21 +40,24 @@ type MarinerHandlerOptions = {
   releaseTtl?: number
   preview?: boolean | { template?: string }
   cors?: boolean
+  releaseIndex?: boolean
 }
 ```
 
-| Option           | `sail serve`              | Default                | What it does                                                                                                                                                                |
-| ---------------- | ------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dist`           | `--dist`                  | `dist`                 | Where `sail build` wrote, on disk: the files are read from `{dist}/{rootBase}` (`node:fs`), each cargo imported with `import()`                                             |
-| `files`          | (none)                    | none                   | The files from elsewhere instead (a bundle, a store): `{dist}/{rootBase}` as [`MarinerFiles`](#the-files). Give `cargo` with it                                             |
-| `cargo`          | (none)                    | `import()` of the file | How a `cargo.js` is imported, with `files`                                                                                                                                  |
-| `rootBase`       | `--rootBase`              | none                   | The URL path the dir is served under: `cdn` for `/cdn/…`                                                                                                                    |
-| `overrides`      | `--overrides`             | `false`                | The `Mariner-Release` header, the `mariner_release` cookie, the override endpoint (`/{rootBase}/_mariner/override`) and the releases the import map carries for `?mariner=` |
-| `overrideSecret` | `SAIL_OVERRIDE_SECRET`    | none                   | With overrides: take only [signed values](/guide/releases#signed-overrides). The handler reads no environment: pass `process.env.SAIL_OVERRIDE_SECRET`                      |
-| `canary`         | (the dir's `canary.json`) | the dir's              | Canaries by app, in place of `_releases/{app}/canary.json`: `{ release, share }`, `null` for none. An app not named keeps its file's                                        |
-| `releaseTtl`     | (1 s)                     | `1000`                 | How long what it read of the dir (manifests, releases, canaries) is used before it reads it again, in ms                                                                    |
-| `preview`        | `--preview`               | `false`                | The [preview pages](/guide/preview) at `/{rootBase}/_preview/…`, with `mariner.host.html` from the working directory (or `{ template }`). Reads the template from disk      |
-| `cors`           | (always on)               | `true`                 | Mariner's CORS: an `Origin` echoed with credentials allowed (else `*`), `Vary: Origin`, preflights answered. `false`: no CORS headers, for something in front to answer     |
+| Option           | `sail serve`              | Default                | What it does                                                                                                                                                                                                                                                                                       |
+| ---------------- | ------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dist`           | `--dist`                  | `dist`                 | Where `sail build` wrote, on disk: the files are read from `{dist}/{rootBase}` (`node:fs`), each cargo imported with `import()`                                                                                                                                                                    |
+| `files`          | (none)                    | none                   | The files from elsewhere instead (a bundle, a store): `{dist}/{rootBase}` as [`MarinerFiles`](#the-files). Give `cargo` with it                                                                                                                                                                    |
+| `origin`         | (none)                    | none                   | Or the dir on another server, read over fetch: its URL (what `sail build` wrote to `{dist}/{rootBase}`), or [`{ url, …RemoteFilesOptions }`](#remotefiles). Never imports code from it: give `cargo`                                                                                               |
+| `cargo`          | (none)                    | `import()` of the file | How a `cargo.js` is imported, with `files` or `origin`. With `origin`, a release's cargo exists when this resolves for its path; without it, runtime and inline cargo is `null` (said once per app)                                                                                                |
+| `rootBase`       | `--rootBase`              | none                   | The URL path the dir is served under: `cdn` for `/cdn/…`                                                                                                                                                                                                                                           |
+| `overrides`      | `--overrides`             | `false`                | The `Mariner-Release` header, the `mariner_release` cookie, the override endpoint (`/{rootBase}/_mariner/override`) and the releases the import map carries for `?mariner=`                                                                                                                        |
+| `overrideSecret` | `SAIL_OVERRIDE_SECRET`    | none                   | With overrides: take only [signed values](/guide/releases#signed-overrides). The handler reads no environment: pass `process.env.SAIL_OVERRIDE_SECRET`                                                                                                                                             |
+| `canary`         | (the dir's `canary.json`) | the dir's              | Canaries by app, in place of `_releases/{app}/canary.json`: `{ release, share }`, `null` for none. An app not named keeps its file's                                                                                                                                                               |
+| `releaseTtl`     | (1 s)                     | `1000`                 | How long what it read of the dir (manifests, releases, canaries) is used before it reads it again, in ms (with `origin`, the files' own `ttl` comes on top)                                                                                                                                        |
+| `preview`        | `--preview`               | `false`                | The [preview pages](/guide/preview) at `/{rootBase}/_preview/…`, with `mariner.host.html` from the working directory (or `{ template }`). Reads the template from disk                                                                                                                             |
+| `cors`           | (always on)               | `true`                 | Mariner's CORS: an `Origin` echoed with credentials allowed (else `*`), `Vary: Origin`, preflights answered. `false`: no CORS headers, for something in front to answer                                                                                                                            |
+| `releaseIndex`   | `--release-index`         | `false`                | `/{rootBase}/_mariner/releases`: JSON (`no-store`) of each app's live release, canary and kept releases with their manifests' `exports`, `imports` and `types` (no cargo, no code), what [`sail check --against <url>`](/guide/check#against-what-is-deployed) reads to see them. `404` without it |
 
 ### The context
 
@@ -110,6 +116,49 @@ type CargoModule = { cargo?: unknown; default?: unknown } // the function each r
 ```
 
 With `files`, `cargo` imports a `cargo.js` of the dir (`app1/cargo.js`, `_releases/app1/v1/cargo.js`): a server that bundled them returns the module it bundled. The handler imports each file once per version (its path and tag) and runs the module's `cargo` (or default) export per request; a changed file is imported again. It keeps the live apps' modules (up to 256) apart from the releases' (overrides and canaries: up to 32, the least recently run dropped first), and drops a file's module when the dir no longer has it. On Node, `dist` imports a version as `cargo.js?v={etag}`: Node keeps each module it imported, so memory grows with each new version of a file (a deploy), not with requests.
+
+### remoteFiles
+
+```ts
+function remoteFiles(origin: string | URL, options?: RemoteFilesOptions): MarinerFiles
+
+type MarinerOrigin = string | ({ url: string } & RemoteFilesOptions)
+
+type RemoteFilesOptions = {
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>)
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>
+  ttl?: number // default 1000 (ms)
+  maxBytes?: number // default 32 MiB
+  apps?: string[]
+}
+```
+
+The files of a dist dir on another server, read over fetch: what `origin` uses (`createMarinerHandler({ origin })` is `remoteFiles` with the `cargo.js` files left out). A file is fetched when first asked for, by everyone asking at the time in one request, and kept: the content-hashed files the handler names until `maxBytes` runs short (the least recently used go first), the others for `ttl`, then asked again with `If-None-Match` (or `If-Modified-Since`). A `404` or `410` is a missing file; a `401` or `403` too, said once (give the origin's credentials in `headers`: a function is called for each request, for a token that rotates). While the origin cannot be reached, or answers `5xx`, the copy it has is used; without one the request fails.
+
+A static host lists no directories, so `list` reads what the dir says of itself: the apps of `_releases/mariner-releases.json`, of the import maps and of `apps`, their releases and the shared packages' from the index, and the island runtime from `mariner-island.json`. A dir built with `--no-release` and without a map needs `apps`.
+
+On Workers, Deno and Bun nothing else is needed; `origin` with a token from the environment:
+
+```ts
+import { createMarinerHandler, type CargoModule } from 'mariner-fe/server'
+
+// The runtime and inline cargo of the apps, bundled with the Worker (from the build, not from the bucket)
+const cargoModules: Record<string, () => Promise<CargoModule>> = {
+  'app1/cargo.js': () => import('./dist/mfe/app1/cargo.js'),
+}
+
+const handler = createMarinerHandler({
+  origin: { url: 'https://bucket.example.com/mfe/', headers: () => ({ Authorization: `Bearer ${env.ORIGIN_TOKEN}` }) },
+  rootBase: 'mfe',
+  cargo: async (file) => {
+    const load = cargoModules[file]
+    if (!load) throw new Error(`${file} is not bundled`) // the release has no cargo here: its data is null
+    return load()
+  },
+})
+```
+
+A release's cargo (`_releases/app1/v1/cargo.js`, for an override or a canary) runs only if it is bundled too. The [Nitro module](/guide/nitro#an-origin-instead-of-the-files)'s `origin` bundles every `cargo.js` of a local copy of the dir this way.
 
 ## toNodeListener
 

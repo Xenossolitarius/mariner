@@ -147,21 +147,22 @@ export const navigator = defineNavigator<Props>({
 A navigator's props are typed by its adapter:
 
 - **React**: the component's props (`function App({ title }: { title?: string })` gives `Navigator<{ title?: string }>`), or explicitly: `createReactNavigator<{ title?: string }>(App)`.
-- **Vue**: the component's props when TypeScript sees its type (`defineComponent`, or a `.vue` file type-checked with Golar or Volar). A `.vue` file typed by a `declare module '*.vue'` shim says nothing about its props (and `sail generate` cannot read them either), so give them explicitly:
+- **Vue**: the component's props (its `defineProps`, or the `props` option): what TypeScript sees in an app that type-checks `.vue` files with Golar or vue-tsc, and what [`sail generate`](./type-generation#vue-components) reads for other apps. A `declare module '*.vue'` shim says nothing about them, so in an app's own code under a shim, give them explicitly: `createVueNavigator<{ title?: string }>(App)`.
 
 ```ts
 // app1/navigator.ts
-import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import { createVueNavigator, type NavigatorProps } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue'
 
-export type App1Props = { title?: string }
+// App.vue's props: defineProps<{ title?: string }>()
+export const navigator = createVueNavigator(App)
 
-export const navigator = createVueNavigator<App1Props>(App)
+export type App1Props = NavigatorProps<typeof navigator>
 ```
 
 - **Hand-written**: `defineNavigator<Props>({ … })`, or what `mount` annotates.
 
-`NavigatorProps<typeof navigator>` extracts them. [`sail generate`](./type-generation) puts them into `.mariner/mariner.d.ts` (`navigator: Navigator<App1Props>` for `navigator:app1`), which also types [islands](./islands#typed-islands).
+`NavigatorProps<typeof navigator>` extracts them. [`sail generate`](./type-generation) puts them into `.mariner/mariner.d.ts` (`navigator: Navigator<{ readonly title?: string }>` for `navigator:app1`), which also types [islands](./islands#typed-islands).
 
 ## Mounting, Updating and Unmounting
 
@@ -295,7 +296,7 @@ The adapters measure every mount, update and unmount with `performance.measure()
 | `mariner:app1:update`  | `update`, until the new props are rendered (Vue: the updates of one tick) |
 | `mariner:app1:unmount` | `unmount`                                                                 |
 
-The adapters' measures carry `{ app, instance }` as their `detail`, and `release` when the page knows it (below). A `PerformanceObserver` sends them wherever the page reports its metrics:
+The adapters' measures carry `{ app, instance }` as their `detail`, the `id` of the element they mount in when it has one (an island's: the [preview panel](./preview#the-panel) shows each instance's last times by it), and `release` when the page knows it (below). A `PerformanceObserver` sends them wherever the page reports its metrics:
 
 ```js
 new PerformanceObserver((list) => {

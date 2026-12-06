@@ -51,19 +51,40 @@ export type DevOverlayError = {
 }
 
 /**
- * What `sail dev`'s `importmap.js` keeps for the dev overlay in `window.__MARINER__.dev`, from the moment it
- * runs (before any app): the running apps and the errors, island states and navigator loads since. The
- * overlay module (`/{rootBase}/mariner-overlay.js`) loads the first time the overlay opens and reads it
+ * One app's releases as the overlay of a build shows them (`sail build --overlay`), from what its import map
+ * knows: the live release, a canary, the releases the dir keeps
+ */
+export type OverlayReleases = {
+  /** The live release's id (null: none recorded) */
+  live: string | null
+  /** A canary: the release a share (percent) of users gets */
+  canary: { release: string; share: number } | null
+  /** The releases the dir keeps, newest first (at most {@link OVERLAY_RELEASES}): id and build time (ISO) */
+  recent: { id: string; at: string }[]
+}
+
+/** How many of an app's releases the overlay of a build lists */
+export const OVERLAY_RELEASES = 10
+
+/**
+ * What `importmap.js` keeps for the dev overlay in `window.__MARINER__.dev`, from the moment it runs (before
+ * any app): the apps and the errors, island states and navigator loads since. `sail dev`'s always; a build's
+ * when built with `--overlay`. The overlay module (`/{rootBase}/mariner-overlay.js`) loads the first time the
+ * overlay opens and reads it
  */
 export type DevOverlayPage = {
-  /** The dev server's `/{rootBase}/` as the page reached it (`http://localhost:3000/`) */
+  /** `dev` (`sail dev`: each app's cargo) or `build` (a build's `importmap.js`: each app's releases) */
+  mode: 'dev' | 'build'
+  /** The dir's `/{rootBase}/` as the page reached it (`http://localhost:3000/`): where `mariner-overlay.js` is */
   dir: string
-  /** The running apps */
+  /** The apps the map names */
   apps: string[]
-  /** Each app's version (its package.json) */
+  /** Each app's version (its package.json; dev) */
   versions: Record<string, string>
-  /** The preview pages' base, relative to `dir` (`_preview`): `{dir}{preview}/@cargo/{app}` is an app's cargo */
-  preview: string
+  /** Dev: the preview pages' base, relative to `dir` (`_preview`): `{dir}{preview}/@cargo/{app}` is an app's cargo */
+  preview?: string
+  /** A build: each app's releases, as its map knows them (the release the page runs is `window.__MARINER__.releases`) */
+  history?: Record<string, OverlayReleases>
   /** The page's CSP nonce, `''` without one */
   nonce: string
   /** The last errors, oldest first (at most 50) */

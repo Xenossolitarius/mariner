@@ -1,6 +1,9 @@
 import { FILES } from '../../constants'
-import { NONCE_LINES } from '../utils/csp'
+import { OVERLAY_PARAM, OVERLAY_SHORTCUT, overlaySetup } from '../import-map/overlay'
+import { NONCE_LINES, trustedScriptLines } from '../utils/csp'
 import { MAP_TYPE_LINES } from '../utils/import-map-type'
+
+export { OVERLAY_PARAM, OVERLAY_SHORTCUT } from '../import-map/overlay'
 
 /**
  * `sail dev`'s `/{rootBase}/importmap.js`: the URL of an `--import-map` build's `importmap.js`, so a host
@@ -28,6 +31,11 @@ export type DevClientOptions = {
    * to the script's directory (`_preview`). None: no overlay
    */
   overlay?: { versions: Record<string, string>; preview: string }
+  /**
+   * The island runtime the dev server serves (`{dir}/mariner-island.js`, readable), noted for the page as
+   * `window.__MARINER__.island` with the mariner-fe version. None: not noted
+   */
+  island?: { version: string }
 }
 
 /** The Vite plugins that serve `/@react-refresh` and expect its preamble: `@vitejs/plugin-react` and `-swc` */
@@ -90,117 +98,14 @@ const REFRESH_SETUP = [
   "  var runtimes = document.createElement('script')",
   "  runtimes.type = 'module'",
   "  if (nonce) runtimes.setAttribute('nonce', nonce)",
-  '  runtimes.textContent = refresh.map(function (runtime, i) {',
+  '  runtimes.textContent = trustedScript(refresh.map(function (runtime, i) {',
   "    return 'import { injectIntoGlobalHook as inject' + i + ' } from ' + JSON.stringify(new URL(runtime, dir).href) + '\\n'",
-  "  }).join('') + refresh.map(function (_, i) { return 'inject' + i + '(window)\\n' }).join('')",
+  "  }).join('') + refresh.map(function (_, i) { return 'inject' + i + '(window)\\n' }).join(''))",
   '  map.after(runtimes)',
 ]
 
-/** Opens and closes the dev overlay (`event.code`: the key's place, whatever the layout or Alt makes it type) */
-export const OVERLAY_SHORTCUT = { altKey: true, shiftKey: true, code: 'KeyM', label: 'Alt+Shift+M' }
-
-/** The URL parameter that opens the overlay as the page loads (`?mariner-overlay`; `=0` closes it) */
-export const OVERLAY_PARAM = 'mariner-overlay'
-
-/**
- * The dev overlay's part of `importmap.js` (ES5, inside its function, after the map: `dir`, `apps`, `imports`
- * and `nonce` are there). It runs before any app, so it records what the overlay shows from the start, in
- * `window.__MARINER__.dev` (`DevOverlayPage`): each `mariner:error` and `mariner-island:error` (once per error:
- * an island reports the error its app reported), the last 50; each island's state; when the page loaded each
- * app's `navigator.js` (a resource timing observer). The overlay's module loads the first time it opens:
- * Alt+Shift+M (not while typing in a field), `?mariner-overlay` in the page's URL, or open before a reload
- * (`sessionStorage`)
- */
-const overlaySetup = (overlay: NonNullable<DevClientOptions['overlay']>) => [
-  '  var page = window.__MARINER__ = window.__MARINER__ || {}',
-  '  var dev = page.dev = page.dev || { errors: [], islands: new WeakMap(), loaded: {} }',
-  '  dev.dir = dir',
-  '  dev.apps = apps',
-  `  dev.versions = ${JSON.stringify(overlay.versions)}`,
-  `  dev.preview = ${JSON.stringify(overlay.preview)}`,
-  '  dev.nonce = nonce',
-  '  if (!dev.recording) {',
-  '    dev.recording = true',
-  // Listeners of a state the page dropped (`window.__MARINER__` replaced) do nothing
-  '    var live = function () { return window.__MARINER__ && window.__MARINER__.dev === dev }',
-  '    var changed = function () { if (dev.notify) dev.notify() }',
-  '    var reported = new WeakSet()',
-  '    var record = function (event) {',
-  '      if (!live()) return',
-  '      var detail = event.detail || {}',
-  '      var error = detail.error',
-  "      if (error !== null && typeof error === 'object') {",
-  '        if (reported.has(error)) return',
-  '        reported.add(error)',
-  '      }',
-  "      var entry = { at: Date.now(), type: event.type, app: detail.app || detail.name || detail.src || '', phase: detail.phase || '', message: error && error.message ? String(error.message) : String(error) }",
-  '      if (detail.release) entry.release = detail.release',
-  '      dev.errors.push(entry)',
-  '      if (dev.errors.length > 50) dev.errors.shift()',
-  '      changed()',
-  '    }',
-  "    document.addEventListener('mariner-island:error', function (event) {",
-  '      if (!live()) return',
-  "      dev.islands.set(event.target, ((event.detail && event.detail.phase) || 'island') + ' failed')",
-  '      record(event)',
-  '    })',
-  "    document.addEventListener('mariner:error', record)",
-  "    document.addEventListener('mariner-island:mount', function (event) {",
-  '      if (!live()) return',
-  "      dev.islands.set(event.target, 'mounted')",
-  '      changed()',
-  '    })',
-  '    var navigators = {}',
-  "    for (var name in imports) navigators[imports[name]] = name.slice('navigator:'.length)",
-  '    try {',
-  '      new PerformanceObserver(function (list) {',
-  '        list.getEntries().forEach(function (entry) {',
-  "          var app = navigators[entry.name.split('?')[0]]",
-  '          if (app && !(app in dev.loaded)) {',
-  '            dev.loaded[app] = Math.round(entry.startTime)',
-  '            changed()',
-  '          }',
-  '        })',
-  "      }).observe({ type: 'resource', buffered: true })",
-  '    } catch (e) {}',
-  `    var KEY = ${JSON.stringify(OVERLAY_PARAM)}`,
-  '    var remember = function (open) {',
-  "      try { sessionStorage.setItem(KEY, open ? '1' : '') } catch (e) {}",
-  '    }',
-  '    dev.show = function (open) {',
-  '      dev.open = open',
-  '      remember(open)',
-  '      if (dev.render) return dev.render(open)',
-  '      if (!open || dev.loading) return',
-  '      dev.loading = true',
-  "      var script = document.createElement('script')",
-  "      script.type = 'module'",
-  `      script.src = new URL(${JSON.stringify(FILES.overlay)}, dir).href`,
-  "      if (nonce) script.setAttribute('nonce', nonce)",
-  '      document.head.appendChild(script)',
-  '    }',
-  "    document.addEventListener('keydown', function (event) {",
-  '      if (!live()) return',
-  `      if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.code !== ${JSON.stringify(OVERLAY_SHORTCUT.code)}) return`,
-  '      var target = event.target',
-  '      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return',
-  '      event.preventDefault()',
-  '      dev.show(!dev.open)',
-  '    }, true)',
-  '    var param = /[?&]mariner-overlay(?:=([^&#]*))?(?:&|$)/.exec(location.search)',
-  '    var open = false',
-  "    if (param) open = param[1] !== '0' && param[1] !== 'off'",
-  "    else try { open = sessionStorage.getItem(KEY) === '1' } catch (e) {}",
-  '    if (param && !open) remember(false)',
-  '    if (open) {',
-  "      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { dev.show(true) })",
-  '      else dev.show(true)',
-  '    }',
-  '  }',
-]
-
 /** The source of `/{rootBase}/importmap.js` in `sail dev` */
-export const createDevClientScript = ({ apps, refresh, url, overlay }: DevClientOptions) =>
+export const createDevClientScript = ({ apps, refresh, url, overlay, island }: DevClientOptions) =>
   [
     `// Generated by Mariner (sail dev): the dev import map${refresh.length > 0 ? ', the React Fast Refresh preamble' : ''}${overlay ? `, the dev overlay (${OVERLAY_SHORTCUT.label} or ?${OVERLAY_PARAM})` : ''}.`,
     '// Load it with a classic (not module) script, first in <head>, before any module script:',
@@ -215,16 +120,32 @@ export const createDevClientScript = ({ apps, refresh, url, overlay }: DevClient
     '  })',
     // A strict CSP runs inline code (the map, the refresh runtimes' module) only with the page's nonce
     ...NONCE_LINES,
+    // Vite's dev client reads the nonce of the <style> it adds for an app's CSS from <meta property="csp-nonce">
+    // only: a page without one (its nonce from window.__MARINER__.nonce or this script's tag) gets one
+    '  if (nonce && !nonceMeta) {',
+    "    var viteNonce = document.createElement('meta')",
+    "    viteNonce.setAttribute('property', 'csp-nonce')",
+    "    viteNonce.setAttribute('nonce', nonce)",
+    '    document.head.appendChild(viteNonce)',
+    '  }',
+    // Trusted Types: that code goes in through the `mariner` policy
+    ...trustedScriptLines(),
     // es-module-shims in shim mode reads an importmap-shim
     ...MAP_TYPE_LINES,
     "  var map = document.createElement('script')",
     '  map.type = mapType',
     "  if (nonce) map.setAttribute('nonce', nonce)",
-    '  map.textContent = JSON.stringify({ imports: imports })',
+    '  map.textContent = trustedScript(JSON.stringify({ imports: imports }))',
     '  if (current && current.parentNode) current.after(map)',
     '  else document.head.appendChild(map)',
     ...(refresh.length > 0 ? [`  var refresh = ${JSON.stringify(refresh)}`, ...REFRESH_SETUP] : []),
-    ...(overlay ? overlaySetup(overlay) : []),
+    ...(island
+      ? [
+          '  var islandPage = window.__MARINER__ = window.__MARINER__ || {}',
+          `  islandPage.island = { url: new URL(${JSON.stringify(FILES.island)}, dir).href, version: ${JSON.stringify(island.version)} }`,
+        ]
+      : []),
+    ...(overlay ? overlaySetup({ mode: 'dev', ...overlay }) : []),
     '})()',
     '',
   ].join('\n')

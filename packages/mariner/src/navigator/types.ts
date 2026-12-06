@@ -63,9 +63,28 @@ export type NavigatorErrorDetail = {
  * errors and performance measures, so monitoring can tell a canary from the live release. `cargo`: how each
  * app with a cargo gets it, from a build's map (`build`, `runtime`, `inline`; `sail dev`'s map names none: dev
  * runs every cargo on each page load): `<mariner-island>` starts loading a `runtime` app's `cargo-data.js` with
- * its `navigator.js`
+ * its `navigator.js`. `island`: the island runtime the map's dir serves (see {@link MarinerIslandRuntime}).
+ * `nonce`: set by the page, not by Mariner (see {@link MarinerPage.nonce})
  */
-export type MarinerPage = { releases?: Record<string, string>; cargo?: Record<string, CargoMode> }
+export type MarinerPage = {
+  releases?: Record<string, string>
+  cargo?: Record<string, CargoMode>
+  island?: MarinerIslandRuntime
+  /**
+   * The page's CSP nonce, for a page that has no `<meta property="csp-nonce" nonce="…">` and loads Mariner's
+   * scripts from a module of its own: set it before they run (`window.__MARINER__ = { nonce }`). Mariner's
+   * scripts read the meta tag first, then this, then their own `<script>` tag's nonce, then the first script's
+   * with one
+   */
+  nonce?: string
+}
+
+/**
+ * The `<mariner-island>` runtime as the page's `importmap.js` knows it (`window.__MARINER__.island`): a build's
+ * content-hashed copy (`mariner-island-[hash].js`, immutable, with its integrity), or `sail dev`'s readable one
+ * (`mariner-island.js`, no integrity). `version`: the mariner-fe version that wrote it
+ */
+export type MarinerIslandRuntime = { url: string; integrity?: string; version: string }
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- the DOM's map, merged

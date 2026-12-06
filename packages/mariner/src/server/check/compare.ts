@@ -1,10 +1,12 @@
 import type { BuildWarning } from '../build/events'
 import { ALL_NAMES, type NavigatorImports } from './imports'
+import type { TypeCheckReport, TypeProblem, VersionTypes } from './types'
 
 /**
  * `sail check` and `sail build`'s `breaking-export` warning: what each app imports from other apps'
  * navigators (`imports` in `mariner-manifest.json`) against what those export (`exports`). An app counts
- * with every version a page may run: the live one and its canary
+ * with every version a page may run: the live one and its canary (and with `--all-releases` every release
+ * the dir keeps, which an override may run)
  */
 
 /** Where a version comes from: the dist dir being checked, or what is deployed (`--against`) */
@@ -13,13 +15,18 @@ export type CheckOrigin = 'dist' | 'deployed'
 /** One version of an app a page may load */
 export type AppVersion = {
   app: string
-  /** Which one: `live`, or `canary {id}` */
+  /** Which one: `live`, `canary {id}`, or `release {id}` (a release only an override runs: `--all-releases`) */
   version: string
   origin: CheckOrigin
   exports: string[]
   /** Absent: the manifest is of a build before Mariner recorded imports */
   imports?: NavigatorImports
+  /** Its declarations and what it was built against (`sail build --types`), when the check reads types */
+  types?: VersionTypes
 }
+
+/** A release only an override runs (`--all-releases`): never compared with another such release */
+export const isReleaseVersion = (version: string) => version.startsWith('release ')
 
 /** An app importing names another app's version does not export */
 export type ImportProblem = {
@@ -46,6 +53,8 @@ export type CheckReport = {
   unknown: { consumer: string; version: string; provider: string }[]
   /** Versions whose manifest records no imports (a build before Mariner recorded them): not checked as importers */
   unrecorded: { app: string; version: string; origin: CheckOrigin }[]
+  /** `--types`: the names imported whose types changed (each a problem too: `ok` is false) */
+  types?: TypeCheckReport
 }
 
 /**
@@ -59,7 +68,8 @@ export const deployedOver = (dist: AppVersion[], deployed: AppVersion[]) => {
 
 /**
  * Compares every version's imports with every version of the apps it imports from. A pair of two deployed
- * versions is not compared: it is how things are, not what deploying the dist dir changes
+ * versions is not compared: it is how things are, not what deploying the dist dir changes; nor a pair of two
+ * releases only an override runs (an override runs one app's release with the others as they are served)
  */
 export const compareImports = (versions: AppVersion[]): CheckReport => {
   const byApp = new Map<string, AppVersion[]>()
@@ -82,6 +92,7 @@ export const compareImports = (versions: AppVersion[]): CheckReport => {
       }
       for (const target of providers) {
         if (consumer.origin === 'deployed' && target.origin === 'deployed') continue
+        if (isReleaseVersion(consumer.version) && isReleaseVersion(target.version)) continue
         checked++
         const exported = new Set(target.exports)
         const missing = names.filter((name) => name !== ALL_NAMES && !exported.has(name))
@@ -109,7 +120,14 @@ export const compareImports = (versions: AppVersion[]): CheckReport => {
   }
 }
 
-/** `app1`, or `app1 (canary pr-12)`, `app1 (deployed)` */
+/** With the types compared (`sail check --types`): not ok when a type changed */
+export const withTypes = (report: CheckReport, types: TypeCheckReport): CheckReport => ({
+  ...report,
+  ok: report.ok && types.problems.length === 0,
+  types,
+})
+
+/** `app1`, or `app1 (canary pr-12)`, `app1 (release pr-12)`, `app1 (deployed)` */
 export const versionName = (app: string, version: string, origin: CheckOrigin) => {
   const marks = [version !== 'live' && version, origin === 'deployed' && 'deployed'].filter(Boolean)
   return marks.length > 0 ? `${app} (${marks.join(', ')})` : app
@@ -122,6 +140,32 @@ export const BREAKING_EXPORT = (problem: ImportProblem) =>
 /** `sail build`: an app it built imports what another app of the dir does not export (the importer's warning) */
 export const MISSING_EXPORT = (problem: ImportProblem) =>
   `imports ${problem.missing.join(', ')} from navigator:${problem.provider}, which ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} does not export (sail check)`
+
+/** `sail build --types`: an app it built changed the type of a name another app imports (the provider's warning) */
+export const BREAKING_TYPE = (problem: TypeProblem) =>
+  `changed the ${problem.props ? 'props of navigator' : `type of ${problem.name}`}, which ${versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)} imports (sail check --types): ${firstLine(problem.message)}`
+
+/** `sail build --types`: an app it built was built against another type of a name it imports (the importer's warning) */
+export const IMPORTED_TYPE = (problem: TypeProblem) =>
+  `imports ${problem.name} from navigator:${problem.provider}${problem.props ? ' (its props)' : ''}, whose type in ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} is another (sail check --types): ${firstLine(problem.message)}`
+
+const firstLine = (message: string) => message.split('\n')[0]
+
+/**
+ * `sail build --types`'s `breaking-type` warnings, as `exportWarnings`: the provider's when it was built,
+ * else the importer's
+ */
+export const typeWarnings = (types: TypeCheckReport, built: ReadonlySet<string>) => {
+  const warnings: { app: string; warning: BuildWarning }[] = []
+  for (const problem of types.problems) {
+    if (built.has(problem.provider) && problem.providerVersion === 'live') {
+      warnings.push({ app: problem.provider, warning: { code: 'breaking-type', message: BREAKING_TYPE(problem) } })
+    } else if (built.has(problem.consumer) && problem.consumerVersion === 'live') {
+      warnings.push({ app: problem.consumer, warning: { code: 'breaking-type', message: IMPORTED_TYPE(problem) } })
+    }
+  }
+  return warnings
+}
 
 /**
  * `sail build`'s `breaking-export` warnings: the problems of the dir an app built now takes part in, the

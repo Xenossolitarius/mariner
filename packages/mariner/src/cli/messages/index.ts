@@ -1,5 +1,5 @@
 import path from 'node:path'
-import type { SharedPackageReport } from '../../server/build/events'
+import type { SharedPackageReport, TypesReport } from '../../server/build/events'
 import type { DevApp } from '../../server/dev/index-page'
 import type { AppChanges } from '../live/reselect'
 import type { MarinerProject } from '../../setup'
@@ -224,6 +224,19 @@ export const FLEET_BUILT = (fleet: string, apps: number, ms: number) =>
 /** The row of the shared dependencies while they build */
 export const SHARED_BUILDING = '_shared  building the shared dependencies'
 
+/** `--types`: the declarations step's running line */
+export const BUILD_TYPES_BUILDING = 'types    writing the declarations (sail check --types)'
+
+/** `--types`: the apps that got declarations, and the apps generated only for what they import */
+export const BUILD_TYPES_WRITTEN = (types: TypesReport) =>
+  joinParts([
+    `declarations: ${types.apps.length > 0 ? types.apps.map((app) => app.name).join(', ') : 'no TypeScript app'}`,
+    types.providers.length > 0 && `built against ${types.providers.join(', ')}`,
+    formatDuration(types.ms),
+  ])
+
+export const BUILD_TYPES_FAILED = (error: string) => `declarations failed: ${error}`
+
 /** The packages built into `_shared/` (`vue@3 · pinia@4`) */
 export const SHARED_BUILT_PACKAGES = (packages: SharedPackageReport[]) =>
   `_shared: ${packages.map((pkg) => `${pkg.name}@${pkg.line}`).join(' · ') || 'none'}`
@@ -278,6 +291,9 @@ export const NO_TYPES_FOR_JS = 'JavaScript: no types'
 
 export const TYPES_WRITTEN = (file: string, apps: number) => `${file}: ${plural(apps, 'app')}`
 
+/** What wrote an app's declarations, when its navigator has `.vue` components (`.vue: golar`) */
+export const VUE_DECLARATIONS = (tool: string) => `.vue: ${tool}`
+
 export const TYPES_NOT_WRITTEN = 'Kept the last .mariner/mariner.d.ts: an app failed'
 
 export const GENERATE_DONE = (ms: number) => `Done in ${formatDuration(ms)}`
@@ -309,26 +325,65 @@ export const MAP_PINNED_HINT =
 
 // Link
 
+/** The apps a link left as they are: live with the shared packages of their build (`--with-shared`) */
+const leftWithShared = (ownPins: string[]) =>
+  ownPins.length === 0 ? '' : `; left on the shared packages of its build: ${ownPins.join(', ')}`
+
 export const LINKED_DIST = (
   dir: string,
-  result: { apps: string[]; packages: string[]; pinned: number; changed: string[] },
+  result: { apps: string[]; ownPins: string[]; packages: string[]; pinned: number; changed: string[] },
 ) =>
   `Linked ${dir}: ${plural(result.pinned, 'import')} pinned, ${plural(result.changed.length, 'module')} rewritten` +
-  style('dim', ` (${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')})`)
+  style(
+    'dim',
+    ` (${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')}${leftWithShared(result.ownPins)})`,
+  )
 
-export const ALREADY_LINKED = (dir: string, result: { apps: string[]; packages: string[]; pinned: number }) =>
+export const ALREADY_LINKED = (
+  dir: string,
+  result: { apps: string[]; ownPins: string[]; packages: string[]; pinned: number },
+) =>
   `${dir} is linked: nothing to change` +
   style(
     'dim',
-    ` (${plural(result.pinned, 'import')} pinned, ${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')})`,
+    ` (${plural(result.pinned, 'import')} pinned, ${plural(result.apps.length, 'app')}, ${plural(result.packages.length, 'shared package')}${leftWithShared(result.ownPins)})`,
   )
 
-/** `sail link`/`sail map` wrote the island runtime a merged dist dir did not have */
-export const ISLAND_WRITTEN = (dir: string) =>
-  `Wrote ${dir}/mariner-island.js` + style('dim', ' (the <mariner-island> runtime: the merged builds did not bring it)')
+/**
+ * `sail link`/`sail map` wrote the island runtime (`previous`: the version the dir had, null: none or one
+ * without a version)
+ */
+export const ISLAND_WRITTEN = (dir: string, version: string, file: string, previous: string | null) =>
+  `Wrote ${dir}/mariner-island.js (mariner-fe ${version}${previous && previous !== version ? `, was ${previous}` : ''})` +
+  style('dim', ` and ${file}: the <mariner-island> runtime`)
+
+/** The dir kept a newer runtime than this sail's */
+export const ISLAND_KEPT_NEWER = (dir: string, version: string, own: string) =>
+  `Kept ${dir}/mariner-island.js from mariner-fe ${version}` + style('dim', ` (newer than this sail's ${own})`)
 
 export const ISLAND_NOT_WRITTEN = (dir: string, reason: string) =>
-  `${dir}/mariner-island.js (the <mariner-island> runtime) is missing and could not be written: ${reason}`
+  `${dir}/mariner-island.js (the <mariner-island> runtime) could not be written: ${reason}`
+
+/** Apps of the dir built by a newer mariner-fe than its island runtime (`newest`: the newest of those) */
+export const ISLAND_OLDER_THAN_APPS = (
+  dir: string,
+  runtime: string,
+  apps: { app: string; mariner: string }[],
+  newest: string,
+) =>
+  `${dir}/mariner-island.js is mariner-fe ${runtime}, older than what built ${apps.map(({ app, mariner }) => `${app} (${mariner})`).join(', ')}: ` +
+  `run sail link with mariner-fe ${newest} or later`
+
+/** `sail link`/`sail map --overlay`, or kept: the build's overlay */
+export const OVERLAY_WRITTEN = (dir: string) =>
+  `Wrote ${dir}/mariner-overlay.js` + style('dim', ' (the overlay: Alt+Shift+M or ?mariner-overlay on a page)')
+
+/** `--no-overlay`: the overlay went */
+export const OVERLAY_REMOVED = (dir: string) =>
+  `Removed ${dir}/mariner-overlay.js` + style('dim', ' (the overlay is off)')
+
+export const OVERLAY_NOT_WRITTEN = (dir: string, reason: string) =>
+  `${dir}/mariner-overlay.js (the overlay) could not be written or removed: ${reason}`
 
 export const LINK_PROBLEMS = (problems: string[]) =>
   `Nothing linked:\n${problems.map((problem) => `  ✗ ${problem}`).join('\n')}`

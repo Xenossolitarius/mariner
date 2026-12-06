@@ -12,44 +12,62 @@ import {
   CHECK_UNKNOWN,
   CHECK_UNRECORDED,
   IMPORT_PROBLEM,
+  NO_TYPESCRIPT,
+  NO_TYPESCRIPT_HINT,
+  TYPE_CHECK_FAILED_HINT,
+  TYPE_PROBLEM,
+  TYPE_SKIP,
 } from '../messages/check'
 import { ui, writeStdout } from '../ui'
 
 // What sail check does: a chunk of its own, loaded when it runs (the command is in commands/check.ts)
 
-export type CheckOptions = { rootBase: string; dist: string; against?: string; json?: true }
+export type CheckOptions = {
+  rootBase: string
+  dist: string
+  against?: string
+  json?: true
+  /** Compare the types of what is imported too (`sail build --types`' declarations) */
+  types?: true
+  /** Every release the dir keeps, not only the live one and a canary (an override runs any) */
+  allReleases?: true
+}
 
 /**
- * `sail check`: what each app of the dist dir (and its canary) imports from other apps' navigators against
- * what they export; with `--against`, the deployed apps too, both ways. Exit code 1 when an import is not
- * exported
+ * `sail check`: what each app of the dist dir (and its canary; with `--all-releases` every release)
+ * imports from other apps' navigators against what they export; with `--against`, the deployed apps too,
+ * both ways; with `--types`, the type of each name imported against the one the importer was built
+ * against. Exit code 1 when an import is not exported, or its type changed
  */
 export const check = async (options: CheckOptions) => {
   const distRoot = path.resolve(options.dist, options.rootBase)
   const dir = path.relative(process.cwd(), distRoot) || '.'
   if (!fs.existsSync(distRoot)) throw new CliError(NO_BUILD(dir), NO_BUILD_HINT)
-  const { compareImports, deployedOver } = await import('../../server/check/compare')
+  const { compareImports, deployedOver, withTypes } = await import('../../server/check/compare')
   const { AgainstError, deployedVersions, distVersions } = await import('../../server/check/sources')
 
-  const dist = distVersions(distRoot)
+  const read = { types: options.types, releases: options.allReleases }
+  const dist = distVersions(distRoot, 'dist', read)
   if (dist.length === 0) throw new CliError(CHECK_NOTHING(dir), NO_BUILD_HINT)
   let versions = dist
   if (options.against) {
     // The apps of the dist dir and those they import, and what the deployed import map lists
     const apps = [...new Set(dist.flatMap((version) => [version.app, ...Object.keys(version.imports ?? {})]))]
     try {
-      versions = deployedOver(dist, await deployedVersions(options.against, apps))
+      versions = deployedOver(dist, await deployedVersions(options.against, apps, undefined, read))
     } catch (error) {
       if (error instanceof AgainstError) throw new CliError(error.message, AGAINST_FAILED_HINT)
       throw error
     }
   }
-  const report = compareImports(versions)
+  let report = compareImports(versions)
+  if (options.types) report = withTypes(report, await compareTypes(versions))
 
-  const problems = report.problems.map(IMPORT_PROBLEM)
+  const problems = [...report.problems.map(IMPORT_PROBLEM), ...(report.types?.problems ?? []).map(TYPE_PROBLEM)]
   const warnings = [
     ...report.unknown.map(({ consumer, version, provider }) => CHECK_UNKNOWN(consumer, version, provider)),
     ...report.unrecorded.map(({ app, version, origin }) => CHECK_UNRECORDED(app, version, origin)),
+    ...(report.types?.skipped ?? []).map(TYPE_SKIP),
   ]
   if (options.json) {
     // The lines on stderr: stdout is the report's
@@ -63,4 +81,28 @@ export const check = async (options: CheckOptions) => {
   }
   process.exitCode = report.ok ? 0 : 1
   return report
+}
+
+/**
+ * `--types`: the workspace's TypeScript compares each name's type (its own `tsc`: tsgo on TypeScript 7), with
+ * each provider's declarations resolving packages from its app's install when the workspace has the app
+ */
+const compareTypes = async (versions: import('../../server/check/compare').AppVersion[]) => {
+  const { installedTool } = await import('../../server/generate-types/emitter')
+  const { checkTypes, TypeCheckError } = await import('../../server/check/types')
+  const { scanApps } = await import('../../setup/names')
+  const cwd = process.cwd()
+  const typescript = installedTool('typescript', cwd, 'tsc')
+  if (!typescript?.bin) throw new CliError(NO_TYPESCRIPT, NO_TYPESCRIPT_HINT)
+  const roots = new Map(scanApps(cwd).map((app) => [app.name, app.root]))
+  try {
+    return await checkTypes(versions, {
+      typescript: { bin: typescript.bin, version: typescript.version },
+      appRoot: (app) => roots.get(app),
+      cwd,
+    })
+  } catch (error) {
+    if (error instanceof TypeCheckError) throw new CliError(error.message, TYPE_CHECK_FAILED_HINT)
+    throw error
+  }
 }

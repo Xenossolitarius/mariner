@@ -1,9 +1,18 @@
+import type { DeclarationTool } from './emitter'
+
 /** One app of `sail generate`: JavaScript apps are skipped (no declarations to bundle) */
 export type GenerateAppReport = {
   name: string
   status: 'generated' | 'failed' | 'skipped'
   /** How long its declarations took, without the time it waited for a thread */
   ms: number
+  /**
+   * What wrote them: `typescript` (rolldown-plugin-dts), or for a navigator with `.vue` components the
+   * app's Vue-aware emit (`content-mappers`, `golar`, `vue-tsc`) or the `compiler-sfc` fallback
+   */
+  tool?: DeclarationTool
+  /** Why a fallback ran, and what to install for Vue's own declarations */
+  note?: string
   error?: string
 }
 
@@ -25,7 +34,7 @@ export type GenerateEvent =
   | { type: 'task-start'; task: string }
   /** A line its worker printed (TypeScript's, a plugin's) */
   | { type: 'log'; task: string; level: 'info'; message: string }
-  | { type: 'task-end'; task: string; ms: number; error?: string }
+  | { type: 'task-end'; task: string; ms: number; tool?: DeclarationTool; note?: string; error?: string }
   /** The apps' declarations were combined into `file` (null: none were generated) */
   | { type: 'combined'; file: string | null; apps: string[] }
 

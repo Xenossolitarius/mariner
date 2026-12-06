@@ -18,7 +18,24 @@ export const UNKNOWN_APP = (dir: string, app: string, apps: string[]) =>
 export const UNKNOWN_RELEASE = (app: string, id: string, ids: string[]) =>
   `${app} has no release "${id}"${ids.length > 0 ? ` (releases: ${ids.join(', ')})` : ''}`
 
-export const UNKNOWN_RELEASE_HINT = 'sail releases <app> lists them'
+export const UNKNOWN_RELEASE_HINT = 'sail releases <app> lists them (sail releases _shared: the shared packages)'
+
+export const UNKNOWN_PACKAGE = (dir: string, pkg: string, packages: string[]) =>
+  `No releases of a shared package "${pkg}" in ${dir}${packages.length > 0 ? ` (packages: ${packages.join(', ')})` : ''}`
+
+export const SHARED_ALREADY_LIVE = (pkg: string, id: string) => `${pkg} ${id} is live already: nothing changed`
+
+export const SHARED_NO_CANARY =
+  'A shared package has no canary: the apps on a page load one build of it, pinned in their code'
+
+export const SHARED_NO_CANARY_HINT =
+  'sail promote <package> <id> makes a release live for every app; a canary of an app that needs it: sail promote <app> <id> --canary <percent>'
+
+export const WITH_SHARED_PACKAGE =
+  "--with-shared puts an app's release back with the shared packages of its build: a shared package is one build for every app"
+
+export const WITH_SHARED_CANARY =
+  '--with-shared makes a release live: a canary runs with the shared packages the dir has (sail serve chooses the release, not its packages)'
 
 /** A release that cannot go live: what it needs that the dir lacks */
 export const RELEASE_FILES_MISSING = (message: string, missing: string[]) =>
@@ -40,17 +57,40 @@ const changes = (previous: string | null, canary: string | null) => {
   return parts ? style('dim', ` (${parts})`) : ''
 }
 
+/** With `--with-shared`: the shared releases it runs with */
+const withShared = (shared: string[]) =>
+  shared.length > 0 ? `, with the shared packages of its build (${shared.join(', ')})` : ''
+
 /** `sail rollback`: the app goes back */
-export const ROLLED_BACK = (app: string, id: string, previous: string | null, canary: string | null) =>
-  `${app} is back on ${id}${changes(previous, canary)}`
+export const ROLLED_BACK = (
+  app: string,
+  id: string,
+  previous: string | null,
+  canary: string | null,
+  shared: string[] = [],
+) => `${app} is back on ${id}${withShared(shared)}${changes(previous, canary)}`
 
 /** `sail rollback` while a canary runs: the canary stops, the live release stays */
 export const CANARY_ROLLED_BACK = (app: string, canary: string, live: string | null) =>
   `${app}'s canary ${canary} stopped` + style('dim', live ? ` (${live} stays live for everyone)` : '')
 
 /** `sail promote`: the release is live */
-export const PROMOTED = (app: string, id: string, previous: string | null, canary: string | null) =>
-  `${app}@${id} is live${changes(previous === id ? null : previous, canary)}`
+export const PROMOTED = (
+  app: string,
+  id: string,
+  previous: string | null,
+  canary: string | null,
+  shared: string[] = [],
+) => `${app}@${id} is live${withShared(shared)}${changes(previous === id ? null : previous, canary)}`
+
+/** `sail rollback vue@3`: every app runs the earlier build of the package */
+export const SHARED_ROLLED_BACK = (pkg: string, id: string, previous: string | null) =>
+  `${pkg} is back on ${id} for every app${changes(previous, null)}` +
+  style('dim', ' (the next sail build builds it from what is installed again)')
+
+/** `sail promote vue@3 <id>` */
+export const SHARED_PROMOTED = (pkg: string, id: string, previous: string | null) =>
+  `${pkg} ${id} is live for every app${changes(previous === id ? null : previous, null)}`
 
 export const CANARY_SET = (app: string, id: string, share: number) =>
   `${app}@${id} is a canary for ${share}% of users` +
@@ -61,30 +101,52 @@ export const CANARY_STOPPED = (app: string, id: string | null) =>
 
 const date = (iso: string) => iso.replace('T', ' ').replace(/:\d\d(\.\d+)?Z$/, ' UTC')
 
-/** `sail releases`: each app's releases, newest first, the live one and a canary marked */
-export const RELEASES_LIST = (index: ReleaseIndex, missing: Record<string, string[]>) =>
-  Object.entries(index.apps)
-    .map(([app, { current, canary, releases }]) => {
+/** `sail releases`: each app's releases, newest first, the live one and a canary marked; then the shared packages' */
+export const RELEASES_LIST = (
+  index: ReleaseIndex,
+  missing: Record<string, string[]>,
+  sharedMissing: Record<string, Record<string, string[]>> = {},
+) =>
+  [
+    ...appReleaseLists(index, missing),
+    ...Object.entries(index.shared ?? {}).map(([pkg, { current, releases }]) => {
       const width = Math.max(...releases.map((release) => release.id.length))
+      const version = Math.max(...releases.map((release) => release.packageVersion.length))
       const lines = releases.map((release) => {
+        const lacks = sharedMissing[pkg]?.[release.id]?.length
         const marks = [
           release.id === current && style('green', 'live'),
-          release.id === canary?.release && style('yellow', `canary ${canary.share}%`),
-          !release.live && style('dim', 'never live'),
-          missing[`${app}@${release.id}`]?.length &&
-            style('red', `${plural(missing[`${app}@${release.id}`].length, 'file')} missing`),
+          !!lacks && style('red', `${plural(lacks, 'file')} missing`),
         ].filter(Boolean)
         const bullet = release.id === current ? style('green', '●') : '○'
-        return `  ${bullet} ${release.id.padEnd(width)}  ${style('dim', date(release.at))}${marks.length > 0 ? `  ${marks.join(', ')}` : ''}`
+        return `  ${bullet} ${release.id.padEnd(width)}  ${release.packageVersion.padEnd(version)}  ${style('dim', date(release.at))}${marks.length > 0 ? `  ${marks.join(', ')}` : ''}`
       })
-      return [style('bold', app), ...lines].join('\n')
+      return [`${style('bold', pkg)} ${style('dim', '(shared)')}`, ...lines].join('\n')
+    }),
+  ].join('\n\n')
+
+const appReleaseLists = (index: ReleaseIndex, missing: Record<string, string[]>) =>
+  Object.entries(index.apps).map(([app, { current, canary, releases }]) => {
+    const width = Math.max(...releases.map((release) => release.id.length))
+    const lines = releases.map((release) => {
+      const marks = [
+        release.id === current && style('green', 'live'),
+        release.id === canary?.release && style('yellow', `canary ${canary.share}%`),
+        !release.live && style('dim', 'never live'),
+        missing[`${app}@${release.id}`]?.length &&
+          style('red', `${plural(missing[`${app}@${release.id}`].length, 'file')} missing`),
+      ].filter(Boolean)
+      const bullet = release.id === current ? style('green', '●') : '○'
+      return `  ${bullet} ${release.id.padEnd(width)}  ${style('dim', date(release.at))}${marks.length > 0 ? `  ${marks.join(', ')}` : ''}`
     })
-    .join('\n\n')
+    return [style('bold', app), ...lines].join('\n')
+  })
 
 /** `sail build`: the line of the releases it recorded */
 export const RELEASES_RECORDED = (report: ReleasesReport) => {
   const recorded = report.apps.filter((app) => app.recorded)
   const same = report.apps.length - recorded.length
+  const shared = (report.shared ?? []).filter((one) => one.recorded)
   const ids = [...new Set(recorded.map((app) => app.id))]
   const named =
     ids.length === 1 && recorded.length > 1
@@ -95,6 +157,7 @@ export const RELEASES_RECORDED = (report: ReleasesReport) => {
   return joinParts([
     recorded.length > 0 && `${report.promoted ? 'released' : 'recorded, not live'}: ${named}`,
     same > 0 && `${plural(same, 'app')} unchanged`,
+    shared.length > 0 && `shared: ${shared.map((one) => `${one.package} ${one.id}`).join(', ')}`,
   ])
 }
 
@@ -111,6 +174,7 @@ export const PRUNED = (dir: string, report: PruneReport) => {
   const what = joinParts([
     `${plural(report.files.length, 'file')} (${formatBytes(report.bytes)})`,
     report.releases.length > 0 && plural(report.releases.length, 'release'),
+    report.sharedReleases.length > 0 && plural(report.sharedReleases.length, 'shared release'),
   ])
   const kept = style(
     'dim',
@@ -123,6 +187,7 @@ export const PRUNED = (dir: string, report: PruneReport) => {
 export const PRUNE_LIST = (report: PruneReport) =>
   [
     ...report.releases.map(({ app, id }) => `  - release ${app}@${id}`),
+    ...report.sharedReleases.map(({ package: pkg, id }) => `  - release ${pkg} ${id}`),
     ...report.files.map((file) => `  - ${file}`),
   ].join('\n')
 

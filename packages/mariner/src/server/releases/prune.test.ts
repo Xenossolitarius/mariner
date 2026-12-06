@@ -176,6 +176,34 @@ describe('pruneDist', () => {
     expect(exists('app1/navigator-11111111.js')).toBe(false)
   })
 
+  it("deletes the island runtime's copies before the current one (its record's) past the grace period", async () => {
+    write('mariner-island-Cur12345.js', 'current')
+    write('mariner-island-Cur12345.js.map', '{}')
+    write('mariner-island-0ld12345.js', 'old', 30)
+    write('mariner-island-0ld12345.js.map', '{}', 30)
+    write('mariner-island-Rcnt1234.js', 'replaced a day ago', 1)
+    write('mariner-island.json', {
+      version: 1,
+      mariner: '3.0.0',
+      file: 'mariner-island-Cur12345.js',
+      integrity: 'sha384-x',
+      map: 'mariner-island-Cur12345.js.map',
+    })
+    const report = await pruneDist({ distRoot: dist, keep: 1, graceMs: 7 * 86_400_000, now })
+    expect(report.files).toContain('mariner-island-0ld12345.js')
+    expect(report.files).toContain('mariner-island-0ld12345.js.map')
+    expect(report.held).toEqual(['mariner-island-Rcnt1234.js'])
+    for (const file of [
+      'mariner-island.js',
+      'mariner-island.json',
+      'mariner-island-Cur12345.js',
+      'mariner-island-Cur12345.js.map',
+    ]) {
+      expect(exists(file), file).toBe(true)
+    }
+    expect(exists('mariner-island-0ld12345.js')).toBe(false)
+  })
+
   it('--dry-run deletes nothing', async () => {
     const files = () => (fs.readdirSync(dist, { recursive: true }) as string[]).sort()
     const before = files()

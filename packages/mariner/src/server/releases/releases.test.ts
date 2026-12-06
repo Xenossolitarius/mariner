@@ -19,7 +19,8 @@ import {
   releaseIndex,
 } from './records'
 import { OVERRIDES_MARKER, writeNamesOnlyImportMap } from '../import-map/names-only'
-import { liveManifest, promoteRelease, ReleaseError, setCanary } from './restore'
+import { OVERLAY_MARKER } from '../import-map/overlay'
+import { liveManifest, promoteRelease, refreshAfterReleases, ReleaseError, setCanary } from './restore'
 import type { ReleaseRecord } from './types'
 
 // A synthetic dist dir, as `sail build` leaves it: app1's navigator.js is its code (linked), with a chunk
@@ -327,6 +328,44 @@ describe('promoteRelease', () => {
     await writeNamesOnlyImportMap(dist)
     await promoteRelease({ distRoot: dist, app: 'app1', id: 'v2', now: time(40) })
     expect(read('importmap.js')).not.toContain('var releases')
+  })
+
+  it("keeps the overlay of the map (--overlay), its releases as they are now, and notes the dir's island runtime", async () => {
+    build('one')
+    await record('v1', {}, 0)
+    build('two', 'chunk-Dddddddd.js')
+    await record('v2', {}, 10)
+    await setCanary({ distRoot: dist, app: 'app1', id: 'v1', share: 10 })
+    write('mariner-island.json', {
+      version: 1,
+      mariner: '3.0.0',
+      file: 'mariner-island-AbCd1234.js',
+      integrity: 'sha384-island',
+      map: null,
+    })
+    await writeNamesOnlyImportMap(dist, undefined, { overlay: true })
+    expect(read('importmap.js')).toContain(OVERLAY_MARKER)
+    expect(read('importmap.js')).toContain('"file":"mariner-island-AbCd1234.js"')
+    const history = () =>
+      JSON.parse(/^\s*dev\.history = (.*)$/m.exec(read('importmap.js'))![1]) as Record<string, unknown>
+    expect(history()).toEqual({
+      app1: {
+        live: 'v2',
+        canary: { release: 'v1', share: 10 },
+        recent: [
+          { id: 'v2', at: time(10).toISOString() },
+          { id: 'v1', at: time(0).toISOString() },
+        ],
+      },
+    })
+
+    await promoteRelease({ distRoot: dist, app: 'app1', id: 'v1', now: time(30) })
+    expect(read('importmap.js')).toContain(OVERLAY_MARKER)
+    expect(history()).toMatchObject({ app1: { live: 'v1', canary: null } })
+    // Off: written again without it
+    await refreshAfterReleases(dist, undefined, { overlay: false })
+    expect(read('importmap.js')).not.toContain(OVERLAY_MARKER)
+    expect(read('importmap.js')).not.toContain('mariner-overlay')
   })
 
   it('refuses a release whose files are missing, or that the dir does not have, and changes nothing', async () => {
