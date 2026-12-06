@@ -64,6 +64,27 @@ describe('buildFleet', () => {
     expect(build).toHaveBeenCalledTimes(1)
   })
 
+  it("with a logger of its own, keeps Rolldown's reporter quiet and reports the cargo's runs", async () => {
+    const customLogger = { info: vi.fn() } as never
+    const onCargo = vi.fn()
+
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1')]), { customLogger, onCargo })
+
+    const config = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    expect(config.customLogger).toBe(customLogger)
+    expect(config.logLevel).toBe('warn')
+    const plugins = config.plugins as { name: string }[]
+    expect(plugins.some((plugin) => plugin.name === 'mariner-resolve-cargo')).toBe(true)
+  })
+
+  it("keeps Vite's logging without hooks", async () => {
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
+
+    const config = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    expect(config.customLogger).toBeUndefined()
+    expect(config.logLevel).toBeUndefined()
+  })
+
   it('loads config for each project', async () => {
     const projects = [makeProject('app1'), makeProject('app2')]
     const group = makeGroup(projects)

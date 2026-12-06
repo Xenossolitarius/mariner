@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { configure } from './configure'
+import { Session } from '../prompt/session'
 
 vi.mock('./mode', () => ({
   mode: vi.fn(),
@@ -25,18 +26,28 @@ describe('configure', () => {
   it('calls mode, setup and select in order, and returns the selected apps', async () => {
     const setupData = { projects: [{ mariner: 'app1' }], global: { fleet: null } }
     const selectedProjects = [{ mariner: 'app1' }]
-    const env = { command: 'serve', mode: 'development' } as const
-    const selection = { navigator: 'app1' }
+    const env = { command: 'serve', mode: 'staging' } as const
+    const selection = { navigator: ['app1'], mode: 'staging' }
+    const session = new Session('dev', { interactive: false })
 
     vi.mocked(setup).mockResolvedValue(setupData as never)
     vi.mocked(select).mockResolvedValue({ projects: selectedProjects } as never)
 
-    const result = await configure(env, selection)
+    const result = await configure(env, selection, session)
 
-    expect(mode).toHaveBeenCalledWith('development')
+    expect(mode).toHaveBeenCalledWith('staging')
     expect(setup).toHaveBeenCalledWith(env)
-    expect(select).toHaveBeenCalledWith(setupData, selection)
+    expect(select).toHaveBeenCalledWith(setupData, selection, session)
     expect(result).toEqual({ setup: setupData, projects: selectedProjects, fleetGroups: undefined })
+  })
+
+  it('names the mode only when one was asked for', async () => {
+    vi.mocked(setup).mockResolvedValue({ projects: [], global: { fleet: null } } as never)
+    vi.mocked(select).mockResolvedValue({ projects: [] } as never)
+
+    await configure({ command: 'serve', mode: 'development' }, {}, new Session('dev', { interactive: false }))
+
+    expect(mode).toHaveBeenCalledWith(undefined)
   })
 
   it('groups the selected apps by the selected fleet, picked by name or interactively', async () => {
@@ -45,7 +56,11 @@ describe('configure', () => {
     vi.mocked(setup).mockResolvedValue({ projects: apps, global: { fleet } } as never)
     vi.mocked(select).mockResolvedValue({ projects: apps, fleet: 'vue' } as never)
 
-    const result = await configure({ command: 'serve', mode: 'development' }, { fleet: true })
+    const result = await configure(
+      { command: 'serve', mode: 'development' },
+      { fleet: true },
+      new Session('dev', { interactive: false }),
+    )
 
     expect(result.fleetGroups).toEqual([
       { name: 'vue', mode: 'shared', projects: [apps[0], apps[1]] },

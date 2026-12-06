@@ -1,11 +1,11 @@
-import { program } from 'commander'
-import { MARINER_DESCRIPTION } from '../messages'
-import { cliVersion } from '../version'
+// The program first: commands copy its help and error settings when they are created
+import './program'
 
 import './dev'
 import './build'
 import './serve'
 import './map'
 import './generate-types'
-
-program.name('sail').description(MARINER_DESCRIPTION).version(cliVersion())
+import './create'
+import './doctor'
+import './completion'

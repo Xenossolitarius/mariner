@@ -65,4 +65,15 @@ describe('buildCargo', () => {
     const output = rolldownOptions.output as Record<string, string>
     expect(output.entryFileNames).toBe('cargo.js')
   })
+
+  it("reports through the build's logger, with Rolldown's reporter quiet", async () => {
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
+    const customLogger = { info: vi.fn() } as never
+
+    await buildCargo(makeProject('app1'), '/dist/app1', customLogger)
+
+    const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    expect(callArgs.customLogger).toBe(customLogger)
+    expect(callArgs.logLevel).toBe('warn')
+  })
 })

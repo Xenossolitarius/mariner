@@ -1,10 +1,12 @@
 import { parentPort } from 'node:worker_threads'
 import { buildNavigator } from './build'
 import type { BuildServerOptions } from '../options'
-import type { TaskPayload } from '../worker-pool'
+import { answerTask, type TaskPayload } from '../worker-pool'
 
-parentPort?.on('message', async ({ options, project }: TaskPayload<BuildServerOptions>) => {
-  await buildNavigator(options, project)
-
-  parentPort?.postMessage(undefined)
-})
+// Vite's lines and the cargo's runs go to the pool as events: the build reports them by app
+parentPort?.on('message', ({ options, project }: TaskPayload<BuildServerOptions>) =>
+  answerTask(
+    (emit) => buildNavigator(options, project, emit),
+    (message) => parentPort?.postMessage(message),
+  ),
+)

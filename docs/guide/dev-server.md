@@ -7,11 +7,12 @@ Mariner's dev server is built on raw `node:http` — no Express, Koa, or connect
 When you run `sail dev`, the framework:
 
 1. **Discovers** all apps by scanning for `mariner.config.{ts,js}` files
-2. **Selects** which apps to run (via CLI flags or interactive prompt)
+2. **Selects** which apps to run (via CLI flags, or a prompt in a terminal: see [Navigator Selection](../api/cli#navigator-selection))
 3. **Groups** apps by fleet configuration (if any)
 4. **Creates** a Vite dev server per app (isolated mode) or per fleet (shared mode)
 5. **Mounts** each Vite server as middleware on the HTTP server
 6. **Routes** requests to the correct app based on URL path
+7. **Prints** the apps and their URLs, then labels every log line with the app it is about (see [The Dev Console](#the-dev-console))
 
 ## Isolated Mode Architecture
 
@@ -110,15 +111,16 @@ The fleet server's own URLs (`/_fleet/shared-vue/@vite/client`, `/_fleet/shared-
 
 ### Special Paths
 
-| Path Pattern                  | Handler                          |
-| ----------------------------- | -------------------------------- |
-| `/{appname}/navigator.js`     | Navigator entry (transformed)    |
-| `/{appname}/@vite/client`     | Vite client runtime (HMR)        |
-| `/{appname}/node_modules/...` | Pre-bundled dependencies         |
-| `/{appname}/@react-refresh`   | React refresh runtime (if React) |
-| `/{appname}/src/...`          | Source files (HMR, source maps)  |
-| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)  |
-| `/_fleet/{fleet}/...`         | A shared fleet's Vite server     |
+| Path Pattern                  | Handler                           |
+| ----------------------------- | --------------------------------- |
+| `/` (`/{rootBase}/`)          | [Dev index page](#dev-index-page) |
+| `/{appname}/navigator.js`     | Navigator entry (transformed)     |
+| `/{appname}/@vite/client`     | Vite client runtime (HMR)         |
+| `/{appname}/node_modules/...` | Pre-bundled dependencies          |
+| `/{appname}/@react-refresh`   | React refresh runtime (if React)  |
+| `/{appname}/src/...`          | Source files (HMR, source maps)   |
+| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)   |
+| `/_fleet/{fleet}/...`         | A shared fleet's Vite server      |
 
 ## HMR (Hot Module Replacement)
 
@@ -223,9 +225,10 @@ Enable HTTPS with the `--https` flag:
 sail dev --https
 ```
 
-Mariner auto-generates a self-signed certificate using `node-forge`:
+Mariner auto-generates a self-signed certificate using [`selfsigned`](https://github.com/jfromaniello/selfsigned), loaded only when `--https` is passed:
 
 - Certificate cached at `node_modules/.mariner/_pem.key`
+- Valid for `localhost`, `localhost.localdomain`, `lvh.me`, `*.lvh.me`, `127.0.0.1` and `::1`
 - 30-day validity period
 - Automatically renewed when expired
 - Uses `node:https` instead of `node:http` for the server
@@ -264,15 +267,99 @@ Apps that list a package in `shared` import it from the same URL in dev as in a 
 - Shared modules are served with `Cache-Control: no-cache`
 - Every session builds the packages afresh, so upgrading a package needs only a restart
 
-## Debug Mode
+## The Dev Console
 
-Use the `-d` or `--debug` flag to enable debug logging:
+Once the server listens, `sail dev` prints where everything is: the dev server URL, then each app with its mode (`isolated`, or the shared fleet that runs it) and its navigator URL, and the shared packages built so far.
 
-```bash
-sail dev --debug
+```
+╭─ Mariner dev · http://localhost:3000 ────────────────╮
+│  app1      fleet shared-vue   /app1/navigator.js     │
+│  shared    fleet shared-vue   /shared/navigator.js   │
+│  app3      isolated           /app3/navigator.js     │
+│  _shared   pinia@4 · react@19 · vue@3                │
+╰──────────────────────────────────────────────────────╯
+  o open · u urls · r restart · t types · l request log · c clear · q quit   (h shows this)
 ```
 
-This logs request routing information to the console, showing which requests are handled by which Vite server. Useful for diagnosing routing issues in multi-app setups.
+Without an interactive terminal (piped output, `CI` set, `TERM=dumb`) the same lines are printed plain, without a box, colors or shortcuts, so logs and scripts can read them:
+
+```
+Mariner Dev: http://localhost:3000
+  app1     fleet shared-vue  /app1/navigator.js
+  shared   fleet shared-vue  /shared/navigator.js
+  app3     isolated          /app3/navigator.js
+  _shared  pinia@4, react@19, vue@3
+```
+
+### Labeled Logs
+
+Every Vite server logs through Mariner, so each line says which app it is about, with a timestamp and a color of its own per app:
+
+```
+14:02:11 [app1]     hmr update /src/App.vue
+14:02:11 [app3]     Re-optimizing dependencies because vite config has changed
+14:02:12 [app1]     cargo ran in 3 ms
+14:02:12 [_shared]  built react@19 (react, react/jsx-dev-runtime) in 174 ms → reloading pages
+14:02:15 [mariner]  restarted in 412 ms
+```
+
+- A shared fleet's Vite server logs for all its apps: a line that names a file of one of them is labeled with that app, any other with the fleet's name
+- `[_shared]` is the [shared dependencies](#shared-dependencies) builder; `[mariner]` is the dev server itself (restarts, the request log of unknown URLs, the shortcuts)
+- The cargo logs one line per run, and a cargo that throws or does not compile is a warning on its app (`cargo failed in 4 ms, useCargo() returns null: …`)
+- A change to a navigator in isolated mode logs the reload of the other apps' pages (the [cross-app HMR bridge](#cross-app-hmr-bridge))
+- Warnings are yellow and errors red, on stderr. Without colors (no terminal, or `NO_COLOR`) they start with `warning:` and `error:` instead, and Vite's own colors are removed
+
+Mariner sets `clearScreen: false` on every Vite server, so the screen is never cleared under you.
+
+### Keyboard Shortcuts
+
+In an interactive terminal the console reads single keys:
+
+| Key | What it does                                                                                  |
+| --- | --------------------------------------------------------------------------------------------- |
+| `h` | List the shortcuts                                                                            |
+| `o` | Open the page from [`--open`](#opening-the-browser), or the [dev index page](#dev-index-page) |
+| `u` | Print the apps and URLs again (with the shared packages built since)                          |
+| `r` | Restart the Vite servers                                                                      |
+| `t` | Generate types for the TypeScript apps, as `sail generate` does (`.mariner/mariner.d.ts`)     |
+| `l` | Turn the request log on or off                                                                |
+| `c` | Clear the screen                                                                              |
+| `q` | Quit (<kbd>Ctrl</kbd>+<kbd>C</kbd> too)                                                       |
+
+`r` reloads every app's `mariner.config` and creates the Vite servers again, so new plugins, a changed `define`, `.env` files or newly installed packages are picked up; the HTTP server keeps its port, and requests that arrive meanwhile wait. A config that no longer loads is reported (`restart failed: app1: …`) and the running servers stay. Adding or removing apps, or changing `fleet.config.json`, still needs a new `sail dev`.
+
+`t` uses the same worker pool as `sail generate`, from the package's build, and prints its lines in the console; the dev server keeps serving meanwhile.
+
+Without a terminal there are no shortcuts: the dev server never reads stdin and never switches the terminal to raw mode, so it runs the same under a process manager, in CI or in a test runner. On exit (`q`, <kbd>Ctrl</kbd>+<kbd>C</kbd>) the terminal is restored.
+
+### Request Log
+
+`l` (or starting with `-d, --debug`) logs each request the dev server answers, labeled with the app (or the fleet, `_shared`, or `mariner` for its own pages and 404s), with the file it was routed to, the status and the time:
+
+```
+14:03:40 [app1]     GET /app1/navigator.js → /navigator.ts 200 18 ms
+14:03:40 [app1]     GET /app1/src/App.vue → /src/App.vue 200 1 ms
+14:03:41 [mariner]  GET /nope 404 0 ms
+```
+
+Useful for diagnosing routing in multi-app setups.
+
+### Opening the Browser
+
+`--open` opens a page once the server is ready, and sets what `o` opens:
+
+```bash
+sail dev --all --open                              # the dev index page
+sail dev --all --open http://localhost:5500/       # your host page
+sail dev --all --open /demo/                       # a path on the dev server
+SAIL_OPEN=http://localhost:5500/ sail dev --all
+```
+
+The browser is the system's default (`open`, `xdg-open`, `explorer.exe`); `BROWSER` names another program, and `BROWSER=none` opens nothing (the URL is printed instead).
+
+### Dev Index Page
+
+The dev server's own URL, `http://localhost:3000/` (`/{rootBase}/` with `--rootBase`), answers a small page listing the apps, their mode and their navigator URLs, and the shared packages. It is not a host page: it mounts nothing, it only says where things are. Point `--open` at your host page to open that instead.
 
 ## Port and Host Configuration
 

@@ -21,6 +21,7 @@ Open-source microfrontend framework built on Vite 8 (Rolldown). Framework-agnost
 - **Cargo**: Server-side data injection via `useCargo()` and `cargo.ts` files. Dev runs the cargo on every page load, a build bakes the data into navigator bundles, or (SSR builds) imported from `/{app}/cargo-data.js`, which the serve server answers per request
 - **Pointer + hashed module**: A built navigator is `navigator.js` (stable URL, `export * from "./navigator-[hash].js"`) plus the immutable hashed module, described by `mariner-manifest.json`
 - **Shared Dependencies**: `shared: ['vue']` in a `mariner.config` loads the package from `/_shared/vue@3/index.js` (one build per compatibility line, in dev and build) instead of bundling it. Bundling stays the default; `build.rolldownOptions.external` still means host-provided
+- **CLI (`sail`)**: `sail create` scaffolds an app (Vue/React/vanilla, TS/JS, joins a fleet; versions from the workspace), `sail doctor` checks the workspace (`--json`, exit 1 on a failed check). Plain `sail` in an interactive terminal is a guided setup (what to do, which apps, the options; prints `↳ next time: sail …` and remembers answers in `node_modules/.mariner/sail-choices.json`); without a TTY (or with `CI`) it runs `sail dev`, and no command ever prompts. `-y/--yes` takes the last choices; `SAIL_*` env vars set option defaults (not `MARINER_*`, which Vite exposes to apps). Prompts/UI: `@clack/prompts` + `util.styleText`
 - **Import Map (optional)**: `sail build` writes `importmap.json`/`importmap.js` (pointer URL → hashed URL, `navigator:*` names, integrity). Nothing requires it; `sail map` rewrites it for a merged dist dir
 
 ## Commands
@@ -33,7 +34,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 434 tests)
+pnpm test                  # Unit tests (fast, 765 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (auto-starts servers; Chromium only)

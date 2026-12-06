@@ -181,6 +181,21 @@ describe('resolveCargo', () => {
       expect(watched).toEqual([path.join(dirs.broken, 'cargo.ts')])
     })
 
+    it('reports each run, timed, to onRun (dev): a failure there instead of as a warning', async () => {
+      const onRun = vi.fn()
+      const plugin = resolveCargo({ projects: [makeProject(dirs.normal), makeProject(dirs.throws)], onRun })
+
+      expect((await load(plugin, moduleId(dirs.normal))).warnings).toEqual([])
+      const failed = await load(plugin, moduleId(dirs.throws))
+
+      expect(failed.code).toBe('export default null')
+      expect(failed.warnings).toEqual([])
+      expect(onRun.mock.calls).toEqual([
+        [{ app: 'normal', ms: expect.any(Number) }],
+        [{ app: 'throws', ms: expect.any(Number), error: expect.stringContaining('API down') }],
+      ])
+    })
+
     it('never sees other ids: its filter skips them', async () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.normal)] })
       expect(await callLoad(plugin, 'some-id')).toBe(filteredOut)

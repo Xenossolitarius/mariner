@@ -17,10 +17,11 @@ Finds all microfrontend projects in the monorepo by scanning for `mariner.config
 
 ## Files
 
-- `setup.ts` — `getMarinerSetup()`, `getMarinerProjects()`, `getMarinerConfigPaths()`, `MarinerProject` type
-- `fleet.ts` — Fleet config loading and AJV schema validation (an invalid `fleet.config.json` is ignored with a warning), `resolveFleetGroups()`
+- `setup.ts` — `getMarinerSetup()`, `getMarinerProjects()`, `getMarinerConfigPaths()`, `MarinerProject` type. `getMarinerGlobals()` returns `{ fleet, fleetProblem? }`: why `fleet.config.json` is ignored, for the caller to report (the CLI warns), never printed here
+- `fleet.ts` — Fleet config loading and AJV schema validation. `readFleetConfig(cwd?)` → `{ fleet, problem? }` (missing file: no problem; invalid JSON or schema: `fleet: null` and a problem naming the file and failing keys, from `describeFleetErrors()`, which reports only the errors of the shape each fleet has: `"shared-vue.mode" must be one of: shared, isolated`). `parseFleetConfig(text)` does the same for a text (`sail create` validates its edit with it, `sail doctor` the file). `getFleetConfig()` warns the problem and returns the fleets. `resolveFleetGroups()`
 - `utils.ts` — `normalizeMode()`, `loadMarinerConfigFile()`, `loadMarinerEnv()`
 - `types.ts` — `MarinerOptions`, `ResolvedFleetGroup` types
+- `names.ts` — the workspace read as text, without loading a config or starting Vite (not exported from `setup/index.ts`): `scanApps(cwd)` (every app with a config, sorted by folder: name, folder, root, `configPath`, `hasNavigator`; what `sail create` and `sail doctor` start from), `scanAppNames(cwd)` (what shell completion offers: apps with a navigator: the config's `mariner` string literal via `configuredName`, else package.json name, else `mariner-fe`; with their folder), `scanFleetNames(cwd)` (validated `fleet.config.json`, normalized), `scanModes(folders, cwd)` (`DEFAULT_MODES` + `.env.<mode>[.local]` files, `envFileMode`). Discovery and it share `DISCOVERY` (glob pattern and ignores, `constants/`)
 
 ## Environment Variables
 

@@ -18,13 +18,13 @@ vi.mock('../utils/json', () => ({
 }))
 
 vi.mock('./fleet', () => ({
-  getFleetConfig: vi.fn(),
+  readFleetConfig: vi.fn(),
 }))
 
 import { glob } from 'glob'
 import { loadMarinerConfigFile } from './utils'
 import { getJSON } from '../utils/json'
-import { getFleetConfig } from './fleet'
+import { readFleetConfig } from './fleet'
 
 function mockPath(name: string, parentFiles: Array<{ name: string }> = []) {
   return {
@@ -183,19 +183,30 @@ describe('getMarinerProjects', () => {
 
 describe('getMarinerGlobals', () => {
   it('returns fleet config', async () => {
-    vi.mocked(getFleetConfig).mockResolvedValue({ test: { apps: ['app1'], mode: 'isolated' } })
+    vi.mocked(readFleetConfig).mockResolvedValue({ fleet: { test: { apps: ['app1'], mode: 'isolated' } } })
 
     const globals = await getMarinerGlobals()
 
-    expect(globals.fleet).toEqual({ test: { apps: ['app1'], mode: 'isolated' } })
+    expect(globals).toEqual({ fleet: { test: { apps: ['app1'], mode: 'isolated' } } })
   })
 
   it('returns null fleet when no config exists', async () => {
-    vi.mocked(getFleetConfig).mockResolvedValue(null)
+    vi.mocked(readFleetConfig).mockResolvedValue({ fleet: null })
 
     const globals = await getMarinerGlobals()
 
-    expect(globals.fleet).toBeNull()
+    expect(globals).toEqual({ fleet: null })
+  })
+
+  it('returns why an invalid fleet config is ignored, for the caller to report', async () => {
+    vi.mocked(readFleetConfig).mockResolvedValue({ fleet: null, problem: 'Ignoring fleet.config.json: …' })
+    const warn = vi.spyOn(console, 'warn')
+
+    const globals = await getMarinerGlobals()
+
+    expect(globals).toEqual({ fleet: null, fleetProblem: 'Ignoring fleet.config.json: …' })
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })
 
@@ -204,7 +215,7 @@ describe('getMarinerSetup', () => {
     vi.mocked(glob).mockResolvedValue([mockPath('app/mariner.config.ts', [{ name: 'navigator.ts' }])] as never)
     vi.mocked(loadMarinerConfigFile).mockResolvedValue({ path: '/p', config: { mariner: 'app' }, dependencies: [] })
     vi.mocked(getJSON).mockResolvedValue(null)
-    vi.mocked(getFleetConfig).mockResolvedValue(null)
+    vi.mocked(readFleetConfig).mockResolvedValue({ fleet: null })
 
     const setup = await getMarinerSetup({ command: 'build', mode: 'production' })
 
@@ -214,7 +225,7 @@ describe('getMarinerSetup', () => {
 
   it('normalizes mode for serve command', async () => {
     vi.mocked(glob).mockResolvedValue([])
-    vi.mocked(getFleetConfig).mockResolvedValue(null)
+    vi.mocked(readFleetConfig).mockResolvedValue({ fleet: null })
 
     await getMarinerSetup({ command: 'serve' } as never)
 

@@ -3,8 +3,10 @@ import { createFleetNavServers } from './fleet'
 import type { DevServerOptions } from '../options'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import type { MarinerProject } from '../../setup/setup'
+import type { DevEvent } from './events'
 
-vi.mock('vite', () => ({
+vi.mock('vite', async (importOriginal) => ({
+  createLogger: (await importOriginal<typeof import('vite')>()).createLogger,
   createServer: vi.fn().mockResolvedValue({
     middlewares: vi.fn(),
     config: { base: '/test' },
@@ -106,6 +108,32 @@ describe('createFleetNavServers', () => {
     // The common root of /projects/app1 and /projects/app2 is /projects
     expect(routes.map((route) => route.viteBase)).toEqual(['/_fleet/shared-vue/app1', '/_fleet/shared-vue/app2'])
     expect(routes.every((route) => route.fleetBase === '/_fleet/shared-vue')).toBe(true)
+  })
+
+  it("names each route's app and fleet", async () => {
+    const routes = await createFleetNavServers(
+      makeOptions(),
+      makeGroup([makeProject('app1'), makeProject('app2')]),
+      10001,
+    )
+
+    expect(routes.map(({ name, fleet }) => ({ name, fleet }))).toEqual([
+      { name: 'app1', fleet: 'shared-vue' },
+      { name: 'app2', fleet: 'shared-vue' },
+    ])
+  })
+
+  it("logs each line for the app whose files it names, else for the fleet, when there's a listener", async () => {
+    const events: DevEvent[] = []
+    const group = makeGroup([makeProject('app1'), makeProject('app2')])
+
+    await createFleetNavServers(makeOptions({ onEvent: (event) => events.push(event) }), group, 10001)
+
+    const config = vi.mocked(createViteServer).mock.calls[0][0]!
+    expect(config.clearScreen).toBe(false)
+    config.customLogger!.info('hmr update /app2/src/App.vue', { timestamp: true })
+    config.customLogger!.info('new dependencies optimized: pinia', { timestamp: true })
+    expect(events.map((event) => event.source)).toEqual(['app2', 'shared-vue'])
   })
 
   it('sets navigator on each route', async () => {

@@ -25,6 +25,10 @@ Variables prefixed with `MARINER_` are used by the Mariner framework itself. The
 Do not use `MARINER_`-prefixed variables for application logic. They are reserved for the framework.
 :::
 
+### `SAIL_` -- CLI Option Defaults
+
+Variables prefixed with `SAIL_` set the defaults of `sail` options, such as `SAIL_PORT=4000` for `--port 4000` (a flag on the command line wins). They are read by the CLI only and never reach your apps: unlike `MARINER_` variables, Vite does not expose them. See [Environment Variables](../api/cli#environment-variables) in the CLI reference for the list.
+
 ## `.env` File Loading
 
 Mariner loads environment files in the following order, where later files override earlier ones:

@@ -160,9 +160,13 @@ sail dev --navigator app1
 
 This bypasses fleet grouping and starts a single app in isolation.
 
+`-n` takes several apps: `sail dev -n app1,app2` (or `-n app1 -n app2`).
+
 ::: tip
-When no flags are provided, the CLI presents an interactive prompt letting you choose which fleets or navigators to start.
+When no flags are provided in a terminal, the CLI asks for the fleet ("No fleet" runs each app on its own), then the apps, preselected from that fleet or from your last run. It then prints the flags that do the same, such as `↳ next time: sail dev -f shared-vue`. Without a terminal it never prompts: pass `--all`, `--fleet` or `--navigator`, or `--yes` to take the last selection. See [Navigator Selection](../api/cli#navigator-selection).
 :::
+
+A fleet that lists an app the workspace does not have is reported with the closest app name, and an invalid `fleet.config.json` is ignored with a warning that names the fleet and key, such as `"shared-vue.mode" must be one of: shared, isolated`.
 
 ## Build with Fleets
 

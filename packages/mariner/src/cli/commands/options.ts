@@ -1,4 +1,23 @@
-import type { Command } from 'commander'
+import { InvalidArgumentError, Option, type Command } from 'commander'
+import type { ConfigEnv } from 'vite'
+
+/**
+ * Environment variables for option defaults (a flag still wins). `SAIL_`, not `MARINER_`: `MARINER_` is
+ * the apps' Vite `envPrefix`, and Vite copies every `MARINER_*` variable of the process environment into
+ * each app's `import.meta.env`, so CLI settings under that prefix would leak into app code. They are read
+ * from the shell environment only, never from the apps' `.env` files.
+ */
+export const ENV = {
+  fleet: 'SAIL_FLEET',
+  mode: 'SAIL_MODE',
+  rootBase: 'SAIL_ROOT_BASE',
+  port: 'SAIL_PORT',
+  hostname: 'SAIL_HOSTNAME',
+  publicUrl: 'SAIL_PUBLIC_URL',
+  dist: 'SAIL_DIST',
+  threads: 'SAIL_THREADS',
+  open: 'SAIL_OPEN',
+} as const
 
 /**
  * `--rootBase` as every command uses it: a path segment without surrounding slashes
@@ -6,28 +25,120 @@ import type { Command } from 'commander'
  */
 export const normalizeRootBase = (value: string) => value.trim().replace(/^\/+|\/+$/g, '')
 
-const parseInteger = (value: string) => parseInt(value, 10)
+/** `--port`: a whole number from 1 to 65535 */
+export const parsePort = (value: string) => {
+  const port = Number(value.trim())
+  if (!/^\d+$/.test(value.trim()) || port < 1 || port > 65535) {
+    throw new InvalidArgumentError('A port is a whole number from 1 to 65535.')
+  }
+  return port
+}
+
+/** `--threads`: a whole number from 1 */
+export const parseThreads = (value: string) => {
+  const threads = Number(value.trim())
+  if (!/^\d+$/.test(value.trim()) || threads < 1) throw new InvalidArgumentError('Threads is a whole number from 1.')
+  return threads
+}
+
+/** `--navigator app1,app2`, also repeated (`-n app1 -n app2`): the names, each once */
+export const parseNames = (value: string, previous?: string[]) => [
+  ...new Set([
+    ...(previous ?? []),
+    ...value
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+  ]),
+]
+
+/**
+ * `--open [url]` (and `SAIL_OPEN`): the page to open in the browser. A URL (`http://localhost:8080/`) or a
+ * path on the dev server (`/`); `true` (no value, `1`, `true`) means the dev index page; `0`/`false` none
+ */
+export const parseOpen = (value: string): string | boolean => {
+  const trimmed = value.trim()
+  if (/^(|1|true|yes)$/i.test(trimmed)) return true
+  if (/^(0|false|no)$/i.test(trimmed)) return false
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href
+  } catch {
+    // Not a URL: the error below
+  }
+  throw new InvalidArgumentError('A URL (http://localhost:8080/) or a path on the dev server (/), or none.')
+}
 
 /** Which apps a server command runs, and how: the options dev, build and generate share */
 export type SelectionOptions = {
   fleet?: string | true
   all?: true
-  navigator?: string
+  navigator?: string[]
   mode?: string
   rootBase?: string
+  yes?: true
 }
+
+/** The Vite command and mode a server command discovers and loads the apps with */
+export const commandEnv = (command: 'dev' | 'build' | 'generate', mode?: string): ConfigEnv =>
+  command === 'build'
+    ? { command: 'build', mode: mode ?? 'production' }
+    : { command: 'serve', mode: mode ?? 'development' }
+
+const rootBaseOption = (description: string) =>
+  new Option('-b, --rootBase <base>', description).env(ENV.rootBase).argParser(normalizeRootBase)
 
 /** The options of `SelectionOptions`, on a server command */
 export const selectionOptions = (command: Command) =>
   command
-    .option('-f, --fleet [fleet]', 'Specify the fleet')
-    .option('-a, --all', 'Select all navigators (overrides fleet)')
-    .option('-m, --mode <mode>', 'Specify the mariner mode')
-    .option('-n, --navigator <navigator>', 'Specify single navigator')
-    .option('-b, --rootBase <base>', 'Specify base path from which the navigators are served', normalizeRootBase)
+    .addOption(
+      new Option('-f, --fleet [fleet]', 'Run the apps of a fleet from fleet.config.json (pick one without a name)').env(
+        ENV.fleet,
+      ),
+    )
+    .option('-a, --all', 'Select every app (with --fleet: grouped by that fleet)')
+    .addOption(new Option('-m, --mode <mode>', 'Vite mode (loads .env.<mode>)').env(ENV.mode))
+    .option('-n, --navigator <names>', 'Select apps by name: app1, or app1,app2', parseNames)
+    .addOption(rootBaseOption('Base path the navigators are served from'))
+
+/** `--rootBase` with a default, for the commands that read a build (serve, map) */
+export const rootBaseDefaultOption = (command: Command, description: string) =>
+  command.addOption(rootBaseOption(description).default(''))
 
 export const portOption = (command: Command, defaultPort: number) =>
-  command.option('-p, --port <port>', 'Specify a port number', parseInteger, defaultPort)
+  command.addOption(new Option('-p, --port <port>', 'Port').env(ENV.port).argParser(parsePort).default(defaultPort))
+
+export const hostnameOption = (command: Command, defaultHostname: string) =>
+  command.addOption(new Option('-h, --hostname <hostname>', 'Hostname').env(ENV.hostname).default(defaultHostname))
 
 export const threadsOption = (command: Command) =>
-  command.option('-t, --threads <num>', 'Number of parallel threads', parseInteger)
+  command.addOption(
+    new Option('-t, --threads <num>', 'Number of parallel threads').env(ENV.threads).argParser(parseThreads),
+  )
+
+export const publicUrlOption = (command: Command, description: string) =>
+  command.addOption(new Option('--public-url <url>', description).env(ENV.publicUrl))
+
+export const openOption = (command: Command) =>
+  command.addOption(
+    new Option(
+      '-o, --open [url]',
+      'Open your host page (a URL, or a path on the dev server) when ready; none: the dev index',
+    )
+      .env(ENV.open)
+      .argParser(parseOpen),
+  )
+
+export const distOption = (command: Command) =>
+  command.addOption(new Option('--dist <dir>', 'Dist directory').env(ENV.dist).default('dist'))
+
+/**
+ * `--json` (sail build): stdout is the JSON report, everything else goes to stderr. No `SAIL_JSON`: it
+ * changes what stdout means, which belongs on the command line next to the pipe that reads it
+ */
+export const jsonOption = (command: Command, description: string) => command.option('--json', description)
+
+/** `--yes`, on every command that can prompt */
+export const yesOption = (command: Command, description = 'Never prompt: take the last choices, or the defaults') =>
+  command.option('-y, --yes', description)

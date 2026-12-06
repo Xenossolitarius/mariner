@@ -95,6 +95,13 @@ test.describe('shared fleet — app routing', () => {
     const response = await request.get('/nonexistent/navigator.js')
     expect(response.status()).toBe(404)
   })
+
+  test('the index page names the fleet of fleet apps', async ({ page }) => {
+    await page.goto(`${DEV}/`)
+
+    await expect(page.locator('tr[data-app="app1"] td').nth(1)).toHaveText('fleet shared-vue')
+    await expect(page.locator('tr[data-app="app3"] td').nth(1)).toHaveText('isolated')
+  })
 })
 
 test.describe('shared fleet — asset serving', () => {

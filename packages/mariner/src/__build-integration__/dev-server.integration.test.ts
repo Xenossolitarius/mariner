@@ -1,8 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
+import fs from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
 import { getMarinerSetup } from '../setup'
 import { resolveVirtualNavigators } from '../server/plugins/resolve-virtual-navigators'
-import { navigatorNames, type ServerOptions } from '../server/options'
+import { navigatorNames, type DevServerOptions, type ServerOptions } from '../server/options'
+import { createDevServer, type DevServer } from '../server/dev/dev'
+import type { DevEvent } from '../server/dev/events'
 import type { MarinerProject } from '../setup'
 import path from 'node:path'
 
@@ -125,6 +130,177 @@ describe('dev server integration', () => {
       expect(servers.every((s) => s.middlewares)).toBe(true)
 
       for (const server of servers) {
+        await server.close()
+      }
+    }, 30000)
+  })
+})
+
+// The whole dev server, for real: two tiny JS apps in a temp workspace (real paths: Vite reports files
+// by them), each Vite server's lines and the server's events captured as the CLI would get them
+describe('createDevServer: events, index page, request log, restart', () => {
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'mariner-dev-live-')))
+  const appDir = (name: string) => path.join(workspace, name)
+
+  const write = (file: string, content: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, content)
+  }
+
+  const makeApp = (name: string): MarinerProject => {
+    const root = appDir(name)
+    // An ES module package, as the playground apps are: Vite loads their configs as ESM
+    write(path.join(root, 'package.json'), `{ "name": "${name}", "type": "module" }\n`)
+    write(path.join(root, 'mariner.config.js'), `export default { mariner: '${name}' }\n`)
+    write(
+      path.join(root, 'navigator.js'),
+      'export const data = useCargo()\nexport const navigator = { mount() {}, unmount() {} }\n',
+    )
+    write(path.join(root, 'cargo.js'), `export const cargo = () => ({ app: '${name}' })\n`)
+    write(path.join(root, 'src/broken.js'), "import './missing.js'\n")
+    return {
+      root,
+      mariner: name,
+      navigator: 'navigator.js',
+      isJs: true,
+      isValid: true,
+      packageJson: null,
+      configFile: { path: path.join(root, 'mariner.config.js'), config: { mariner: name }, dependencies: [] },
+    }
+  }
+
+  const apps = [makeApp('app-a'), makeApp('app-b')]
+
+  const freePort = () =>
+    new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, 'localhost', () => {
+        const { port } = probe.address() as net.AddressInfo
+        probe.close(() => resolve(port))
+      })
+    })
+
+  const start = async (overrides: Partial<DevServerOptions> = {}) => {
+    const events: DevEvent[] = []
+    const server = await createDevServer({
+      setup: { projects: apps, global: { fleet: null } },
+      projects: apps,
+      env: { command: 'serve', mode: 'development' },
+      port: await freePort(),
+      onEvent: (event) => events.push(event),
+      ...overrides,
+    })
+    return { server, events }
+  }
+
+  const until = async (check: () => boolean, ms = 10000) => {
+    const end = Date.now() + ms
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+  }
+
+  const logs = (events: DevEvent[]) => events.filter((event) => event.type === 'log')
+
+  afterAll(() => fs.rmSync(workspace, { recursive: true, force: true }))
+
+  describe('isolated apps', () => {
+    let dev: { server: DevServer; events: DevEvent[] }
+    beforeAll(async () => {
+      dev = await start()
+    }, 30000)
+    afterAll(() => dev?.server.close())
+
+    it('serves the dev index page at /, listing every navigator URL', async () => {
+      const response = await fetch(dev.server.indexUrl)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+      const html = await response.text()
+      for (const app of ['app-a', 'app-b']) expect(html).toContain(`${dev.server.url}/${app}/navigator.js`)
+      expect(dev.server.apps.map((app) => app.name)).toEqual(['app-a', 'app-b'])
+    })
+
+    it('reports requests only while the request log is on, labeled with the app', async () => {
+      await fetch(`${dev.server.url}/app-a/navigator.js`)
+      expect(dev.events.filter((event) => event.type === 'request')).toEqual([])
+
+      dev.server.setRequestLog(true)
+      await (await fetch(`${dev.server.url}/app-b/navigator.js`)).text()
+      await until(() => dev.events.some((event) => event.type === 'request'))
+      dev.server.setRequestLog(false)
+
+      expect(dev.events.filter((event) => event.type === 'request')).toEqual([
+        expect.objectContaining({ source: 'app-b', url: '/app-b/navigator.js', target: '/navigator.js', status: 200 }),
+      ])
+    })
+
+    it("labels a Vite server's error with its app", async () => {
+      await (await fetch(`${dev.server.url}/app-b/src/broken.js`)).text()
+      await until(() => logs(dev.events).some((event) => event.level === 'error'))
+      expect(logs(dev.events).filter((event) => event.level === 'error')).toEqual([
+        expect.objectContaining({ source: 'app-b', message: expect.stringContaining('Failed to resolve import') }),
+      ])
+    })
+
+    it('reports each cargo run, attributed to its app', async () => {
+      const navigator = await (await fetch(`${dev.server.url}/app-a/navigator.js`)).text()
+      const cargoUrl = /from "([^"]*virtual:mariner-cargo[^"]*)"/.exec(navigator)![1]
+      await (await fetch(new URL(cargoUrl, dev.server.url))).text()
+
+      // Every load of a navigator runs its app's cargo (Vite loads the cargo module along with it)
+      const runs = dev.events.filter((event) => event.type === 'cargo')
+      expect(runs).toContainEqual({ type: 'cargo', source: 'app-a', ms: expect.any(Number), error: undefined })
+      expect(runs.every((run) => run.source === 'app-a' || run.source === 'app-b')).toBe(true)
+    })
+
+    it('restarts every Vite server with each mariner.config loaded again', async () => {
+      // Vite defines `define` values for the browser in its env module
+      const env = async () => (await fetch(`${dev.server.url}/app-a/@vite/env`)).text()
+      expect(await env()).not.toContain('__FLAG__')
+
+      write(
+        path.join(appDir('app-a'), 'mariner.config.js'),
+        `export default { mariner: 'app-a', define: { __FLAG__: '"on"' } }\n`,
+      )
+      await dev.server.restart()
+
+      expect(await env()).toContain('__FLAG__')
+      expect((await fetch(`${dev.server.url}/app-b/navigator.js`)).status).toBe(200)
+    }, 30000)
+
+    it('keeps serving when a config no longer loads, and says which app', async () => {
+      write(path.join(appDir('app-b'), 'mariner.config.js'), 'export default {\n')
+      await expect(dev.server.restart()).rejects.toThrow(/^app-b: /)
+      expect((await fetch(`${dev.server.url}/app-b/navigator.js`)).status).toBe(200)
+      write(path.join(appDir('app-b'), 'mariner.config.js'), `export default { mariner: 'app-b' }\n`)
+    }, 30000)
+
+    it('closes, freeing its port', async () => {
+      const { port } = new URL(dev.server.url)
+      await dev.server.close()
+      await new Promise<void>((resolve, reject) => {
+        const probe = net.createServer().once('error', reject)
+        probe.listen(Number(port), 'localhost', () => probe.close(() => resolve()))
+      })
+    })
+  })
+
+  describe('a shared fleet', () => {
+    it("labels its Vite server's lines with the app whose file they name", async () => {
+      const { server, events } = await start({ fleetGroups: [{ name: 'pair', mode: 'shared', projects: apps }] })
+      try {
+        expect(server.apps.map(({ name, fleet }) => ({ name, fleet }))).toEqual([
+          { name: 'app-a', fleet: 'pair' },
+          { name: 'app-b', fleet: 'pair' },
+        ])
+        await (await fetch(`${server.url}/app-b/src/broken.js`)).text()
+        await until(() => logs(events).some((event) => event.level === 'error'))
+        expect(
+          logs(events)
+            .filter((event) => event.level === 'error')
+            .map((event) => event.source),
+        ).toEqual(['app-b'])
+      } finally {
         await server.close()
       }
     }, 30000)

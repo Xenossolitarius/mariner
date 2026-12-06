@@ -1,0 +1,138 @@
+/** How bad a line of a build's output is: Vite's log types */
+export type BuildLogLevel = 'info' | 'warn' | 'error'
+
+/** The task of the shared dependencies' build (`dist/{rootBase}/_shared/`) */
+export const SHARED_TASK = '_shared'
+
+/**
+ * Why a build warned. `vite`: a warning of the app's Vite build (a plugin's, Rolldown's); `cargo`: the
+ * app's cargo failed at build time, so `useCargo()` returns null; `shared-range`: the app's declared range
+ * does not accept the shared version; `missing-navigator` / `missing-shared`: the app imports a navigator
+ * or a shared package the dist dir does not have (the import map cannot map it)
+ */
+export type BuildWarningCode = 'vite' | 'cargo' | 'shared-range' | 'missing-navigator' | 'missing-shared'
+
+export type BuildWarning = { code: BuildWarningCode; message: string }
+
+/**
+ * A warning no app of the build is responsible for. `source`: the shared fleet whose build warned, `_shared`
+ * (the shared dependencies), or an app of the dist dir this build did not build
+ */
+export type SourcedWarning = BuildWarning & { source: string }
+
+/** The entry module of a built app: `navigator-[hash].js`, what a page loads first */
+export type EntryReport = {
+  /** File name, relative to the app's directory */
+  file: string
+  bytes: number
+  /** Size gzipped (level 9) */
+  gzip: number
+}
+
+/** One app of `sail build` */
+export type AppBuildReport = {
+  name: string
+  /** The shared fleet it was built with (one Vite build for the fleet's apps); absent: built on its own */
+  fleet?: string
+  status: 'built' | 'failed'
+  /** How long its build took (a shared fleet's apps share their fleet's), without the time it waited for a thread */
+  ms: number
+  /** The entry module; null when the app failed or has no `mariner-manifest.json` */
+  entry: EntryReport | null
+  /** Its content-hashed files (entry, chunks, assets) and their total size */
+  files: number
+  bytes: number
+  warnings: BuildWarning[]
+  /** Why it failed (the build error's message) */
+  error?: string
+}
+
+/** A dependency built into `_shared/`, at one compatibility line */
+export type SharedPackageReport = { name: string; line: string; version: string; apps: string[] }
+
+export type SharedBuildReport = {
+  /** `skipped`: an app failed, so the shared dependencies (and the import map) were left as they were */
+  status: 'built' | 'failed' | 'skipped'
+  ms: number
+  /** Empty when no app shares a dependency */
+  packages: SharedPackageReport[]
+  error?: string
+}
+
+export type ImportMapReport = {
+  status: 'written' | 'failed' | 'skipped'
+  /** `importmap.json`, relative to the working directory */
+  path: string
+  /** Entries of its `imports` */
+  entries: number
+  /** Apps in the map: every built app in the dist dir, not only this build's */
+  apps: number
+  error?: string
+}
+
+/**
+ * What `sail build` did, as `sail build --json` prints it (the same object `createBuildServer` resolves
+ * with). `ok` is false when any app, the shared dependencies or the import map failed: the exit code is 1.
+ */
+export type BuildReport = {
+  /** Version of this report's shape */
+  version: 1
+  ok: boolean
+  /** Vite mode */
+  mode: string
+  ssr: boolean
+  rootBase: string
+  /** `dist/{rootBase}`, relative to the working directory */
+  outDir: string
+  /** Build worker threads (0: no app was built on its own, only shared fleets) */
+  threads: number
+  /** Wall time of the whole build */
+  ms: number
+  /** The apps built, in build order: isolated apps, then each shared fleet's */
+  apps: AppBuildReport[]
+  shared: SharedBuildReport
+  importMap: ImportMapReport
+  /** Warnings no single app of this build is responsible for (a shared fleet's own, the shared dependencies') */
+  warnings: SourcedWarning[]
+  totals: { apps: number; built: number; failed: number; warnings: number; errors: number }
+}
+
+/** An app the build starts with: its name, and the shared fleet it is built with */
+export type PlannedApp = { name: string; fleet?: string }
+
+/**
+ * What `sail build` reports while it runs, as data: the CLI draws its task list (or prints plain lines)
+ * from them. A task is one Vite build: an app on a worker thread, a shared fleet's apps in one build,
+ * or the shared dependencies (`_shared`).
+ */
+export type BuildEvent =
+  /** The build starts: the apps in build order, and the worker threads (0: shared fleets only) */
+  | { type: 'start'; threads: number; apps: PlannedApp[] }
+  /** A task took a thread (isolated apps may wait for one): `apps` are the apps it builds */
+  | { type: 'task-start'; task: string; apps: string[]; fleet?: string }
+  /**
+   * A line of a task's output: Vite's lines, and what plugins or the cargo print. `task` is empty for a
+   * line a worker printed before it took any task
+   */
+  | { type: 'log'; task: string; level: BuildLogLevel; message: string }
+  /**
+   * A task ended: each of its apps' report (all failed when the task did, with its `error`), and the
+   * warnings of the task that no app of it is responsible for
+   */
+  | { type: 'task-end'; task: string; apps: AppBuildReport[]; warnings: SourcedWarning[]; error?: string }
+  /** The shared dependencies start building (after every app built) */
+  | { type: 'shared-start' }
+  | { type: 'shared-end'; shared: SharedBuildReport; warnings: SourcedWarning[] }
+  /**
+   * The import map was written (or skipped, or failed). `warnings`: what it found about the apps
+   * (range mismatches, missing navigators or shared packages), by app; also in each app's report
+   */
+  | { type: 'import-map'; importMap: ImportMapReport; warnings: { app: string; warning: BuildWarning }[] }
+
+/** Receives the build's events */
+export type BuildEventListener = (event: BuildEvent) => void
+
+/** What a build worker posts while it builds an app */
+export type BuildWorkerEvent =
+  | { type: 'log'; level: BuildLogLevel; message: string }
+  | { type: 'cargo'; app: string; ms: number; error?: string }

@@ -1,4 +1,4 @@
-import { build, type Plugin, type Rolldown } from 'vite'
+import { build, type Logger, type Plugin, type Rolldown } from 'vite'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -103,6 +103,8 @@ export type BuildSharedOptions = {
   mode: string
   /** Every app Mariner knows of: a package is built from the install of an app that uses it */
   projects: MarinerProject[]
+  /** Vite's logger for the package builds (`sail build` reports their lines as `_shared`'s) */
+  customLogger?: Logger
 }
 
 /** The config of the app a package is built from: its plugins and defines apply (Vue's feature flags, …) */
@@ -131,6 +133,8 @@ export type SharedPackageOptions = {
   /** The shared dir: the package is written to `{sharedDir}/{name}@{line}/` */
   sharedDir: string
   minify?: boolean
+  /** Vite's logger for the build (the dev server labels its lines `_shared`) */
+  customLogger?: Logger
 }
 
 /**
@@ -154,6 +158,7 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
     root: options.source.dir,
     mode: options.mode,
     logLevel: 'warn',
+    customLogger: options.customLogger,
     publicDir: false,
     define: appConfig?.define,
     plugins: [...(appConfig?.plugins ?? []), resolver, sharedEntries(options.source.dir)],
@@ -285,6 +290,7 @@ export const buildSharedDeps = async (options: BuildSharedOptions): Promise<Shar
       rootBase: options.rootBase,
       mode: options.mode,
       sharedDir,
+      customLogger: options.customLogger,
     })
     built.set(key, { specifiers: new Set(specifiers), output, files })
 
@@ -315,9 +321,5 @@ export const buildSharedDeps = async (options: BuildSharedOptions): Promise<Shar
     )
   }
 
-  const manifest = (await indexSharedDir(options.distRoot))!
-  for (const pkg of manifest.packages) {
-    console.log(`  shared ${pkg.name}@${pkg.line} (${pkg.version}) → ${pkg.apps.join(', ')}`)
-  }
-  return manifest
+  return (await indexSharedDir(options.distRoot))!
 }

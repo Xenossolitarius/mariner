@@ -1,17 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('@clack/prompts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@clack/prompts')>()),
+  select: vi.fn(),
+  autocompleteMultiselect: vi.fn(),
+}))
+
+vi.mock('../ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../ui')>()),
+  ui: { info: vi.fn(), warn: vi.fn() },
+}))
+
+import * as clack from '@clack/prompts'
 import { select } from './select'
+import { CliError } from '../errors'
+import { Session, type SessionOptions } from '../prompt/session'
+import { ui } from '../ui'
 import type { MarinerProject, MarinerOptions } from '../../setup'
-
-vi.mock('inquirer', () => ({
-  default: { prompt: vi.fn() },
-}))
-
-vi.mock('./exit', () => ({
-  exit: vi.fn(),
-}))
-
-import inquirer from 'inquirer'
-import { exit } from './exit'
+import type { SelectionOptions } from '../commands/options'
 
 const mockProject = (name: string, isValid = true): MarinerProject =>
   ({
@@ -21,213 +27,202 @@ const mockProject = (name: string, isValid = true): MarinerProject =>
     navigator: isValid ? 'navigator.ts' : undefined,
   }) as MarinerProject
 
+const fleets = {
+  test: { apps: ['app1', 'app2'], mode: 'shared' as const },
+  prod: { apps: ['app1', 'app3'], mode: 'isolated' as const },
+}
+
 function makeSetup(projects: MarinerProject[], fleet: MarinerOptions['global']['fleet'] = null): MarinerOptions {
   return { projects, global: { fleet } }
 }
 
-// The prompt types passed to inquirer.prompt (it is mocked, so it cannot reject unknown ones itself)
-const promptTypes = () =>
-  (vi.mocked(inquirer.prompt).mock.calls[0][0] as unknown as Array<{ type: string }>).map((question) => question.type)
+const apps = () => [mockProject('app1'), mockProject('app2'), mockProject('app3')]
+
+/** A session in a terminal (prompts allowed), unless told otherwise */
+const session = (options: SessionOptions = {}) => new Session('dev', { interactive: true, ...options })
+const noTerminal = (options: SessionOptions = {}) => new Session('dev', { interactive: false, ...options })
+
+const names = (projects: MarinerProject[]) => projects.map((project) => project.mariner)
+
+const rejection = async (promise: Promise<unknown>) => {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+  expect(error).toBeInstanceOf(CliError)
+  return error as CliError
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.spyOn(console, 'log').mockImplementation(() => {})
 })
 
 describe('select', () => {
-  describe('--all flag', () => {
-    it('returns all projects when --all is set', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
-
-      const result = await select(makeSetup(projects), { all: true } as never)
-
-      expect(result).toEqual({ projects, fleet: undefined })
+  describe('--all', () => {
+    it('returns every app, grouped by --fleet when given', async () => {
+      const projects = apps()
+      expect(await select(makeSetup(projects), { all: true }, session())).toEqual({ projects, fleet: undefined })
+      expect(await select(makeSetup(projects, fleets), { all: true, fleet: 'test' }, session())).toEqual({
+        projects,
+        fleet: 'test',
+      })
+      expect(ui.warn).not.toHaveBeenCalled()
     })
 
-    it('logs warning when --all is used with --fleet', async () => {
-      const projects = [mockProject('app1')]
-
-      await select(makeSetup(projects), { all: true, fleet: 'test' } as never)
-
-      expect(console.log).toHaveBeenCalled()
-    })
-
-    it('logs warning when --all is used with --navigator', async () => {
-      const projects = [mockProject('app1')]
-
-      await select(makeSetup(projects), { all: true, navigator: 'app1' } as never)
-
-      expect(console.log).toHaveBeenCalled()
-    })
-
-    it('does not log when --all is used alone', async () => {
-      const projects = [mockProject('app1')]
-
-      await select(makeSetup(projects), { all: true } as never)
-
-      // Only RUN_SINGLE_NAVIGATOR or USING_ALL messages — check no warning logged
-      // Actually with just --all and no fleet/navigator, no log is called
-      expect(console.log).not.toHaveBeenCalled()
+    it('warns that it ignores --navigator', async () => {
+      await select(makeSetup(apps()), { all: true, navigator: ['app1'] }, session())
+      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('ignoring --navigator'))
     })
   })
 
-  describe('--navigator flag / single project', () => {
-    it('filters to the named navigator', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
-
-      const result = await select(makeSetup(projects), { navigator: 'app2' } as never)
-
-      expect(result.projects).toHaveLength(1)
-      expect(result.projects[0].mariner).toBe('app2')
+  describe('--navigator', () => {
+    it('selects one app by name', async () => {
+      const result = await select(makeSetup(apps()), { navigator: ['app2'] }, session())
+      expect(names(result.projects)).toEqual(['app2'])
     })
 
-    it('exits when the navigator name does not match', async () => {
-      const projects = [mockProject('app1')]
-
-      const result = await select(makeSetup(projects), { navigator: 'unknown' } as never)
-
-      expect(result.projects).toHaveLength(0)
-      expect(exit).toHaveBeenCalled()
+    it('selects several apps (-n app1,app3), keeping a named fleet for grouping', async () => {
+      const result = await select(makeSetup(apps(), fleets), { navigator: ['app3', 'app1'], fleet: 'prod' }, session())
+      expect(names(result.projects)).toEqual(['app1', 'app3'])
+      expect(result.fleet).toBe('prod')
     })
 
-    it('keeps the named fleet for grouping', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
-
-      const result = await select(makeSetup(projects), { navigator: 'app1', fleet: 'vue' } as never)
-
-      expect(result).toEqual({ projects: [projects[0]], fleet: 'vue' })
+    it('without a terminal, an unknown name fails with the closest name and the flag to pass', async () => {
+      const error = await rejection(select(makeSetup(apps()), { navigator: ['app1', 'ap2'] }, noTerminal()))
+      expect(error.message).toBe('No app "ap2", did you mean app2?')
+      expect(error.hint).toBe('Name apps with sail dev --navigator <app1,app2>: app1, app2, app3')
+      expect(clack.autocompleteMultiselect).not.toHaveBeenCalled()
     })
 
-    it('auto-selects when only one project exists', async () => {
-      const projects = [mockProject('app1')]
+    it('with --yes, an unknown name fails too: --yes never replaces a wrong value', async () => {
+      await rejection(select(makeSetup(apps()), { navigator: ['ap2'] }, session({ yes: true })))
+    })
 
-      const result = await select(makeSetup(projects), {} as never)
+    it('in a terminal, an unknown name opens the app list with the closest name preselected', async () => {
+      vi.mocked(clack.autocompleteMultiselect).mockResolvedValue(['app1', 'app2'])
+      const current = session()
 
-      expect(result).toEqual({ projects })
-      expect(inquirer.prompt).not.toHaveBeenCalled()
-      expect(exit).not.toHaveBeenCalled()
+      const result = await select(makeSetup(apps()), { navigator: ['app1', 'ap2'] }, current)
+
+      expect(ui.warn).toHaveBeenCalledWith('No app "ap2", did you mean app2?')
+      expect(vi.mocked(clack.autocompleteMultiselect).mock.calls[0][0].initialValues).toEqual(['app1', 'app2'])
+      expect(names(result.projects)).toEqual(['app1', 'app2'])
+      expect(current.answers).toEqual({ navigator: ['app1', 'app2'] })
     })
   })
 
-  describe('--fleet flag', () => {
-    it('filters projects by named fleet', async () => {
-      const projects = [mockProject('app1'), mockProject('app2'), mockProject('app3')]
-      const fleet = {
-        test: { apps: ['app1', 'app2'], mode: 'shared' as const },
-        prod: { apps: ['app1', 'app3'], mode: 'isolated' as const },
-      }
+  describe('one app', () => {
+    it('is selected without flags or prompts', async () => {
+      const projects = [mockProject('app1')]
+      expect(await select(makeSetup(projects), {}, noTerminal())).toEqual({ projects, fleet: undefined })
+      expect(clack.autocompleteMultiselect).not.toHaveBeenCalled()
+    })
+  })
 
-      const result = await select(makeSetup(projects, fleet), { fleet: 'test' } as never)
-
-      expect(result.projects.map((p) => p.mariner)).toEqual(['app1', 'app2'])
+  describe('--fleet', () => {
+    it("selects the named fleet's apps", async () => {
+      const result = await select(makeSetup(apps(), fleets), { fleet: 'test' }, noTerminal())
+      expect(names(result.projects)).toEqual(['app1', 'app2'])
       expect(result.fleet).toBe('test')
     })
 
-    it('exits on a fleet name the config does not have', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
-      const fleet = { test: { apps: ['app1'], mode: 'shared' as const } }
-
-      const result = await select(makeSetup(projects, fleet), { fleet: 'nope' } as never)
-
-      expect(result.projects).toEqual([])
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('No fleet named "nope"'))
-      expect(exit).toHaveBeenCalled()
+    it('without a terminal, an unknown fleet fails with the closest name and the fleets', async () => {
+      const error = await rejection(select(makeSetup(apps(), fleets), { fleet: 'tset' }, noTerminal()))
+      expect(error.message).toBe('No fleet named "tset" in fleet.config.json, did you mean test? (fleets: test, prod)')
+      expect(error.hint).toBe('Pick one with sail dev --fleet <name>: test, prod')
     })
 
-    it('prompts for fleet selection when --fleet is true (no name)', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
-      const fleet = {
-        test: { apps: ['app1'], mode: 'shared' as const },
-        prod: { apps: ['app2'], mode: 'isolated' as const },
-      }
-
-      vi.mocked(inquirer.prompt).mockResolvedValue({ fleet: 'prod' })
-
-      const result = await select(makeSetup(projects, fleet), { fleet: true } as never)
-
-      expect(promptTypes()).toEqual(['select']) // inquirer 14 throws on unregistered types such as 'list'
-      // The picked fleet's mode applies, as with --fleet <name>
-      expect(result).toEqual({ projects: [projects[1]], fleet: 'prod' })
+    it('in a terminal, an unknown fleet opens the fleet list with the closest one preselected', async () => {
+      vi.mocked(clack.select).mockResolvedValue('test')
+      const result = await select(makeSetup(apps(), fleets), { fleet: 'tset' }, session())
+      expect(vi.mocked(clack.select).mock.calls[0][0].initialValue).toBe('test')
+      expect(result).toEqual({ projects: apps().slice(0, 2), fleet: 'test' })
     })
 
-    it('logs warning when fleet option set but no fleet config exists', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
+    it('without a name, asks for the fleet, whose mode then applies', async () => {
+      vi.mocked(clack.select).mockResolvedValue('prod')
+      const current = session()
+      const result = await select(makeSetup(apps(), fleets), { fleet: true }, current)
+      expect(vi.mocked(clack.select).mock.calls[0][0].options.map((option) => option.value)).toEqual(['test', 'prod'])
+      expect(names(result.projects)).toEqual(['app1', 'app3'])
+      expect(result.fleet).toBe('prod')
+      expect(current.answers).toEqual({ fleet: 'prod' })
+    })
 
-      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: ['/projects/app1'] })
+    it('without a name and a terminal, fails; with --yes takes the remembered fleet', async () => {
+      await rejection(select(makeSetup(apps(), fleets), { fleet: true }, noTerminal()))
 
-      await select(makeSetup(projects, null), { fleet: 'test' } as never)
+      const yes = noTerminal({ yes: true, remembered: { fleet: 'prod' } })
+      const result = await select(makeSetup(apps(), fleets), { fleet: true }, yes)
+      expect(result.fleet).toBe('prod')
+      expect(yes.assumed).toBe(true)
+    })
 
-      expect(console.log).toHaveBeenCalled()
+    it('is ignored with a warning when there is no fleet config', async () => {
+      const result = await select(makeSetup(apps(), null), { fleet: 'test', navigator: ['app1'] }, noTerminal())
+      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('no fleet.config.json'))
+      expect(result).toEqual({ projects: [apps()[0]], fleet: undefined })
     })
   })
 
-  describe('invalid apps', () => {
-    it('leaves apps without a navigator out of --all, with a note', async () => {
+  describe('apps without a navigator', () => {
+    it('are left out of --all, with a note naming the file to add', async () => {
       const projects = [mockProject('app1'), mockProject('broken', false)]
-
-      const result = await select(makeSetup(projects), { all: true } as never)
-
+      const result = await select(makeSetup(projects), { all: true }, noTerminal())
       expect(result.projects).toEqual([projects[0]])
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Skipping broken: Missing navigator'))
+      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping broken: Missing navigator'))
+      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('navigator.ts or navigator.js'))
     })
 
-    it('exits when the only app has no navigator', async () => {
-      const result = await select(makeSetup([mockProject('broken', false)]), {} as never)
-
-      expect(result.projects).toEqual([])
-      expect(exit).toHaveBeenCalled()
+    it('leave nothing to run when the only app has none: an error', async () => {
+      await rejection(select(makeSetup([mockProject('broken', false)]), {}, noTerminal()))
     })
   })
 
-  describe('interactive selection (no flags)', () => {
-    it('prompts with checkbox when multiple projects and no flags', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
+  describe('no selection flags', () => {
+    it('in a terminal, asks the fleet and the apps', async () => {
+      vi.mocked(clack.select).mockResolvedValue('')
+      vi.mocked(clack.autocompleteMultiselect).mockResolvedValue(['app1', 'app3'])
+      const current = session()
 
-      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: ['/projects/app1', '/projects/app2'] })
+      const result = await select(makeSetup(apps(), fleets), {}, current)
 
-      const result = await select(makeSetup(projects), {} as never)
-
-      expect(promptTypes()).toEqual(['checkbox'])
-      expect(result.projects).toHaveLength(2)
+      expect(names(result.projects)).toEqual(['app1', 'app3'])
       expect(result.fleet).toBeUndefined()
+      expect(current.answers).toMatchObject({ navigator: ['app1', 'app3'] })
     })
 
-    it('calls exit when no projects are selected interactively', async () => {
-      const projects = [mockProject('app1'), mockProject('app2')]
+    it('preselects the remembered choice', async () => {
+      vi.mocked(clack.select).mockResolvedValue('test')
+      vi.mocked(clack.autocompleteMultiselect).mockResolvedValue(['app1', 'app2'])
 
-      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: [] })
+      const result = await select(makeSetup(apps(), fleets), {}, session({ remembered: { fleet: 'test' } }))
 
-      await select(makeSetup(projects), {} as never)
-
-      expect(exit).toHaveBeenCalled()
+      expect(vi.mocked(clack.select).mock.calls[0][0].initialValue).toBe('test')
+      expect(vi.mocked(clack.autocompleteMultiselect).mock.calls[0][0].initialValues).toEqual(['app1', 'app2'])
+      expect(result).toEqual({ projects: apps().slice(0, 2), fleet: 'test' })
     })
 
-    it('disables invalid projects in the selection list', async () => {
-      const projects = [mockProject('app1', true), mockProject('broken', false)]
-
-      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: ['/projects/app1'] })
-
-      await select(makeSetup(projects), {} as never)
-
-      const promptCall = vi.mocked(inquirer.prompt).mock.calls[0][0] as unknown as Array<{
-        choices: Array<{ disabled: unknown }>
-      }>
-      const choices = promptCall[0].choices
-      expect(choices[0].disabled).toBeFalsy()
-      expect(choices[1].disabled).toBeTruthy()
+    it('without a terminal, fails naming the flags to pass', async () => {
+      const error = await rejection(select(makeSetup(apps()), {}, noTerminal()))
+      expect(error.message).toBe('No apps selected')
+      expect(error.hint).toContain('sail dev --all, --fleet <name> or --navigator <app1,app2>')
+      expect(error.hint).toContain('--yes')
     })
 
-    it('does not pre-check invalid projects (a disabled but checked choice is still returned)', async () => {
-      const projects = [mockProject('app1', true), mockProject('broken', false)]
+    it('with --yes, takes the remembered choice without asking', async () => {
+      const yes = noTerminal({ yes: true, remembered: { navigator: ['app3'] } })
+      const result = await select(makeSetup(apps()), {}, yes)
+      expect(names(result.projects)).toEqual(['app3'])
+      expect(yes.answers).toMatchObject({ navigator: ['app3'] })
+      expect(clack.autocompleteMultiselect).not.toHaveBeenCalled()
+    })
 
-      vi.mocked(inquirer.prompt).mockResolvedValue({ projects: ['/projects/app1'] })
-
-      await select(makeSetup(projects), {} as never)
-
-      const promptCall = vi.mocked(inquirer.prompt).mock.calls[0][0] as unknown as Array<{
-        choices: Array<{ checked: boolean }>
-      }>
-      expect(promptCall[0].choices.map((choice) => choice.checked)).toEqual([true, false])
+    it('with --yes and nothing remembered, takes every app (as the prompt preselects)', async () => {
+      const yes = session({ yes: true })
+      const result = await select(makeSetup(apps()), {} as SelectionOptions, yes)
+      expect(result.projects).toEqual(apps())
+      expect(yes.answers).toMatchObject({ all: true })
     })
   })
 })

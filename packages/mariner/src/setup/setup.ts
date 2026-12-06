@@ -1,16 +1,15 @@
 import path from 'node:path'
 import { type Path, glob } from 'glob'
 import type { ConfigEnv } from 'vite'
-import { FILES, MARINER_PROJ_DEFAULT_NAME } from '../constants'
+import { DISCOVERY, FILES, MARINER_PROJ_DEFAULT_NAME } from '../constants'
 import { getJSON } from '../utils/json'
 import { slugify } from '../utils/slugify'
 import { type MarinerConfigFile, loadMarinerConfigFile, normalizeMode } from './utils'
 import type { MarinerOptions } from './types'
-import { type FleetConfig, getFleetConfig } from './fleet'
+import { type FleetConfig, readFleetConfig } from './fleet'
 
 /** Every `mariner.config.{js,ts}` in the workspace: each one marks an app's root */
-export const getMarinerConfigPaths = () =>
-  glob(`**/${FILES.config}.{js,ts}`, { ignore: ['node_modules/**', 'dist'], withFileTypes: true })
+export const getMarinerConfigPaths = () => glob(DISCOVERY.pattern, { ignore: DISCOVERY.ignore, withFileTypes: true })
 
 export type PackageJson = { name?: string; [key: string]: unknown }
 
@@ -65,9 +64,15 @@ export const getMarinerProjects = async (config: ConfigEnv): Promise<MarinerProj
 
 export type MarinerGlobal = {
   fleet: FleetConfig | null
+  /** Why `fleet.config.json` is ignored (not valid JSON, or not a valid fleet config), naming the failing keys */
+  fleetProblem?: string
 }
 
-export const getMarinerGlobals = async (): Promise<MarinerGlobal> => ({ fleet: await getFleetConfig() })
+/** The workspace-wide config; a fleet config problem is returned for the caller to report, not printed */
+export const getMarinerGlobals = async (): Promise<MarinerGlobal> => {
+  const { fleet, problem } = await readFleetConfig()
+  return problem ? { fleet, fleetProblem: problem } : { fleet }
+}
 
 export const getMarinerSetup = async (config: ConfigEnv): Promise<MarinerOptions> => {
   // Callers outside the CLI may leave the mode out

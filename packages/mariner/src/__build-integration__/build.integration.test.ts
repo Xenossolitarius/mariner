@@ -170,7 +170,8 @@ describe('build integration', () => {
         expect(jsFiles.some((f) => /^navigator-[\w-]{8}\.js$/.test(f))).toBe(true)
         const chunks = jsFiles.filter((f) => f !== 'navigator.js')
         for (const chunk of chunks) {
-          expect(chunk).toMatch(/-[a-zA-Z0-9]+\.js$/)
+          // Rolldown hashes are base64url: `_` and `-` too (app1's cargo bakes Date.now(), so they vary per build)
+          expect(chunk).toMatch(/-[\w-]{8}\.js$/)
         }
       }
     })

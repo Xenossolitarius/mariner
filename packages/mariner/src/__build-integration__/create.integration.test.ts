@@ -1,0 +1,131 @@
+import './production-env'
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { CreateAnswers } from '../cli/create/answers'
+import { readCreateContext, writeApp } from '../cli/create/create'
+import { createBuildServer } from '../server/build/build'
+import type { BuildReport } from '../server/build/events'
+import { getMarinerSetup } from '../setup'
+
+// `sail create`'s templates, built for real: an app of each framework and language is written into a
+// workspace of its own (a temp dir), the way `sail create` writes it, then built with the built workers
+// (dist/ of the package, so `pnpm build` first). The frameworks come from the playground's installs,
+// linked into the workspace's node_modules: vue and react must resolve from the new apps' folders.
+
+const repo = path.resolve(import.meta.dirname, '../../../..')
+const pkgDir = path.join(repo, 'packages/mariner')
+
+/** The packages the templates import, from the installs the playground apps have */
+const LINKS: Record<string, string> = {
+  'mariner-fe': pkgDir,
+  vite: path.join(pkgDir, 'node_modules/vite'),
+  vue: path.join(repo, 'playground/app1/node_modules/vue'),
+  '@vitejs/plugin-vue': path.join(repo, 'playground/app1/node_modules/@vitejs/plugin-vue'),
+  react: path.join(repo, 'playground/app3/node_modules/react'),
+  'react-dom': path.join(repo, 'playground/app3/node_modules/react-dom'),
+  '@vitejs/plugin-react': path.join(repo, 'playground/app3/node_modules/@vitejs/plugin-react'),
+}
+
+const APPS: (Pick<CreateAnswers, 'name' | 'framework' | 'language'> & Partial<CreateAnswers>)[] = [
+  { name: 'vue-ts', framework: 'vue', language: 'ts', shared: ['vue'], cargo: true },
+  { name: 'vue-js', framework: 'vue', language: 'js' },
+  { name: 'react-ts', framework: 'react', language: 'ts', cargo: true },
+  { name: 'react-js', framework: 'react', language: 'js' },
+  { name: 'vanilla-ts', framework: 'vanilla', language: 'ts' },
+  { name: 'vanilla-js', framework: 'vanilla', language: 'js', cargo: true },
+]
+
+const gitStatus = () =>
+  execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf-8' })
+
+let workspace: string
+let originalCwd: string
+let repoStatus: string
+let report: BuildReport
+
+beforeAll(async () => {
+  repoStatus = gitStatus()
+  originalCwd = process.cwd()
+  workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'mariner-create-build-')))
+  for (const [name, target] of Object.entries(LINKS)) {
+    const link = path.join(workspace, 'node_modules', name)
+    fs.mkdirSync(path.dirname(link), { recursive: true })
+    fs.symlinkSync(fs.realpathSync(target), link, 'dir')
+  }
+  fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'workspace', private: true }))
+
+  // Written one by one, as `sail create` would: the first starts a fleet, the next ones join it
+  for (const [index, app] of APPS.entries()) {
+    const context = readCreateContext(workspace)
+    writeApp(
+      {
+        dir: path.join(workspace, 'apps', app.name),
+        fleet: index === 0 ? { kind: 'new', name: 'made', mode: 'isolated' } : { kind: 'join', name: 'made' },
+        shared: [],
+        cargo: false,
+        ...app,
+      },
+      context,
+    )
+  }
+
+  process.chdir(workspace)
+  const env = { command: 'build' as const, mode: 'production' }
+  const setup = await getMarinerSetup(env)
+  report = await createBuildServer({ setup, projects: setup.projects, env, rootBase: '', threads: 3 })
+}, 180_000)
+
+afterAll(() => {
+  process.chdir(originalCwd)
+  fs.rmSync(workspace, { recursive: true, force: true })
+})
+
+describe('sail create, built', () => {
+  it('discovery finds every app created, and the fleet they joined', () => {
+    const fleets = JSON.parse(fs.readFileSync(path.join(workspace, 'fleet.config.json'), 'utf-8'))
+    expect(fleets).toEqual({ made: { apps: APPS.map((app) => app.name), mode: 'isolated' } })
+    expect(report.apps.map((app) => app.name).sort()).toEqual(APPS.map((app) => app.name).sort())
+  })
+
+  it.each(APPS.map((app) => app.name))('%s builds, its navigator module exporting the navigator', (name) => {
+    const app = report.apps.find((one) => one.name === name)!
+    expect(app.error).toBeUndefined()
+    expect(app).toMatchObject({ status: 'built' })
+    // A plain config would build an empty entry: defineMarinerConfig() keeps the exports
+    expect(app.entry!.bytes).toBeGreaterThan(100)
+    const code = fs.readFileSync(path.join(workspace, 'dist', name, app.entry!.file), 'utf-8')
+    expect(code).toMatch(/export\s*\{[^}]*\bnavigator\b[^}]*\}/)
+  })
+
+  it('bundles the framework, unless the app shares it (then imports it by URL)', () => {
+    const entry = (name: string) => {
+      const app = report.apps.find((one) => one.name === name)!
+      return fs.readFileSync(path.join(workspace, 'dist', name, app.entry!.file), 'utf-8')
+    }
+    expect(entry('vue-ts')).toMatch(/\/_shared\/vue@3\/index\.js/)
+    expect(report.shared).toMatchObject({ status: 'built' })
+    expect(fs.existsSync(path.join(workspace, 'dist', '_shared', 'vue@3', 'index.js'))).toBe(true)
+    // vue-js bundles its Vue: no shared URL
+    expect(entry('vue-js')).not.toMatch(/\/_shared\//)
+  })
+
+  it('bakes the cargo into the apps that have one', () => {
+    for (const name of ['vue-ts', 'react-ts', 'vanilla-js']) {
+      const app = report.apps.find((one) => one.name === name)!
+      const files = fs.readdirSync(path.join(workspace, 'dist', name), { recursive: true }) as string[]
+      const code = files
+        .filter((file) => file.endsWith('.js'))
+        .map((file) => fs.readFileSync(path.join(workspace, 'dist', name, file), 'utf-8'))
+        .join('\n')
+      expect(code, name).toContain('Hello from the server')
+      expect(app.warnings, name).toEqual([])
+    }
+  })
+
+  it('leaves the repository as it was', () => {
+    expect(gitStatus()).toBe(repoStatus)
+  })
+})

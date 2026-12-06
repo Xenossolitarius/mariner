@@ -14,7 +14,7 @@ function mockVite() {
 }
 
 function mockRoute(base: string, vite: ReturnType<typeof mockVite>, navigator = 'navigator.ts'): AppRoute {
-  return { base, navigator, vite: vite as unknown as AppRoute['vite'], viteBase: '' }
+  return { name: base.slice(1), base, navigator, vite: vite as unknown as AppRoute['vite'], viteBase: '' }
 }
 
 function makeProject(mariner: string, navigator = 'navigator.ts'): MarinerProject {
@@ -62,6 +62,27 @@ describe('setupCrossAppHmr', () => {
     expect(vite1.ws.send).toHaveBeenCalledWith({ type: 'full-reload' })
     expect(vite2.ws.send).toHaveBeenCalledWith({ type: 'full-reload' })
     expect(vite3.ws.send).not.toHaveBeenCalled()
+  })
+
+  it('reports each reload as a navigator-reload event of the app whose navigator changed', () => {
+    const vite1 = mockVite()
+    const vite2 = mockVite()
+    const emit = vi.fn()
+
+    setupCrossAppHmr(
+      [mockRoute('/app1', vite1), mockRoute('/shared', vite2)],
+      [makeProject('app1'), makeProject('shared')],
+      emit,
+    )
+    vite2.watcher.emit('change', '/projects/shared/src/store.ts')
+    vite2.watcher.emit('change', '/projects/shared/navigator.ts')
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith({
+      type: 'navigator-reload',
+      source: 'shared',
+      file: '/projects/shared/navigator.ts',
+    })
   })
 
   it('does not send reload for non-navigator file changes', () => {

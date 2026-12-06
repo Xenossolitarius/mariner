@@ -1,12 +1,15 @@
 import { describe, it, expect, vi } from 'vitest'
-import { validateFleetSchema, getFleetConfig, normalizeFleetConfig, resolveFleetGroups } from './fleet'
+import { validateFleetSchema, getFleetConfig, normalizeFleetConfig, readFleetConfig, resolveFleetGroups } from './fleet'
 import type { MarinerProject } from './setup'
 
-vi.mock('../utils/json', () => ({
-  getJSON: vi.fn(),
+vi.mock('node:fs/promises', () => ({
+  default: { readFile: vi.fn() },
 }))
 
-import { getJSON } from '../utils/json'
+import fsp from 'node:fs/promises'
+
+const fleetFile = (config: unknown) =>
+  vi.mocked(fsp.readFile).mockResolvedValue(typeof config === 'string' ? config : JSON.stringify(config))
 
 describe('validateFleetSchema', () => {
   it('returns true for a valid legacy fleet config (string arrays)', () => {
@@ -84,41 +87,72 @@ describe('normalizeFleetConfig', () => {
   })
 })
 
+describe('readFleetConfig', () => {
+  it('reads fleet.config.json and normalizes it', async () => {
+    fleetFile({ main: ['app1', 'app2'], vue: { apps: ['app3'], mode: 'shared' } })
+
+    expect(await readFleetConfig()).toEqual({
+      fleet: { main: { apps: ['app1', 'app2'], mode: 'isolated' }, vue: { apps: ['app3'], mode: 'shared' } },
+    })
+    expect(fsp.readFile).toHaveBeenCalledWith('fleet.config.json', 'utf8')
+  })
+
+  it('has no fleets and no problem without the file', async () => {
+    vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+
+    expect(await readFleetConfig()).toEqual({ fleet: null })
+  })
+
+  it('names the file when it is not valid JSON', async () => {
+    fleetFile('{ "main": [')
+
+    const { fleet, problem } = await readFleetConfig()
+    expect(fleet).toBeNull()
+    expect(problem).toMatch(/^Ignoring fleet\.config\.json: it is not valid JSON \(.+\)$/)
+  })
+
+  it('names the fleet and key that are wrong, for the shape the fleet has', async () => {
+    const problem = async (config: unknown) => {
+      fleetFile(config)
+      return (await readFleetConfig()).problem
+    }
+
+    expect(await problem({ main: { apps: ['app1'], mode: 'shard' } })).toBe(
+      'Ignoring fleet.config.json: "main.mode" must be one of: shared, isolated',
+    )
+    expect(await problem({ main: { apps: ['app1'] } })).toBe('Ignoring fleet.config.json: "main" needs "mode"')
+    expect(await problem({ main: { apps: ['app1'], mode: 'shared', extra: 1 } })).toBe(
+      'Ignoring fleet.config.json: "main" has an unknown key "extra"',
+    )
+    expect(await problem({ main: ['app1', 2] })).toBe('Ignoring fleet.config.json: "main.1" must be string')
+    expect(await problem({ main: 'app1' })).toBe(
+      'Ignoring fleet.config.json: "main" must be a list of app names, or { "apps": [...], "mode": "shared" | "isolated" }',
+    )
+    expect(await problem(['app1'])).toBe(
+      'Ignoring fleet.config.json: it must be an object of fleets, each a list of app names, or { "apps": [...], "mode": "shared" | "isolated" }',
+    )
+  })
+})
+
 describe('getFleetConfig', () => {
-  it('returns normalized fleet config when valid JSON is found', async () => {
-    const config = { main: ['app1', 'app2'] }
-    vi.mocked(getJSON).mockResolvedValue(config)
+  it('returns the normalized fleets', async () => {
+    fleetFile({ main: { apps: ['app1'], mode: 'shared' } })
 
-    const result = await getFleetConfig()
-
-    expect(result).toEqual({ main: { apps: ['app1', 'app2'], mode: 'isolated' } })
+    expect(await getFleetConfig()).toEqual({ main: { apps: ['app1'], mode: 'shared' } })
   })
 
-  it('returns normalized new format config', async () => {
-    const config = { main: { apps: ['app1'], mode: 'shared' } }
-    vi.mocked(getJSON).mockResolvedValue(config)
+  it('returns null without a fleet config', async () => {
+    vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'))
 
-    const result = await getFleetConfig()
-
-    expect(result).toEqual({ main: { apps: ['app1'], mode: 'shared' } })
+    expect(await getFleetConfig()).toBeNull()
   })
 
-  it('returns null when no fleet config file exists', async () => {
-    vi.mocked(getJSON).mockResolvedValue(null)
-
-    const result = await getFleetConfig()
-
-    expect(result).toBeNull()
-  })
-
-  it('warns and returns null when fleet config is invalid schema', async () => {
-    vi.mocked(getJSON).mockResolvedValue({ main: 'not-array' })
+  it('warns and returns null when the fleet config is invalid', async () => {
+    fleetFile({ main: 'not-array' })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    const result = await getFleetConfig()
-
-    expect(result).toBeNull()
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring fleet.config.json: /main'))
+    expect(await getFleetConfig()).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring fleet.config.json: "main" must be'))
     warn.mockRestore()
   })
 })

@@ -1,0 +1,208 @@
+import type { Command } from 'commander'
+import fs from 'node:fs'
+import path from 'node:path'
+import { normalizePublicUrl } from '../../server/import-map/import-map'
+import { commandEnv, normalizeRootBase, parsePort } from '../commands/options'
+import {
+  DIST_QUESTION,
+  HTTPS_QUESTION,
+  NEXT_TIME,
+  NO_BUILD,
+  PORT_IN_USE,
+  PORT_INVALID,
+  PORT_QUESTION,
+  PORT_QUESTION_BUSY,
+  PUBLIC_URL_QUESTION,
+  SSR_QUESTION,
+  WHAT_TO_DO,
+  WORKING_IN,
+} from '../messages'
+import { readChoices, saveChoices } from '../prompt/choices'
+import { formatCommandLine, toArgv, type Values } from '../prompt/command-line'
+import { answerOf, askSelection, rememberedSelection, runnableNames } from '../prompt/selection'
+import { Session } from '../prompt/session'
+import { findFreePort, isPortFree } from '../steps/port'
+import { setup } from '../steps/setup'
+import { start } from '../steps/start'
+import { ui } from '../ui'
+
+export type FlowCommand = 'create' | 'dev' | 'build' | 'serve' | 'generate' | 'map' | 'doctor'
+
+/** What plain `sail` offers, in order */
+export const FLOW_COMMANDS: { value: FlowCommand; label: string; hint: string }[] = [
+  { value: 'create', label: 'Create an app', hint: 'sail create' },
+  { value: 'dev', label: 'Dev server', hint: 'sail dev' },
+  { value: 'build', label: 'Build', hint: 'sail build' },
+  { value: 'serve', label: 'Serve a build', hint: 'sail serve' },
+  { value: 'generate', label: 'Generate types', hint: 'sail generate' },
+  { value: 'map', label: 'Write import map', hint: 'sail map' },
+  { value: 'doctor', label: 'Check the workspace', hint: 'sail doctor' },
+]
+
+/**
+ * Commands run once in a while, not the one to preselect next time: `sail create` asks its own questions,
+ * `sail doctor` has none
+ */
+const ONE_OFF = new Set<FlowCommand>(['create', 'doctor'])
+
+const isFlowCommand = (name?: string): name is FlowCommand => FLOW_COMMANDS.some(({ value }) => value === name)
+
+/** The commands that run a selection of apps */
+const selects = (name: FlowCommand): name is 'dev' | 'build' | 'generate' =>
+  name === 'dev' || name === 'build' || name === 'generate'
+
+const optionOf = (command: Command, key: string) => command.options.find((option) => option.attributeName() === key)
+
+/** The option is set by its environment variable (`SAIL_PORT`): that answers its question */
+const fromEnv = (command: Command, key: string) => {
+  const envVar = optionOf(command, key)?.envVar
+  return envVar !== undefined && process.env[envVar] !== undefined
+}
+
+/** The option's value without a flag, as text: its environment variable, else its default */
+const valueOf = (command: Command, key: string): string | undefined => {
+  const option = optionOf(command, key)
+  if (!option) return undefined
+  const value: unknown =
+    option.envVar && process.env[option.envVar] !== undefined ? process.env[option.envVar] : option.defaultValue
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined
+}
+
+const toPort = (value?: string) => {
+  try {
+    return parsePort(value ?? '')
+  } catch {
+    return undefined
+  }
+}
+
+type Context = { session: Session; command: Command; remembered: Values }
+
+/** A question for one option; what it returns is the option's value */
+type Ask = (context: Context) => Promise<unknown>
+
+/** The port, starting from the last one; a busy port is replaced by the next free one, and refused */
+const askPort: Ask = async ({ session, command, remembered }) => {
+  const hostname = valueOf(command, 'hostname') ?? 'localhost'
+  let port = typeof remembered.port === 'number' ? remembered.port : Number(valueOf(command, 'port'))
+  let message = PORT_QUESTION
+  if (!(await isPortFree(port, hostname))) {
+    const next = await findFreePort(port, hostname)
+    if (next !== undefined) {
+      message = PORT_QUESTION_BUSY(port)
+      port = next
+    }
+  }
+  const answer = await session.text({
+    message,
+    initialValue: String(port),
+    validate: async (value) => {
+      const picked = toPort(value)
+      if (picked === undefined) return PORT_INVALID
+      return (await isPortFree(picked, hostname)) ? undefined : PORT_IN_USE(picked, hostname)
+    },
+  })
+  return toPort(answer)
+}
+
+const askHttps: Ask = ({ session, remembered }) =>
+  session.confirm({ message: HTTPS_QUESTION, initialValue: remembered.https === true })
+
+const askSsr: Ask = ({ session, remembered }) =>
+  session.confirm({ message: SSR_QUESTION, initialValue: remembered.ssr === true })
+
+const askPublicUrl: Ask = async ({ session, remembered }) => {
+  const answer = await session.text({
+    message: PUBLIC_URL_QUESTION,
+    placeholder: 'https://cdn.example.com',
+    initialValue: typeof remembered.publicUrl === 'string' ? remembered.publicUrl : '',
+    validate: (value) => {
+      try {
+        normalizePublicUrl(value?.trim() || undefined)
+        return undefined
+      } catch (error) {
+        return (error as Error).message
+      }
+    },
+  })
+  return answer?.trim() ?? ''
+}
+
+/** The build directory to read: it must hold `{dist}/{rootBase}` */
+const askDist: Ask = async ({ session, command, remembered }) => {
+  const rootBase = normalizeRootBase(valueOf(command, 'rootBase') ?? '')
+  const fallback = valueOf(command, 'dist') ?? 'dist'
+  const answer = await session.text({
+    message: DIST_QUESTION,
+    initialValue: typeof remembered.dist === 'string' ? remembered.dist : fallback,
+    defaultValue: fallback,
+    validate: (value) => {
+      const dir = path.resolve(value?.trim() || fallback, rootBase)
+      return fs.existsSync(dir) ? undefined : NO_BUILD(path.relative(process.cwd(), dir) || '.')
+    },
+  })
+  return answer.trim() || fallback
+}
+
+/** The questions after the app selection, by option name: each has its flag, which the answer becomes */
+const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
+  create: [],
+  dev: [
+    ['port', askPort],
+    ['https', askHttps],
+  ],
+  build: [
+    ['ssr', askSsr],
+    ['publicUrl', askPublicUrl],
+  ],
+  serve: [
+    ['dist', askDist],
+    ['port', askPort],
+  ],
+  generate: [],
+  map: [
+    ['dist', askDist],
+    ['publicUrl', askPublicUrl],
+  ],
+  doctor: [],
+}
+
+/**
+ * Plain `sail` in an interactive terminal: asks what to do, which apps (for dev, build and generate)
+ * and the command's main options, each preselected from the last run; skips what an environment
+ * variable already sets. Remembers the answers and returns the arguments of the command to run, after
+ * printing them as the command line for next time.
+ */
+export const guidedFlow = async (program: Command): Promise<string[]> => {
+  start()
+  ui.intro('sail', WORKING_IN(process.cwd()))
+
+  const session = new Session('sail', { interactive: true })
+  const choices = readChoices()
+  const name = await session.select({
+    message: WHAT_TO_DO,
+    options: FLOW_COMMANDS,
+    initialValue: isFlowCommand(choices.last) && !ONE_OFF.has(choices.last) ? choices.last : 'dev',
+  })
+  const command = program.commands.find((candidate) => candidate.name() === name)
+  if (!command) throw new Error(`sail has no ${name} command`)
+  const remembered = choices.commands[name] ?? {}
+  const values: Values = {}
+
+  if (selects(name) && !fromEnv(command, 'fleet')) {
+    const apps = await setup(commandEnv(name, valueOf(command, 'mode')))
+    // One app is selected without asking
+    if (runnableNames(apps.projects).length > 1) {
+      Object.assign(values, answerOf(await askSelection(session, apps, rememberedSelection(apps, remembered))))
+    }
+  }
+
+  for (const [key, ask] of QUESTIONS[name]) {
+    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered })
+  }
+
+  const argv = [name, ...toArgv(command, values)]
+  if (!ONE_OFF.has(name)) saveChoices(name, values, { last: true })
+  ui.outro(NEXT_TIME(formatCommandLine(argv)))
+  return argv
+}

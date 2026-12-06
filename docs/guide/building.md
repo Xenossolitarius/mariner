@@ -10,6 +10,134 @@ sail build --all
 
 This builds every discovered app into `dist/{appname}/`, then builds the [shared dependencies](./shared-dependencies) into `dist/_shared/` and writes the optional [import map](./import-maps).
 
+## Progress and Summary
+
+In a terminal, `sail build` shows a live task list: each running build with a spinner, its time and the last lines of its Vite output, the apps still waiting for a thread, and a row per app as it ends:
+
+```
+◇  Building 8 apps on 4 threads
+│  ✔ js-test           60 B  gz     80 B    93 ms
+│  ✔ envs              90 B  gz     96 B    93 ms
+│  ✔ shared           558 B  gz    378 B   114 ms
+│  ✔ lazy              57 B  gz     70 B    11 ms
+│  ✔ app3           2.86 kB  gz  1.40 kB    32 ms
+│  ✔ tailwind-vue   9.21 kB  gz  3.20 kB   197 ms
+│  ✔ app1           6.54 kB  gz  3.06 kB    74 ms
+│  ✔ app2           9.14 kB  gz  3.66 kB   247 ms
+◇  _shared: pinia@4 · react-dom@19 · react@19 · vue@3   import map: 21 entries
+│
+└  Done in 458 ms
+```
+
+A row gives the size of the app's entry module (`navigator-[hash].js`, what a page loads first) and its gzip size, then how long its build took (without the time it waited for a thread). An app of a [shared fleet](#shared-fleet-build) names its fleet after the time; the fleet's apps are one build, shown as one task while it runs.
+
+- **✔** built
+- **▲** built with warnings, listed under the row: a Vite or plugin warning naming the app, a [cargo](./cargo) that failed (so `useCargo()` returns `null`), a navigator or shared package the import map cannot find, a shared version the app's declared range does not accept. Warnings no single app is responsible for (a shared fleet's own, the shared dependencies') get a row of their own: `▲ shared-vue: …`
+- **✖** failed: the row keeps the build's output and its error
+
+```
+◇  Building 3 apps on 3 threads
+│  ✖ checkout  failed in 85 ms
+│      vite v8.4.1 building client environment for production...
+│      ✗ Build failed in 8ms
+│      [UNRESOLVED_IMPORT] Could not resolve './src/missing.js' in checkout/navigator.js
+│  ▲ app2       9.14 kB  gz  3.66 kB   164 ms
+│      cargo failed in 13 ms, useCargo() returns null: API down
+│  ✔ app1       6.54 kB  gz  3.06 kB   178 ms
+▲  Skipped _shared and the import map: an app failed (dist/ keeps the last ones)
+│
+└  Build failed: 1 of 3 apps · 182 ms · 1 warning
+```
+
+An app that fails does not stop the others: every app is built, then the shared dependencies and the import map are skipped (the dist dir keeps the last ones, which still match the apps that did build). The exit code is `1` when an app, the shared dependencies or the import map failed; warnings alone exit `0`.
+
+### Without a Terminal
+
+In CI, in a pipe or with `TERM=dumb`, the same build prints plain lines in a stable order, without colors or cursor movement: a line per app on stdout as it ends, warnings and failures (with the build's output) on stderr.
+
+```
+Building 8 apps on 4 threads
+built   envs              90 B  gz     96 B    84 ms
+built   js-test           60 B  gz     80 B    84 ms
+built   app3           2.86 kB  gz  1.40 kB    94 ms
+built   tailwind-vue   12.9 kB  gz  4.08 kB    88 ms  shared-vue
+built   app1           6.62 kB  gz  3.02 kB    88 ms  shared-vue
+_shared: pinia@4 (4.1.0) · react-dom@19 (19.3.1) · react@19 (19.3.1) · vue@3 (3.5.47) · 86 ms
+import map: dist/importmap.json · 21 entries
+Done in 444 ms
+```
+
+On stderr: `warning: app2: cargo failed in 13 ms, …`, `error: checkout: …` after the failed build's output, and `Build failed: 1 of 3 apps · …`.
+
+### JSON Report
+
+`--json` prints the build's report as one JSON document on stdout, and nothing else there: the progress (the plain lines above) goes to stderr. It is for CI: size budgets, warnings as annotations, a dashboard.
+
+```bash
+sail build --all --json > build.json
+sail build --all --json | jq '.apps[] | {name, gzip: .entry.gzip}'
+```
+
+```json
+{
+  "version": 1,
+  "ok": true,
+  "mode": "production",
+  "ssr": false,
+  "rootBase": "",
+  "outDir": "dist",
+  "threads": 4,
+  "ms": 444,
+  "apps": [
+    {
+      "name": "app1",
+      "fleet": "shared-vue",
+      "status": "built",
+      "ms": 88,
+      "entry": { "file": "navigator-yslbxBSN.js", "bytes": 6541, "gzip": 3064 },
+      "files": 1,
+      "bytes": 6541,
+      "warnings": []
+    }
+  ],
+  "shared": {
+    "status": "built",
+    "ms": 86,
+    "packages": [
+      { "name": "vue", "line": "3", "version": "3.5.47", "apps": ["app1", "app2", "shared", "tailwind-vue"] }
+    ]
+  },
+  "importMap": { "status": "written", "path": "dist/importmap.json", "entries": 21, "apps": 8 },
+  "warnings": [],
+  "totals": { "apps": 8, "built": 8, "failed": 0, "warnings": 0, "errors": 0 }
+}
+```
+
+| Field                          | Meaning                                                                                                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`                      | The report's shape (`1`)                                                                                                                                         |
+| `ok`                           | `false` when an app, the shared dependencies or the import map failed (the exit code is then `1`)                                                                |
+| `threads`                      | Worker threads (`0` when only shared fleets were built)                                                                                                          |
+| `apps[]`                       | In build order. `fleet`: the shared fleet it was built with. `status`: `built` or `failed` (with `error`)                                                        |
+| `apps[].entry`                 | The entry module: `file`, `bytes`, `gzip` (level 9, as Vite measures). `null` for a failed app                                                                   |
+| `apps[].files`, `apps[].bytes` | The app's content-hashed files (entry, chunks, assets) and their total size                                                                                      |
+| `apps[].warnings[]`            | `{ code, message }`; `code`: `vite`, `cargo`, `shared-range`, `missing-navigator` or `missing-shared`                                                            |
+| `shared`                       | `status`: `built`, `failed` (with `error`) or `skipped` (an app failed); `packages`: each built `name@line` with its `version` and the apps that share it        |
+| `importMap`                    | `status`: `written`, `failed` or `skipped`; `path` (relative to the working directory), `entries` (its `imports`), `apps` (every built app of the dist dir)      |
+| `warnings[]`                   | Warnings no app of this build is responsible for: `{ source, code, message }`, `source` being a shared fleet, `_shared`, or an app of the dist dir not built now |
+| `totals`                       | `apps`, `built`, `failed`, `warnings` (every warning, the apps' included), `errors`                                                                              |
+
+Paths and times are relative and in milliseconds. The types ship with `mariner-fe`:
+
+```ts
+import type { BuildReport } from 'mariner-fe'
+
+const report: BuildReport = JSON.parse(await readFile('build.json', 'utf8'))
+const heavy = report.apps.filter((app) => (app.entry?.gzip ?? 0) > 50_000)
+```
+
+There is no environment variable for `--json`: it changes what stdout carries, so a script asks for it explicitly.
+
 ## Build Modes
 
 ### Isolated Build (Default)
@@ -138,7 +266,7 @@ Builds (and type generation) use a worker pool for parallelism.
 ### Defaults
 
 - **Thread count**: `Math.min(Math.floor(os.cpus().length / 2), 4)`
-- Half of available CPU cores, capped at 4
+- Half of available CPU cores, capped at 4, and never more than the apps built on their own (a shared fleet is one build in the main thread)
 - Override with `-t, --threads <n>`
 
 ### How It Works

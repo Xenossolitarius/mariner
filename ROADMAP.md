@@ -26,9 +26,10 @@ Direction C changes how `mount` works, which breaks every host page. Decide whet
 ## D. Developer experience
 
 - A dev client script served by `sail dev` that sets up host pages (the React refresh preamble, the dev import map), so nothing is copy-pasted into them.
-- Re-run type generation for an app when its navigator changes during `sail dev` (a watcher, not a redesign).
-- `sail create` to scaffold a new app.
+- Re-run type generation for an app when its navigator changes during `sail dev` (a watcher, not a redesign). In 3.0, <kbd>t</kbd> in `sail dev` regenerates `.mariner/mariner.d.ts` for the TypeScript apps it runs, on demand, and `sail doctor` says when it is older than a navigator; what remains is doing it on its own, for the app that changed.
 - A small overlay listing loaded navigators, their versions and cargo data.
+
+Done in 3.0: `sail create` scaffolds a new app (Vue, React or plain JavaScript, in TypeScript or JavaScript, joining a fleet), and `sail doctor` checks a workspace.
 
 ## E. Production hardening
 

@@ -1,6 +1,9 @@
 import type { ConfigEnv } from 'vite'
 import type { MarinerOptions, MarinerProject } from '../setup'
 import type { ResolvedFleetGroup } from '../setup/types'
+import type { BuildEventListener } from './build/events'
+import type { DevEventListener } from './dev/events'
+import type { GenerateEventListener } from './generate-types/events'
 
 /** The apps a server command runs */
 export type AppSelection = {
@@ -24,8 +27,14 @@ export type DevServerOptions = ServerOptions & {
   port?: number
   hostname?: string
   https?: boolean
-  /** Logs every request the dev server routes to an app */
-  debug?: boolean
+  /** Reports every request the dev server answers as a `request` event, from the start (`setRequestLog` toggles it) */
+  requestLog?: boolean
+  /**
+   * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
+   * requests, cargo runs, cross-app reloads and shared dependency builds, each with its source (app,
+   * fleet, `_shared`, `mariner`). Without it, Vite logs as it does by default.
+   */
+  onEvent?: DevEventListener
 }
 
 export type BuildServerOptions = ServerOptions & {
@@ -35,11 +44,21 @@ export type BuildServerOptions = ServerOptions & {
   publicUrl?: string
   /** Build worker threads */
   threads?: number
+  /**
+   * Receives the build's progress: each app's start, output lines and outcome, the shared dependencies,
+   * the import map (the CLI's task list). Without it, the build prints its lines as Vite would.
+   */
+  onEvent?: BuildEventListener
 }
 
 export type GenerateTypesOptions = ServerOptions & {
   /** Type generation worker threads */
   threads?: number
+  /**
+   * Receives each app's start, output lines and outcome, and the combined file (the CLI's task list).
+   * With it, every app is generated even when one fails, and the outcome is in the resolved report
+   */
+  onEvent?: GenerateEventListener
 }
 
 /** The selected apps by group: `fleetGroups`, or one isolated group per app */

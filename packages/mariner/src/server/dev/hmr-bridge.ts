@@ -1,5 +1,6 @@
 import path from 'node:path'
 import type { AppRoute } from './dev'
+import type { DevEventListener } from './events'
 import type { MarinerProject } from '../../setup'
 
 /**
@@ -9,12 +10,14 @@ import type { MarinerProject } from '../../setup'
  * This is needed in isolated mode where each app has its own Vite instance.
  * Without this bridge, changing `shared/navigator.ts` would only reload the
  * shared app — consuming apps like app1 would keep stale imports until a
- * manual refresh.
+ * manual refresh. Each such reload is reported as a `navigator-reload` event.
  */
-export const setupCrossAppHmr = (routes: AppRoute[], projects: MarinerProject[]) => {
-  // Build set of absolute navigator file paths across all projects
-  const navigatorPaths = new Set(
-    projects.filter((p) => p.navigator).map((p) => path.normalize(path.resolve(p.root, p.navigator!))),
+export const setupCrossAppHmr = (routes: AppRoute[], projects: MarinerProject[], emit?: DevEventListener) => {
+  // Absolute navigator file paths across all projects → the app's name
+  const appByNavigator = new Map(
+    projects
+      .filter((p) => p.navigator)
+      .map((p) => [path.normalize(path.resolve(p.root, p.navigator!)), p.mariner ?? path.basename(p.root)]),
   )
 
   // Deduplicate Vite instances (shared fleet routes share the same one)
@@ -26,7 +29,8 @@ export const setupCrossAppHmr = (routes: AppRoute[], projects: MarinerProject[])
     if (!vite.watcher) continue
 
     vite.watcher.on('change', (changedFile: string) => {
-      if (!navigatorPaths.has(path.normalize(changedFile))) return
+      const app = appByNavigator.get(path.normalize(changedFile))
+      if (app === undefined) return
 
       // Notify all OTHER Vite instances to reload their clients
       for (const other of uniqueVites) {
@@ -34,6 +38,7 @@ export const setupCrossAppHmr = (routes: AppRoute[], projects: MarinerProject[])
           other.ws.send({ type: 'full-reload' })
         }
       }
+      emit?.({ type: 'navigator-reload', source: app, file: changedFile })
     })
   }
 }

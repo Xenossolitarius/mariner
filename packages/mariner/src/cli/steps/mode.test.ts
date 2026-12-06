@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mode } from './mode'
 
 describe('mode', () => {
-  it('logs selected mode message when mode is provided', () => {
+  it('names the mode when one is given', () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
 
     mode('staging')

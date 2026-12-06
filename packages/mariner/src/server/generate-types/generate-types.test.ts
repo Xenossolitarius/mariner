@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import path from 'node:path'
 import { generateTypes, createTypeGeneratorServer, isExternalTypeImport } from './generate-types'
 import type { ServerOptions } from '../options'
+import type { TaskHooks } from '../worker-pool'
+import type { GenerateEvent } from './events'
 import type { MarinerProject } from '../../setup'
 
 const bundle = vi.hoisted(() => ({ write: vi.fn(), close: vi.fn() }))
@@ -16,7 +18,8 @@ vi.mock('../../setup', async () => {
 })
 
 vi.mock('./combine', () => ({ generateMarinerTypeFile: vi.fn() }))
-vi.mock('../worker-pool', () => ({
+vi.mock('../worker-pool', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../worker-pool')>()),
   WorkerPool: vi.fn().mockImplementation(function () {
     return { run: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
   }),
@@ -123,7 +126,7 @@ describe('createTypeGeneratorServer', () => {
     await createTypeGeneratorServer(opts)
 
     const { WorkerPool } = await import('../worker-pool')
-    expect(WorkerPool).toHaveBeenCalledWith('server/generate-types/worker.mjs', undefined)
+    expect(WorkerPool).toHaveBeenCalledWith('server/generate-types/worker.mjs', undefined, undefined, undefined)
 
     const pool = vi.mocked(WorkerPool).mock.results[0].value
     // Only TS projects should be run (isJs skipped)
@@ -132,5 +135,125 @@ describe('createTypeGeneratorServer', () => {
 
     const { generateMarinerTypeFile } = await import('./combine')
     expect(generateMarinerTypeFile).toHaveBeenCalled()
+  })
+
+  it('sends the workers the apps without their loaded configs (a running Vite server makes them circular)', async () => {
+    // What plugin-vue's options look like once a Vite dev server used the config: they reach its plugins
+    const plugin: Record<string, unknown> = { name: 'vite:vue' }
+    const plugins = [plugin]
+    plugin.api = { options: { devServer: { config: { plugins } } } }
+    const app1 = {
+      ...makeProject('app1'),
+      configFile: { path: '/projects/app1/mariner.config.ts', config: { plugins } },
+    }
+    const opts = {
+      ...makeOpts(),
+      setup: { projects: [app1], global: { fleet: null } },
+      projects: [app1],
+      fleetGroups: [{ name: 'vue', mode: 'shared' as const, projects: [app1] }],
+    } as ServerOptions
+
+    await createTypeGeneratorServer(opts)
+
+    const { WorkerPool } = await import('../worker-pool')
+    const pool = vi.mocked(WorkerPool).mock.results.at(-1)!.value as { run: ReturnType<typeof vi.fn> }
+    const payload = pool.run.mock.calls[0][0] as { options: ServerOptions; project: MarinerProject }
+    expect(() => JSON.stringify(payload)).not.toThrow()
+    expect(payload.project).toEqual({ ...makeProject('app1'), configFile: null })
+    expect(payload.options.setup.projects[0].configFile).toBeNull()
+    expect(payload.options.fleetGroups?.[0].projects[0].configFile).toBeNull()
+    // The caller's apps keep their configs
+    expect(app1.configFile.config.plugins).toBe(plugins)
+  })
+
+  it("passes its log to the pool and the type file, and closes the pool when an app's types fail", async () => {
+    const { WorkerPool } = await import('../worker-pool')
+    const { generateMarinerTypeFile } = await import('./combine')
+    vi.mocked(WorkerPool).mockImplementationOnce(function () {
+      return { run: vi.fn().mockRejectedValue(new Error('app1: TS2307')), close: vi.fn() } as never
+    })
+    const log = vi.fn()
+
+    await expect(
+      createTypeGeneratorServer({ ...makeOpts(), projects: [makeProject('app1')] as MarinerProject[] }, log),
+    ).rejects.toThrow('app1: TS2307')
+
+    expect(WorkerPool).toHaveBeenLastCalledWith('server/generate-types/worker.mjs', undefined, log, log)
+    const pool = vi.mocked(WorkerPool).mock.results.at(-1)!.value as { close: ReturnType<typeof vi.fn> }
+    expect(pool.close).toHaveBeenCalled()
+    expect(generateMarinerTypeFile).not.toHaveBeenCalled()
+  })
+
+  it('with a listener, runs every app, reports each one, and writes the type file only when all succeeded', async () => {
+    const { WorkerPool } = await import('../worker-pool')
+    const { generateMarinerTypeFile } = await import('./combine')
+    vi.mocked(WorkerPool).mockImplementationOnce(function () {
+      return {
+        run: vi.fn(async ({ project }: { project: MarinerProject }, hooks: TaskHooks = {}) => {
+          hooks.onStart?.()
+          hooks.onOutput?.(`checking ${project.mariner}`)
+          if (project.mariner === 'app2') throw new Error('app2: TS2307')
+        }),
+        close: vi.fn(),
+      } as never
+    })
+    const events: GenerateEvent[] = []
+    const projects = [
+      makeProject('app1'),
+      makeProject('app2'),
+      { ...makeProject('js-app', 'navigator.js'), isJs: true },
+    ]
+
+    const report = await createTypeGeneratorServer({
+      ...makeOpts(),
+      projects,
+      threads: 4,
+      onEvent: (event) => events.push(event),
+    })
+
+    expect(WorkerPool).toHaveBeenLastCalledWith(
+      'server/generate-types/worker.mjs',
+      2,
+      expect.any(Function),
+      expect.any(Function),
+    )
+    expect(events[0]).toEqual({ type: 'start', threads: 2, apps: ['app1', 'app2'], skipped: ['js-app'] })
+    expect(events.slice(1).map((event) => ('task' in event ? `${event.type} ${event.task}` : event.type))).toEqual([
+      'task-start app1',
+      'log app1',
+      'task-start app2',
+      'log app2',
+      'task-end app1',
+      'task-end app2',
+    ])
+    expect(report).toMatchObject({
+      ok: false,
+      threads: 2,
+      file: null,
+      apps: [
+        { name: 'app1', status: 'generated' },
+        { name: 'app2', status: 'failed', error: 'app2: TS2307' },
+        { name: 'js-app', status: 'skipped', ms: 0 },
+      ],
+    })
+    expect(generateMarinerTypeFile).not.toHaveBeenCalled()
+  })
+
+  it('with a listener, reports the type file it wrote', async () => {
+    const { generateMarinerTypeFile } = await import('./combine')
+    vi.mocked(generateMarinerTypeFile).mockResolvedValueOnce({
+      file: path.join(process.cwd(), '.mariner', 'mariner.d.ts'),
+      apps: ['app1'],
+    })
+    const events: GenerateEvent[] = []
+
+    const report = await createTypeGeneratorServer({
+      ...makeOpts(),
+      projects: [makeProject('app1')],
+      onEvent: (event) => events.push(event),
+    })
+
+    expect(events.at(-1)).toEqual({ type: 'combined', file: '.mariner/mariner.d.ts', apps: ['app1'] })
+    expect(report).toMatchObject({ ok: true, file: '.mariner/mariner.d.ts' })
   })
 })

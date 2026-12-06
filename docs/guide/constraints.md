@@ -27,7 +27,7 @@ my-app/
   navigator.ts       ✅  required — app is valid
 ```
 
-If the navigator file is missing, the app is still discovered but marked as **invalid** (`isValid: false`). Invalid apps appear in the CLI's interactive prompt but are disabled and cannot be selected. The reason shown is `"Missing navigator"`.
+If the navigator file is missing, the app is still discovered but marked as **invalid** (`isValid: false`). Invalid apps appear in the CLI's app picker but are disabled and cannot be selected (`app (missing navigator)`), and the CLI notes which folder needs a `navigator.ts` or `navigator.js`.
 
 ### Cargo File
 

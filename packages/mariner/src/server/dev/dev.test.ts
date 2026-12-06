@@ -1,31 +1,43 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createHandler, createNavServer, createDevServer, getHmrPortBase, getServerUrl, type AppRoute } from './dev'
+import { getHmrPortBase } from './defaults'
+import { createHandler, createNavServer, createDevServer, getServerUrl, type AppRoute } from './dev'
 import type { DevServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 
-vi.mock('vite', async () => {
+vi.mock('vite', async (importOriginal) => {
   const { EventEmitter } = await import('node:events')
   return {
-    createServer: vi.fn().mockResolvedValue({
+    // The dev logger is built on Vite's own createLogger
+    createLogger: (await importOriginal<typeof import('vite')>()).createLogger,
+    createServer: vi.fn(async () => ({
       middlewares: vi.fn(),
       config: { base: '/test' },
       watcher: new EventEmitter(),
       ws: { send: vi.fn() },
-    }),
+      close: vi.fn().mockResolvedValue(undefined),
+    })),
   }
 })
 
 vi.mock('node:http', () => ({
   default: {
-    createServer: vi.fn().mockReturnValue({
+    createServer: vi.fn(() => ({
       listen: vi.fn((_p: number, _h: string, cb: () => void) => cb()),
-    }),
+      once: vi.fn(),
+      off: vi.fn(),
+      close: vi.fn((cb: () => void) => cb()),
+      closeAllConnections: vi.fn(),
+    })),
   },
 }))
 
 vi.mock('./https', () => ({
-  startHTTPSServer: vi.fn(),
+  startHTTPSServer: vi.fn(async () => ({ close: vi.fn((cb: () => void) => cb()), closeAllConnections: vi.fn() })),
+}))
+
+vi.mock('../../setup/utils', () => ({
+  loadMarinerConfigFile: vi.fn(),
 }))
 
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
@@ -37,9 +49,11 @@ vi.mock('./fleet', async () => {
   return {
     createFleetNavServers: vi.fn().mockResolvedValue([
       {
+        name: 'app1',
+        fleet: 'shared-vue',
         base: '/app1',
         navigator: 'navigator.ts',
-        vite: { middlewares: vi.fn(), watcher: new EventEmitter(), ws: { send: vi.fn() } },
+        vite: { middlewares: vi.fn(), watcher: new EventEmitter(), ws: { send: vi.fn() }, close: vi.fn() },
         viteBase: '/_fleet/shared-vue/app1',
         fleetBase: '/_fleet/shared-vue',
       },
@@ -51,6 +65,8 @@ import { createServer as createViteServer } from 'vite'
 import http from 'node:http'
 import { startHTTPSServer } from './https'
 import { createFleetNavServers } from './fleet'
+import { loadMarinerConfigFile } from '../../setup/utils'
+import type { DevEvent } from './events'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -61,16 +77,28 @@ function mockReq(url: string, method = 'GET'): IncomingMessage {
 }
 
 function mockRes() {
+  const listeners: Record<string, () => void> = {}
+  const end = vi.fn()
   const res = {
+    statusCode: 200,
     setHeader: vi.fn().mockReturnThis(),
-    writeHead: vi.fn().mockReturnValue({ end: vi.fn() }),
-    end: vi.fn(),
+    writeHead: vi.fn().mockReturnValue({ end }),
+    end,
+    once: vi.fn((event: string, listener: () => void) => (listeners[event] = listener)),
+    /** The response is done: what Node does once it is sent */
+    close: () => listeners.close?.(),
   }
-  return res as unknown as ServerResponse & { setHeader: ReturnType<typeof vi.fn>; writeHead: ReturnType<typeof vi.fn> }
+  return res as unknown as ServerResponse & {
+    setHeader: ReturnType<typeof vi.fn>
+    writeHead: ReturnType<typeof vi.fn>
+    once: ReturnType<typeof vi.fn>
+    close: () => void
+  } & { end: ReturnType<typeof vi.fn> }
 }
 
 function mockRoute(base: string, navigator = 'navigator.ts'): AppRoute {
   return {
+    name: base.split('/').pop()!,
     base,
     navigator,
     vite: { middlewares: vi.fn() } as unknown as AppRoute['vite'],
@@ -85,7 +113,15 @@ function mockFleetRoute(
   fleetBase: string,
   vite = { middlewares: vi.fn() } as unknown as AppRoute['vite'],
 ): AppRoute {
-  return { base, navigator: 'navigator.ts', vite, viteBase, fleetBase }
+  return {
+    name: base.split('/').pop()!,
+    fleet: fleetBase.split('/').pop(),
+    base,
+    navigator: 'navigator.ts',
+    vite,
+    viteBase,
+    fleetBase,
+  }
 }
 
 describe('createHandler', () => {
@@ -230,25 +266,84 @@ describe('createHandler', () => {
     })
   })
 
-  describe('debug logging', () => {
-    it('logs when debug is enabled', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
-      const handler = createHandler([mockRoute('/app1')], true)
+  describe('request log', () => {
+    it('reports each answered request, labeled with who answered it, while the log is on', () => {
+      const onEvent = vi.fn<(event: DevEvent) => void>()
+      let on = true
+      const fleet = mockFleetRoute('/app2', '/_fleet/shared-vue/app2', '/_fleet/shared-vue')
+      const handler = createHandler([mockRoute('/app1'), fleet], { onEvent, requestLog: () => on })
 
-      handler(mockReq('/app1/src/main.ts'), mockRes())
+      const res = mockRes()
+      handler(mockReq('/app1/navigator.js'), res)
+      expect(onEvent).not.toHaveBeenCalled() // once the response is done
+      res.close()
+      expect(onEvent).toHaveBeenCalledWith({
+        type: 'request',
+        source: 'app1',
+        method: 'GET',
+        url: '/app1/navigator.js',
+        target: '/navigator.ts',
+        status: 200,
+        ms: expect.any(Number),
+      })
 
-      expect(spy).toHaveBeenCalledWith('/app1, /src/main.ts')
-      spy.mockRestore()
+      const fleetRes = mockRes()
+      handler(mockReq('/_fleet/shared-vue/@vite/client'), fleetRes)
+      fleetRes.close()
+      expect(onEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source: 'shared-vue', url: '/_fleet/shared-vue/@vite/client', target: undefined }),
+      )
+
+      const missing = mockRes()
+      handler(mockReq('/nope'), missing)
+      missing.statusCode = 404
+      missing.close()
+      expect(onEvent).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'mariner', status: 404 }))
+
+      // Turned off: nothing more, and no listener on the response
+      on = false
+      const quiet = mockRes()
+      handler(mockReq('/app1/src/main.ts'), quiet)
+      expect(quiet.once).not.toHaveBeenCalled()
+      expect(onEvent).toHaveBeenCalledTimes(3)
     })
 
-    it('does not log when debug is disabled', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
-      const handler = createHandler([mockRoute('/app1')])
+    it('reports nothing without a listener', () => {
+      const res = mockRes()
+      createHandler([mockRoute('/app1')], { requestLog: () => true })(mockReq('/app1/src/main.ts'), res)
+      expect(res.once).not.toHaveBeenCalled()
+    })
+  })
 
-      handler(mockReq('/app1/src/main.ts'), mockRes())
+  describe('dev index page', () => {
+    const index = { paths: ['/cdn/', '/cdn'], render: () => '<h1>Mariner dev</h1>' }
 
-      expect(spy).not.toHaveBeenCalled()
-      spy.mockRestore()
+    it('answers GET and HEAD at its paths with the page, uncached', () => {
+      for (const url of ['/cdn/', '/cdn', '/cdn/?x=1']) {
+        const res = mockRes()
+        createHandler([mockRoute('/cdn/app1')], { index })(mockReq(url), res)
+        expect(res.writeHead, url).toHaveBeenCalledWith(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        })
+        expect(res.end).toHaveBeenCalledWith('<h1>Mariner dev</h1>')
+      }
+
+      const head = mockRes()
+      createHandler([], { index })(mockReq('/cdn/', 'HEAD'), head)
+      expect(head.end).toHaveBeenCalledWith(undefined)
+    })
+
+    it('leaves other paths and methods to the 404', () => {
+      for (const [url, method] of [
+        ['/', 'GET'],
+        ['/cdn/index.html', 'GET'],
+        ['/cdn/', 'POST'],
+      ]) {
+        const res = mockRes()
+        createHandler([], { index })(mockReq(url, method), res)
+        expect(res.writeHead, `${method} ${url}`).toHaveBeenCalledWith(404)
+      }
     })
   })
 
@@ -473,7 +568,12 @@ describe('createDevServer', () => {
     const ready = await createDevServer(opts)
 
     expect(http.createServer).toHaveBeenCalled()
-    expect(ready).toEqual({ url: 'http://localhost:3000', bases: ['/shared'] })
+    expect(ready).toMatchObject({
+      url: 'http://localhost:3000',
+      indexUrl: 'http://localhost:3000/',
+      bases: ['/shared'],
+      apps: [{ name: 'shared', base: '/shared', navigator: '/shared/navigator.js' }],
+    })
   })
 
   it('calls startHTTPSServer in secure mode', async () => {
@@ -578,5 +678,156 @@ describe('createDevServer', () => {
     })
     expect(hmrPorts).toEqual([getHmrPortBase(8080), getHmrPortBase(8080) + 1])
     for (const port of hmrPorts) expect(port).toBeLessThanOrEqual(65535)
+  })
+
+  it("gives every Vite server a labeled logger and no screen clearing, when there's a listener", async () => {
+    const events: DevEvent[] = []
+    await createDevServer(makeOptions([makeProject('app1')], { onEvent: (event) => events.push(event) }))
+
+    const config = vi.mocked(createViteServer).mock.calls[0][0]!
+    expect(config.clearScreen).toBe(false)
+    config.customLogger!.info('hmr update /src/App.vue', { timestamp: true })
+    config.customLogger!.warn('careful')
+    expect(events).toEqual([
+      { type: 'log', source: 'app1', level: 'info', message: 'hmr update /src/App.vue' },
+      { type: 'log', source: 'app1', level: 'warn', message: 'careful' },
+    ])
+  })
+
+  it("keeps Vite's own logger without a listener", async () => {
+    await createDevServer(makeOptions([makeProject('app1')]))
+    expect(vi.mocked(createViteServer).mock.calls[0][0]!.customLogger).toBeUndefined()
+  })
+
+  it('serves the dev index page at /{rootBase}/, listing the apps', async () => {
+    await createDevServer(makeOptions([makeProject('app1'), makeProject('app2')], { rootBase: 'cdn' }))
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+
+    const res = mockRes()
+    listener(mockReq('/cdn/'), res)
+
+    expect(res.writeHead).toHaveBeenCalledWith(
+      200,
+      expect.objectContaining({ 'Content-Type': 'text/html; charset=utf-8' }),
+    )
+    const html = res.end.mock.calls[0][0] as string
+    expect(html).toContain('http://localhost:3000/cdn/app1/navigator.js')
+    expect(html).toContain('http://localhost:3000/cdn/app2/navigator.js')
+  })
+
+  it('turns the request log on and off', async () => {
+    const events: DevEvent[] = []
+    const server = await createDevServer(makeOptions([makeProject('app1')], { onEvent: (event) => events.push(event) }))
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+    const request = () => {
+      const res = mockRes()
+      listener(mockReq('/app1/navigator.js'), res)
+      res.close()
+    }
+
+    expect(server.requestLog).toBe(false)
+    request()
+    server.setRequestLog(true)
+    expect(server.requestLog).toBe(true)
+    request()
+    server.setRequestLog(false)
+    request()
+
+    expect(events.filter((event) => event.type === 'request')).toHaveLength(1)
+  })
+
+  it('starts with the request log on when asked (--debug)', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1')], { requestLog: true }))
+    expect(server.requestLog).toBe(true)
+  })
+
+  it('restarts every Vite server with the configs loaded again', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1'), makeProject('app2')]))
+    const first = vi.mocked(createViteServer).mock.results.map((result) => result.value as Promise<{ close: unknown }>)
+    vi.mocked(loadMarinerConfigFile).mockImplementation(async (_env, root) => ({
+      path: `${root}/mariner.config.ts`,
+      config: { mariner: 'x', define: { RESTARTED: 'true' } },
+      dependencies: [],
+    }))
+
+    await server.restart()
+
+    for (const vite of await Promise.all(first)) expect(vite.close).toHaveBeenCalled()
+    expect(loadMarinerConfigFile).toHaveBeenCalledWith(
+      { command: 'serve', mode: 'development' },
+      '/projects/app1',
+      'silent',
+    )
+    expect(createViteServer).toHaveBeenCalledTimes(4)
+    const restarted = vi
+      .mocked(createViteServer)
+      .mock.calls.slice(2)
+      .map(([config]) => config)
+    expect(restarted).toEqual([
+      expect.objectContaining({ define: { RESTARTED: 'true' }, base: '/app1' }),
+      expect.objectContaining({ define: { RESTARTED: 'true' }, base: '/app2' }),
+    ])
+  })
+
+  it('keeps the running servers when a config does not load, naming the app', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1')]))
+    const vite = (await vi.mocked(createViteServer).mock.results[0].value) as { close: ReturnType<typeof vi.fn> }
+    vi.mocked(loadMarinerConfigFile).mockRejectedValue(new Error('Unexpected token'))
+
+    await expect(server.restart()).rejects.toThrow('app1: Unexpected token')
+    expect(vite.close).not.toHaveBeenCalled()
+    expect(createViteServer).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the previous configs when the new servers do not start', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1')]))
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({ path: '/p', config: { mariner: 'app1' }, dependencies: [] })
+    vi.mocked(createViteServer).mockRejectedValueOnce(new Error('plugin crashed'))
+
+    await expect(server.restart()).rejects.toThrow('plugin crashed')
+    // The first start, the failed one, then the previous config again
+    expect(createViteServer).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(createViteServer).mock.calls[2][0]).toMatchObject({ base: '/app1' })
+  })
+
+  it('makes requests wait for a restart', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1')]))
+    const listener = vi.mocked(http.createServer).mock.calls[0][0] as unknown as (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => void
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({ path: '/p', config: { mariner: 'app1' }, dependencies: [] })
+
+    const restart = server.restart()
+    listener(mockReq('/app1/navigator.js'), mockRes())
+    await restart
+    await Promise.resolve()
+
+    const [first, second] = (await Promise.all(vi.mocked(createViteServer).mock.results.map((r) => r.value))) as {
+      middlewares: ReturnType<typeof vi.fn>
+    }[]
+    expect(first.middlewares).not.toHaveBeenCalled()
+    expect(second.middlewares).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes every Vite server and the HTTP server', async () => {
+    const server = await createDevServer(makeOptions([makeProject('app1')]))
+    const vite = (await vi.mocked(createViteServer).mock.results[0].value) as { close: ReturnType<typeof vi.fn> }
+    const httpServer = vi.mocked(http.createServer).mock.results[0].value as unknown as {
+      close: ReturnType<typeof vi.fn>
+      closeAllConnections: ReturnType<typeof vi.fn>
+    }
+
+    await server.close()
+
+    expect(vite.close).toHaveBeenCalled()
+    expect(httpServer.close).toHaveBeenCalled()
+    expect(httpServer.closeAllConnections).toHaveBeenCalled()
   })
 })

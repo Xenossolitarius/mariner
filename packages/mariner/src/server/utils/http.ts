@@ -13,8 +13,12 @@ export const handleCors = (req: http.IncomingMessage, res: http.ServerResponse) 
   return true
 }
 
-/** Starts listening; resolves once the server accepts connections */
+/** Starts listening; resolves once the server accepts connections, rejects when it cannot (EADDRINUSE…) */
 export const listen = (server: http.Server, port: number, hostname: string) =>
-  new Promise<void>((resolve) => {
-    server.listen(port, hostname, resolve)
+  new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, hostname, () => {
+      server.off('error', reject)
+      resolve()
+    })
   })

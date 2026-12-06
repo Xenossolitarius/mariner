@@ -19,6 +19,12 @@ export const FILES = {
   sharedPackageManifest: 'mariner-package.json',
 }
 
+/** The files that mark an app's root (`mariner.config.{js,ts}`), and what discovery skips */
+export const DISCOVERY = {
+  pattern: `**/${FILES.config}.{js,ts}`,
+  ignore: ['node_modules/**', 'dist'],
+}
+
 export const CARGO_VIRTUAL_MODULE = 'virtual:mariner-cargo'
 export const CARGO_RESOLVED_ID = '\0virtual:mariner-cargo'
 /** SSR builds import cargo data from this per-app specifier, kept external as `/{app}/cargo-data.js` */

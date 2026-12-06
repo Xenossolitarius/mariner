@@ -67,6 +67,28 @@ test.describe('dev server — app routing', () => {
   })
 })
 
+test.describe('dev server — index page', () => {
+  test('the root answers a page listing the apps and their navigator URLs', async ({ request }) => {
+    const response = await request.get('/')
+    expect(response.status()).toBe(200)
+    expect(response.headers()['content-type']).toContain('text/html')
+
+    const body = await response.text()
+    for (const app of ['app1', 'app2', 'app3', 'shared', 'lazy', 'envs', 'js-test']) {
+      expect(body).toContain(`${DEV}/${app}/navigator.js`)
+    }
+  })
+
+  test('in the browser: one row per app, linking its navigator', async ({ page }) => {
+    await page.goto(`${DEV}/`)
+
+    await expect(page).toHaveTitle('Mariner dev')
+    await expect(page.locator('tr[data-app="app1"] td').nth(1)).toHaveText('isolated')
+    await expect(page.locator('tr[data-app="app1"] a')).toHaveAttribute('href', '/app1/navigator.js')
+    expect(await page.locator('tbody tr[data-app]').count()).toBeGreaterThanOrEqual(7)
+  })
+})
+
 test.describe('dev server — cross-app imports in browser', () => {
   test('app1 navigator loads and exports navigator object', async ({ page }) => {
     await page.setContent(probePage(VUE_IMPORTMAP, `${DEV}/shared/navigator.js`, `Object.keys(mod).join(',')`))

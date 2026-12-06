@@ -1,0 +1,114 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { gzipSync } from 'node:zlib'
+import {
+  appOutputStats,
+  cargoWarning,
+  errorMessage,
+  gzipSize,
+  importMapAppWarnings,
+  reportTotals,
+  viteWarning,
+} from './report'
+import type { AppBuildReport } from './events'
+
+let dir: string
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-report-'))
+})
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('appOutputStats', () => {
+  it("measures the entry module (size, gzip size) and the hashed files of an app's manifest", async () => {
+    const entry = 'export const navigator = {};\n'.repeat(40)
+    fs.writeFileSync(path.join(dir, 'navigator-abc.js'), entry)
+    fs.writeFileSync(path.join(dir, 'chunk-def.js'), 'x'.repeat(100))
+    fs.writeFileSync(
+      path.join(dir, 'mariner-manifest.json'),
+      JSON.stringify({ entry: 'navigator-abc.js', files: ['navigator-abc.js', 'chunk-def.js', 'gone-123.js'] }),
+    )
+
+    expect(await appOutputStats(dir)).toEqual({
+      entry: { file: 'navigator-abc.js', bytes: entry.length, gzip: gzipSync(entry, { level: 9 }).length },
+      files: 3,
+      // A listed file that is missing counts nothing
+      bytes: entry.length + 100,
+    })
+  })
+
+  it('has no entry and no files without a manifest', async () => {
+    expect(await appOutputStats(path.join(dir, 'missing'))).toEqual({ entry: null, files: 0, bytes: 0 })
+  })
+})
+
+describe('gzipSize', () => {
+  it('is the size at gzip level 9, as Vite reports it', async () => {
+    const text = 'abc'.repeat(1000)
+    expect(await gzipSize(text)).toBe(gzipSync(text, { level: 9 }).length)
+  })
+})
+
+describe('warnings and errors', () => {
+  it('are plain text', () => {
+    expect(errorMessage(new Error('\x1b[31m[UNRESOLVED_IMPORT]\x1b[39m Could not resolve\n'))).toBe(
+      '[UNRESOLVED_IMPORT] Could not resolve',
+    )
+    expect(errorMessage('boom')).toBe('boom')
+    expect(viteWarning('\n\x1b[33m(!) Some chunks are larger than 500 kB\x1b[39m\n')).toEqual({
+      code: 'vite',
+      message: '(!) Some chunks are larger than 500 kB',
+    })
+    expect(cargoWarning(12, 'API down')).toEqual({
+      code: 'cargo',
+      message: 'cargo failed in 12 ms, useCargo() returns null: API down',
+    })
+  })
+})
+
+describe('importMapAppWarnings', () => {
+  it("names each app's missing navigators, missing shared packages and range mismatches", () => {
+    const warnings = importMapAppWarnings({
+      map: { imports: {}, integrity: {} },
+      apps: ['app1', 'app2'],
+      missingNavigators: { shared: ['app1', 'app2'] },
+      missingShared: { 'react@19': ['app2'] },
+      rangeMismatches: [{ app: 'app1', key: 'vue@3', name: 'vue', range: '^2', version: '3.5.47' }],
+    })
+
+    expect(warnings.map(({ app, warning }) => [app, warning.code])).toEqual([
+      ['app1', 'missing-navigator'],
+      ['app2', 'missing-navigator'],
+      ['app2', 'missing-shared'],
+      ['app1', 'shared-range'],
+    ])
+    expect(warnings[0].warning.message).toBe('imports navigator:shared, which is not in the dist dir (build it too)')
+    expect(warnings[2].warning.message).toBe('loads the shared react@19, which is not in the shared dir')
+    expect(warnings[3].warning.message).toContain('app1 accepts vue "^2", but the shared vue@3 is 3.5.47')
+  })
+})
+
+describe('reportTotals', () => {
+  const app = (status: AppBuildReport['status'], warnings = 0): AppBuildReport => ({
+    name: 'app',
+    status,
+    ms: 1,
+    entry: null,
+    files: 0,
+    bytes: 0,
+    warnings: Array.from({ length: warnings }, () => ({ code: 'vite' as const, message: 'w' })),
+  })
+
+  it("counts the apps, every warning (the apps' and the build's) and the errors (failed apps and steps)", () => {
+    expect(reportTotals([app('built', 2), app('failed'), app('built')], [{ code: 'vite', message: 'w' }], 1)).toEqual({
+      apps: 3,
+      built: 2,
+      failed: 1,
+      warnings: 3,
+      errors: 2,
+    })
+  })
+})

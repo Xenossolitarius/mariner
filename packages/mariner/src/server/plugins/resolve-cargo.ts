@@ -14,7 +14,15 @@ export type ResolveCargoOptions = {
   ssr?: boolean
   /** Base path the navigators are served from; SSR builds import cargo data from `/{rootBase}/{app}/cargo-data.js` */
   rootBase?: string
+  /**
+   * Called after each run of an app's cargo (dev: every page load), with how long it took. A failure is
+   * reported here, as `error`, instead of as a warning of the plugin
+   */
+  onRun?: (run: CargoRun) => void
 }
+
+/** One run of an app's cargo */
+export type CargoRun = { app: string; ms: number; error?: string }
 
 /** `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform) */
 const CARGO_CALL = /useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/g
@@ -79,14 +87,16 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin {
           return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${appByRoot.get(root)}`)}`
         }
 
+        const started = performance.now()
         const { data, files, error } = await loadCargo(cargoPath, root, mode)
+        const ms = Math.round(performance.now() - started)
         filesByRoot.set(root, new Set(files.map(realFile)))
         for (const file of files) this.addWatchFile(file)
+        const app = appByRoot.get(root) ?? ''
         // Not fatal: the app loads without its data, and in dev the next page load tries again
-        if (error) {
-          const reason = error instanceof Error ? error.message : JSON.stringify(error)
-          this.warn(`cargo of ${appByRoot.get(root)} failed, useCargo() returns null: ${reason}`)
-        }
+        const reason = !error ? undefined : error instanceof Error ? error.message : JSON.stringify(error)
+        if (options.onRun) options.onRun(reason === undefined ? { app, ms } : { app, ms, error: reason })
+        else if (reason !== undefined) this.warn(`cargo of ${app} failed, useCargo() returns null: ${reason}`)
         return `export default ${JSON.stringify(data)}`
       },
     },

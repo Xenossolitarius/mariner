@@ -2,8 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { buildNavigator, createBuildServer } from './build'
 import type { BuildServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
+import type { TaskHooks, TaskPayload } from '../worker-pool'
+import type { BuildEvent, BuildWorkerEvent } from './events'
 
-vi.mock('vite', () => ({
+vi.mock('vite', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vite')>()),
   build: vi.fn(),
 }))
 
@@ -14,19 +17,50 @@ vi.mock('../../setup', async () => {
 
 vi.mock('vite-plugin-css-injected-by-js', () => ({ default: vi.fn(() => ({ name: 'css-injected' })) }))
 vi.mock('../plugins/resolve-virtual-navigators', () => ({ resolveVirtualNavigators: vi.fn(() => ({ name: 'nav' })) }))
-vi.mock('../worker-pool', () => ({
+/**
+ * The pool's tasks: each app's worker reports what `workerScript[app]` says (Vite lines, cargo runs,
+ * printed lines), then succeeds, or fails with `error`
+ */
+type WorkerScript = {
+  events?: BuildWorkerEvent[]
+  output?: string[]
+  error?: string
+}
+const workerScript: Record<string, WorkerScript> = {}
+vi.mock('../worker-pool', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../worker-pool')>()),
   WorkerPool: vi.fn().mockImplementation(function () {
-    return { run: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
+    return {
+      run: vi.fn(async (payload: TaskPayload, hooks: TaskHooks<BuildWorkerEvent> = {}) => {
+        const script = workerScript[payload.project.mariner!] ?? {}
+        hooks.onStart?.()
+        for (const event of script.events ?? []) hooks.onEvent?.(event)
+        for (const line of script.output ?? []) hooks.onOutput?.(line)
+        if (script.error) throw new Error(script.error)
+      }),
+      close: vi.fn(),
+    }
   }),
 }))
 vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
 vi.mock('../shared/build-shared', () => ({ buildSharedDeps: vi.fn().mockResolvedValue(null) }))
+vi.mock('./build-cargo', () => ({ buildCargo: vi.fn() }))
+vi.mock('./fleet', () => ({ buildFleet: vi.fn() }))
+vi.mock('./report', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./report')>()),
+  appOutputStats: vi.fn(async () => ({
+    entry: { file: 'navigator-abc.js', bytes: 6540, gzip: 3060 },
+    files: 2,
+    bytes: 7000,
+  })),
+}))
 vi.mock('../import-map/import-map', () => ({
   composeImportMap: vi.fn(() => ({
-    map: { imports: {}, integrity: {} },
-    apps: [],
+    map: { imports: { 'navigator:app1': '/app1/navigator-abc.js' }, integrity: {} },
+    apps: ['app1'],
     missingNavigators: {},
     missingShared: {},
+    rangeMismatches: [],
   })),
   writeImportMap: vi.fn(),
   importMapProblems: vi.fn(() => []),
@@ -34,11 +68,19 @@ vi.mock('../import-map/import-map', () => ({
   normalizePublicUrl: (url?: string) => url ?? '',
 }))
 
-import { build } from 'vite'
+import { build, type Logger } from 'vite'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { loadMarinerConfigFile } from '../../setup'
+import { composeImportMap, writeImportMap } from '../import-map/import-map'
+import { buildSharedDeps } from '../shared/build-shared'
+import { WorkerPool } from '../worker-pool'
+import { buildCargo } from './build-cargo'
+import { buildFleet } from './fleet'
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  for (const app of Object.keys(workerScript)) delete workerScript[app]
+})
 
 function makeProject(mariner = 'app1', navigator = 'navigator.ts'): MarinerProject {
   return {
@@ -154,47 +196,323 @@ describe('buildNavigator', () => {
   })
 })
 
+describe('buildNavigator with events', () => {
+  it("reports Vite's lines through its own logger, with Rolldown's reporter quiet (it would print past the logger)", async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', build: { rolldownOptions: {} } } as never,
+      dependencies: [],
+    })
+    const events: BuildWorkerEvent[] = []
+
+    await buildNavigator(makeOpts(), makeProject(), (event) => events.push(event))
+
+    const config = vi.mocked(build).mock.calls[0][0] as { customLogger: Logger; logLevel: string }
+    expect(config.logLevel).toBe('warn')
+    config.customLogger.warn('a plugin warns')
+    config.customLogger.error('it failed')
+    expect(events).toEqual([
+      { type: 'log', level: 'warn', message: 'a plugin warns' },
+      { type: 'log', level: 'error', message: 'it failed' },
+    ])
+  })
+
+  it("keeps Vite's own logging without a listener", async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', build: { rolldownOptions: {} } } as never,
+      dependencies: [],
+    })
+
+    await buildNavigator(makeOpts(), makeProject())
+
+    const config = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    expect(config.customLogger).toBeUndefined()
+    expect(config.logLevel).toBeUndefined()
+  })
+})
+
+const run = async (options: BuildServerOptions) => {
+  const events: BuildEvent[] = []
+  const report = await createBuildServer({ ...options, onEvent: (event) => events.push(event) })
+  return { report, events }
+}
+
+const sharedFleet = (name: string, projects: MarinerProject[]): BuildServerOptions => ({
+  ...makeOpts(projects),
+  fleetGroups: [{ name, mode: 'shared', projects }],
+})
+
 describe('createBuildServer', () => {
-  it('creates a worker pool and runs all projects', async () => {
+  it('builds the isolated apps on a pool of at most one thread per app, then closes it', async () => {
     const projects = [makeProject('app1'), makeProject('app2')]
-    const opts = makeOpts(projects)
 
-    await createBuildServer(opts)
+    await createBuildServer({ ...makeOpts(projects), threads: 4 })
 
-    const { WorkerPool } = await import('../worker-pool')
-    expect(WorkerPool).toHaveBeenCalledWith('server/build/worker.mjs', undefined)
-
+    expect(WorkerPool).toHaveBeenCalledWith('server/build/worker.mjs', 2, expect.any(Function), expect.any(Function))
     const pool = vi.mocked(WorkerPool).mock.results[0].value
     expect(pool.run).toHaveBeenCalledTimes(2)
     expect(pool.close).toHaveBeenCalled()
   })
 
-  it('then builds the dependencies the apps share into dist/{rootBase}/_shared', async () => {
-    const projects = [makeProject('app1'), { ...makeProject('broken'), isValid: false }]
-    await createBuildServer({ ...makeOpts(projects), rootBase: 'cdn' })
+  it('sends the workers the options without listeners or loaded configs', async () => {
+    const project = { ...makeProject('app1'), configFile: { path: '/p', config: {}, dependencies: [] } as never }
 
-    const { buildSharedDeps } = await import('../shared/build-shared')
+    await createBuildServer({ ...makeOpts([project]), onEvent: () => {} })
+
+    const pool = vi.mocked(WorkerPool).mock.results[0].value
+    const payload = pool.run.mock.calls[0][0] as TaskPayload<BuildServerOptions>
+    expect(payload.options.onEvent).toBeUndefined()
+    expect(payload.options.projects[0].configFile).toBeNull()
+    expect(payload.project).toBe(project)
+  })
+
+  it('reports the build as events, and resolves with the report', async () => {
+    const { report, events } = await run({ ...makeOpts([makeProject('app1'), makeProject('app2')]), threads: 2 })
+
+    expect(events.map((event) => ('task' in event ? `${event.type} ${event.task}` : event.type))).toEqual([
+      'start',
+      'task-start app1',
+      'task-start app2',
+      'task-end app1',
+      'task-end app2',
+      'shared-start',
+      'shared-end',
+      'import-map',
+    ])
+    expect(events[0]).toEqual({ type: 'start', threads: 2, apps: [{ name: 'app1' }, { name: 'app2' }] })
+    expect(report).toMatchObject({
+      version: 1,
+      ok: true,
+      mode: 'production',
+      ssr: false,
+      rootBase: '',
+      outDir: 'dist',
+      threads: 2,
+      shared: { status: 'built', packages: [] },
+      importMap: { status: 'written', path: 'dist/importmap.json', entries: 1, apps: 1 },
+      warnings: [],
+      totals: { apps: 2, built: 2, failed: 0, warnings: 0, errors: 0 },
+    })
+    expect(report.apps[0]).toEqual({
+      name: 'app1',
+      status: 'built',
+      ms: expect.any(Number),
+      entry: { file: 'navigator-abc.js', bytes: 6540, gzip: 3060 },
+      files: 2,
+      bytes: 7000,
+      warnings: [],
+    })
+  })
+
+  it("gives an app its worker's lines, Vite's warnings and its failed cargo as warnings", async () => {
+    workerScript.app1 = {
+      events: [
+        { type: 'log', level: 'info', message: 'vite v8 building client environment for production...' },
+        { type: 'log', level: 'warn', message: '\x1b[33m(!) Some chunks are larger than 500 kB\x1b[39m' },
+        { type: 'cargo', app: 'app1', ms: 12, error: 'API down' },
+        { type: 'cargo', app: 'app1', ms: 3 },
+      ],
+      output: ['a plugin printed this'],
+    }
+
+    const { report, events } = await run(makeOpts([makeProject('app1')]))
+
+    expect(events.filter((event) => event.type === 'log')).toEqual([
+      { type: 'log', task: 'app1', level: 'info', message: 'vite v8 building client environment for production...' },
+      { type: 'log', task: 'app1', level: 'warn', message: '\x1b[33m(!) Some chunks are larger than 500 kB\x1b[39m' },
+      { type: 'log', task: 'app1', level: 'info', message: 'a plugin printed this' },
+    ])
+    expect(report.apps[0].warnings).toEqual([
+      { code: 'vite', message: '(!) Some chunks are larger than 500 kB' },
+      { code: 'cargo', message: 'cargo failed in 12 ms, useCargo() returns null: API down' },
+    ])
+    expect(report.totals.warnings).toBe(2)
+    expect(report.ok).toBe(true)
+  })
+
+  it('builds every app when one fails, then leaves the shared dependencies and the import map as they were', async () => {
+    workerScript.broken = {
+      events: [{ type: 'log', level: 'info', message: 'vite v8 building...' }],
+      error: 'Could not resolve ./missing',
+    }
+
+    const { report, events } = await run(makeOpts([makeProject('broken'), makeProject('app1')]))
+
+    expect(report.apps.map((app) => [app.name, app.status])).toEqual([
+      ['broken', 'failed'],
+      ['app1', 'built'],
+    ])
+    expect(report.apps[0]).toMatchObject({ entry: null, files: 0, bytes: 0, error: 'Could not resolve ./missing' })
+    expect(events.find((event) => event.type === 'task-end' && event.task === 'broken')).toMatchObject({
+      error: 'Could not resolve ./missing',
+    })
+    expect(buildSharedDeps).not.toHaveBeenCalled()
+    expect(writeImportMap).not.toHaveBeenCalled()
+    expect(report.shared.status).toBe('skipped')
+    expect(report.importMap.status).toBe('skipped')
+    expect(report.ok).toBe(false)
+    expect(report.totals).toEqual({ apps: 2, built: 1, failed: 1, warnings: 0, errors: 1 })
+  })
+
+  it('then builds the dependencies the apps share into dist/{rootBase}/_shared, with every valid app of the workspace', async () => {
+    const projects = [makeProject('app1'), { ...makeProject('broken'), isValid: false }]
+    vi.mocked(buildSharedDeps).mockResolvedValueOnce({
+      packages: [{ name: 'vue', line: '3', version: '3.5.0', apps: ['app1'] }],
+    } as never)
+
+    const { report, events } = await run({ ...makeOpts(projects), rootBase: 'cdn' })
+
     expect(buildSharedDeps).toHaveBeenCalledWith({
       distRoot: expect.stringMatching(/dist[\\/]cdn$/),
       rootBase: 'cdn',
       mode: 'production',
       projects: [projects[0]],
+      customLogger: expect.anything(),
     })
+    expect(report.shared).toEqual({
+      status: 'built',
+      ms: expect.any(Number),
+      packages: [{ name: 'vue', line: '3', version: '3.5.0', apps: ['app1'] }],
+    })
+    expect(events.find((event) => event.type === 'shared-end')).toMatchObject({ shared: report.shared, warnings: [] })
   })
 
-  it('and writes the import map next to the apps', async () => {
-    await createBuildServer({
+  it("counts the shared dependencies' warnings as _shared's, and a failure as an error (no import map then)", async () => {
+    vi.mocked(buildSharedDeps).mockImplementationOnce(async (options) => {
+      options.customLogger?.warn('a shared package warns')
+      throw new Error('vue is not installed')
+    })
+
+    const { report } = await run(makeOpts([makeProject('app1')]))
+
+    expect(report.shared).toMatchObject({ status: 'failed', error: 'vue is not installed' })
+    expect(report.importMap.status).toBe('skipped')
+    expect(report.warnings).toEqual([{ source: '_shared', code: 'vite', message: 'a shared package warns' }])
+    expect(report.ok).toBe(false)
+    expect(report.totals.errors).toBe(1)
+  })
+
+  it('writes the import map next to the apps, and gives each app what the map found about it', async () => {
+    vi.mocked(composeImportMap).mockReturnValueOnce({
+      map: { imports: {}, integrity: {} },
+      apps: ['app1', 'old'],
+      missingNavigators: { shared: ['app1', 'old'] },
+      missingShared: { 'react@19': ['app1'] },
+      rangeMismatches: [],
+    })
+
+    const { report, events } = await run({
       ...makeOpts([makeProject('app1')]),
       rootBase: 'cdn',
       publicUrl: 'https://cdn.example.com',
     })
 
-    const { composeImportMap, writeImportMap } = await import('../import-map/import-map')
     expect(composeImportMap).toHaveBeenCalledWith({
       distRoot: expect.stringMatching(/dist[\\/]cdn$/),
       rootBase: 'cdn',
       publicUrl: 'https://cdn.example.com',
     })
     expect(writeImportMap).toHaveBeenCalledWith(expect.stringMatching(/dist[\\/]cdn$/), { imports: {}, integrity: {} })
+    const missing = 'imports navigator:shared, which is not in the dist dir (build it too)'
+    expect(report.apps[0].warnings).toEqual([
+      { code: 'missing-navigator', message: missing },
+      { code: 'missing-shared', message: 'loads the shared react@19, which is not in the shared dir' },
+    ])
+    // An app of the dist dir this build did not build: a warning of the build, named after it
+    expect(report.warnings).toEqual([{ source: 'old', code: 'missing-navigator', message: missing }])
+    expect(events.find((event) => event.type === 'import-map')).toMatchObject({
+      importMap: { status: 'written', path: 'dist/cdn/importmap.json', apps: 2 },
+    })
+    expect(report.totals.warnings).toBe(3)
+  })
+
+  it('reports a failed import map as an error', async () => {
+    vi.mocked(writeImportMap).mockRejectedValueOnce(new Error('EACCES'))
+
+    const { report } = await run(makeOpts([makeProject('app1')]))
+
+    expect(report.importMap).toMatchObject({ status: 'failed', error: 'EACCES' })
+    expect(report.ok).toBe(false)
+  })
+
+  it('builds a shared fleet in one task: a warning naming an app is that app’s, the others the fleet’s', async () => {
+    const projects = [makeProject('app1'), makeProject('app2')]
+    vi.mocked(buildFleet).mockImplementationOnce(async (_options, _group, hooks = {}) => {
+      hooks.customLogger?.info('vite v8 building client environment for production...')
+      hooks.customLogger?.warn('app2/navigator.ts: a plugin warns')
+      hooks.customLogger?.warn('a fleet-wide warning')
+      hooks.onCargo?.({ app: 'app1', ms: 5, error: 'API down' })
+      // What a plugin prints (vite-plugin-css-injected-by-js) is the fleet's output, never a warning
+      console.warn('css injected')
+    })
+
+    const { report, events } = await run(sharedFleet('shared-vue', projects))
+
+    expect(WorkerPool).not.toHaveBeenCalled()
+    expect(events[0]).toEqual({
+      type: 'start',
+      threads: 0,
+      apps: [
+        { name: 'app1', fleet: 'shared-vue' },
+        { name: 'app2', fleet: 'shared-vue' },
+      ],
+    })
+    expect(events[1]).toEqual({ type: 'task-start', task: 'shared-vue', apps: ['app1', 'app2'], fleet: 'shared-vue' })
+    expect(
+      events.filter((event) => event.type === 'log').map((event) => [event.task, event.level, event.message]),
+    ).toEqual([
+      ['shared-vue', 'info', 'vite v8 building client environment for production...'],
+      ['shared-vue', 'warn', 'app2/navigator.ts: a plugin warns'],
+      ['shared-vue', 'warn', 'a fleet-wide warning'],
+      ['shared-vue', 'info', 'css injected'],
+    ])
+    expect(report.apps.map((app) => [app.name, app.fleet, app.warnings.map((warning) => warning.code)])).toEqual([
+      ['app1', 'shared-vue', ['cargo']],
+      ['app2', 'shared-vue', ['vite']],
+    ])
+    expect(report.warnings).toEqual([{ source: 'shared-vue', code: 'vite', message: 'a fleet-wide warning' }])
+    expect(events.find((event) => event.type === 'task-end')).toMatchObject({
+      task: 'shared-vue',
+      warnings: report.warnings,
+    })
+  })
+
+  it('fails every app of a shared fleet whose build fails', async () => {
+    vi.mocked(buildFleet).mockRejectedValueOnce(new Error('\x1b[31mBuild failed\x1b[39m'))
+
+    const { report } = await run(sharedFleet('shared-vue', [makeProject('app1'), makeProject('app2')]))
+
+    expect(report.apps.map((app) => [app.name, app.status, app.error])).toEqual([
+      ['app1', 'failed', 'Build failed'],
+      ['app2', 'failed', 'Build failed'],
+    ])
+    expect(report.totals.errors).toBe(2)
+  })
+
+  it('gives the console back once the build is over', async () => {
+    const log = console.log
+    await run(sharedFleet('shared-vue', [makeProject('app1')]))
+    expect(console.log).toBe(log)
+  })
+
+  it("builds each app's cargo for --ssr, inside the app's task", async () => {
+    const projects = [makeProject('app1')]
+
+    const { report } = await run({ ...makeOpts(projects), ssr: true })
+
+    expect(buildCargo).toHaveBeenCalledWith(projects[0], expect.stringMatching(/dist[\\/]app1$/), expect.anything())
+    expect(report.ssr).toBe(true)
+  })
+
+  it("prints Vite's lines without a listener", async () => {
+    workerScript.app1 = { events: [{ type: 'log', level: 'warn', message: 'a warning' }] }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const report = await createBuildServer(makeOpts([makeProject('app1')]))
+
+    expect(warn).toHaveBeenCalledWith('a warning')
+    expect(report.apps[0].warnings).toEqual([{ code: 'vite', message: 'a warning' }])
+    warn.mockRestore()
   })
 })

@@ -1,0 +1,525 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { PassThrough } from 'node:stream'
+import type { AppBuildReport, BuildEvent, BuildReport } from '../../server/build/events'
+import type { GenerateEvent, GenerateReport } from '../../server/generate-types/events'
+import { appColumns, createBuildPrinter, sizeColumns } from './build'
+import { createGeneratePrinter } from './generate'
+import { createTaskList } from './task-list'
+
+/** A stream that records what is written to it, synchronously */
+const recorder = (extra: { columns?: number; rows?: number } = {}) => {
+  let raw = ''
+  const output = Object.assign(new PassThrough(), extra)
+  output.write = ((chunk: string | Uint8Array) => {
+    raw += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString()
+    return true
+  }) as typeof output.write
+  return { output, raw: () => raw }
+}
+
+const ESC = '\x1b'
+/** An escape sequence (its count and command), a line break, or text */
+const SCREEN_TOKENS = new RegExp(`${ESC}\\[\\??(\\d*)([A-Za-z])|\\n|[^${ESC}\\n]+`, 'g')
+
+/**
+ * A terminal: what is on screen once the live list's redraws are applied (`ESC[nF`: n lines up, to
+ * their start; `ESC[J`: clear to the end), without cursor visibility and colors
+ */
+const terminal = (columns = 100, rows = 40) => {
+  const { output, raw } = recorder({ columns, rows })
+  const screen = () => {
+    const lines = ['']
+    let row = 0
+    for (const [token, count, command] of raw().matchAll(SCREEN_TOKENS)) {
+      if (token === '\n') lines[++row] ??= ''
+      else if (command === 'F') row = Math.max(0, row - Number(count || 1))
+      else if (command === 'J') {
+        lines.length = row + 1
+        lines[row] = ''
+      } else if (!command) lines[row] += token
+    }
+    return lines.join('\n').trimEnd()
+  }
+  return { output, raw, screen }
+}
+
+// Colors follow the stream (none here), as they do without these set
+beforeEach(() => {
+  vi.stubEnv('FORCE_COLOR', undefined)
+  vi.stubEnv('NO_COLOR', undefined)
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+describe('createTaskList', () => {
+  const list = (columns = 100, rows = 40) => {
+    const term = terminal(columns, rows)
+    let time = 0
+    const tasks = createTaskList({ output: term.output, capture: false, interval: 60_000, now: () => time })
+    return { ...term, tasks, at: (ms: number) => (time = ms) }
+  }
+
+  it('prints lines for good above a live part: each running task, its time and its last lines, then the footer', () => {
+    const { tasks, screen, at } = list()
+    tasks.print('│\n◇  Building 3 apps on 2 threads')
+    tasks.start('app1', 'app1')
+    tasks.log('app1', 'vite v8 building client environment for production...')
+    for (const line of ['transforming', 'rendering chunks', '\x1b[2mcomputing gzip size\x1b[22m', ''])
+      tasks.log('app1', line)
+    at(1200)
+    tasks.footer('waiting: app3')
+    expect(screen()).toBe(
+      [
+        '│',
+        '◇  Building 3 apps on 2 threads',
+        '│  ◒ app1  1.2 s',
+        '│    transforming',
+        '│    rendering chunks',
+        '│    computing gzip size',
+        '│  waiting: app3',
+      ].join('\n'),
+    )
+    tasks.stop()
+  })
+
+  it('leaves the outcome of a task that ends where its live rows were, above the ones still running', () => {
+    const { tasks, screen } = list()
+    tasks.start('app1', 'app1')
+    tasks.start('app2', 'app2')
+    tasks.log('app2', 'building')
+    tasks.end('app1', '│  ✔ app1')
+    expect(screen()).toBe(['│  ✔ app1', '│  ◒ app2  0 ms', '│    building'].join('\n'))
+    tasks.end('app2', '│  ✔ app2')
+    tasks.stop()
+    expect(screen()).toBe(['│  ✔ app1', '│  ✔ app2'].join('\n'))
+  })
+
+  it('cuts every live line to the width, so a redraw knows how many lines it moves up', () => {
+    const { tasks, screen, raw } = list(20)
+    tasks.start('app1', 'a-very-long-title-for-a-task')
+    // 19 columns: one is left free, so a full line never wraps
+    expect(screen()).toBe('│  ◒ a-very-long-tit')
+    tasks.end('app1')
+    // The one live line drawn is erased: one line up, then cleared
+    expect(raw()).toContain('\x1b[1F\x1b[J')
+    tasks.stop()
+  })
+
+  it('shows as many tasks as the terminal has rows for, and how many more run', () => {
+    const { tasks, screen } = list(100, 6)
+    for (const app of ['app1', 'app2', 'app3', 'app4', 'app5', 'app6']) tasks.start(app, app)
+    expect(screen().split('\n')).toEqual(['│  ◒ app1  0 ms', '│  ◒ app2  0 ms', '│  ◒ app3  0 ms', '│  … 3 more'])
+    tasks.stop()
+  })
+
+  it('hides the cursor while it draws, and shows it again once stopped; later lines print directly', () => {
+    const { tasks, raw, screen } = list()
+    expect(raw().startsWith('\x1b[?25l')).toBe(true)
+    tasks.start('app1', 'app1')
+    tasks.stop()
+    tasks.stop()
+    expect(raw().endsWith('\x1b[?25h')).toBe(true)
+    expect(raw().split('\x1b[?25h')).toHaveLength(2)
+    tasks.print('Mariner exiting...')
+    expect(screen()).toBe('Mariner exiting...')
+  })
+
+  it('takes over stdout and stderr when they are terminals: what others print goes above the live part', () => {
+    const term = terminal()
+    const { isTTY } = process.stdout
+    const write = process.stdout.write
+    process.stdout.isTTY = true
+    try {
+      const tasks = createTaskList({ output: term.output, interval: 60_000, now: () => 0 })
+      tasks.start('app1', 'app1')
+      process.stdout.write('a plugin prints\n')
+      expect(term.screen()).toBe(['a plugin prints', '│  ◒ app1  0 ms'].join('\n'))
+      tasks.stop()
+      expect(process.stdout.write).toBe(write)
+    } finally {
+      process.stdout.isTTY = isTTY
+      process.stdout.write = write
+    }
+  })
+})
+
+const app = (name: string, overrides: Partial<AppBuildReport> = {}): AppBuildReport => ({
+  name,
+  status: 'built',
+  ms: 181,
+  entry: { file: 'navigator-abc.js', bytes: 6540, gzip: 3060 },
+  files: 2,
+  bytes: 7000,
+  warnings: [],
+  ...overrides,
+})
+
+const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): BuildReport => {
+  const failed = apps.filter((one) => one.status === 'failed').length
+  const warnings = apps.reduce((sum, one) => sum + one.warnings.length, 0)
+  return {
+    version: 1,
+    ok: failed === 0,
+    mode: 'production',
+    ssr: false,
+    rootBase: '',
+    outDir: 'dist',
+    threads: 2,
+    ms: 1200,
+    apps,
+    shared: { status: 'built', ms: 120, packages: [] },
+    importMap: { status: 'written', path: 'dist/importmap.json', entries: 21, apps: 3 },
+    warnings: [],
+    totals: { apps: apps.length, built: apps.length - failed, failed, warnings, errors: failed },
+    ...overrides,
+  }
+}
+
+const cargoWarning = { code: 'cargo' as const, message: 'cargo failed in 12 ms, useCargo() returns null: API down' }
+const vue = { name: 'vue', line: '3', version: '3.5.47', apps: ['app1'] }
+
+/** A build where app1 warns, broken fails and app3 builds; `ok` builds every app and the shared deps */
+const failingBuild = (): BuildEvent[] => {
+  const broken = app('broken', {
+    status: 'failed',
+    ms: 87,
+    entry: null,
+    files: 0,
+    bytes: 0,
+    error: 'Could not resolve "./missing"\n  at navigator.js:1:25',
+  })
+  return [
+    { type: 'start', threads: 2, apps: [{ name: 'app1' }, { name: 'broken' }, { name: 'app3' }] },
+    { type: 'task-start', task: 'app1', apps: ['app1'] },
+    { type: 'task-start', task: 'broken', apps: ['broken'] },
+    {
+      type: 'log',
+      task: 'broken',
+      level: 'info',
+      message: 'vite v8.4.1 building client environment for production...',
+    },
+    { type: 'log', task: 'broken', level: 'error', message: '\x1b[31m✗\x1b[39m Build failed in 8ms' },
+    { type: 'task-end', task: 'broken', apps: [broken], warnings: [], error: broken.error },
+    { type: 'task-end', task: 'app1', apps: [app('app1', { warnings: [cargoWarning] })], warnings: [] },
+    { type: 'task-start', task: 'app3', apps: ['app3'] },
+    { type: 'task-end', task: 'app3', apps: [app('app3', { ms: 1460 })], warnings: [] },
+    { type: 'shared-end', shared: { status: 'skipped', ms: 0, packages: [] }, warnings: [] },
+    {
+      type: 'import-map',
+      importMap: { status: 'skipped', path: 'dist/importmap.json', entries: 0, apps: 0 },
+      warnings: [],
+    },
+  ]
+}
+
+const failingReport = () =>
+  report(
+    [
+      app('app1', { warnings: [cargoWarning] }),
+      app('broken', { status: 'failed', ms: 87, entry: null, error: 'Could not resolve' }),
+      app('app3', { ms: 1460 }),
+    ],
+    { shared: { status: 'skipped', ms: 0, packages: [] } },
+  )
+
+/** Every app of a shared fleet builds; the shared deps and the import map too, with a range warning */
+const fleetBuild = (): BuildEvent[] => {
+  const apps = [
+    app('app1', { fleet: 'shared-vue', ms: 900 }),
+    app('tailwind-vue', {
+      fleet: 'shared-vue',
+      ms: 900,
+      entry: { file: 'navigator-x.js', bytes: 42_149, gzip: 12_400 },
+    }),
+  ]
+  const range = { code: 'shared-range' as const, message: 'app1 accepts vue "^2", but the shared vue@3 is 3.5.47' }
+  return [
+    { type: 'start', threads: 0, apps: apps.map(({ name, fleet }) => ({ name, fleet })) },
+    { type: 'task-start', task: 'shared-vue', apps: ['app1', 'tailwind-vue'], fleet: 'shared-vue' },
+    {
+      type: 'log',
+      task: 'shared-vue',
+      level: 'info',
+      message: 'vite v8.4.1 building client environment for production...',
+    },
+    {
+      type: 'task-end',
+      task: 'shared-vue',
+      apps,
+      warnings: [{ source: 'shared-vue', code: 'vite', message: '(!) a fleet-wide warning' }],
+    },
+    { type: 'shared-start' },
+    { type: 'log', task: '_shared', level: 'info', message: 'building vue' },
+    { type: 'shared-end', shared: { status: 'built', ms: 120, packages: [vue] }, warnings: [] },
+    {
+      type: 'import-map',
+      importMap: { status: 'written', path: 'dist/importmap.json', entries: 21, apps: 2 },
+      warnings: [{ app: 'app1', warning: range }],
+    },
+  ]
+}
+
+describe('sizeColumns and appColumns', () => {
+  it('align the entry size, its gzip size and the time; a failed app says how long it took', () => {
+    expect(sizeColumns(app('app1'))).toBe(' 6.54 kB  gz  3.06 kB')
+    expect(sizeColumns(app('app1', { entry: null }))).toBe(' '.repeat(21))
+    expect(appColumns(app('app1', { fleet: 'shared-vue' }))).toBe(' 6.54 kB  gz  3.06 kB   181 ms  shared-vue')
+    expect(appColumns(app('app1', { status: 'failed', ms: 87 }))).toBe('failed in 87 ms')
+  })
+})
+
+describe('createBuildPrinter, live', () => {
+  // A task's new lines show on the spinner's next frame
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const live = () => {
+    const term = terminal()
+    const list = createTaskList({ output: term.output, capture: false, interval: 80, now: () => 0 })
+    return { ...term, printer: createBuildPrinter({ live: true, stdout: term.output, list }) }
+  }
+
+  it('draws the running builds, the apps no thread took yet, and a row per app as it ends', () => {
+    const { printer, screen } = live()
+    const events = failingBuild()
+    for (const event of events.slice(0, 4)) printer.event(event)
+    vi.advanceTimersByTime(80)
+    expect(screen()).toBe(
+      [
+        '│',
+        '◇  Building 3 apps on 2 threads',
+        '│  ◐ app1    0 ms',
+        '│  ◐ broken  0 ms',
+        '│    vite v8.4.1 building client environment for production...',
+        '│  waiting: app3',
+      ].join('\n'),
+    )
+    printer.stop()
+  })
+
+  it('ends with ✔/▲/✖ rows (a failed app keeps its output and error), what was skipped, and the summary', () => {
+    const { printer, screen } = live()
+    for (const event of failingBuild()) printer.event(event)
+    printer.finish(failingReport())
+    expect(screen()).toBe(
+      [
+        '│',
+        '◇  Building 3 apps on 2 threads',
+        '│  ✖ broken  failed in 87 ms',
+        '│      vite v8.4.1 building client environment for production...',
+        '│      ✗ Build failed in 8ms',
+        '│      Could not resolve "./missing"',
+        '│        at navigator.js:1:25',
+        '│  ▲ app1     6.54 kB  gz  3.06 kB   181 ms',
+        '│      cargo failed in 12 ms, useCargo() returns null: API down',
+        '│  ✔ app3     6.54 kB  gz  3.06 kB    1.5 s',
+        '▲  Skipped _shared and the import map: an app failed (dist/ keeps the last ones)',
+        '│',
+        '└  Build failed: 1 of 3 apps · 1.2 s · 1 warning',
+      ].join('\n'),
+    )
+  })
+
+  it("shows a shared fleet's apps as one task, then the shared dependencies, the import map and their warnings", () => {
+    const { printer, screen } = live()
+    const events = fleetBuild()
+    for (const event of events.slice(0, 3)) printer.event(event)
+    vi.advanceTimersByTime(80)
+    expect(screen().split('\n').slice(2)).toEqual([
+      '│  ◐ shared-vue  app1 · tailwind-vue  0 ms',
+      '│    vite v8.4.1 building client environment for production...',
+    ])
+    for (const event of events.slice(3, 6)) printer.event(event)
+    expect(screen().split('\n').at(-1)).toBe('│  ◐ _shared  building the shared dependencies  0 ms')
+    vi.advanceTimersByTime(80)
+    expect(screen().split('\n').slice(-2)).toEqual([
+      '│  ◓ _shared  building the shared dependencies  0 ms',
+      '│    building vue',
+    ])
+    for (const event of events.slice(6)) printer.event(event)
+    printer.finish(
+      report([app('app1'), app('tailwind-vue')], { totals: { apps: 2, built: 2, failed: 0, warnings: 2, errors: 0 } }),
+    )
+    expect(screen()).toBe(
+      [
+        '│',
+        '◇  Building 2 apps',
+        '│  ✔ app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
+        '│  ✔ tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        '│  ▲ shared-vue: (!) a fleet-wide warning',
+        '◇  _shared: vue@3   import map: 21 entries',
+        '│  ▲ app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
+        '│',
+        '└  Done in 1.2 s · 2 warnings',
+      ].join('\n'),
+    )
+  })
+
+  it('prints a line a worker printed before any task above the list', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.event({ type: 'log', task: '', level: 'info', message: 'a worker starts' })
+    printer.stop()
+    expect(screen().split('\n').at(-1)).toBe('│  a worker starts')
+  })
+})
+
+describe('createBuildPrinter, plain', () => {
+  const plain = () => {
+    const out = recorder()
+    const err = recorder()
+    return {
+      out: out.raw,
+      err: err.raw,
+      printer: createBuildPrinter({ live: false, stdout: out.output, stderr: err.output }),
+    }
+  }
+
+  it('prints a stable line per app on stdout; warnings, a failure and its output on stderr', () => {
+    const { out, err, printer } = plain()
+    for (const event of failingBuild()) printer.event(event)
+    printer.finish(failingReport())
+    expect(out()).toBe(
+      [
+        'Building 3 apps on 2 threads',
+        'failed  broken  failed in 87 ms',
+        'built   app1     6.54 kB  gz  3.06 kB   181 ms',
+        'built   app3     6.54 kB  gz  3.06 kB    1.5 s',
+        '',
+      ].join('\n'),
+    )
+    expect(err()).toBe(
+      [
+        '  vite v8.4.1 building client environment for production...',
+        '  ✗ Build failed in 8ms',
+        'error: broken: Could not resolve "./missing"',
+        '    at navigator.js:1:25',
+        'warning: app1: cargo failed in 12 ms, useCargo() returns null: API down',
+        'warning: Skipped _shared and the import map: an app failed (dist/ keeps the last ones)',
+        'Build failed: 1 of 3 apps · 1.2 s · 1 warning',
+        '',
+      ].join('\n'),
+    )
+    expect(out() + err()).not.toContain('\x1b[')
+  })
+
+  it("names the shared fleet, the shared packages' versions and the import map", () => {
+    const { out, err, printer } = plain()
+    for (const event of fleetBuild()) printer.event(event)
+    printer.finish(
+      report([app('app1'), app('tailwind-vue')], { totals: { apps: 2, built: 2, failed: 0, warnings: 2, errors: 0 } }),
+    )
+    expect(out()).toBe(
+      [
+        'Building 2 apps',
+        'built   app1           6.54 kB  gz  3.06 kB   900 ms  shared-vue',
+        'built   tailwind-vue   42.1 kB  gz  12.4 kB   900 ms  shared-vue',
+        '_shared: vue@3 (3.5.47) · 120 ms',
+        'import map: dist/importmap.json · 21 entries',
+        'Done in 1.2 s · 2 warnings',
+        '',
+      ].join('\n'),
+    )
+    expect(err()).toBe(
+      [
+        'warning: shared-vue: (!) a fleet-wide warning',
+        'warning: app1: app1 accepts vue "^2", but the shared vue@3 is 3.5.47',
+        '',
+      ].join('\n'),
+    )
+  })
+
+  it('reports failed shared dependencies with their output, and a failed import map', () => {
+    const { err, printer } = plain()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.event({ type: 'shared-start' })
+    printer.event({ type: 'log', task: '_shared', level: 'error', message: 'vue: no package.json' })
+    printer.event({
+      type: 'shared-end',
+      shared: { status: 'failed', ms: 5, packages: [], error: 'vue is not installed' },
+      warnings: [],
+    })
+    printer.event({
+      type: 'import-map',
+      importMap: { status: 'failed', path: 'dist/importmap.json', entries: 0, apps: 0, error: 'EACCES' },
+      warnings: [],
+    })
+    expect(err()).toBe(
+      [
+        '  vue: no package.json',
+        'error: _shared failed: vue is not installed',
+        'error: import map failed: EACCES',
+        '',
+      ].join('\n'),
+    )
+  })
+})
+
+describe('createGeneratePrinter', () => {
+  const events: GenerateEvent[] = [
+    { type: 'start', threads: 2, apps: ['app1', 'shared'], skipped: ['js-test'] },
+    { type: 'task-start', task: 'app1' },
+    { type: 'task-start', task: 'shared' },
+    { type: 'log', task: 'shared', level: 'info', message: 'error TS2307: Cannot find module' },
+    { type: 'task-end', task: 'app1', ms: 820 },
+    { type: 'task-end', task: 'shared', ms: 640, error: 'shared: types failed' },
+  ]
+  const failed: GenerateReport = {
+    ok: false,
+    threads: 2,
+    ms: 900,
+    file: null,
+    apps: [
+      { name: 'app1', status: 'generated', ms: 820 },
+      { name: 'shared', status: 'failed', ms: 640, error: 'shared: types failed' },
+      { name: 'js-test', status: 'skipped', ms: 0 },
+    ],
+  }
+
+  it('live: a row per app, JavaScript apps skipped, a failure with its output, and the type file kept', () => {
+    const term = terminal()
+    const list = createTaskList({ output: term.output, capture: false, interval: 60_000, now: () => 0 })
+    const printer = createGeneratePrinter({ live: true, stdout: term.output, list })
+    for (const event of events) printer.event(event)
+    printer.finish(failed)
+    expect(term.screen()).toBe(
+      [
+        '│',
+        '◇  Generating types for 2 apps on 2 threads',
+        '│  – js-test  JavaScript: no types',
+        '│  ✔ app1     820 ms',
+        '│  ✖ shared   failed in 640 ms',
+        '│      error TS2307: Cannot find module',
+        '│      shared: types failed',
+        '│  Kept the last .mariner/mariner.d.ts: an app failed',
+        '└  Type generation failed: 1 of 2 apps · 900 ms',
+      ].join('\n'),
+    )
+  })
+
+  it('plain: stable lines on stdout, the failure on stderr; the type file when every app succeeded', () => {
+    const out = recorder()
+    const err = recorder()
+    const printer = createGeneratePrinter({ live: false, stdout: out.output, stderr: err.output })
+    for (const event of events.slice(0, 5)) printer.event(event)
+    printer.event({ type: 'task-end', task: 'shared', ms: 640 })
+    printer.event({ type: 'combined', file: '.mariner/mariner.d.ts', apps: ['app1', 'shared'] })
+    printer.finish({ ...failed, ok: true, file: '.mariner/mariner.d.ts' })
+    expect(out.raw()).toBe(
+      [
+        'Generating types for 2 apps on 2 threads',
+        'skipped  js-test  JavaScript: no types',
+        'done     app1     820 ms',
+        'done     shared   640 ms',
+        '.mariner/mariner.d.ts: 2 apps',
+        'Done in 900 ms',
+        '',
+      ].join('\n'),
+    )
+    expect(err.raw()).toBe('')
+  })
+})

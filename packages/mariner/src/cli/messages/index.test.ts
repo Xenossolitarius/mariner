@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('../ui/terminal', () => ({ isInteractive: vi.fn(() => false) }))
+
 import {
   ENLISTING_NAVIGATORS,
   NO_NAVIGATORS_FOUND,
@@ -9,98 +12,91 @@ import {
   INVALID_NAVIGATOR_REASON,
   MARINER_DESCRIPTION,
   STARTING_DEV_SERVER,
-  STARTING_BUILD,
-  GENERATING_TYPES,
+  BUILDING,
+  GENERATING,
+  BUILD_DONE,
+  BUILD_FAILED,
+  SHARED_BUILT_PACKAGES,
+  IMPORT_MAP_ENTRIES,
   SELECTED_MODE_MESSAGE,
-  FOUND_FLEET_CONFIG,
-  MARINER_LOADED,
   USING_ALL_IGNORING_SELECTION,
   IGNORING_FLEET_NO_CONFIG,
   SELECT_FLEET,
   RUN_SINGLE_NAVIGATOR,
   WORKING_IN,
-  SERVER_READY,
+  DEV_READY,
   SERVE_READY,
+  SHORTCUTS_HINT,
+  SHORTCUTS_HELP,
+  SHARED_BUILT,
+  REQUEST_LINE,
+  CARGO_FAILED,
   SKIPPING_INVALID_NAVIGATORS,
   UNKNOWN_FLEET,
+  UNKNOWN_APPS,
+  FLEET_HINT,
+  NAVIGATOR_HINT,
+  SELECTION_HINT,
+  PORT_HINT,
+  NEXT_TIME,
 } from './index'
+import { isInteractive } from '../ui/terminal'
+import { stripVTControlCharacters } from 'node:util'
 import type { MarinerProject } from '../../setup'
 
 describe('CLI messages', () => {
   describe('static messages', () => {
-    it('has ENLISTING_NAVIGATORS', () => {
+    it('name what happens', () => {
       expect(ENLISTING_NAVIGATORS).toBe('Enlisting navigators...')
-    })
-
-    it('has SELECT_MARINERS', () => {
-      expect(SELECT_MARINERS).toBe('Select mariners')
-    })
-
-    it('has MARINER_DESCRIPTION', () => {
+      expect(SELECT_MARINERS).toBe('Which apps?')
+      expect(SELECT_FLEET).toBe('Which fleet?')
       expect(MARINER_DESCRIPTION).toContain('Mariner CLI')
-    })
-
-    it('has SELECT_FLEET', () => {
-      expect(SELECT_FLEET).toBe('Select fleet')
-    })
-
-    // Chalk-colored strings should still contain the text content
-    it('has NO_NAVIGATORS_FOUND with content', () => {
       expect(NO_NAVIGATORS_FOUND).toContain('No navigators found')
-    })
-
-    it('has EXITING with content', () => {
       expect(EXITING).toContain('exiting')
-    })
-
-    it('has STARTING_DEV_SERVER with content', () => {
       expect(STARTING_DEV_SERVER).toContain('dev server')
-    })
-
-    it('has STARTING_BUILD with content', () => {
-      expect(STARTING_BUILD).toContain('Building')
-    })
-
-    it('has GENERATING_TYPES with content', () => {
-      expect(GENERATING_TYPES).toContain('Generating types')
-    })
-
-    it('has FOUND_FLEET_CONFIG', () => {
-      expect(FOUND_FLEET_CONFIG).toContain('fleet config')
-    })
-
-    it('has MARINER_LOADED', () => {
-      expect(MARINER_LOADED).toContain('loaded')
-    })
-
-    it('has USING_ALL_IGNORING_SELECTION', () => {
       expect(USING_ALL_IGNORING_SELECTION).toContain('all')
-    })
-
-    it('has IGNORING_FLEET_NO_CONFIG', () => {
-      expect(IGNORING_FLEET_NO_CONFIG).toContain('fleet')
-    })
-
-    it('has RUN_SINGLE_NAVIGATOR', () => {
+      expect(IGNORING_FLEET_NO_CONFIG).toContain('fleet.config.json')
       expect(RUN_SINGLE_NAVIGATOR).toContain('navigator')
-    })
-
-    it('has NO_SELECTED_NAVIGATORS', () => {
       expect(NO_SELECTED_NAVIGATORS).toContain('No selected')
     })
   })
 
+  describe('build progress', () => {
+    it('counts apps and threads, singular or plural', () => {
+      expect(BUILDING(8, 4)).toBe('Building 8 apps on 4 threads')
+      expect(BUILDING(1, 1)).toBe('Building 1 app on 1 thread')
+      // Shared fleets only: no worker threads
+      expect(BUILDING(3, 0)).toBe('Building 3 apps')
+      expect(GENERATING(6, 4)).toBe('Generating types for 6 apps on 4 threads')
+      expect(GENERATING(0, 1)).toBe('Generating types for 0 apps')
+    })
+
+    it('sums up: time and warnings, or what failed', () => {
+      expect(BUILD_DONE(4800, 0)).toBe('Done in 4.8 s')
+      expect(BUILD_DONE(4800, 1)).toBe('Done in 4.8 s · 1 warning')
+      expect(BUILD_FAILED(1, 8, 4800, 2)).toBe('Build failed: 1 of 8 apps · 4.8 s · 2 warnings')
+      // Every app built, a later step failed
+      expect(BUILD_FAILED(0, 8, 950, 0)).toBe('Build failed · 950 ms')
+    })
+
+    it('names the shared packages and the import map entries', () => {
+      const pkg = (name: string, line: string) => ({ name, line, version: `${line}.0.0`, apps: [] })
+      expect(SHARED_BUILT_PACKAGES([pkg('vue', '3'), pkg('pinia', '4')])).toBe('_shared: vue@3 · pinia@4')
+      expect(SHARED_BUILT_PACKAGES([])).toBe('_shared: none')
+      expect(IMPORT_MAP_ENTRIES(9)).toBe('import map: 9 entries')
+      expect(IMPORT_MAP_ENTRIES(1)).toBe('import map: 1 entry')
+    })
+  })
+
   describe('NAVIGATORS_FOUND', () => {
-    it('returns singular form for 1 navigator', () => {
+    it('counts the navigators, singular or plural', () => {
       expect(NAVIGATORS_FOUND([1])).toContain('1 navigator')
-    })
-
-    it('returns plural form for multiple navigators', () => {
       expect(NAVIGATORS_FOUND([1, 2, 3])).toContain('3 navigators')
+      expect(NAVIGATORS_FOUND([])).toContain('0 navigators')
     })
 
-    it('uses count from array length', () => {
-      expect(NAVIGATORS_FOUND([])).toContain('0 navigators')
+    it('names the fleets', () => {
+      expect(NAVIGATORS_FOUND([1], ['vue', 'react'])).toContain('fleets: vue, react')
     })
   })
 
@@ -111,18 +107,47 @@ describe('CLI messages', () => {
   })
 
   describe('SKIPPING_INVALID_NAVIGATORS', () => {
-    it('names the skipped apps and why', () => {
-      const projects = [{ mariner: 'app1' }, { mariner: 'app2' }] as MarinerProject[]
-      expect(SKIPPING_INVALID_NAVIGATORS(projects)).toContain('Skipping app1, app2: Missing navigator')
+    it('names the skipped apps, why, and the folder to add a navigator to', () => {
+      const projects = [
+        { mariner: 'app1', root: `${process.cwd()}/apps/app1` },
+        { mariner: 'app2', root: `${process.cwd()}/apps/app2` },
+      ] as MarinerProject[]
+      const text = SKIPPING_INVALID_NAVIGATORS(projects)
+      expect(text).toContain('Skipping app1, app2: Missing navigator')
+      expect(text).toContain('add navigator.ts or navigator.js to apps/app1, apps/app2')
     })
   })
 
-  describe('UNKNOWN_FLEET', () => {
-    it('names the fleet and the ones that exist', () => {
-      expect(UNKNOWN_FLEET('vue', ['react', 'all'])).toContain(
-        'No fleet named "vue" in the fleet config (fleets: react, all)',
+  describe('wrong values', () => {
+    it('UNKNOWN_FLEET names the fleet, the closest one and the ones that exist', () => {
+      expect(UNKNOWN_FLEET('vue', ['react', 'all'])).toBe(
+        'No fleet named "vue" in fleet.config.json (fleets: react, all)',
       )
       expect(UNKNOWN_FLEET('vue', [])).toContain('(fleets: none)')
+      expect(UNKNOWN_FLEET('vue', ['vuee'], ', did you mean vuee?')).toContain('fleet.config.json, did you mean vuee?')
+    })
+
+    it('UNKNOWN_APPS lists each unknown app', () => {
+      expect(
+        UNKNOWN_APPS([
+          { name: 'ap1', didYouMean: ', did you mean app1?' },
+          { name: 'x', didYouMean: '' },
+        ]),
+      ).toBe('No app "ap1", did you mean app1?\nNo app "x"')
+    })
+
+    it('hints name the command and the flag to pass', () => {
+      expect(FLEET_HINT('build', ['a', 'b'])).toBe('Pick one with sail build --fleet <name>: a, b')
+      expect(NAVIGATOR_HINT('dev', ['app1'])).toBe('Name apps with sail dev --navigator <app1,app2>: app1')
+      expect(SELECTION_HINT('generate')).toContain('sail generate --all')
+      expect(PORT_HINT('serve', 3001)).toBe('Pass a free port: sail serve --port 3001')
+      expect(PORT_HINT('dev')).toBe('Pass a free port: sail dev --port <port>')
+    })
+  })
+
+  describe('NEXT_TIME', () => {
+    it('shows the command line', () => {
+      expect(NEXT_TIME('sail dev -n app1')).toContain('next time: sail dev -n app1')
     })
   })
 
@@ -138,18 +163,101 @@ describe('CLI messages', () => {
     })
   })
 
-  describe('ready boxes', () => {
-    it('list the URL and the navigators, titled by server', () => {
-      for (const [box, title] of [
-        [SERVER_READY, 'Mariner Dev'],
-        [SERVE_READY, 'Mariner Serve'],
-      ] as const) {
-        const text = box('http://localhost:3000', ['/app1', '/app2'])
-        expect(text).toContain(title)
-        expect(text).toContain('http://localhost:3000')
-        expect(text).toContain('/app1')
-        expect(text).toContain('/app2')
-      }
+  describe('SERVE_READY', () => {
+    it('in a terminal: a box with the URL and the navigators', () => {
+      vi.mocked(isInteractive).mockReturnValue(true)
+      const text = SERVE_READY('http://localhost:3000', ['/app1/navigator.js', '/app2/navigator.js'])
+      expect(text.split('\n')[0]).toContain('Mariner Serve')
+      expect(text).toContain('http://localhost:3000')
+      expect(text).toContain('/app1/navigator.js')
+      expect(text.split('\n').length).toBeGreaterThan(5)
+    })
+
+    it('without a terminal: plain lines', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(SERVE_READY('http://localhost:3000', ['/app1/navigator.js'])).toBe(
+        'Mariner Serve: http://localhost:3000\n  /app1/navigator.js',
+      )
+    })
+  })
+
+  describe('DEV_READY', () => {
+    const apps = [
+      { name: 'app1', base: '/app1', navigator: '/app1/navigator.js', fleet: 'shared-vue' },
+      { name: 'app3', base: '/app3', navigator: '/app3/navigator.js' },
+    ]
+
+    it('in a terminal: a box titled with the URL, a row per app (name, mode, navigator), then the shared packages', () => {
+      vi.mocked(isInteractive).mockReturnValue(true)
+      const lines = stripVTControlCharacters(DEV_READY('http://localhost:3000', apps, ['vue@3', 'react@19'])).split(
+        '\n',
+      )
+
+      expect(lines[0]).toMatch(/^╭─ Mariner dev · http:\/\/localhost:3000 ─+╮$/)
+      expect(lines.slice(1, -1).map((line) => line.replace(/^│\s+|\s+│$/g, ''))).toEqual([
+        'app1      fleet shared-vue   /app1/navigator.js',
+        'app3      isolated           /app3/navigator.js',
+        '_shared   vue@3 · react@19',
+      ])
+      expect(lines.at(-1)).toMatch(/^╰─+╯$/)
+      expect(new Set(lines.map((line) => line.length)).size).toBe(1)
+    })
+
+    it('without a terminal: plain, aligned lines', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(DEV_READY('http://localhost:3000', apps, ['vue@3', 'react@19'])).toBe(
+        [
+          'Mariner Dev: http://localhost:3000',
+          '  app1     fleet shared-vue  /app1/navigator.js',
+          '  app3     isolated          /app3/navigator.js',
+          '  _shared  vue@3, react@19',
+        ].join('\n'),
+      )
+      expect(DEV_READY('http://localhost:3000', apps)).toBe(
+        [
+          'Mariner Dev: http://localhost:3000',
+          '  app1  fleet shared-vue  /app1/navigator.js',
+          '  app3  isolated          /app3/navigator.js',
+        ].join('\n'),
+      )
+    })
+  })
+
+  describe('dev console', () => {
+    it('the hint lists every key, and h for it', () => {
+      expect(stripVTControlCharacters(SHORTCUTS_HINT)).toBe(
+        '  o open · u urls · r restart · t types · l request log · c clear · q quit   (h shows this)',
+      )
+    })
+
+    it('the help says what each key does, with the page o opens and what l does now', () => {
+      const help = stripVTControlCharacters(SHORTCUTS_HELP('http://localhost:3000/', false))
+      expect(help).toContain('o  open http://localhost:3000/ in the browser')
+      expect(help).toContain('l  turn the request log on')
+      expect(stripVTControlCharacters(SHORTCUTS_HELP('/', true))).toContain('l  turn the request log off')
+      for (const key of ['u', 'r', 't', 'c', 'q']) expect(help).toMatch(new RegExp(`^  ${key}  `, 'm'))
+    })
+
+    it('a shared build names the package, its new entry points and the reload', () => {
+      expect(SHARED_BUILT('react@19', ['react/jsx-dev-runtime'], 312, true)).toBe(
+        'built react@19 (react/jsx-dev-runtime) in 312 ms → reloading pages',
+      )
+      expect(SHARED_BUILT('vue@3', [], 90, false)).toBe('built vue@3 in 90 ms')
+    })
+
+    it('a request line has the method, URL, target, status and time', () => {
+      expect(
+        stripVTControlCharacters(
+          REQUEST_LINE({ method: 'GET', url: '/app1/navigator.js', target: '/navigator.ts', status: 200, ms: 4 }),
+        ),
+      ).toBe('GET /app1/navigator.js → /navigator.ts 200 4 ms')
+      expect(stripVTControlCharacters(REQUEST_LINE({ method: 'GET', url: '/x', status: 404, ms: 0 }))).toBe(
+        'GET /x 404 0 ms',
+      )
+    })
+
+    it('a cargo failure says useCargo() returns null', () => {
+      expect(CARGO_FAILED(12, 'API down')).toBe('cargo failed in 12 ms, useCargo() returns null: API down')
     })
   })
 })

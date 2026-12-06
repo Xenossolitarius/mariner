@@ -4,7 +4,7 @@ Core framework package — provides the CLI, dev server, build system, and navig
 
 ## Architecture
 
-- `src/cli/` — CLI commands using Commander.js (dev, build, serve, map, generate)
+- `src/cli/` — CLI commands using Commander.js (create, dev, build, serve, map, generate, doctor, completion), the guided flow of plain `sail`, the app templates and scaffolding (`create/`), the workspace checks (`doctor/`), the build/generate task lists (`progress/`), shell completion (`completion/`), and reusable prompt/UI helpers (`prompt/`, `ui/`) on `@clack/prompts`
 - `src/server/` — Raw `node:http` dev server, build system, and serve server
 - `src/navigator/` — Framework adapters (Vue, React), navigator config, and `useCargo()`
 - `src/config/` — Configuration schema and defaults (merged with `defu`)
@@ -23,29 +23,31 @@ Uses **obuild** (Rolldown-based, `build.config.ts`). Three bundle entries:
 
 Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` (Vite 8).
 
-- obuild keeps every `#…` import external; the `rolldownConfig` hook drops that rule so chalk's internal `#ansi-styles` / `#supports-color` are bundled (left external they crash the CLI with `ERR_PACKAGE_IMPORT_NOT_DEFINED`). `package-build.integration.test.ts` runs the built CLI to guard this.
+- obuild keeps every `#…` import external; the `rolldownConfig` hook drops that rule so a bundled dependency's internal `#…` imports are resolved (left external they crash the CLI with `ERR_PACKAGE_IMPORT_NOT_DEFINED`, as chalk's `#ansi-styles` once did). `package-build.integration.test.ts` checks dist for them and runs the built CLI.
+- `selfsigned` (with its `@peculiar/*` X.509 libraries, about half of `_chunks/libs/`) is a dynamic import in `server/dev/https.ts`: a lazy chunk loaded only for `sail dev --https`.
+- The build and generate task lists (`cli/progress/`), shell completion (`cli/completion/tab.ts`, with the bundled `@bomb.sh/tab`), `sail create` (`cli/create/`, its templates and messages) and `sail doctor` (`cli/doctor/`) are dynamic imports too: lazy chunks loaded only by their commands. `package-build.integration.test.ts` checks they stay out of the CLI's static graph, and limits `cli/index.mjs` (160 KiB) and the first-party code loaded at startup (180 KiB; Rolldown puts what the main graph shares with the lazy chunks, such as the UI, messages, prompts and fleet parsing, in chunks of their own). A lazy chunk that imports a server module drags it out of `cli/index.mjs` into a shared chunk: the doctor reads the HMR and certificate constants from `server/dev/defaults.ts`, not `dev.ts`/`https.ts`, for that reason
 - obuild strips comments from bundled code, so bundled licenses ship in `dist/THIRD-PARTY-LICENSES.md` (kept uncompressed via `license: { gzip: false }`).
 
 ## Key Exports
 
-- `mariner-fe` — Config helpers (`defineMarinerConfig`), setup functions
+- `mariner-fe` — Config helpers (`defineMarinerConfig`), setup functions, and the types of `sail build --json`'s report (`BuildReport`, `AppBuildReport`, `BuildWarning`, …) and `sail doctor --json`'s (`DoctorReport`, `DoctorCheck`, `DoctorGroup`, `DoctorStatus`), type-only
 - `mariner-fe/navigator` — `createVueNavigator`, `createReactNavigator`, `useCargo`
 - `mariner-fe/plugins` — Vite plugins for virtual module resolution
 
 ## Server
 
-- **Dev**: Raw `node:http` + Vite middleware per app (or one per shared fleet, mounted at `/_fleet/{fleet}/`), each app at `/appname/` base path in every mode. Virtual `navigator:*` and shared-dependency imports resolve to full URLs on the dev server's origin (`server.origin`). `optimizeDeps.entries` used for pre-bundling. No framework deps (Koa/Express removed). Shared dependencies served as development builds from `/_shared/`.
-- **Build**: Worker pool for parallel builds. Each navigator becomes a stable `navigator.js` pointer + immutable `navigator-[hash].js`, with `mariner-manifest.json`. Then shared dependencies are built into `dist/{rootBase}/_shared/` and the optional import map is written. SSR mode (`--ssr`) imports cargo from `/{app}/cargo-data.js` for the serve server.
+- **Dev**: Raw `node:http` + Vite middleware per app (or one per shared fleet, mounted at `/_fleet/{fleet}/`), each app at `/appname/` base path in every mode. Virtual `navigator:*` and shared-dependency imports resolve to full URLs on the dev server's origin (`server.origin`). `optimizeDeps.entries` used for pre-bundling. No framework deps (Koa/Express removed). Shared dependencies served as development builds from `/_shared/`. `createDevServer` returns a handle (URLs, apps, request log, `restart`, `close`) and reports events (labeled logs, requests, cargo runs, shared builds) that the CLI's live console (`src/cli/live/`) prints; `/{rootBase}/` answers a dev index page.
+- **Build**: Worker pool for parallel builds. `createBuildServer` reports `BuildEvent`s (`onEvent`) and resolves with the `BuildReport`; the CLI draws its task list from them. Each navigator becomes a stable `navigator.js` pointer + immutable `navigator-[hash].js`, with `mariner-manifest.json`. Then shared dependencies are built into `dist/{rootBase}/_shared/` and the optional import map is written. SSR mode (`--ssr`) imports cargo from `/{app}/cargo-data.js` for the serve server.
 - **Serve**: Production `node:http` server for the build: `immutable` cache headers for hashed files, `no-cache` for pointers and the import map, and per-request cargo as the `cargo-data.js` module.
 - **Type Generation**: Worker-based. Each TS navigator's declarations are bundled with `rolldown` + `rolldown-plugin-dts` using the app's own TypeScript (tsc on 5/6, tsgo on 7), then combined into a single `.mariner/mariner.d.ts`.
 
 ## Testing
 
 ```bash
-pnpm test                  # Unit tests (434 tests, 46 files)
+pnpm test                  # Unit tests (765 tests, 81 files)
 pnpm test:coverage         # With V8 coverage
-pnpm test:integration      # Build integration tests (154 tests, 12 files)
-pnpm test:e2e              # Playwright E2E (119 tests, 8 projects, Chromium; CI runs 5 of them)
+pnpm test:integration      # Build integration tests (190 tests, 14 files)
+pnpm test:e2e              # Playwright E2E (122 tests, 8 projects, Chromium; CI runs 5 of them)
 pnpm test:e2e:browsers     # Opt-in: shared deps + import map E2E in Firefox and WebKit (E2E_BROWSERS=1)
 pnpm test:all              # All vitest tests combined
 ```
@@ -54,7 +56,7 @@ pnpm test:all              # All vitest tests combined
 
 - `src/**/*.test.ts` — Unit tests (co-located with source)
 - `src/server/plugins/__integration__/`, `src/server/shared/__integration__/` — Vite plugin and shared-dependency integration tests (temp dirs, fake packages + real vite.build); part of `pnpm test`
-- `src/__build-integration__/` — Build pipeline integration tests (real playground builds, snapshots, perf). They share the repo's `dist/` with `sail build` (rebuilt only when `_shared/mariner-shared.json` is missing), so every file that builds imports `./production-env` first: builds must match the CLI's whoever made them
+- `src/__build-integration__/` — Build pipeline integration tests (real playground builds, snapshots, perf). They share the repo's `dist/` with `sail build` (rebuilt only when `_shared/mariner-shared.json` is missing), so every file that builds imports `./production-env` first: builds must match the CLI's whoever made them. `build-events` builds a tiny workspace of its own in a temp dir (a failing app, a failing cargo) to check `createBuildServer`'s events and report; `package-build` runs the built CLI (`completion zsh`, `complete -- …`, `build --all --json`, `create` and `doctor --json` in temp workspaces); `create` writes an app of each framework and language with `sail create`'s code into a temp workspace (the frameworks linked from the playground's installs) and builds them for real
 - `e2e/` — Playwright E2E tests (dev server, built output, screenshots, HTML snapshots, dev/build sync, shared fleet, cargo/serve, tailwind-vue, shared dependencies, import map). `built-client` reads `dist/` as `sail build --all` writes it: a `dist/` the integration tests rebuilt has no import map
 
 ### Coverage Exclusions
@@ -66,7 +68,7 @@ Excluded from coverage (untestable without subprocess): CLI commands, workers, w
 - `vite` — peer dependency (`^8`; the code relies on Vite 8's `rolldownOptions`)
 - `typescript` — optional peer (`>=5`), used by type generation
 - Runtime dependencies: `defu` (used in `defineMarinerConfig`), `ajv`, `glob`, `rolldown` and `rolldown-plugin-dts` (type generation; pinned `~0.30` because its next minor drops the TS 7.0 tsgo fallback)
-- CLI deps (commander, chalk, boxen, ora, inquirer, node-forge, semver) — devDependencies, bundled into the CLI by obuild
+- CLI deps (`commander`, `@clack/prompts`, `selfsigned`, `semver`, `@bomb.sh/tab`) — devDependencies, bundled into the CLI by obuild; colors come from Node's `util.styleText`
 - `engines.node`: `^22.18.0 || ^24.11.0 || >=26.0.0`
 - No HTTP framework deps (raw `node:http`)
 

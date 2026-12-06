@@ -1,11 +1,11 @@
 import path from 'node:path'
-import { build } from 'vite'
+import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { MARINER_ENV_PREFIX } from '../../constants'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { normalizePublicUrl } from '../import-map/import-map'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
-import { resolveCargo } from '../plugins/resolve-cargo'
+import { type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
 import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-navigators'
 import { type BuildServerOptions, navigatorNames } from '../options'
@@ -16,11 +16,22 @@ import { findPostcssConfigDir, loadFleetConfigs, mergeFleetExternals, mergeFleet
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { navigatorOutput } from './navigator-output'
 
+export type FleetBuildHooks = {
+  /** Vite's logger for the build: `sail build` reports its lines by app */
+  customLogger?: Logger
+  /** Each app's cargo run (a failure here instead of a warning of the plugin) */
+  onCargo?: (run: CargoRun) => void
+}
+
 /**
  * Builds a shared fleet in one Vite build: every app's navigator is an entry, so code the apps
  * have in common (each other's navigators included) is bundled once, into `dist/{rootBase}/chunks/`.
  */
-export const buildFleet = async (options: BuildServerOptions, group: ResolvedFleetGroup) => {
+export const buildFleet = async (
+  options: BuildServerOptions,
+  group: ResolvedFleetGroup,
+  hooks: FleetBuildHooks = {},
+) => {
   const configs = await loadFleetConfigs(options.env, group.projects)
   const postcssDir = findPostcssConfigDir(group.projects)
 
@@ -39,6 +50,8 @@ export const buildFleet = async (options: BuildServerOptions, group: ResolvedFle
 
   await build({
     appType: 'custom',
+    // With a logger of its own, Rolldown's reporter must not print past it (see QUIET_REPORTER in build.ts)
+    ...(hooks.customLogger && { customLogger: hooks.customLogger, logLevel: 'warn' as const }),
     mode: options.env.mode,
     envPrefix: MARINER_ENV_PREFIX,
     configFile: false,
@@ -54,7 +67,7 @@ export const buildFleet = async (options: BuildServerOptions, group: ResolvedFle
         rootBase: options.rootBase,
       }),
       resolveFleetPublicAssets(group.projects),
-      resolveCargo(appsInBuild),
+      resolveCargo({ ...appsInBuild, onRun: hooks.onCargo }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),
       navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage }),

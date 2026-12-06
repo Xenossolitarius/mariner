@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type http from 'node:http'
+import type { Logger } from 'vite'
 import { FILES } from '../../constants'
 import type { MarinerProject } from '../../setup/setup'
 import { MIME_TYPES } from '../serve/serve'
@@ -28,7 +29,16 @@ export type SharedDevOptions = {
   mode: string
   /** Where development builds and the list of known specifiers are kept (`node_modules/.mariner/shared`) */
   cacheDir: string
+  /** Receives each build, and each failure (printed to stderr without it) */
+  onEvent?: (event: SharedDevEvent) => void
+  /** Vite's logger for the builds */
+  logger?: Logger
 }
+
+/** A package was built (`added`: its new entry points; `reload`: pages had the old build), or could not be */
+export type SharedDevEvent =
+  | { type: 'shared-build'; package: string; added: string[]; ms: number; reload: boolean }
+  | { type: 'shared-error'; package: string; message: string }
 
 export type SharedDev = {
   /** Whether any app shares a dependency */
@@ -43,6 +53,11 @@ export type SharedDev = {
   setReload: (reload: () => void) => void
   /** Builds the packages known from earlier sessions, so first requests are fast */
   warm: () => Promise<void>
+  /**
+   * The packages served, as `name@line` (`vue@3`): the ones the apps' `shared` lists, at the line
+   * installed for them, and any other line an app has imported so far
+   */
+  packages: () => string[]
 }
 
 const parseKey = (key: string) => {
@@ -65,6 +80,20 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
   const specifiersFile = path.join(options.cacheDir, 'specifiers.json')
   const packages = new Map<string, DevPackage>()
   let reload = () => {}
+
+  const failed = (key: string, error: Error) => {
+    if (options.onEvent) options.onEvent({ type: 'shared-error', package: key, message: error.message })
+    else console.error(`[mariner] shared ${key}: ${error.message}`)
+  }
+
+  // What the apps' `shared` lists, at the version installed for each app
+  const declared = new Set<string>()
+  for (const project of options.projects) {
+    for (const name of normalizeShared(project.configFile?.config?.shared).keys()) {
+      const installed = findInstalledPackage(name, project.root)
+      if (installed) declared.add(`${name}@${compatibilityLine(installed.version)}`)
+    }
+  }
 
   const packageFor = (name: string, line: string) => {
     const key = `${name}@${line}`
@@ -104,6 +133,8 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
     if (!source) throw new Error(`Cannot build shared "${key}": no app has it installed`)
     const specifiers = [...pkg.specifiers]
     const replacesServed = pkg.served
+    const added = specifiers.filter((specifier) => !pkg.built?.has(specifier)).sort()
+    const started = performance.now()
     const { resolutions } = await buildSharedPackage({
       name: pkg.name,
       line: pkg.line,
@@ -114,9 +145,17 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       mode: options.mode,
       sharedDir: buildDir,
       minify: false,
+      customLogger: options.logger,
     })
     pkg.built = new Set(specifiers)
     pkg.served = false
+    options.onEvent?.({
+      type: 'shared-build',
+      package: key,
+      added,
+      ms: Math.round(performance.now() - started),
+      reload: replacesServed,
+    })
     for (const resolution of resolutions) learn(resolution)
     if (replacesServed) reload()
   }
@@ -137,7 +176,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
     // Already built without it: rebuild now, before a page asks for it
     if (pkg.built) {
       const key = `${pkg.name}@${pkg.line}`
-      ensureBuilt(key, pkg).catch((error: Error) => console.error(`[mariner] shared ${key}: ${error.message}`))
+      ensureBuilt(key, pkg).catch((error: Error) => failed(key, error))
     }
   }
 
@@ -184,7 +223,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       try {
         await ensureBuilt(key, pkg)
       } catch (error) {
-        console.error(`[mariner] shared ${key}: ${(error as Error).message}`)
+        failed(key, error as Error)
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end((error as Error).message)
         return
       }
@@ -207,10 +246,10 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
 
     warm: async () => {
       await Promise.all(
-        [...packages].map(([key, pkg]) =>
-          ensureBuilt(key, pkg).catch((error: Error) => console.error(`[mariner] shared ${key}: ${error.message}`)),
-        ),
+        [...packages].map(([key, pkg]) => ensureBuilt(key, pkg).catch((error: Error) => failed(key, error))),
       )
     },
+
+    packages: () => [...new Set([...declared, ...packages.keys()])].sort(),
   }
 }

@@ -1,29 +1,61 @@
-import ora from 'ora'
 import type { ConfigEnv } from 'vite'
+import { CliError } from '../errors'
 import {
   ENLISTING_NAVIGATORS,
-  FOUND_FLEET_CONFIG,
-  MARINER_LOADED,
+  FLEET_UNKNOWN_APP,
   NAVIGATORS_FOUND,
   NO_NAVIGATORS_FOUND,
+  NO_NAVIGATORS_HINT,
 } from '../messages'
-import { exit } from './exit'
-import { getMarinerSetup } from '../../setup'
+import { didYouMean } from '../prompt/suggest'
+import { createSpinner, ui } from '../ui'
+import { type FleetConfig, getMarinerSetup, type MarinerOptions } from '../../setup'
 
-export const setup = async ({ mode, command }: ConfigEnv) => {
-  const spinner = ora({ text: ENLISTING_NAVIGATORS }).start()
+/** Fleets naming apps that are not among `names`: a typo in fleet.config.json, or a removed app */
+export const fleetAppProblems = (fleets: FleetConfig | null, names: string[]) =>
+  Object.entries(fleets ?? {}).flatMap(([fleet, entry]) =>
+    entry.apps
+      .filter((app) => !names.includes(app))
+      .map((app) => FLEET_UNKNOWN_APP(fleet, app, didYouMean(app, names))),
+  )
 
-  const config = await getMarinerSetup({ mode, command })
+/** Fleets naming apps the workspace does not have: a typo in fleet.config.json, or a removed app */
+export const unknownFleetApps = ({ projects, global }: MarinerOptions) =>
+  fleetAppProblems(
+    global.fleet,
+    projects.map((project) => project.mariner).filter((name): name is string => !!name),
+  )
 
-  spinner.succeed(MARINER_LOADED)
-  if (config.global.fleet) spinner.succeed(FOUND_FLEET_CONFIG)
+// One discovery per command and mode in a run: the guided flow lists the apps, then the command it runs reuses them
+const discovered = new Map<string, MarinerOptions>()
 
-  if (config.projects.length === 0) {
-    spinner.fail(NO_NAVIGATORS_FOUND)
-    exit()
-  } else {
-    spinner.succeed(NAVIGATORS_FOUND(config.projects))
+/** Forgets earlier discoveries (tests) */
+export const resetDiscovery = () => discovered.clear()
+
+/** Discovers the apps with a spinner, and reports problems in the fleet config */
+export const setup = async ({ mode, command }: ConfigEnv): Promise<MarinerOptions> => {
+  const key = `${command}:${mode}`
+  const known = discovered.get(key)
+  if (known) return known
+
+  const spinner = createSpinner()
+  spinner.start(ENLISTING_NAVIGATORS)
+  let config: MarinerOptions
+  try {
+    config = await getMarinerSetup({ mode, command })
+  } catch (error) {
+    spinner.clear()
+    throw error
   }
 
+  if (config.projects.length === 0) {
+    spinner.clear()
+    throw new CliError(NO_NAVIGATORS_FOUND, NO_NAVIGATORS_HINT)
+  }
+  spinner.stop(NAVIGATORS_FOUND(config.projects, Object.keys(config.global.fleet ?? {})))
+  if (config.global.fleetProblem) ui.warn(config.global.fleetProblem)
+  for (const warning of unknownFleetApps(config)) ui.warn(warning)
+
+  discovered.set(key, config)
   return config
 }

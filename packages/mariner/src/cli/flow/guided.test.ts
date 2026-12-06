@@ -1,0 +1,228 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+
+vi.mock('@clack/prompts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@clack/prompts')>()),
+  select: vi.fn(),
+  autocompleteMultiselect: vi.fn(),
+  confirm: vi.fn(),
+  text: vi.fn(),
+  cancel: vi.fn(),
+}))
+
+vi.mock('../ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../ui')>()),
+  ui: { intro: vi.fn(), outro: vi.fn(), info: vi.fn(), warn: vi.fn(), step: vi.fn() },
+}))
+
+vi.mock('../steps/start', () => ({ start: vi.fn() }))
+vi.mock('../steps/setup', () => ({ setup: vi.fn() }))
+vi.mock('../steps/port', () => ({ isPortFree: vi.fn(), findFreePort: vi.fn() }))
+vi.mock('../prompt/choices', () => ({ readChoices: vi.fn(), saveChoices: vi.fn() }))
+
+import * as clack from '@clack/prompts'
+import { program } from 'commander'
+import '../commands'
+import type { MarinerOptions, MarinerProject } from '../../setup'
+import { readChoices, saveChoices, type Choices } from '../prompt/choices'
+import { isPortFree, findFreePort } from '../steps/port'
+import { setup } from '../steps/setup'
+import { ui } from '../ui'
+import { guidedFlow } from './guided'
+
+const project = (name: string, isValid = true) =>
+  ({ mariner: name, isValid, root: `${process.cwd()}/apps/${name}` }) as MarinerProject
+
+const workspace: MarinerOptions = {
+  projects: [project('app1'), project('app2'), project('shared')],
+  global: { fleet: { vue: { apps: ['app1', 'shared'], mode: 'shared' } } },
+}
+
+const remember = (choices: Choices) => vi.mocked(readChoices).mockReturnValue(choices)
+
+/** The answers clack gives, in order, per prompt kind */
+const answers = ({
+  select = [],
+  apps = [],
+  confirm = [],
+  text = [],
+}: {
+  select?: unknown[]
+  apps?: unknown[][]
+  confirm?: unknown[]
+  text?: unknown[]
+}) => {
+  for (const value of select) vi.mocked(clack.select).mockResolvedValueOnce(value)
+  for (const value of apps) vi.mocked(clack.autocompleteMultiselect).mockResolvedValueOnce(value)
+  for (const value of confirm) vi.mocked(clack.confirm).mockResolvedValueOnce(value as boolean)
+  for (const value of text) vi.mocked(clack.text).mockResolvedValueOnce(value as string)
+}
+
+type Check = (value: string | undefined) => string | Error | undefined | Promise<string | Error | undefined>
+
+/** The validation of the nth text prompt */
+const validatorOf = (call: number) => vi.mocked(clack.text).mock.calls[call][0].validate as Check
+
+const nextTime = () => vi.mocked(ui.outro).mock.calls.at(-1)?.[0]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  remember({ commands: {} })
+  vi.mocked(setup).mockResolvedValue(workspace)
+  vi.mocked(isPortFree).mockResolvedValue(true)
+})
+
+afterEach(() => {
+  delete process.env.SAIL_PORT
+  delete process.env.SAIL_FLEET
+})
+
+describe('guidedFlow', () => {
+  it('asks what to do, which apps and the options, and returns the command line that does it', async () => {
+    answers({ select: ['dev', ''], apps: [['app1', 'app2']], text: ['3001'], confirm: [true] })
+
+    const argv = await guidedFlow(program)
+
+    expect(argv).toEqual(['dev', '-n', 'app1,app2', '-p', '3001', '--https'])
+    expect(nextTime()).toContain('next time: sail dev -n app1,app2 -p 3001 --https')
+    expect(saveChoices).toHaveBeenCalledWith(
+      'dev',
+      { fleet: undefined, all: undefined, navigator: ['app1', 'app2'], port: 3001, https: true },
+      { last: true },
+    )
+    expect(ui.intro).toHaveBeenCalledWith('sail', expect.stringContaining(process.cwd()))
+    expect(vi.mocked(clack.select).mock.calls[0][0]).toMatchObject({
+      message: 'What do you want to do?',
+      initialValue: 'dev',
+    })
+  })
+
+  it('a fleet, and every app, become their flags', async () => {
+    answers({ select: ['build', 'vue'], apps: [['app1', 'shared']], confirm: [false], text: [''] })
+    expect(await guidedFlow(program)).toEqual(['build', '-f', 'vue'])
+
+    answers({ select: ['generate', ''], apps: [['app1', 'app2', 'shared']] })
+    expect(await guidedFlow(program)).toEqual(['generate', '-a'])
+  })
+
+  it('build asks for SSR and the public URL', async () => {
+    answers({ select: ['build', ''], apps: [['app2']], confirm: [true], text: [' https://cdn.example.com '] })
+
+    expect(await guidedFlow(program)).toEqual([
+      'build',
+      '-n',
+      'app2',
+      '--ssr',
+      '--public-url',
+      'https://cdn.example.com',
+    ])
+  })
+
+  it('preselects the last choices: the command, the fleet, the apps and the options', async () => {
+    remember({
+      last: 'build',
+      commands: { build: { fleet: 'vue', navigator: ['app1', 'gone'], ssr: true, publicUrl: 'https://cdn.test' } },
+    })
+    answers({ select: ['build', 'vue'], apps: [['app1']], confirm: [true], text: ['https://cdn.test'] })
+
+    await guidedFlow(program)
+
+    expect(vi.mocked(clack.select).mock.calls[0][0].initialValue).toBe('build')
+    expect(vi.mocked(clack.select).mock.calls[1][0].initialValue).toBe('vue')
+    // A remembered app that no longer exists is dropped
+    expect(vi.mocked(clack.autocompleteMultiselect).mock.calls[0][0].initialValues).toEqual(['app1'])
+    expect(vi.mocked(clack.confirm).mock.calls[0][0].initialValue).toBe(true)
+    expect(vi.mocked(clack.text).mock.calls[0][0].initialValue).toBe('https://cdn.test')
+  })
+
+  it('offers the next free port when the last one is busy, and refuses a busy or invalid one', async () => {
+    remember({ commands: { serve: { port: 4000 } } })
+    vi.mocked(isPortFree).mockImplementation(async (port) => port !== 4000)
+    vi.mocked(findFreePort).mockResolvedValue(4001)
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+    answers({ select: ['serve'], text: ['dist', '4001'] })
+
+    expect(await guidedFlow(program)).toEqual(['serve', '-p', '4001'])
+
+    expect(vi.mocked(clack.text).mock.calls[1][0]).toMatchObject({
+      message: 'Port? (4000 is in use)',
+      initialValue: '4001',
+    })
+    const validate = validatorOf(1)
+    expect(await validate('4000')).toBe('Port 4000 is in use on localhost')
+    expect(await validate('abc')).toContain('whole number')
+    expect(await validate('4002')).toBeUndefined()
+    // serve does not select apps
+    expect(setup).not.toHaveBeenCalled()
+  })
+
+  it('serve and map need an existing build directory', async () => {
+    const exists = vi.spyOn(fs, 'existsSync').mockReturnValue(false)
+    answers({ select: ['map'], text: ['out', ''] })
+
+    expect(await guidedFlow(program)).toEqual(['map', '--dist', 'out'])
+
+    const validate = validatorOf(0)
+    expect(validate('nope')).toBe('No build in nope')
+    exists.mockReturnValue(true)
+    expect(validate('out')).toBeUndefined()
+  })
+
+  it('skips the questions an environment variable answers', async () => {
+    process.env.SAIL_PORT = '4100'
+    process.env.SAIL_FLEET = 'vue'
+    answers({ select: ['dev'], confirm: [false] })
+
+    expect(await guidedFlow(program)).toEqual(['dev'])
+    expect(setup).not.toHaveBeenCalled()
+    expect(clack.text).not.toHaveBeenCalled()
+  })
+
+  it('selects the only app without asking', async () => {
+    vi.mocked(setup).mockResolvedValue({ projects: [project('app1')], global: { fleet: null } })
+    answers({ select: ['generate'] })
+
+    expect(await guidedFlow(program)).toEqual(['generate'])
+    expect(clack.autocompleteMultiselect).not.toHaveBeenCalled()
+  })
+
+  it('offers create first and doctor last; both run as they are, and neither is preselected next time', async () => {
+    remember({ last: 'create', commands: {} })
+    answers({ select: ['create'] })
+
+    expect(await guidedFlow(program)).toEqual(['create'])
+
+    const offered = vi.mocked(clack.select).mock.calls[0][0]
+    expect(offered.options.map((option) => option.value)).toEqual([
+      'create',
+      'dev',
+      'build',
+      'serve',
+      'generate',
+      'map',
+      'doctor',
+    ])
+    expect(offered.initialValue).toBe('dev')
+    // create asks its own questions; nothing to remember here
+    expect(setup).not.toHaveBeenCalled()
+    expect(saveChoices).not.toHaveBeenCalled()
+
+    answers({ select: ['doctor'] })
+    expect(await guidedFlow(program)).toEqual(['doctor'])
+    expect(saveChoices).not.toHaveBeenCalled()
+  })
+
+  it('a canceled prompt exits with 130, remembering nothing', async () => {
+    vi.mocked(clack.select).mockResolvedValueOnce(clack.CANCEL_SYMBOL)
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('exit')
+    }) as never)
+
+    await expect(guidedFlow(program)).rejects.toThrow('exit')
+
+    expect(exit).toHaveBeenCalledWith(130)
+    expect(clack.cancel).toHaveBeenCalledWith('Canceled')
+    expect(saveChoices).not.toHaveBeenCalled()
+    exit.mockRestore()
+  })
+})

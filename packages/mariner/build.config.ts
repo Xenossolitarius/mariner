@@ -54,9 +54,9 @@ export default defineBuildConfig({
   ],
   hooks: {
     // obuild keeps every `#…` import external, meant for a package's own "imports" map. mariner-fe has
-    // none, but chalk (bundled into the CLI) imports `#ansi-styles` / `#supports-color` internally, and
-    // leaving those external broke the published CLI (ERR_PACKAGE_IMPORT_NOT_DEFINED). Let Rolldown
-    // resolve them through chalk's own package.json instead.
+    // none, so a bundled dependency's internal `#…` import left external breaks the published CLI
+    // (ERR_PACKAGE_IMPORT_NOT_DEFINED: chalk's `#ansi-styles` once did). Let Rolldown resolve them
+    // through the dependency's own package.json instead; package-build.integration.test.ts checks dist.
     rolldownConfig(config) {
       if (Array.isArray(config.external)) {
         config.external = config.external.filter((rule) => !(rule instanceof RegExp && rule.source === '^#'))

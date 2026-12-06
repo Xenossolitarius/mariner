@@ -12,6 +12,7 @@ import { findCommonRoot } from '../utils/common-root'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { urlBase } from '../utils/paths'
 import { getServerUrl, type AppRoute } from './dev'
+import { createDevLogger, fleetSource } from './logger'
 
 /** Where a shared fleet's Vite server is mounted: `/{rootBase}/_fleet/{fleet}` */
 export const fleetDevBase = (rootBase: string | undefined, fleet: string) =>
@@ -34,6 +35,13 @@ export const createFleetNavServers = async (
   const configs = await loadFleetConfigs(options.env, group.projects)
   const postcssDir = findPostcssConfigDir(group.projects)
   const fleetBase = fleetDevBase(options.rootBase, group.name)
+  const emit = options.onEvent
+  // One Vite server for the apps: a line goes to the app whose files it names, else to the fleet
+  const source = fleetSource(
+    group.name,
+    commonRoot,
+    group.projects.map((project) => ({ name: project.mariner!, root: project.root })),
+  )
 
   const vite = await createViteServer({
     appType: 'custom',
@@ -43,6 +51,8 @@ export const createFleetNavServers = async (
     configFile: false,
     root: commonRoot,
     publicDir: false,
+    clearScreen: false,
+    customLogger: emit && createDevLogger(source, emit),
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
       ...mergeFleetPlugins(configs),
@@ -54,7 +64,10 @@ export const createFleetNavServers = async (
         rootBase: options.rootBase,
       }),
       resolveFleetPublicAssets(group.projects),
-      resolveCargo({ projects: group.projects }),
+      resolveCargo({
+        projects: group.projects,
+        onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
+      }),
     ],
     optimizeDeps: { entries: group.projects.map((p) => path.join(p.root, p.navigator!)) },
     server: {
@@ -67,6 +80,8 @@ export const createFleetNavServers = async (
   return group.projects.map((project) => {
     const relativeRoot = path.relative(commonRoot, project.root).split(path.sep).join('/')
     return {
+      name: project.mariner!,
+      fleet: group.name,
       base: `${urlBase(options.rootBase)}/${project.mariner}`,
       navigator: project.navigator!,
       vite,

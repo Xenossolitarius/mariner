@@ -1,0 +1,36 @@
+import { program } from 'commander'
+import { MARINER_DESCRIPTION } from '../messages'
+import { styleErr } from '../ui'
+import { cliVersion } from '../version'
+import { ENV } from './options'
+import { helpSection, helpStyles } from './help'
+
+// Configured before any command is added: commands copy these settings when they are created
+program
+  .name('sail')
+  .description(MARINER_DESCRIPTION)
+  .version(cliVersion())
+  // "(Did you mean build?)" after an unknown command or option
+  .showSuggestionAfterError(true)
+  .configureHelp(helpStyles)
+  .configureOutput({ outputError: (text, write) => write(styleErr('red', text)) })
+  .addHelpText(
+    'after',
+    [
+      helpSection('Guided setup', [
+        'Run sail with no arguments in a terminal: it asks what to do (dev, build, serve…), which apps',
+        'and the options, then runs it and prints the command line for next time. Without a terminal,',
+        'plain sail runs the dev server, and no command ever prompts (pass --yes to take the last choices).',
+      ]),
+      helpSection('Environment', [
+        `${Object.values(ENV).join(', ')}`,
+        'set option defaults (a flag wins); NO_COLOR and FORCE_COLOR control colors.',
+      ]),
+      helpSection('Examples', [
+        'sail                     guided setup',
+        'sail dev --all           every app on the dev server',
+        'sail build -n app1,app2  build two apps',
+        'sail dev --help          the options of one command',
+      ]),
+    ].join('\n'),
+  )

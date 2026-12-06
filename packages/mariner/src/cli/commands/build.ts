@@ -1,38 +1,99 @@
-import { program } from 'commander'
-import { selectionOptions, threadsOption, type SelectionOptions } from './options'
-import { STARTING_BUILD, INVALID_OPTION } from '../messages'
-import { normalizePublicUrl } from '../../server/import-map/import-map'
-import { configure } from '../steps/configure'
+import { program, type Command } from 'commander'
 import { createBuildServer } from '../../server/build'
+import type { BuildReport } from '../../server/build/events'
+import { normalizePublicUrl } from '../../server/import-map/import-map'
+import { CliError } from '../errors'
+import { INVALID_PUBLIC_URL_HINT } from '../messages'
+import { createSession, wrapUp } from '../prompt/session'
+import { configure } from '../steps/configure'
+import { onExit } from '../steps/exit'
+import { isInteractive, writeStdout } from '../ui'
+import { addExamples } from './help'
+import {
+  commandEnv,
+  jsonOption,
+  publicUrlOption,
+  selectionOptions,
+  threadsOption,
+  yesOption,
+  type SelectionOptions,
+} from './options'
 
-type BuildCommandOptions = SelectionOptions & { ssr?: true; publicUrl?: string; threads?: number }
+export type BuildCommandOptions = SelectionOptions & {
+  ssr?: true
+  publicUrl?: string
+  threads?: number
+  json?: true
+}
 
-threadsOption(selectionOptions(program.command('build')))
-  .description('Build Micro Frontends')
-  .option('--ssr', 'Build for SSR mode (cargo runs per-request on the serve server)')
-  .option(
-    '--public-url <url>',
-    'Origin the files are served from (https://cdn.example.com), for the import map and CSS asset URLs',
-  )
-  .action(async (options: BuildCommandOptions) => {
-    try {
-      normalizePublicUrl(options.publicUrl) // a bad URL fails now, not after the build
-    } catch (error) {
-      console.error(INVALID_OPTION((error as Error).message))
-      process.exitCode = 1
-      return
-    }
+/** `--public-url` must be an origin: a bad one fails before anything is built or written */
+export const checkPublicUrl = (publicUrl?: string) => {
+  try {
+    normalizePublicUrl(publicUrl)
+  } catch (error) {
+    throw new CliError((error as Error).message, INVALID_PUBLIC_URL_HINT, { cause: error })
+  }
+}
 
-    const env = { command: 'build', mode: options.mode ?? 'production' } as const
-    const apps = await configure(env, options)
+/** `--json`: the report as one JSON document on stdout (the only thing there), with a newline */
+export const jsonReport = (report: BuildReport) => `${JSON.stringify(report, null, 2)}\n`
 
-    console.log(STARTING_BUILD)
-    await createBuildServer({
+/** The exit code of a build: 1 when anything failed */
+export const buildExitCode = (report: BuildReport) => (report.ok ? 0 : 1)
+
+export const build = async (options: BuildCommandOptions, command: Command) => {
+  checkPublicUrl(options.publicUrl)
+
+  const session = createSession(command, options)
+  const env = commandEnv('build', options.mode)
+  const apps = await configure(env, options, session)
+  wrapUp(session, command)
+
+  // A live task list in a terminal; plain lines otherwise, and on stderr with --json (stdout is reserved).
+  // A chunk of its own: the other commands do not load it
+  const { createBuildPrinter } = await import('../progress/build')
+  const printer = createBuildPrinter({
+    live: !options.json && isInteractive(),
+    stdout: options.json ? process.stderr : process.stdout,
+  })
+  const stopOnExit = onExit(() => printer.stop())
+  let report: BuildReport
+  try {
+    report = await createBuildServer({
       ...apps,
       env,
       rootBase: options.rootBase,
       ssr: options.ssr,
       publicUrl: options.publicUrl,
       threads: options.threads,
+      onEvent: printer.event,
     })
-  })
+  } catch (error) {
+    printer.stop()
+    throw error
+  } finally {
+    stopOnExit()
+  }
+
+  printer.finish(report)
+  if (options.json) writeStdout(jsonReport(report))
+  process.exitCode = buildExitCode(report)
+}
+
+const command = program.command('build').description('Build Micro Frontends')
+selectionOptions(command)
+threadsOption(command)
+command.option('--ssr', 'Build for SSR mode (cargo runs per-request on the serve server)')
+publicUrlOption(
+  command,
+  'Origin the files are served from (https://cdn.example.com), for the import map and CSS asset URLs',
+)
+jsonOption(command, 'Print the build report as JSON on stdout (the progress goes to stderr), for CI')
+yesOption(command)
+addExamples(command, [
+  ['sail build', 'pick the fleet and apps (in a terminal)'],
+  ['sail build --all', 'every app, into dist/'],
+  ['sail build -n app1 --ssr', 'one app, cargo per request on sail serve'],
+  ['sail build --all --public-url https://cdn.example.com', 'absolute URLs in the import map and CSS'],
+  ['sail build --all --json > build.json', 'the report for CI: apps, sizes, warnings, shared, import map'],
+]).action(build)

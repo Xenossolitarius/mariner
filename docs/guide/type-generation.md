@@ -84,6 +84,8 @@ Type generation uses the same worker pool as the build system:
 - Each worker generates the declarations for one app independently
 - Apps are processed in parallel for speed
 
+In a terminal, `sail generate` shows the same live task list as [`sail build`](./building#progress-and-summary): a row per app as it ends (`✔ app1  820 ms`), JavaScript apps listed as skipped, a failed app with its output and error. Every app runs even when one fails; `.mariner/mariner.d.ts` is then left as it was and the exit code is `1`. Without a terminal it prints plain lines (`done     app1     820 ms`), failures on stderr.
+
 ## TypeScript Configuration
 
 Type generation uses the TypeScript installed in your project: TypeScript 5.x or 6.x (via `tsc`) or TypeScript 7 (via `tsgo`).
@@ -130,6 +132,8 @@ Re-run `sail generate` when:
 - Changing a navigator's exports (adding, removing, or renaming exports)
 - Changing the types of existing exports
 - Switching a navigator from `.js` to `.ts`
+
+In `sail dev`, <kbd>t</kbd> does it for the apps that run; [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
 
 You do **not** need to re-run when:
 

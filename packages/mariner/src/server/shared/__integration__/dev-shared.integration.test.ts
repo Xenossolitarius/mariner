@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { MarinerProject } from '../../../setup/setup'
-import { createSharedDev, type SharedDev } from '../dev-shared'
+import { createSharedDev, type SharedDev, type SharedDevEvent } from '../dev-shared'
 import { normalizeShared } from '../packages'
 import { callResolveId } from '../../plugins/__integration__/hooks'
 
@@ -114,6 +114,39 @@ describe('createSharedDev', () => {
     const extra = await request('/_shared/lib@1/extra.js')
     expect(extra.status).toBe(200)
     expect(reloads).toBe(1)
+  })
+
+  it('reports each build (its new entry points, time, reload) and lists the packages served', async () => {
+    const events: SharedDevEvent[] = []
+    dev = createSharedDev({
+      projects: [project],
+      mode: 'development',
+      cacheDir,
+      onEvent: (event) => events.push(event),
+    })
+    dev.setReload(() => reloads++)
+    // Known from the apps' `shared` and what is installed, before anything is built
+    expect(dev.packages()).toEqual(['lib@1'])
+
+    resolveInApp('lib')
+    await request('/_shared/lib@1/index.js')
+    resolveInApp('lib/extra')
+    await request('/_shared/lib@1/extra.js')
+
+    expect(events).toEqual([
+      { type: 'shared-build', package: 'lib@1', added: ['lib'], ms: expect.any(Number), reload: false },
+      { type: 'shared-build', package: 'lib@1', added: ['lib/extra'], ms: expect.any(Number), reload: true },
+    ])
+  })
+
+  it('reports a package that cannot be built', async () => {
+    const events: SharedDevEvent[] = []
+    const broken = { ...project, root: path.join(root, 'missing') } as MarinerProject
+    dev = createSharedDev({ projects: [broken], mode: 'development', cacheDir, onEvent: (event) => events.push(event) })
+
+    expect(dev.packages()).toEqual([])
+    expect((await request('/_shared/lib@1/index.js')).status).toBe(500)
+    expect(events).toEqual([{ type: 'shared-error', package: 'lib@1', message: expect.stringContaining('lib@1') }])
   })
 
   it('warms the packages an earlier session knew, so no request waits and nothing reloads', async () => {

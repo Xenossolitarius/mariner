@@ -1,15 +1,46 @@
-import { program } from 'commander'
-import { selectionOptions, threadsOption, type SelectionOptions } from './options'
-import { GENERATING_TYPES } from '../messages'
-import { configure } from '../steps/configure'
+import { program, type Command } from 'commander'
 import { createTypeGeneratorServer } from '../../server/generate-types'
+import type { GenerateReport } from '../../server/generate-types/events'
+import { createSession, wrapUp } from '../prompt/session'
+import { configure } from '../steps/configure'
+import { onExit } from '../steps/exit'
+import { isInteractive } from '../ui'
+import { addExamples } from './help'
+import { commandEnv, selectionOptions, threadsOption, yesOption, type SelectionOptions } from './options'
 
-threadsOption(selectionOptions(program.command('generate')))
-  .description('Generates microfrontend types')
-  .action(async (options: SelectionOptions & { threads?: number }) => {
-    const env = { command: 'serve', mode: options.mode ?? 'development' } as const
-    const apps = await configure(env, options)
+export const generate = async (options: SelectionOptions & { threads?: number }, command: Command) => {
+  const session = createSession(command, options)
+  const env = commandEnv('generate', options.mode)
+  const apps = await configure(env, options, session)
+  wrapUp(session, command)
 
-    console.log(GENERATING_TYPES)
-    await createTypeGeneratorServer({ ...apps, env, rootBase: options.rootBase, threads: options.threads })
-  })
+  const { createGeneratePrinter } = await import('../progress/generate')
+  const printer = createGeneratePrinter({ live: isInteractive() })
+  const stopOnExit = onExit(() => printer.stop())
+  let report: GenerateReport
+  try {
+    report = await createTypeGeneratorServer({
+      ...apps,
+      env,
+      rootBase: options.rootBase,
+      threads: options.threads,
+      onEvent: printer.event,
+    })
+  } catch (error) {
+    printer.stop()
+    throw error
+  } finally {
+    stopOnExit()
+  }
+  printer.finish(report)
+  if (!report.ok) process.exitCode = 1
+}
+
+const command = program.command('generate').description('Generates microfrontend types')
+selectionOptions(command)
+threadsOption(command)
+yesOption(command)
+addExamples(command, [
+  ['sail generate --all', '.mariner/mariner.d.ts for every TypeScript navigator'],
+  ['sail generate -n app1,shared', 'only these apps'],
+]).action(generate)

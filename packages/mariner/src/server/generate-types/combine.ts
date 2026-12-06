@@ -29,24 +29,31 @@ const moduleBlock = (app: string, declarations: string) => {
   return `declare module '${NAVIGATOR_MODULE_PREFIX}${app}' {\n\n${body}\n}`
 }
 
-/** Combines each app's `.mariner/<app>/index.d.ts` into `.mariner/mariner.d.ts`, then removes the app dirs */
-export const generateMarinerTypeFile = async () => {
+/**
+ * Combines each app's `.mariner/<app>/index.d.ts` into `.mariner/mariner.d.ts`, then removes the app
+ * dirs. `log` gets the outcome; resolves with the file and the apps in it (null when there were none)
+ */
+export const generateMarinerTypeFile = async (
+  log: (message: string) => void = console.log,
+): Promise<{ file: string; apps: string[] } | null> => {
   const typeDir = path.join(process.cwd(), FILES.typeDir)
 
   const apps = await findAppTypeDirs(typeDir)
   if (apps.length === 0) {
-    console.log('Error: No types generated')
-    return
+    log('Error: No types generated')
+    return null
   }
 
   const blocks: string[] = []
   for (const app of apps) {
     blocks.push(moduleBlock(app, await fs.readFile(path.join(typeDir, app, INDEX_DTS), 'utf-8')))
   }
-  await fs.writeFile(path.join(typeDir, FILES.typeFile), blocks.join('\n'))
+  const file = path.join(typeDir, FILES.typeFile)
+  await fs.writeFile(file, blocks.join('\n'))
 
   for (const app of apps) {
     await fs.rm(path.join(typeDir, app), { recursive: true })
   }
-  console.log('Mariner type file generated successfully.')
+  log('Mariner type file generated successfully.')
+  return { file, apps }
 }

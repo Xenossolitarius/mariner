@@ -1,48 +1,55 @@
 import { program } from 'commander'
+import fs from 'node:fs'
 import path from 'node:path'
 import {
   composeImportMap,
-  normalizePublicUrl,
   importMapProblems,
   importMapWarnings,
   writeImportMap,
 } from '../../server/import-map/import-map'
 import { indexSharedDir } from '../../server/shared/shared-dir'
-import { IMPORT_MAP_WRITTEN, IMPORT_MAP_PROBLEMS, IMPORT_MAP_WARNINGS, INVALID_OPTION } from '../messages'
-import { normalizeRootBase } from './options'
+import { CliError } from '../errors'
+import {
+  IMPORT_MAP_PROBLEMS,
+  IMPORT_MAP_PROBLEMS_HINT,
+  IMPORT_MAP_WARNINGS,
+  IMPORT_MAP_WRITTEN,
+  NO_BUILD,
+  NO_BUILD_HINT,
+  NO_BUILT_NAVIGATORS,
+} from '../messages'
+import { ui } from '../ui'
+import { checkPublicUrl } from './build'
+import { addExamples } from './help'
+import { distOption, publicUrlOption, rootBaseDefaultOption } from './options'
 
-program
+export const map = async (options: { rootBase: string; publicUrl?: string; dist: string }) => {
+  const distRoot = path.resolve(options.dist, options.rootBase)
+  checkPublicUrl(options.publicUrl) // a bad URL fails before anything is written
+  if (!fs.existsSync(distRoot))
+    throw new CliError(NO_BUILD(path.relative(process.cwd(), distRoot) || '.'), NO_BUILD_HINT)
+
+  // A dist dir merged from separate builds: index the shared packages it now holds
+  await indexSharedDir(distRoot)
+  const result = composeImportMap({ distRoot, rootBase: options.rootBase, publicUrl: options.publicUrl })
+
+  if (result.apps.length === 0) throw new CliError(NO_BUILT_NAVIGATORS(distRoot), NO_BUILD_HINT)
+  const problems = importMapProblems(result)
+  if (problems.length > 0) throw new CliError(IMPORT_MAP_PROBLEMS(problems), IMPORT_MAP_PROBLEMS_HINT)
+
+  const warnings = importMapWarnings(result)
+  if (warnings.length > 0) ui.warn(IMPORT_MAP_WARNINGS(warnings))
+  await writeImportMap(distRoot, result.map)
+  ui.outro(IMPORT_MAP_WRITTEN(path.relative(process.cwd(), distRoot) || '.', result))
+}
+
+const command = program
   .command('map')
   .description('Write the import map (importmap.json, importmap.js) for built Micro Frontends')
-  .option('-b, --rootBase <base>', 'Base path the navigators are served from', normalizeRootBase, '')
-  .option('--public-url <url>', 'Origin the files are served from (https://cdn.example.com)')
-  .option('--dist <dir>', 'Dist directory', 'dist')
-  .action(async (options: { rootBase: string; publicUrl?: string; dist: string }) => {
-    const distRoot = path.resolve(options.dist, options.rootBase)
-    let result: ReturnType<typeof composeImportMap>
-    try {
-      normalizePublicUrl(options.publicUrl) // a bad URL fails before anything is written
-      // A dist dir merged from separate builds: index the shared packages it now holds
-      await indexSharedDir(distRoot)
-      result = composeImportMap({ distRoot, rootBase: options.rootBase, publicUrl: options.publicUrl })
-    } catch (error) {
-      console.error(INVALID_OPTION((error as Error).message))
-      process.exitCode = 1
-      return
-    }
-    if (result.apps.length === 0) {
-      console.error(INVALID_OPTION(`No built navigators in ${distRoot}: run sail build first`))
-      process.exitCode = 1
-      return
-    }
-    const problems = importMapProblems(result)
-    if (problems.length > 0) {
-      console.error(IMPORT_MAP_PROBLEMS(problems))
-      process.exitCode = 1
-      return
-    }
-    const warnings = importMapWarnings(result)
-    if (warnings.length > 0) console.warn(IMPORT_MAP_WARNINGS(warnings))
-    await writeImportMap(distRoot, result.map)
-    console.log(IMPORT_MAP_WRITTEN(path.relative(process.cwd(), distRoot) || '.', result))
-  })
+rootBaseDefaultOption(command, 'Base path the navigators are served from')
+publicUrlOption(command, 'Origin the files are served from (https://cdn.example.com)')
+distOption(command)
+addExamples(command, [
+  ['sail map', 'the map for dist/'],
+  ['sail map --dist dist --rootBase mfe --public-url https://cdn.example.com', 'a merged dist, served from a CDN'],
+]).action(map)

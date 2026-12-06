@@ -36,7 +36,15 @@ describe('loadMarinerConfigFile', () => {
 
     await loadMarinerConfigFile(config, '/my/project')
 
-    expect(loadConfigFromFile).toHaveBeenCalledWith(config, '/my/project/mariner.config', '/my/project')
+    expect(loadConfigFromFile).toHaveBeenCalledWith(config, '/my/project/mariner.config', '/my/project', undefined)
+  })
+
+  it("passes a log level: 'silent' leaves a failure to the caller", async () => {
+    const config = { command: 'serve' as const, mode: 'development' }
+
+    await loadMarinerConfigFile(config, '/my/project', 'silent')
+
+    expect(loadConfigFromFile).toHaveBeenCalledWith(config, '/my/project/mariner.config', '/my/project', 'silent')
   })
 
   it('returns the result from loadConfigFromFile', async () => {

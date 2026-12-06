@@ -50,14 +50,18 @@ type ResolveCargoOptions = {
   projects: MarinerProject[]
   ssr?: boolean
   rootBase?: string
+  onRun?: (run: CargoRun) => void
 }
+
+type CargoRun = { app: string; ms: number; error?: string }
 ```
 
-| Field      | Type               | Description                                                                                   |
-| ---------- | ------------------ | --------------------------------------------------------------------------------------------- |
-| `projects` | `MarinerProject[]` | Projects to scan for `cargo.ts` files                                                         |
-| `ssr`      | `boolean`          | When `true`, cargo is imported from `/{rootBase}/{appname}/cargo-data.js` instead of baked in |
-| `rootBase` | `string`           | Base path the navigators are served from, for the `cargo-data.js` URL                         |
+| Field      | Type                      | Description                                                                                               |
+| ---------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `projects` | `MarinerProject[]`        | Projects to scan for `cargo.ts` files                                                                     |
+| `ssr`      | `boolean`                 | When `true`, cargo is imported from `/{rootBase}/{appname}/cargo-data.js` instead of baked in             |
+| `rootBase` | `string`                  | Base path the navigators are served from, for the `cargo-data.js` URL                                     |
+| `onRun`    | `(run: CargoRun) => void` | Called after each cargo run with its app and time; a failure comes as `error` instead of a plugin warning |
 
 ### Plugin hooks
 
