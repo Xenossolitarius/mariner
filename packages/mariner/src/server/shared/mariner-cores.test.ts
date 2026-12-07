@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CORE_SUBPATHS, isCoreSpecifier, MARINER_FE, withCompanions } from './mariner-cores'
+import { CORE_SUBPATHS, installedCores, isCoreSpecifier, MARINER_FE, withCompanions } from './mariner-cores'
 
 describe("mariner-fe's cores", () => {
   it('are Lighthouse and Helm; any other path of mariner-fe stays bundled', () => {
@@ -19,5 +19,13 @@ describe("mariner-fe's cores", () => {
     ])
     expect(withCompanions('mariner-fe', ['mariner-fe/lighthouse'])).toEqual(['mariner-fe/lighthouse'])
     expect(withCompanions('vue', ['vue'])).toEqual(['vue'])
+  })
+
+  it('installedCores: the cores an installed mariner-fe exports, what sail dev builds together', () => {
+    const exports = { './lighthouse': './lighthouse.mjs', './helm': './helm.mjs', './navigator': './navigator.mjs' }
+    expect(installedCores({ exports })).toEqual(['mariner-fe/lighthouse', 'mariner-fe/helm'])
+    expect(installedCores({ exports: { './lighthouse': './lighthouse.mjs' } })).toEqual(['mariner-fe/lighthouse'])
+    expect(installedCores({ exports: './index.mjs' })).toEqual([])
+    expect(installedCores({})).toEqual([])
   })
 })

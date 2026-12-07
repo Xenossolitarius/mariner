@@ -6,7 +6,7 @@ import { FILES } from '../../constants'
 import type { MarinerProject } from '../../setup/setup'
 import { MIME_TYPES } from '../utils/mime'
 import { buildSharedPackage, pickSource, type PackageSource } from './build-shared'
-import { isCoreSpecifier, MARINER_FE } from './mariner-cores'
+import { installedCores, isCoreSpecifier, MARINER_FE } from './mariner-cores'
 import { compatibilityLine, findInstalledPackage, mergeShared, normalizeShared, parseSpecifier } from './packages'
 import { resolveShared, type ResolveSharedPlugin, type SharedResolution, withoutMarinerFe } from './resolve-shared'
 import { urlBase } from '../utils/paths'
@@ -112,6 +112,11 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
         const lists = name === MARINER_FE || normalizeShared(project.configFile?.config?.shared).has(name)
         if (lists) addSource(pkg, project.root, project)
       }
+      // mariner-fe's cores in one build: a core learned after the other was served would rebuild the package and
+      // reload every page (the first session after an upgrade, every fresh checkout)
+      const source = name === MARINER_FE ? pickSource(pkg.sources) : undefined
+      const installed = source && findInstalledPackage(MARINER_FE, source.dir)
+      for (const specifier of installed ? installedCores(installed.packageJson) : []) pkg.specifiers.add(specifier)
     }
     return pkg
   }
@@ -178,9 +183,14 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
 
   const learn = (resolution: Pick<SharedResolution, 'name' | 'line' | 'specifier' | 'fromDir'>) => {
     if (!servedSpecifier(resolution.name, resolution.specifier)) return
+    const known = packages.has(`${resolution.name}@${resolution.line}`)
     const pkg = packageFor(resolution.name, resolution.line)
     addSource(pkg, resolution.fromDir)
-    if (pkg.specifiers.has(resolution.specifier)) return
+    if (pkg.specifiers.has(resolution.specifier)) {
+      // A new package that already had it (mariner-fe's cores): remembered, so the next session warms it
+      if (!known) persist()
+      return
+    }
     pkg.specifiers.add(resolution.specifier)
     persist()
     // Already built without it: rebuild now, before a page asks for it

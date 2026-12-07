@@ -13,6 +13,13 @@ export const CORE_SUBPATHS: readonly string[] = [LIGHTHOUSE_SUBPATH, HELM_SUBPAT
 /** A specifier of mariner-fe that is shared: one of the cores (any other path of it stays bundled) */
 export const isCoreSpecifier = (specifier: string) => specifier === LIGHTHOUSE_SPECIFIER || specifier === HELM_SPECIFIER
 
+/** The cores an installed mariner-fe has (its package.json's `exports`), as specifiers */
+export const installedCores = (packageJson: Record<string, unknown>): string[] => {
+  const exports = packageJson.exports
+  if (!exports || typeof exports !== 'object') return []
+  return CORE_SUBPATHS.filter((subpath) => `./${subpath}` in exports).map((subpath) => `${MARINER_FE}/${subpath}`)
+}
+
 /**
  * The specifiers a build of a shared package makes entries of: mariner-fe's Helm comes with Lighthouse's entry, which
  * Helm imports, so the page's Lighthouse is the one module both load (and a host page's map can name it)

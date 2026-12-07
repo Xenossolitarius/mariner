@@ -249,4 +249,31 @@ describe("createSharedDev: Helm's core, importing Lighthouse's", () => {
     const lighthousePointer = (await request('/_shared/mariner-fe@3/lighthouse.js')).body
     expect(/"\.\/(lighthouse-[\w-]+\.js)"/.exec(lighthousePointer)![1]).toBe(shared)
   })
+
+  it('builds both cores at once: Helm imported after Lighthouse was served rebuilds nothing and reloads no page', async () => {
+    const events: SharedDevEvent[] = []
+    dev = createSharedDev({ projects: [app], mode: 'development', cacheDir, onEvent: (event) => events.push(event) })
+    dev.setReload(() => reloads++)
+    const plugin = dev.plugin([app], new Map())
+    const importer = path.join(rtRoot, 'navigator.js')
+    // A first session (no specifiers remembered): one app's Lighthouse is served before another app imports Helm
+    callResolveId(plugin, 'mariner-fe/lighthouse', importer, {})
+    expect((await request('/_shared/mariner-fe@3/lighthouse.js')).status).toBe(200)
+    callResolveId(plugin, 'mariner-fe/helm', importer, {})
+    expect((await request('/_shared/mariner-fe@3/helm.js')).status).toBe(200)
+    expect(events).toEqual([
+      {
+        type: 'shared-build',
+        package: 'mariner-fe@3',
+        added: ['mariner-fe/helm', 'mariner-fe/lighthouse'],
+        ms: expect.any(Number),
+        reload: false,
+      },
+    ])
+    expect(reloads).toBe(0)
+    // Remembered, so the next session warms both
+    expect(JSON.parse(fs.readFileSync(path.join(cacheDir, 'specifiers.json'), 'utf-8'))).toEqual({
+      'mariner-fe@3': ['mariner-fe/helm', 'mariner-fe/lighthouse'],
+    })
+  })
 })
