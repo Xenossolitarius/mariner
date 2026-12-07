@@ -9,6 +9,7 @@ import {
   isNamesOnlyImportMap,
   islandNoteOf,
   islandRecordOf,
+  lighthouseEntryOf,
   mapRoot,
   namesOnlyMapApps,
   OVERRIDES_MARKER,
@@ -133,6 +134,35 @@ describe('the names-only importmap.js', () => {
     })
     // Without currentScript (a module, run by hand): the dir's path on the page's origin
     expect(run(namesOnly()).map.imports['navigator:app1']).toBe('https://www.example.com/cdn/app1/navigator.js')
+  })
+
+  it('maps mariner-fe/lighthouse to the core the apps pin, next to the script, when the dir has one', () => {
+    const source = createNamesOnlyImportMapScript({
+      apps: ['app1'],
+      lighthouse: '_shared/mariner-fe@2/lighthouse-Ab12Cd34.js',
+      fallback: '/cdn/',
+    })
+    expect(run(source, { src: SRC }).map.imports).toEqual({
+      'navigator:app1': 'https://mfe.example.com/cdn/app1/navigator.js',
+      'mariner-fe/lighthouse': 'https://mfe.example.com/cdn/_shared/mariner-fe@2/lighthouse-Ab12Cd34.js',
+    })
+    // The apps it names are read as before (doctor, sail check)
+    expect(namesOnlyMapApps(source)).toEqual(['app1'])
+    expect(run(namesOnly(), { src: SRC }).map.imports).not.toHaveProperty('mariner-fe/lighthouse')
+  })
+
+  it("lighthouseEntryOf: the core's hashed module in the shared dir, the newest line of a merged dir; else null", () => {
+    const core = (line: string) => ({
+      name: 'mariner-fe',
+      line,
+      entries: { 'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse-${line}.js` },
+    })
+    const vue = { name: 'vue', line: '3', entries: { vue: 'vue@3/index-x.js' } }
+    expect(lighthouseEntryOf([vue, core('2')])).toBe('mariner-fe@2/lighthouse-2.js')
+    expect(lighthouseEntryOf([core('10'), core('2'), core('9')])).toBe('mariner-fe@10/lighthouse-10.js')
+    expect(lighthouseEntryOf([vue])).toBeNull()
+    // A build of mariner-fe without the core's entry (none is made, but a hand-made dir might have one)
+    expect(lighthouseEntryOf([{ name: 'mariner-fe', line: '3', entries: {} }])).toBeNull()
   })
 
   it('without releases (overrides off) has no release list and never reads ?mariner= or the tab', () => {

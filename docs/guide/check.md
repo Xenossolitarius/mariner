@@ -108,6 +108,50 @@ The JSON report (`CheckReport`, a type `mariner-fe` exports):
 
 It is a warning: the build still succeeds, since the importing app may be rebuilt next. `sail doctor`'s `exports` check (in its Build group) does the same for the dist dir it looks at.
 
+## Lighthouse
+
+[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest (from its code: `lighthouse(key, init)` creates, without an `init` reads, `owner: true` owns, `emit` emits, `on`/`useLighthouseEvent` listen):
+
+```json
+{
+  "name": "app1",
+  "lighthouse": {
+    "creates": ["cart"],
+    "reads": ["cart"],
+    "owns": ["cart"],
+    "emits": ["cart:add"],
+    "listens": ["cart:clear"]
+  }
+}
+```
+
+`sail check` compares the versions a page may run together (the same pairs as the imports):
+
+- **Two owners of one slice** fail the check (exit 1): on a page with both, the second claim is refused, and its app's writes with it
+- **A slice read that no app creates or owns**, and **an event listened to that no app emits**, are warnings: fine when the host page does it. An app whose keys the build could not read (a key computed at run time) is `dynamic` in its manifest and silences these warnings
+
+```text
+✓ Every import is exported: 6 pairs of 8 apps checked; Lighthouse: 1 slice and 2 events of 2 apps, one owner at most each
+```
+
+```text
+Error: app2 and app1 both own the Lighthouse slice "cart": on a page with both, the second claim is refused, and its app's writes with it
+Warning: app3 reads the Lighthouse slice "user", which no app creates (fine if the host page creates it)
+```
+
+`--json` adds `lighthouse` (when a manifest records any):
+
+| Field      | Meaning                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| `apps`     | `{ app, version, origin }` of each version whose manifest records Lighthouse usage                      |
+| `slices`   | Slices they name                                                                                        |
+| `events`   | Events they name                                                                                        |
+| `problems` | `{ key, owners: [version, version] }`: a slice two of them own                                          |
+| `warnings` | `{ app, version, origin, kind, key }`, `kind` being `not-created` (a slice) or `not-emitted` (an event) |
+| `dynamic`  | Versions with keys the build could not read                                                             |
+
+`sail build` warns `lighthouse-owner` on an app it built that owns a slice another app of the dir owns (`▲ owns the Lighthouse slice "cart", which app1 owns too: …`). With `--types` (below), the declarations of each slice and event two apps both declare are compared too.
+
 ## Types
 
 A name can stay exported and still break its importers: `formatPrice(cents: number)` becoming `formatPrice(price: { cents, currency })` loads fine and fails at run time. `--types` compares each name imported with the type its importer was built against.
@@ -169,6 +213,20 @@ What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 | `skipped`    | `{ app, version, origin, reason, provider?, name? }`, `reason` being `no-declarations`, `not-built-against` or `not-declared`                       |
 
 With `--against` a URL, the declarations are fetched from `{url}/{app}/{file}` as the manifest names them (the release index gives each release's).
+
+### Lighthouse Types
+
+Apps type [Lighthouse](./lighthouse#types) slices and events with `declare global { interface MarinerState { … } interface MarinerEvents { … } }`, which the declarations carry. For each slice or event two apps' versions both declare (the pairs above), `--types` checks that each declaration is assignable to the other: app1's `cart: { items: string[] }` and app2's `cart: { items: number[] }` fail, naming both apps and the key:
+
+```text
+Error: app2 and app1 declare the Lighthouse slice "cart" (MarinerState) with types not assignable to each other:
+  Type '{ items: number[]; }' is not assignable to type '{ items: string[]; }'.
+    Types of property 'items' are incompatible.
+      Type 'number[]' is not assignable to type 'string[]'.
+        Type 'number' is not assignable to type 'string'.
+```
+
+`--json`'s `types` has `lighthouse: { checked, keys }`, and such a problem has `lighthouse: 'MarinerState' | 'MarinerEvents'` with the key as `name`; `sail build --types` warns `breaking-type`.
 
 ### In `sail build --types`
 

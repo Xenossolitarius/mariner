@@ -52,6 +52,18 @@
       "types": "./dist/island/index.d.mts",
       "import": "./dist/island/index.mjs"
     },
+    "./lighthouse": {
+      "types": "./dist/lighthouse/index.d.mts",
+      "import": "./dist/lighthouse/index.mjs"
+    },
+    "./lighthouse/vue": {
+      "types": "./dist/lighthouse/vue.d.mts",
+      "import": "./dist/lighthouse/vue.mjs"
+    },
+    "./lighthouse/react": {
+      "types": "./dist/lighthouse/react.d.mts",
+      "import": "./dist/lighthouse/react.mjs"
+    },
     "./plugins": {
       "types": "./dist/server/plugins/index.d.mts",
       "import": "./dist/server/plugins/index.mjs"
@@ -106,6 +118,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "^5.1.2",
+    "alien-signals": "3.2.1",
     "commander": "^15.1.0",
     "es-module-shims": "2.8.4",
     "jsdom": "^31.0.1",

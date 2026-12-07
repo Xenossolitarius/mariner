@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeEach, afterAll, onTestFinished } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +6,7 @@ import path from 'node:path'
 import type { MarinerProject } from '../../../setup/setup'
 import { createSharedDev, type SharedDev, type SharedDevEvent } from '../dev-shared'
 import { normalizeShared } from '../packages'
-import { callResolveId } from '../../plugins/__integration__/hooks'
+import { callResolveId, filteredOut } from '../../plugins/__integration__/hooks'
 
 // The dev shared dir against a fake ESM package (lib 1.4.0 with a `lib/extra` subpath) and real builds
 
@@ -77,11 +77,9 @@ beforeEach(() => {
 })
 
 describe('createSharedDev', () => {
-  it('is enabled when an app shares something, and claims the shared dir', () => {
-    expect(dev.enabled).toBe(true)
+  it('claims the shared dir', () => {
     expect(dev.matches('/_shared/lib@1/index.js')).toBe(true)
     expect(dev.matches('/app/navigator.js')).toBe(false)
-    expect(createSharedDev({ projects: [], mode: 'development', cacheDir }).enabled).toBe(false)
   })
 
   it('builds a package when first requested and serves its pointer and module', async () => {
@@ -171,5 +169,48 @@ describe('createSharedDev', () => {
     resolveInApp('lib')
     expect((await request('/_shared/lib@1/missing.js')).status).toBe(404)
     expect((await request('/_shared/lib@1/..%2F..%2Fspecifiers.json')).status).toBe(404)
+  })
+})
+
+describe("createSharedDev: Lighthouse's core, shared without listing it", () => {
+  // A fake mariner-fe 3.1.0: the core reads NODE_ENV (as the real one does: development's checks)
+  const lhRoot = path.join(root, 'lh-app')
+  write(path.join(lhRoot, 'node_modules/mariner-fe/package.json'), {
+    name: 'mariner-fe',
+    version: '3.1.0',
+    type: 'module',
+    exports: { './lighthouse': './lighthouse.js', './navigator': './navigator.js' },
+  })
+  write(
+    path.join(lhRoot, 'node_modules/mariner-fe/lighthouse.js'),
+    'export const mode = process.env.NODE_ENV\nexport const forApp = (app) => ({ app })\n',
+  )
+  write(path.join(lhRoot, 'node_modules/mariner-fe/navigator.js'), 'export const defineNavigator = (n) => n\n')
+  const app = { ...project, mariner: 'lh-app', root: lhRoot, configFile: null } as MarinerProject
+
+  it('builds and serves the core alone, NODE_ENV replaced for development; the rest of mariner-fe is not served', async () => {
+    // What sail dev's Vite servers set before any shared build runs (Vitest's is `test`)
+    const nodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    onTestFinished(() => {
+      process.env.NODE_ENV = nodeEnv
+    })
+    dev = createSharedDev({ projects: [app], mode: 'development', cacheDir })
+    const plugin = dev.plugin([app], new Map())
+    const importer = path.join(lhRoot, 'navigator.js')
+    // The app's own import is its facade; the facade imports the core by URL
+    expect(callResolveId(plugin, 'mariner-fe/lighthouse', importer, { kind: 'import-statement' })).toEqual({
+      id: '\0mariner-lighthouse:lh-app',
+    })
+    expect(callResolveId(plugin, 'mariner-fe/navigator', importer, { kind: 'import-statement' })).toBe(filteredOut)
+
+    const pointer = await request('/_shared/mariner-fe@3/lighthouse.js')
+    expect(pointer.status).toBe(200)
+    const hashed = /"\.\/(lighthouse-[\w-]+\.js)"/.exec(pointer.body)![1]
+    const core = (await request(`/_shared/mariner-fe@3/${hashed}`)).body
+    expect(core).toMatch(/\bmode = ["']development["']/)
+    expect(core).not.toContain('process.env')
+    expect((await request('/_shared/mariner-fe@3/navigator.js')).status).toBe(404)
+    expect(dev.packages()).toEqual(['mariner-fe@3'])
   })
 })

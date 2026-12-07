@@ -1,7 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { LIGHTHOUSE_GLOBAL } from '../lighthouse/exports'
+import { createRuntime } from '../lighthouse/runtime'
 import type { DevOverlayPage } from '../preview/shared'
-import { marinerMeasures, mountedInstances, OVERLAY_TAG, releasesLine, startOverlay } from './overlay'
+import {
+  logLine,
+  marinerMeasures,
+  mountedInstances,
+  OVERLAY_TAG,
+  pageLighthouse,
+  readersLine,
+  releasesLine,
+  startOverlay,
+  valuePreview,
+} from './overlay'
 
 type Page = { __MARINER__?: { releases?: Record<string, string>; dev?: DevOverlayPage } }
 const page = window as unknown as Page
@@ -225,5 +237,134 @@ describe('startOverlay', () => {
     startOverlay()
     shadow().querySelector<HTMLButtonElement>('[data-action="close"]')!.click()
     expect(dev.show).toHaveBeenCalledWith(false)
+  })
+})
+
+describe("the overlay's Lighthouse section", () => {
+  const holder = globalThis as unknown as Record<symbol, unknown>
+  const install = () => (holder[Symbol.for(LIGHTHOUSE_GLOBAL)] = createRuntime())
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 80))
+  afterEach(() => {
+    delete holder[Symbol.for(LIGHTHOUSE_GLOBAL)]
+  })
+
+  it("reads the page's runtime, never loads one: none, or one of another protocol, is no Lighthouse on this page", () => {
+    devPage({ open: true })
+    startOverlay()
+    expect(text('[data-lighthouse="none"]')).toBe('No Lighthouse on this page')
+    holder[Symbol.for(LIGHTHOUSE_GLOBAL)] = { protocol: 2, inspect: vi.fn() }
+    expect(pageLighthouse()).toBeNull()
+    install()
+    expect(pageLighthouse()).toBe(holder[Symbol.for(LIGHTHOUSE_GLOBAL)])
+  })
+
+  it('lists each slice (owner, value, last writer and time, readers by app) and the log, newest first, live', async () => {
+    const runtime = install()
+    const cart = runtime.forApp('app1').lighthouse('cart', () => ({ items: ['a'], total: 1 }), { owner: true })
+    runtime.forApp('app2').lighthouse('user')
+    runtime
+      .forApp('app2')
+      .lighthouse('cart')
+      .subscribe(() => {})
+    runtime.forApp('app3').effect(() => void runtime.forApp('app3').lighthouse('cart').get())
+    runtime.forApp('app3').effect(() => void runtime.forApp('app3').lighthouse('cart').get())
+    devPage({ open: true })
+    startOverlay()
+
+    expect([...shadow().querySelectorAll('[data-slice]')].map((slice) => slice.getAttribute('data-slice'))).toEqual([
+      'cart',
+      'user',
+    ])
+    expect(text('[data-slice="cart"] [data-owner]')).toBe('owner app1')
+    expect(text('[data-slice="cart"] [data-value]')).toBe('{"items":["a"],"total":1}')
+    expect(text('[data-slice="cart"] [data-writer]')).toMatch(/^set by app1 at .+ · read by app2, app3 ×2$/)
+    expect(text('[data-slice="user"] [data-owner]')).toBeNull()
+    expect(text('[data-slice="user"] [data-writer]')).toBe('not set')
+
+    // Opening the overlay started the log: the writes since are in it, and it draws them as they come
+    cart.update((value) => ({ ...value!, total: 2 }))
+    runtime.forApp('app2').emit('cart:checkout')
+    await settle()
+    expect(text('[data-slice="cart"] [data-value]')).toBe('{"items":["a"],"total":2}')
+    expect(text('[data-key="lighthouse-log"] summary')).toBe('Log (2)')
+    expect([...shadow().querySelectorAll('[data-entry]')].map((entry) => entry.firstChild!.textContent)).toEqual([
+      'event cart:checkout · app2',
+      'cart · app1 · total',
+    ])
+  })
+
+  it('dev: a slice is set from its JSON (the page writing it), bad JSON says why, nothing redrawn while editing', async () => {
+    const runtime = install()
+    runtime.forApp('app1').lighthouse('cart', () => ({ total: 1 }), { owner: true })
+    devPage({ open: true })
+    startOverlay()
+    const area = () => shadow().querySelector<HTMLTextAreaElement>('[data-slice="cart"] textarea')!
+    const edit = () => shadow().querySelector<HTMLDetailsElement>('[data-slice="cart"] details')!
+    expect(text('[data-slice="cart"] summary')).toBe('Edit')
+    edit().open = true
+    edit().dispatchEvent(new Event('toggle'))
+    expect(JSON.parse(area().value)).toEqual({ total: 1 })
+
+    const editing = area()
+    editing.focus()
+    editing.value = '{"total": 5}'
+    editing.dispatchEvent(new Event('input'))
+    runtime.forApp('app1').lighthouse('cart').set({ total: 2 })
+    await settle()
+    // Still the one being typed in
+    expect(area()).toBe(editing)
+    expect(text('[data-slice="cart"] [data-value]')).toBe('{"total":1}')
+
+    shadow().querySelector<HTMLButtonElement>('[data-slice="cart"] [data-action="set"]')!.click()
+    expect(runtime.forApp(null).lighthouse('cart').peek()).toEqual({ total: 5 })
+    expect(text('[data-slice="cart"] [data-value]')).toBe('{"total":5}')
+    expect(text('[data-slice="cart"] [data-writer]')).toMatch(/^set by page at /)
+    // The edit stays open, its text the value now
+    expect(edit().open).toBe(true)
+    expect(JSON.parse(area().value)).toEqual({ total: 5 })
+
+    area().value = '{ nope'
+    area().dispatchEvent(new Event('input'))
+    shadow().querySelector<HTMLButtonElement>('[data-slice="cart"] [data-action="set"]')!.click()
+    expect(text('[data-slice="cart"] .error')).toMatch(/JSON/)
+    expect(runtime.forApp(null).lighthouse('cart').peek()).toEqual({ total: 5 })
+  })
+
+  it("a build's overlay shows the slices without editing them, and starts the log when it opens", async () => {
+    const runtime = install()
+    const cart = runtime.forApp('app1').lighthouse('cart', () => 1)
+    devPage({ open: false, mode: 'build', history: {} })
+    const overlay = startOverlay()!
+    cart.set(2)
+    overlay.render(true)
+    cart.set(3)
+    await settle()
+    expect(text('[data-slice="cart"] [data-value]')).toBe('3')
+    expect(shadow().querySelector('textarea')).toBeNull()
+    // Only what was written once it opened
+    expect(
+      runtime
+        .inspect()
+        .log()
+        .map((entry) => entry.type === 'write' && entry.key),
+    ).toEqual(['cart'])
+    expect(text('[data-key="lighthouse-log"] summary')).toBe('Log (1)')
+  })
+
+  it('says a value in one line (cut), who reads a slice, and what a log entry was', () => {
+    expect(valuePreview({ a: 'x'.repeat(200) }, 20)).toBe('{"a":"xxxxxxxxxxxxx…')
+    expect(valuePreview(undefined)).toBe('undefined')
+    expect(valuePreview(10n)).toBe('10')
+    expect(
+      readersLine({
+        subscribers: [
+          { app: 'app1', count: 1 },
+          { app: null, count: 1 },
+        ],
+        readers: [{ app: 'app1', count: 2 }],
+      }),
+    ).toBe('app1 ×3, page')
+    expect(logLine({ type: 'write', key: 'cart', app: null, at: 0, source: 'persist' })).toBe('cart · page · persist')
+    expect(logLine({ type: 'event', name: 'go', app: 'app1', at: 0 })).toBe('event go · app1')
   })
 })

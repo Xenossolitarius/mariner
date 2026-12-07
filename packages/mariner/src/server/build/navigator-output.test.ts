@@ -314,6 +314,46 @@ describe('navigatorOutput (details)', () => {
     expect(manifest.imports).toEqual({ shared: [] })
   })
 
+  it("Lighthouse: the core in an app's shared only where its modules import it, and what its code does with it", async () => {
+    const core = '/cdn/_shared/mariner-fe@3/lighthouse.js'
+    write('app1/navigator.js', 'import "../chunks/store-Aa.js"; export const navigator = 1')
+    write('chunks/store-Aa.js', `import "${core}"`)
+    write('shared/navigator.js', 'export const pinia = 1')
+    const app1 = project('app1')
+    const shared = project('shared')
+    const usage = { creates: ['cart'], reads: [], owns: ['cart'], emits: [], listens: [] }
+    await runWriteBundle(
+      {
+        projects: [app1, shared],
+        rootBase: 'cdn',
+        // A shared fleet resolves a dependency's import of the core for every app of the fleet
+        sharedUsage: (): Record<string, SharedUsage> => ({
+          'mariner-fe@3': {
+            name: 'mariner-fe',
+            range: '^3.0.0',
+            version: '3.1.0',
+            line: '3',
+            specifiers: ['mariner-fe/lighthouse'],
+          },
+          'vue@3': { name: 'vue', range: '^3.5.0', version: '3.5.47', line: '3', specifiers: ['vue'] },
+        }),
+        lighthouseUsage: (name) => (name === 'app1' ? usage : undefined),
+      },
+      {
+        'app1/navigator.js': entry('app1/navigator.js', app1, {
+          exports: ['navigator'],
+          imports: ['chunks/store-Aa.js'],
+        }),
+        'chunks/store-Aa.js': chunk('chunks/store-Aa.js', { imports: [core] }),
+        'shared/navigator.js': entry('shared/navigator.js', shared, { exports: ['pinia'] }),
+      },
+    )
+    expect(Object.keys(manifestOf('app1').shared).sort()).toEqual(['mariner-fe@3', 'vue@3'])
+    expect(manifestOf('app1').lighthouse).toEqual(usage)
+    expect(Object.keys(manifestOf('shared').shared)).toEqual(['vue@3'])
+    expect(manifestOf('shared')).not.toHaveProperty('lighthouse')
+  })
+
   it("records the names each app imports from other navigators, in every module it loads, '*' where it cannot tell", async () => {
     const app1Code = [
       'import { pinia as p, useCounter } from "/shared/navigator.js"',

@@ -196,7 +196,7 @@ export type VueDeclarationsOptions = {
   vueFiles: string[]
   outDir: string
   emit?: (event: DeclarationsEvent) => void
-  /** `generateTypes`' bundling of one input into `{outDir}/index.d.ts` */
+  /** `generateTypes`' bundling of one input into `{outDir}/index.d.ts`, the app's global augmentations kept */
   bundle: (input: string, cwd: string, outDir: string, plugins: InputOptions['plugins']) => Promise<void>
 }
 

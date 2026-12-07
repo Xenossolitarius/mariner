@@ -76,7 +76,7 @@ jobs:
       - name: Build package
         run: pnpm --filter mariner-fe build
 
-      # What the projects serve: dist/ (linked; sirv, sail serve --preview, islands, CSP, es-module-shims) and
+      # What the projects serve: dist/ (linked; sirv, sail serve --preview, islands, CSP, es-module-shims, Lighthouse) and
       # dist/live (--import-map). The releases and cargo-serve projects build their own dirs as they start
       - name: Build the playground (linked)
         run: node packages/mariner/bin/index.mjs build --all

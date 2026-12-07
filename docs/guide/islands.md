@@ -338,6 +338,30 @@ document.addEventListener('mariner-island:mount', (event) => console.log('mounte
 document.addEventListener('mariner-island:error', (event) => console.error('island failed', event.detail))
 ```
 
+## Islands and the Page: Lighthouse
+
+Props go into an island; to hear from the apps (an item added to the cart, a user signed in), the page listens with [Lighthouse](./lighthouse), whatever framework each island runs. Load the dir's `importmap.js` before the module (it maps `mariner-fe/lighthouse` to the page's one copy) and import it by name:
+
+```html
+<script src="https://mfe.example.com/importmap.js"></script>
+<script type="module" src="https://mfe.example.com/mariner-island.js"></script>
+
+<p id="cart-log"></p>
+<mariner-island name="app1"></mariner-island>
+<mariner-island name="app3" loading="idle"></mariner-island>
+
+<script type="module">
+  import { lighthouse, on } from 'mariner-fe/lighthouse'
+
+  on('cart:add', (item, { app }) => {
+    document.getElementById('cart-log').textContent = `${app} added ${item.name}`
+  })
+  lighthouse('user').set({ id: 42 }) // the page may write any slice, owned or not
+</script>
+```
+
+The islands' apps share the same slices and events: app1 (Vue) adds to the cart, app3 (React) shows the total, each island of an app mounting another instance on the same state. The page's listener works whichever island loads first, or none yet. Lighthouse's errors are `mariner:error` events on `document` with `phase: 'lighthouse'`; an island does not relay them as `mariner-island:error` (they belong to no island).
+
 ## From JavaScript: `mountIsland`
 
 `mountIsland(target, options)` mounts an app as an island would, from a script, and never throws: it puts a `<mariner-island>` into `target` (a selector or an element) and returns at once.

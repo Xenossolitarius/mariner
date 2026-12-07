@@ -4,8 +4,16 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { NAVIGATOR_MODULE_PREFIX } from '../../constants'
+import { loadParser } from '../link/specifiers'
 import { type AppVersion, type CheckOrigin, isReleaseVersion } from './compare'
 import { ALL_NAMES } from './imports'
+import {
+  LIGHTHOUSE_CHECK_FILE,
+  type LighthouseInterface,
+  mapLighthouseDiagnostics,
+  planLighthouseTypes,
+  synthesizeLighthouseCheck,
+} from './lighthouse-types'
 
 /**
  * `sail check --types` and `sail build --types`'s `breaking-type` warning: a name an app imports from another
@@ -26,7 +34,11 @@ export type VersionTypes = {
   against: Record<string, string>
 }
 
-/** A name an app imports whose type in a provider's version is not the one the app was built against */
+/**
+ * A name an app imports whose type in a provider's version is not the one the app was built against; with
+ * `lighthouse`, a Lighthouse key (`name`) two apps' versions (`consumer`, `provider`: the two) declare with types
+ * not assignable to each other
+ */
 export type TypeProblem = {
   consumer: string
   consumerVersion: string
@@ -37,6 +49,8 @@ export type TypeProblem = {
   name: string
   /** A `navigator`'s props: the props the consumer was built to pass are not the ones it takes now */
   props?: true
+  /** A Lighthouse slice (`MarinerState`) or event (`MarinerEvents`) both declare, `name` its key */
+  lighthouse?: LighthouseInterface
   /** TypeScript's message */
   message: string
 }
@@ -65,6 +79,8 @@ export type TypeCheckReport = {
   names: number
   problems: TypeProblem[]
   skipped: TypeSkip[]
+  /** The Lighthouse keys two apps both declare: the pairs of versions and the keys compared. Absent: none */
+  lighthouse?: { checked: number; keys: number }
 }
 
 /** A consumer's version and a provider's, the names to compare */
@@ -366,23 +382,35 @@ const runTsc = (typescript: CheckTypeScript, cwd: string) =>
  */
 export const checkTypes = async (versions: AppVersion[], options: CheckTypesOptions): Promise<TypeCheckReport> => {
   const { pairs, skipped } = planTypeChecks(versions)
+  const lighthouse = planLighthouseTypes(await loadParser(), versions)
+  const lighthouseKeys = lighthouse.pairs.reduce(
+    (sum, pair) => sum + pair.keys.MarinerState.length + pair.keys.MarinerEvents.length,
+    0,
+  )
+  const said = new Set<string>()
   const report = (found: Pick<TypeCheckReport, 'problems' | 'skipped'>): TypeCheckReport => ({
     typescript: options.typescript.version,
     checked: pairs.length,
     names: pairs.reduce((sum, pair) => sum + pair.names.length, 0),
     problems: found.problems,
-    skipped: [...skipped, ...found.skipped],
+    // A version without declarations is said once, whatever skipped it
+    skipped: [...skipped, ...lighthouse.skipped, ...found.skipped].filter((skip) => {
+      const key = JSON.stringify(skip)
+      return !said.has(key) && !!said.add(key)
+    }),
+    ...(lighthouse.pairs.length > 0 && { lighthouse: { checked: lighthouse.pairs.length, keys: lighthouseKeys } }),
   })
-  if (pairs.length === 0) return report({ problems: [], skipped: [] })
+  if (pairs.length === 0 && lighthouse.pairs.length === 0) return report({ problems: [], skipped: [] })
 
   const project = synthesizeTypeCheck(pairs)
+  const lighthouseProject = synthesizeLighthouseCheck(lighthouse.pairs)
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mariner-check-')))
   try {
-    for (const [file, content] of project.files) {
+    for (const [file, content] of [...project.files, ...(lighthouse.pairs.length > 0 ? lighthouseProject.files : [])]) {
       await fs.mkdir(path.dirname(path.join(tmp, file)), { recursive: true })
       await fs.writeFile(path.join(tmp, file), content)
     }
-    for (const [dir, app] of project.dirs) {
+    for (const [dir, app] of [...project.dirs, ...lighthouseProject.dirs]) {
       const modules = nearestNodeModules(options.appRoot(app) ?? options.cwd ?? process.cwd())
       if (modules) await fs.symlink(modules, path.join(tmp, dir, 'node_modules'), 'junction')
     }
@@ -397,9 +425,12 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
         lib: ['ES2022', 'DOM', 'DOM.Iterable'],
         types: [],
       },
-      files: [...project.files.keys()].filter(
-        (file) => file.endsWith(CHECK_FILE) || /\/against-\d+\.d\.ts$/.test(file),
-      ),
+      files: [
+        ...[...project.files.keys()].filter(
+          (file) => file.endsWith(`/${CHECK_FILE}`) || /\/against-\d+\.d\.ts$/.test(file),
+        ),
+        ...(lighthouse.pairs.length > 0 ? [LIGHTHOUSE_CHECK_FILE] : []),
+      ],
     }
     await fs.writeFile(path.join(tmp, 'tsconfig.json'), JSON.stringify(tsconfig, null, 2))
     const { code, output } = await runTsc(options.typescript, tmp)
@@ -409,7 +440,20 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
         `TypeScript ${options.typescript.version} could not check the types (exit code ${code}): ${output.trim()}`,
       )
     }
-    return report(mapDiagnostics(pairs, project, diagnostics))
+    const ofLighthouse = diagnostics.filter((diagnostic) => diagnostic.file === LIGHTHOUSE_CHECK_FILE)
+    const found = mapDiagnostics(
+      pairs,
+      project,
+      diagnostics.filter((diagnostic) => diagnostic.file !== LIGHTHOUSE_CHECK_FILE),
+    )
+    const lighthouseProblems = mapLighthouseDiagnostics(lighthouse.pairs, lighthouseProject, ofLighthouse)
+    if (!lighthouseProblems) {
+      const [first] = ofLighthouse
+      throw new TypeCheckError(
+        `TypeScript reported what sail check did not ask: ${first.file}(${first.line},${first.column}): ${first.code}: ${first.message}`,
+      )
+    }
+    return report({ problems: [...found.problems, ...lighthouseProblems], skipped: found.skipped })
   } finally {
     await fs.rm(tmp, { recursive: true, force: true })
   }

@@ -34,7 +34,11 @@ afterEach(() => {
 describe('distVersions', () => {
   it("is each app's live manifest, and its canary's from the release record", () => {
     writeJson('shared/mariner-manifest.json', manifest('shared', ['pinia'], { release: { id: 'v2', at: 'x' } }))
-    writeJson('app1/mariner-manifest.json', manifest('app1', ['navigator'], { imports: { shared: ['pinia'] } }))
+    const lighthouse = { creates: ['cart'], reads: [], owns: ['cart'], emits: [], listens: [] }
+    writeJson(
+      'app1/mariner-manifest.json',
+      manifest('app1', ['navigator'], { imports: { shared: ['pinia'] }, lighthouse }),
+    )
     writeJson('_releases/shared/v3/release.json', {
       app: 'shared',
       id: 'v3',
@@ -44,7 +48,14 @@ describe('distVersions', () => {
     writeJson('_releases/shared/canary.json', { release: 'v3', share: 10 })
 
     expect(distVersions(distRoot)).toEqual([
-      { app: 'app1', version: 'live', origin: 'dist', exports: ['navigator'], imports: { shared: ['pinia'] } },
+      {
+        app: 'app1',
+        version: 'live',
+        origin: 'dist',
+        exports: ['navigator'],
+        imports: { shared: ['pinia'] },
+        lighthouse,
+      },
       { app: 'shared', version: 'live', origin: 'dist', exports: ['pinia'] },
       { app: 'shared', version: 'canary v3', origin: 'dist', exports: [] },
     ])
@@ -130,7 +141,13 @@ describe('deployedVersions', () => {
   })
 
   it('a server with a release index (sail serve --release-index): live, canary and, with releases, every release', async () => {
-    const indexed = (exports: string[], types?: unknown) => ({ name: 'x', exports, ...(types ? { types } : {}) })
+    const lighthouse = { creates: [], reads: ['cart'], owns: [], emits: [], listens: [] }
+    const indexed = (exports: string[], types?: unknown) => ({
+      name: 'x',
+      exports,
+      lighthouse,
+      ...(types ? { types } : {}),
+    })
     const index = {
       version: 1,
       apps: {
@@ -163,6 +180,7 @@ describe('deployedVersions', () => {
       ['shared', 'canary v3', []],
     ])
     expect(versions[0].types).toEqual({ declarations: 'export declare const pinia: number;\n', against: {} })
+    expect(versions[0].lighthouse).toEqual(lighthouse)
     // The index names every app: no import map, no manifest fetched
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       'https://cdn.test/mfe/_mariner/releases',

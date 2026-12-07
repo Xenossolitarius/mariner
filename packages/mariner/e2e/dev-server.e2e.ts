@@ -161,7 +161,7 @@ test.describe('dev server — importmap.js (the dev import map)', () => {
       </script>`,
     )
 
-    const button = page.locator('#app3 button')
+    const button = page.locator('#app3').getByRole('button', { name: /^count is/ })
     await expect(button).toContainText('count is 0', { timeout: 15000 })
     await button.click()
     await expect(button).toContainText('count is 1')
@@ -296,14 +296,15 @@ test.describe('dev server — app mounts in DOM', () => {
     const heading = page.locator('h1')
     await expect(heading).toContainText('Vite + React', { timeout: 15000 })
 
-    const button = page.locator('button')
+    // Its counter (app3 also has the cart's "Clear cart" button)
+    const button = page.getByRole('button', { name: /^count is/ })
     await expect(button).toContainText('count is', { timeout: 5000 })
   })
 
   test('app3 (React) button click updates count', async ({ page }) => {
     await page.setContent(mountPage([{ id: 'app3', url: `${DEV}/app3/navigator.js`, type: 'react' }], { devUrl: DEV }))
 
-    const button = page.locator('button')
+    const button = page.getByRole('button', { name: /^count is/ })
     await expect(button).toContainText('count is 0', { timeout: 15000 })
 
     await button.click()

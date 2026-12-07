@@ -424,7 +424,7 @@ Every build records a [release](../guide/releases) of each app it builds, in `{d
 
 Every build writes the [island runtime](../guide/islands#the-runtime) at the root of the dist dir (`mariner-island.js`, `mariner-island-[hash].js` with its sourcemap, `mariner-island.json`), and warns (`island`) when an app of the dir was built by a newer mariner-fe than the runtime there.
 
-It then compares what each app imports from the other apps' navigators with what they export (as [`sail check`](#sail-check) does over the dir): an app it built that no longer exports a name another app (or its canary) imports, or that imports a name another app does not export, gets a `breaking-export` warning.
+It then compares what each app imports from the other apps' navigators with what they export (as [`sail check`](#sail-check) does over the dir): an app it built that no longer exports a name another app (or its canary) imports, or that imports a name another app does not export, gets a `breaking-export` warning. An app it built that owns a [Lighthouse](../guide/lighthouse) slice another app of the dir owns gets a `lighthouse-owner` warning.
 
 With `--types` it also writes each TypeScript app's declarations (`navigator-[hash].d.ts`) and the ones of the apps it imports as it was built against them (`imports-[hash].d.ts`), names them in the manifest's `types`, and compares the types as `sail check --types` does: an app it built that changed the type of a name another app imports (or a navigator's props) gets a `breaking-type` warning. It costs a type generation of those apps (on the playground, 0.65 s → 1.15 s for `--all`); see [Checking Imports Across Apps: Types](../guide/check#types).
 
@@ -730,7 +730,9 @@ Every build records in `mariner-manifest.json` the names each app imports from e
 
 With `--types`, each name imported is also compared with its type: the provider's declarations now must be assignable to the ones the importer was built against (and for `navigator`, the importer's props to the provider's), with the workspace's TypeScript (tsgo for TypeScript 7), in one run of about 0.1–0.2 s. Versions without declarations (a JavaScript app, a build without `--types`) are warnings, and so is a name missing from them; no TypeScript in the workspace fails. `--json` adds `types` (`typescript`, `checked`, `names`, `problems` with TypeScript's message, `skipped`).
 
-Exit code `1` when an import is not exported, or (with `--types`) its type changed; an app imported that is not there, and a manifest of a build before Mariner recorded imports, are warnings. See [Checking Imports Across Apps](../guide/check).
+It also checks [Lighthouse](../guide/lighthouse): each manifest records what the app does with it (`lighthouse: { creates, reads, owns, emits, listens, dynamic? }`), and two versions a page may run together that both own a slice fail; a slice read that no app creates, or an event listened to that no app emits, is a warning ("fine if the host page …"; none while an app's keys are `dynamic`). The summary line ends with `Lighthouse: 1 slice and 2 events of 2 apps, one owner at most each`. `--json` adds `lighthouse` (`apps`, `slices`, `events`, `problems`: `{ key, owners }`, `warnings`: `{ app, version, origin, kind: 'not-created' | 'not-emitted', key }`, `dynamic`). With `--types` it also compares each `MarinerState`/`MarinerEvents` key two apps both declare (`types.lighthouse: { checked, keys }`; a problem has `lighthouse: 'MarinerState' | 'MarinerEvents'`).
+
+Exit code `1` when an import is not exported, or (with `--types`) its type changed, or a Lighthouse slice has two owners (or, with `--types`, a key two apps declare differently); an app imported that is not there, and a manifest of a build before Mariner recorded imports, are warnings. See [Checking Imports Across Apps](../guide/check#lighthouse).
 
 ---
 

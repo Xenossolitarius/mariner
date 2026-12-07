@@ -129,12 +129,31 @@ exports[`snapshot tests > mariner.d.ts type definitions > matches snapshot 1`] =
 "declare module 'navigator:app1' {
 
   import { NavigatorProps } from "mariner-fe/navigator";
+  /** One item of the cart (whole euros: the demo has no rounding to do) */
+  type CartItem = {
+    id: string;
+    name: string;
+    price: number;
+  };
+  global {
+    interface MarinerState {
+      /** What the shopper added, in order: app1 owns it */
+      cart: CartItem[];
+    }
+    interface MarinerEvents {
+      /** app1 added an item to the cart */
+      'cart:add': CartItem;
+      /** Asks app1, the cart's owner, to empty it */
+      'cart:clear': void;
+    }
+  }
   export const cargo: any;
   export const navigator: import("mariner-fe/navigator").Navigator<{
     readonly title?: string;
   }>;
   /** app1's props: a title in place of "APP 1" (App.vue's) */
   export type App1Props = NavigatorProps<typeof navigator>;
+  export type { CartItem };
 }
 declare module 'navigator:app2' {
 
@@ -146,7 +165,7 @@ declare module 'navigator:app3' {
   type AppProps = {
     title?: string;
   };
-  export const navigator: import("mariner-fe/navigator/react").Navigator<AppProps>;
+  export const navigator: import("mariner-fe/navigator").Navigator<AppProps>;
   export {};
 }
 declare module 'navigator:envs' {
@@ -186,6 +205,7 @@ exports[`snapshot tests > navigator.js import/export structure > app1 imports ma
     "navigator",
   ],
   "imports": [
+    "/_shared/mariner-fe@[major]/lighthouse-[hash].js",
     "/_shared/vue@3/index-[hash].js",
     "/lazy/navigator.js",
     "/shared/navigator.js",
@@ -213,6 +233,7 @@ exports[`snapshot tests > navigator.js import/export structure > app3 imports ma
     "navigator",
   ],
   "imports": [
+    "/_shared/mariner-fe@[major]/lighthouse-[hash].js",
     "/_shared/react-dom@19/client-[hash].js",
     "/_shared/react@19/index-[hash].js",
     "/_shared/react@19/jsx-runtime-[hash].js",

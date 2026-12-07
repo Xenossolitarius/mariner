@@ -349,13 +349,17 @@ test.describe('built output — linked: one script gives a page everything an ap
 
     await expectLinked(scripts)
     // Names only: each app by its stable navigator.js on the build's origin (from the script's own URL); no
-    // pointers, no integrity (the code pins what it imports)
+    // pointers, no integrity (the code pins what it imports). And Lighthouse's core by its package name: the
+    // hashed module app1 pins (for the host page's own imports)
     const map = await page.evaluate(() => JSON.parse(document.querySelector('script[type="importmap"]')!.textContent!))
     expect(Object.keys(map)).toEqual(['imports'])
     expect(map.imports['navigator:app1']).toBe(`${BUILD}/app1/navigator.js`)
-    for (const [name, url] of Object.entries(map.imports)) {
+    const { 'mariner-fe/lighthouse': core, ...names } = map.imports as Record<string, string>
+    for (const [name, url] of Object.entries(names)) {
       expect(url).toBe(`${BUILD}/${name.slice('navigator:'.length)}/navigator.js`)
     }
+    expect(core).toMatch(/^http:\/\/localhost:4173\/_shared\/mariner-fe@\d+\/lighthouse-[\w-]{8}\.js$/)
+    expect(scripts.map((script) => `${BUILD}${script.path}`)).toContain(core)
     expect(errors).toEqual([])
   })
 })
@@ -424,8 +428,9 @@ test.describe('built output — shared dependencies, no import map', () => {
     )
 
     await expect(browser.locator('#app3 h1')).toHaveText('Vite + React', { timeout: 15000 })
-    await browser.locator('#app3 button').click()
-    await expect(browser.locator('#app3 button')).toHaveText('count is 1')
+    const counter = browser.locator('#app3').getByRole('button', { name: /^count is/ })
+    await counter.click()
+    await expect(counter).toHaveText('count is 1')
     expect(errors).toEqual([])
   })
 

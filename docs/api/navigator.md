@@ -96,10 +96,10 @@ type VueNavigatorOptions = {
 }
 ```
 
-| Option  | Description                                                                                                                                                                             |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setup` | Runs on each Vue app the navigator creates (one per mount), before it mounts: install plugins and set app-level config (`(app) => app.use(pinia)`)                                      |
-| `name`  | The app's name in [`mariner:error`](#mariner-error) and the [performance measures](#performance-measures). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
+| Option  | Description                                                                                                                                                                                                                                                                         |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup` | Runs on each Vue app the navigator creates (one per mount), before it mounts: install plugins and set app-level config (`(app) => app.use(pinia)`)                                                                                                                                  |
+| `name`  | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
 
 ### Behavior
 
@@ -139,10 +139,10 @@ type ReactNavigatorOptions = {
 }
 ```
 
-| Option | Description                                                                                                                                                                             |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `root` | Options of every root the navigator creates (`createRoot(element, root)`: `identifierPrefix`, `onRecoverableError`, …)                                                                  |
-| `name` | The app's name in [`mariner:error`](#mariner-error) and the [performance measures](#performance-measures). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
+| Option | Description                                                                                                                                                                                                                                                                         |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root` | Options of every root the navigator creates (`createRoot(element, root)`: `identifierPrefix`, `onRecoverableError`, …)                                                                                                                                                              |
+| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
 
 ### Behavior
 
@@ -277,16 +277,28 @@ document.addEventListener('mariner:error', (event) => {
 ```
 
 ```ts
-type NavigatorErrorDetail = {
+type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail
+
+type MountErrorDetail = {
   app: string // the adapter's `name`, else the island's `name`, else 'navigator'
   instance: number // which mount of the app on this page: 1, 2, …
-  phase: NavigatorErrorPhase
+  phase: MountErrorPhase
   error: unknown
   info?: string // Vue's error info, React's component stack
   release?: string // the release the app runs, when the page's import map knows it
 }
 
-type NavigatorErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
+type MountErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
+type NavigatorErrorPhase = MountErrorPhase | 'lighthouse'
+```
+
+[Lighthouse](./lighthouse#errors) dispatches the same event on `document` for its own errors, with `phase: 'lighthouse'` and a detail of its own (`LighthouseErrorDetail`: `{ app, phase, error, info, key?, event?, release? }`, `app` `null` for the page). Check `phase` before reading `instance`:
+
+```ts
+document.addEventListener('mariner:error', ({ detail }) => {
+  if (detail.phase === 'lighthouse') report(detail.app, detail.info, detail.key, detail.error)
+  else report(detail.app, detail.phase, detail.instance, detail.error)
+})
 ```
 
 | `phase`   | What failed                                                                                                                                          |
@@ -319,10 +331,11 @@ type MarinerPage = {
   cargo?: Record<string, 'build' | 'runtime' | 'inline'>
   island?: { url: string; integrity?: string; version: string } // MarinerIslandRuntime
   nonce?: string // set by the page
+  lighthouse?: { record?: boolean } // record Lighthouse's log from the page's start (sail dev's importmap.js sets it)
 } // window.__MARINER__
 ```
 
-`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. Every `importmap.js` notes the [island runtime](../guide/islands#the-stable-name-or-the-hashed-one) its dir serves as `island` (a build's content-hashed copy with its integrity; `sail dev`'s readable one). `nonce` is the page's to set, for a page without `<meta property="csp-nonce">` ([CSP](../guide/csp#where-mariner-finds-the-nonce)). `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
+`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. Every `importmap.js` notes the [island runtime](../guide/islands#the-stable-name-or-the-hashed-one) its dir serves as `island` (a build's content-hashed copy with its integrity; `sail dev`'s readable one). `nonce` is the page's to set, for a page without `<meta property="csp-nonce">` ([CSP](../guide/csp#where-mariner-finds-the-nonce)). `lighthouse.record` makes [Lighthouse](../guide/lighthouse#the-overlay) log writes and events from the page's start, for the overlay (`sail dev`'s `importmap.js` sets it). `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
 
 ## Errors
 

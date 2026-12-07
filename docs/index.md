@@ -27,6 +27,8 @@ features:
     details: Raw node:http server with no Express, Koa, or connect. Minimal footprint, maximum control.
   - title: Fleet Mode
     details: Group microfrontends into fleets with shared or isolated Vite servers. Scale from 2 apps to 1000+.
+  - title: Lighthouse - Shared State
+    details: One page-wide store and event hub for every app and the host page, whatever the framework. Shallow signals, one owner per slice, typed and checked before a deploy.
   - title: Type-Safe Cross-App Imports
     details: Import from other microfrontends with navigator:appname syntax. Full TypeScript support with generated type definitions.
 ---

@@ -28,6 +28,17 @@ const bundleOf = (input: unknown) => {
  * bundler minifies it, `sail dev` serves it) minified, with a sourcemap back to it (its text included). No
  * banner and no `sourceMappingURL` comment: `sail build` adds both, with the version and the hashed name
  */
+/** mariner-fe's version, for the Lighthouse runtime's `version` (the publish workflow sets it before the build) */
+const pkgVersion = (
+  JSON.parse(fs.readFileSync(new URL('package.json', import.meta.url), 'utf8')) as { version: string }
+).version
+
+/**
+ * obuild puts every module of `node_modules` in a `_chunks/libs/` chunk. alien-signals is the Lighthouse core's
+ * (`dist/lighthouse/index.mjs`), which imports nothing at all: it stays in the entry
+ */
+const inEntry = /[\\/]node_modules[\\/]alien-signals[\\/]/
+
 const minifyIsland = (pkgDir: string) => {
   const dir = path.join(pkgDir, 'dist', 'island')
   const result = minifySync('index.mjs', fs.readFileSync(path.join(dir, 'index.mjs'), 'utf8'), {
@@ -49,7 +60,9 @@ export default defineBuildConfig({
     // Library entries (consumed by user code) — with declarations. The navigator adapters are entries of
     // their own (`mariner-fe/navigator/vue`, `/react`), each importing its framework: `mariner-fe/navigator`,
     // bundled into every app, imports none. The island (`mariner-fe/island`, also served as
-    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries.
+    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries. So is
+    // the Lighthouse core (`mariner-fe/lighthouse`, alien-signals bundled in); its bindings (`/vue`, `/react`)
+    // import it by that name, external, so an app's bindings use the app's copy (or the page's shared one).
     // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
@@ -62,6 +75,9 @@ export default defineBuildConfig({
         'src/navigator/vue.ts',
         'src/navigator/react.ts',
         'src/island/index.ts',
+        'src/lighthouse/index.ts',
+        'src/lighthouse/vue.ts',
+        'src/lighthouse/react.ts',
         'src/server/plugins/index.ts',
         'src/server/index.ts',
         'src/nitro/index.ts',
@@ -71,7 +87,8 @@ export default defineBuildConfig({
       dts: true,
       license: { gzip: false },
       rolldown: {
-        external: ['vite', 'defu', 'vue', 'react', 'react-dom/client', /^nitro(\/|$)/],
+        external: ['vite', 'defu', 'vue', 'react', 'react-dom/client', /^nitro(\/|$)/, 'mariner-fe/lighthouse'],
+        transform: { define: { __MARINER_VERSION__: JSON.stringify(pkgVersion) } },
       },
     },
     // Workers (internal, no types needed)
@@ -145,6 +162,12 @@ export default defineBuildConfig({
     },
     rolldownOutput(config) {
       if (bundle !== 'cli') config.chunkFileNames = `_chunks/${bundle}/[name].mjs`
+      if (bundle === 'library' && typeof config.codeSplitting === 'object') {
+        for (const group of config.codeSplitting.groups ?? []) {
+          const { test } = group
+          if (test instanceof RegExp) group.test = (id: string) => test.test(id) && !inEntry.test(id)
+        }
+      }
     },
   },
 })

@@ -3,11 +3,12 @@ import path from 'node:path'
 import type http from 'node:http'
 import type { Logger } from 'vite'
 import { FILES } from '../../constants'
+import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import type { MarinerProject } from '../../setup/setup'
 import { MIME_TYPES } from '../utils/mime'
 import { buildSharedPackage, pickSource, type PackageSource } from './build-shared'
 import { compatibilityLine, findInstalledPackage, mergeShared, normalizeShared, parseSpecifier } from './packages'
-import { resolveShared, type ResolveSharedPlugin, type SharedResolution } from './resolve-shared'
+import { resolveShared, type ResolveSharedPlugin, type SharedResolution, withoutMarinerFe } from './resolve-shared'
 import { urlBase } from '../utils/paths'
 
 type DevPackage = {
@@ -41,8 +42,6 @@ export type SharedDevEvent =
   | { type: 'shared-error'; package: string; message: string }
 
 export type SharedDev = {
-  /** Whether any app shares a dependency */
-  enabled: boolean
   /** The resolve plugin for a dev server serving these apps, with their merged `shared` options */
   plugin: (projects: MarinerProject[], shared: Map<string, string | null>) => ResolveSharedPlugin
   /** Whether the request is for the shared dir */
@@ -65,16 +64,23 @@ const parseKey = (key: string) => {
   return at > 0 ? { name: key.slice(0, at), line: key.slice(at + 1) } : null
 }
 
+/** Only Lighthouse's core is shared of mariner-fe: any other specifier of it is never built here */
+const servedSpecifier = (name: string, specifier: string) =>
+  name !== LIGHTHOUSE_PACKAGE || specifier === LIGHTHOUSE_SPECIFIER
+
 /**
  * Shared dependencies in dev: every app's dev server resolves them to `/{rootBase}/_shared/…`
  * (as in a build), and this serves development builds of them from that one URL, so all apps on a
  * page use one copy. Packages are built when first requested, with the specifiers the apps have
  * imported so far; when an app imports a new one (`react/jsx-dev-runtime`), the package is rebuilt
  * and pages reload, as with Vite's own dependency optimizer. Known specifiers are kept for the
- * next session.
+ * next session. Lighthouse's core (`mariner-fe/lighthouse`) is shared without being listed: served once an
+ * app imports it (`/_shared/mariner-fe@{line}/lighthouse.js`)
  */
 export const createSharedDev = (options: SharedDevOptions): SharedDev => {
-  const shared = mergeShared(options.projects.map((project) => project.configFile?.config?.shared))
+  const shared = withoutMarinerFe(
+    mergeShared(options.projects.map((project) => project.configFile?.config?.shared)),
+  ).set(LIGHTHOUSE_PACKAGE, null)
   const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
   const buildDir = path.join(options.cacheDir, 'build')
   const specifiersFile = path.join(options.cacheDir, 'specifiers.json')
@@ -89,7 +95,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
   // What the apps' `shared` lists, at the version installed for each app
   const declared = new Set<string>()
   for (const project of options.projects) {
-    for (const name of normalizeShared(project.configFile?.config?.shared).keys()) {
+    for (const name of withoutMarinerFe(normalizeShared(project.configFile?.config?.shared)).keys()) {
       const installed = findInstalledPackage(name, project.root)
       if (installed) declared.add(`${name}@${compatibilityLine(installed.version)}`)
     }
@@ -102,7 +108,9 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       pkg = { name, line, specifiers: new Set(), sources: [], built: null, building: null, served: false }
       packages.set(key, pkg)
       for (const project of options.projects) {
-        if (normalizeShared(project.configFile?.config?.shared).has(name)) addSource(pkg, project.root, project)
+        // Lighthouse's core: from any app's install (no app lists it)
+        const lists = name === LIGHTHOUSE_PACKAGE || normalizeShared(project.configFile?.config?.shared).has(name)
+        if (lists) addSource(pkg, project.root, project)
       }
     }
     return pkg
@@ -168,6 +176,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
   }
 
   const learn = (resolution: Pick<SharedResolution, 'name' | 'line' | 'specifier' | 'fromDir'>) => {
+    if (!servedSpecifier(resolution.name, resolution.specifier)) return
     const pkg = packageFor(resolution.name, resolution.line)
     addSource(pkg, resolution.fromDir)
     if (pkg.specifiers.has(resolution.specifier)) return
@@ -187,15 +196,13 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       const parsed = parseKey(key)
       if (!parsed || !shared.has(parsed.name)) continue
       const pkg = packageFor(parsed.name, parsed.line)
-      specifiers.forEach((specifier) => pkg.specifiers.add(specifier))
+      for (const specifier of specifiers) if (servedSpecifier(parsed.name, specifier)) pkg.specifiers.add(specifier)
     }
   } catch {
     // First session
   }
 
   return {
-    enabled: shared.size > 0,
-
     plugin: (projects, sharedConfig) =>
       resolveShared({ projects, shared: sharedConfig, rootBase: options.rootBase, onResolve: learn }),
 
@@ -217,7 +224,9 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
         pkg = packageFor(parsed.name, parsed.line)
         const entry = match[2].replace(/\.js$/, '')
         const specifier = entry === 'index' ? parsed.name : `${parsed.name}/${entry}`
-        if (parseSpecifier(specifier) && !/-[\w-]{8}$/.test(entry)) pkg.specifiers.add(specifier)
+        if (parseSpecifier(specifier) && !/-[\w-]{8}$/.test(entry) && servedSpecifier(parsed.name, specifier)) {
+          pkg.specifiers.add(specifier)
+        }
       }
 
       try {

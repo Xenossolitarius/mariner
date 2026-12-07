@@ -21,6 +21,7 @@ import { buildSharedDeps } from '../shared/build-shared'
 import { readAppManifests } from '../shared/shared-dir'
 import { normalizeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
+import { lighthouseUsage } from '../lighthouse/usage'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import type { LinkMode } from '../link/types'
@@ -99,6 +100,7 @@ export const buildNavigator = async (
     shared: normalizeShared(config.shared),
     rootBase: appsInBuild.rootBase,
   })
+  const lighthouse = lighthouseUsage([project])
 
   await build({
     ...config,
@@ -122,7 +124,13 @@ export const buildNavigator = async (
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       resolveCargo({ ...appsInBuild, onRun: emit && ((run) => emit({ type: 'cargo', ...run })) }),
       buildAssetUrls({ base: servedBase(options.rootBase, project.mariner!, normalizePublicUrl(options.publicUrl)) }),
-      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage, links: linkMode(options) }),
+      lighthouse,
+      navigatorOutput({
+        ...appsInBuild,
+        sharedUsage: shared.usage,
+        lighthouseUsage: lighthouse.usage,
+        links: linkMode(options),
+      }),
     ],
   })
 }
@@ -414,14 +422,19 @@ const linkStep = async (context: BuildContext, served: ReadonlySet<string>) => {
 /**
  * What the apps built now change for the others in the dir (`sail check` over the dir): a name another app
  * (or its canary) imports that a built app no longer exports, or one a built app imports that the other does
- * not export. Warnings: the apps build all the same
+ * not export; a Lighthouse slice a built app owns that another app owns too. Warnings: the apps build all the same
  */
 const exportsStep = async (context: BuildContext, built: string[]) => {
   if (built.length === 0) return []
   try {
     const { compareImports, exportWarnings } = await import('../check/compare')
+    const { checkLighthouse, ownerWarnings } = await import('../check/lighthouse')
     const { distVersions } = await import('../check/sources')
-    return exportWarnings(compareImports(distVersions(context.distRoot)), new Set(built))
+    const versions = distVersions(context.distRoot)
+    return [
+      ...exportWarnings(compareImports(versions), new Set(built)),
+      ...ownerWarnings(checkLighthouse(versions), new Set(built)),
+    ]
   } catch {
     // A manifest that cannot be read is the link step's to report: no check, no warning
     return []

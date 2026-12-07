@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, it, expect, expectTypeOf, vi } from 'vitest'
 import { act, Component, createElement, memo, useState } from 'react'
-import type { MountedNavigator, Navigator, NavigatorErrorDetail, NavigatorProps } from './types'
+import type { MountedNavigator, Navigator, MountErrorDetail, NavigatorProps } from './types'
 import { createReactNavigator } from './react'
 
 /** A button counting its clicks, labeled with its `title` prop */
@@ -39,8 +39,10 @@ afterEach(() => {
 
 /** The `mariner:error` events dispatched on `element` (and bubbling past it) */
 const errorsOn = (element: HTMLElement) => {
-  const details: NavigatorErrorDetail[] = []
-  element.addEventListener('mariner:error', (event) => details.push(event.detail))
+  const details: MountErrorDetail[] = []
+  element.addEventListener('mariner:error', (event) => {
+    if (event.detail.phase !== 'lighthouse') details.push(event.detail)
+  })
   return details
 }
 

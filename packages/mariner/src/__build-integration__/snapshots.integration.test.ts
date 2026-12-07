@@ -62,8 +62,9 @@ function normalizeManifest(manifest: Record<string, unknown>): Record<string, un
  * dynamically) and the names it exports
  */
 function extractModuleInterface(code: string): { imports: string[]; exports: string[] } {
+  // Lighthouse's core is on mariner-fe's own major (`_shared/mariner-fe@2/`): the snapshots outlive a version bump
   const imports = [...code.matchAll(/\b(?:from|import)\s*\(?\s*["'`]([^"'`]+)["'`]/g)].map((match) =>
-    normalizeHashes(normalizeChunkHashes(match[1])),
+    normalizeHashes(normalizeChunkHashes(match[1])).replace(/\/mariner-fe@\d+\//, '/mariner-fe@[major]/'),
   )
   const exports = [...code.matchAll(/\bexport\s*\{([^}]*)\}/g)].flatMap((match) =>
     match[1].split(',').map((part) =>

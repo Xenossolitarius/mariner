@@ -45,6 +45,8 @@ const readJson = <T>(file: string) => JSON.parse(fs.readFileSync(file, 'utf-8'))
 
 const islandOf = (dir: string) => fs.readFileSync(path.join(dir, 'mariner-island.js'), 'utf-8')
 const VERSION = readJson<{ version: string }>(path.join(pkgDir, 'package.json')).version
+/** Lighthouse's core in `_shared/` (app1 and app3 import it: the playground's cart) */
+const CORE = `mariner-fe@${VERSION.split('.')[0]}`
 
 /**
  * The `<mariner-island>` runtime `sail build` writes: mariner-fe's minified build with a banner naming its
@@ -123,12 +125,17 @@ describe('sail build (linked, the default)', () => {
       importMap: null,
     })
     expect(report.link.pinned).toBeGreaterThan(5)
-    expect(report.link.packages).toBe(4)
+    // vue, pinia, react, react-dom and Lighthouse's core
+    expect(report.link.packages).toBe(5)
     expect(fs.existsSync(path.join(dir, 'importmap.json'))).toBe(false)
-    // navigator:<app> for host pages (no pointers, no integrity): nothing the code needs
+    // navigator:<app> for host pages (no pointers, no integrity): nothing the code needs; and mariner-fe/lighthouse,
+    // the pinned core, for a host page's own module
     const map = fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')
     expect(map).toMatch(/^\/\/ mariner-import-map: names-only\n/)
-    expect(map).not.toContain('_shared')
+    const core = readJson<SharedPackageManifest>(path.join(dir, `_shared/${CORE}/mariner-package.json`))
+    expect(map.split('\n').filter((line) => line.includes('_shared'))).toEqual([
+      `  imports["mariner-fe/lighthouse"] = new URL("_shared/${core.entries['mariner-fe/lighthouse']}", dir).href`,
+    ])
   })
 
   it('no built module imports a stable _shared URL: every one names a hashed module the dir has', () => {
@@ -179,7 +186,11 @@ describe('sail build (linked, the default)', () => {
   it('records what each app and package pins, and a second link changes nothing', async () => {
     const app1 = readJson<AppManifest>(path.join(dir, 'app1/mariner-manifest.json'))
     const vue = readJson<SharedPackageManifest>(path.join(dir, '_shared/vue@3/mariner-package.json'))
-    expect(app1.pins).toEqual({ '/it-linked/_shared/vue@3/index.js': `/it-linked/_shared/${vue.entries.vue}` })
+    const core = readJson<SharedPackageManifest>(path.join(dir, `_shared/${CORE}/mariner-package.json`))
+    expect(app1.pins).toEqual({
+      '/it-linked/_shared/vue@3/index.js': `/it-linked/_shared/${vue.entries.vue}`,
+      [`/it-linked/_shared/${CORE}/lighthouse.js`]: `/it-linked/_shared/${core.entries['mariner-fe/lighthouse']}`,
+    })
     const pinia = readJson<SharedPackageManifest>(path.join(dir, '_shared/pinia@4/mariner-package.json'))
     expect(pinia.pins).toEqual({ '/it-linked/_shared/vue@3/index.js': `/it-linked/_shared/${vue.entries.vue}` })
 
@@ -325,9 +336,12 @@ describe('sail link and sail map on a merged dist dir', () => {
     // app1 keeps the layout it was built with (a pointer and its hashed module), now linked
     const app1 = readJson<AppManifest>(path.join(merged, 'app1/mariner-manifest.json'))
     expect(app1).toMatchObject({ pointer: 'navigator.js', links: 'pinned' })
-    expect(Object.keys(app1.pins ?? {})).toEqual(['/it-merge/_shared/vue@3/index.js'])
+    expect(Object.keys(app1.pins ?? {}).sort()).toEqual([
+      `/it-merge/_shared/${CORE}/lighthouse.js`,
+      '/it-merge/_shared/vue@3/index.js',
+    ])
     const index = readJson<{ packages: { name: string }[] }>(path.join(merged, '_shared/mariner-shared.json'))
-    expect(index.packages.map((pkg) => pkg.name).sort()).toEqual(['pinia', 'vue'])
+    expect(index.packages.map((pkg) => pkg.name).sort()).toEqual(['mariner-fe', 'pinia', 'vue'])
 
     const again = sail(['link', '--rootBase', 'it-merge'])
     expect(again.status, again.stderr).toBe(0)

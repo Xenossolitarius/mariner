@@ -294,6 +294,34 @@ describe('sail serve and releases: the import map', () => {
     expect((await tester('/importmap.json')).status).toBe(404)
   })
 
+  it("a linked dir's names-only map names Lighthouse's core mariner-fe/lighthouse (as written, and per request)", async () => {
+    const dir = path.join(root, 'lighthouse')
+    const file = 'mariner-fe@2/lighthouse-Cccccccc.js'
+    const core = {
+      name: 'mariner-fe',
+      version: '2.1.0',
+      line: '2',
+      pointers: {},
+      entries: { 'mariner-fe/lighthouse': file },
+      apps: ['app1'],
+      links: 'pinned',
+    }
+    write(path.join(dir, 'app1/navigator.js'), `import "/_shared/${file}"\nexport const navigator = "v1"\n`)
+    write(path.join(dir, 'app1/mariner-manifest.json'), manifest('pinned', 'navigator.js'))
+    write(path.join(dir, `_shared/${file}`), 'export const forApp = () => {}\n')
+    write(path.join(dir, '_shared/mariner-fe@2/mariner-package.json'), { ...core, files: [file], integrity: {} })
+    write(path.join(dir, '_shared/mariner-shared.json'), { version: 1, packages: [core], files: [file], integrity: {} })
+    await writeNamesOnlyImportMap(dir)
+
+    const line = `imports["mariner-fe/lighthouse"] = new URL("_shared/${file}", dir).href`
+    expect(fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')).toContain(line)
+    expect((await request('/importmap.js', {}, { distDir: dir })).body).toContain(line)
+    // The module it names: content-hashed, immutable
+    expect((await request(`/_shared/${file}`, {}, { distDir: dir })).headers['cache-control']).toBe(CACHE_IMMUTABLE)
+    // A dir without the core names none
+    expect((await request('/importmap.js')).body).not.toContain('mariner-fe/lighthouse')
+  })
+
   it("an --import-map build's map names the chosen release's module, with its integrity", async () => {
     const options = { distDir: pointerDir() }
     const live = JSON.parse((await tester('/importmap.json', {}, options)).body!)

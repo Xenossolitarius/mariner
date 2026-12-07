@@ -146,6 +146,37 @@ describe('composeImportMap', () => {
     ])
   })
 
+  it("names Lighthouse's core mariner-fe/lighthouse, for a host page: the hashed module the apps' pointer maps to", () => {
+    const other = path.join(root, 'dist-lighthouse')
+    const writeTo = (file: string, content: unknown) => {
+      fs.mkdirSync(path.dirname(path.join(other, file)), { recursive: true })
+      fs.writeFileSync(path.join(other, file), JSON.stringify(content))
+    }
+    const core = (line: string, hash: string) => ({
+      name: 'mariner-fe',
+      version: `${line}.1.0`,
+      line,
+      pointers: { 'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse.js` },
+      entries: { 'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse-${hash}.js` },
+      apps: ['cart'],
+    })
+    writeTo('cart/mariner-manifest.json', app('cart'))
+    // A dir merged from builds of two mariner-fe majors: the newest line's
+    writeTo('_shared/mariner-shared.json', {
+      version: 1,
+      packages: [core('2', 'Two22222'), core('10', 'Ten10101')],
+      files: ['mariner-fe@2/lighthouse-Two22222.js', 'mariner-fe@10/lighthouse-Ten10101.js'],
+      integrity: { 'mariner-fe@10/lighthouse-Ten10101.js': 'sha384-core' },
+    } satisfies SharedManifest)
+
+    const { map } = composeImportMap({ distRoot: other, rootBase: 'cdn' })
+    expect(map.imports['mariner-fe/lighthouse']).toBe('/cdn/_shared/mariner-fe@10/lighthouse-Ten10101.js')
+    expect(map.imports['/cdn/_shared/mariner-fe@10/lighthouse.js']).toBe(map.imports['mariner-fe/lighthouse'])
+    expect(map.integrity[map.imports['mariner-fe/lighthouse']]).toBe('sha384-core')
+    // Without the core in the dir, no such name
+    expect(composeImportMap({ distRoot, rootBase: 'cdn' }).map.imports).not.toHaveProperty('mariner-fe/lighthouse')
+  })
+
   it('is empty for a dist dir that does not exist', () => {
     const result = composeImportMap({ distRoot: path.join(root, 'nope') })
     expect(result.map).toEqual({ imports: {}, integrity: {} })

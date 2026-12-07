@@ -1,8 +1,10 @@
 import type { CargoMode } from '../../config/cargo'
 import { FILES } from '../../constants'
+import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import type { AppManifest } from '../build/manifest'
 import type { OverlayReleases } from '../../preview/shared'
 import type { ReleaseRecord } from '../releases/types'
+import type { SharedPackageBuild } from '../shared/types'
 import { NONCE_LINES, trustedScriptLines } from '../utils/csp'
 import { MAP_TYPE_LINES } from '../utils/import-map-type'
 import type { IslandNote } from '../island-record'
@@ -53,6 +55,24 @@ export const releaseEntriesOf = (records: Map<string, ReleaseRecord[]>, integrit
   }
   return entries
 }
+
+/**
+ * Lighthouse's core as the dir has it: its content-hashed module, relative to the shared dir
+ * (`mariner-fe@2/lighthouse-[hash].js`), from the shared packages' builds (the newest line when a merged dir has
+ * more than one); null when no app of the dir loads it. Every map Mariner writes names it `mariner-fe/lighthouse`,
+ * so a host page (a server template, no bundler) imports the apps' own copy by name
+ */
+export const lighthouseEntryOf = (packages: Pick<SharedPackageBuild, 'name' | 'line' | 'entries'>[]) =>
+  packages
+    .filter((pkg) => pkg.name === LIGHTHOUSE_PACKAGE && pkg.entries[LIGHTHOUSE_SPECIFIER])
+    .sort((a, b) => b.line.localeCompare(a.line, 'en', { numeric: true }))[0]?.entries[LIGHTHOUSE_SPECIFIER] ?? null
+
+/**
+ * The line of a names-only or dev map script that maps `mariner-fe/lighthouse` to the core (`path`: relative to
+ * the script's dir, `dir` in the script); none without one
+ */
+export const lighthouseImportLines = (path: string | null | undefined) =>
+  path ? [`  imports[${JSON.stringify(LIGHTHOUSE_SPECIFIER)}] = new URL(${JSON.stringify(path)}, dir).href`] : []
 
 /** Each app's cargo mode, for the page (`window.__MARINER__.cargo`): the apps with a cargo */
 export const cargoModes = (manifests: Pick<AppManifest, 'name' | 'cargo'>[]): Record<string, CargoMode> =>
@@ -236,6 +256,11 @@ export type NamesOnlyImportMapOptions = MapPageOptions & {
   running?: Record<string, string>
   /** Each app's cargo mode (the apps with a cargo), noted for the page as `window.__MARINER__.cargo` */
   cargo?: Record<string, CargoMode>
+  /**
+   * Lighthouse's core, relative to the dir (`_shared/mariner-fe@2/lighthouse-[hash].js`): mapped as
+   * `mariner-fe/lighthouse`, the module the apps' code pins, for a host page's own imports. None: not mapped
+   */
+  lighthouse?: string | null
   /** The dir's URL path (`/{rootBase}/`), used only where `document.currentScript` is not there */
   fallback: string
 }
@@ -251,6 +276,7 @@ export const createNamesOnlyImportMapScript = ({
   chosen = {},
   running = {},
   cargo = {},
+  lighthouse,
   fallback,
   island,
   overlay,
@@ -271,6 +297,7 @@ export const createNamesOnlyImportMapScript = ({
     '  var imports = {}',
     '  var integrity = null',
     "  apps.forEach(function (app) { imports['navigator:' + app] = appDir(app) + 'navigator.js' })",
+    ...lighthouseImportLines(lighthouse),
     ...releaseClient(releases, running, cargo),
     ...noteIsland(island),
     ...insertMap(),

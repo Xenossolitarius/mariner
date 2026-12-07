@@ -747,7 +747,7 @@ describe('createDevServer', () => {
       opts,
       opts.fleetGroups[0],
       10001,
-      expect.objectContaining({ enabled: false }),
+      expect.objectContaining({ plugin: expect.any(Function), matches: expect.any(Function) }),
     )
   })
 

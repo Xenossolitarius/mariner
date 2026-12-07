@@ -1,5 +1,6 @@
 import type { CargoMode } from '../../config/cargo'
 import type { NavigatorImports } from '../check/imports'
+import type { LighthouseUsage } from '../lighthouse/usage'
 import type { LinkMode } from '../link/types'
 import type { SharedUsage } from '../shared/types'
 
@@ -47,8 +48,17 @@ export type AppManifest = {
    * Absent in a manifest of a build before Mariner recorded them
    */
   imports?: NavigatorImports
-  /** Dependencies this app loads from `/_shared/` instead of bundling */
+  /**
+   * Dependencies this app loads from `/_shared/` instead of bundling (Lighthouse's core, `mariner-fe@{line}`, when
+   * its modules import `mariner-fe/lighthouse`, directly or through a binding)
+   */
   shared: Record<string, SharedUsage>
+  /**
+   * What the app's code does with Lighthouse: the slices it creates, reads and owns, the events it emits and listens
+   * to, read from its source (`sail check` compares the apps'). Absent: it names no slice and no event (or it was
+   * built before Mariner recorded them)
+   */
+  lighthouse?: LighthouseUsage
   /**
    * How the app's cargo is delivered: in the code by the build (`build`), as `cargo-data.js` per request
    * (`runtime`), in `navigator.js` per request (`inline`), or not at all (null: no `cargo.ts`)

@@ -9,6 +9,7 @@ import {
   islandNoteOf,
   islandRecordOf,
   isNamesOnlyImportMap,
+  lighthouseEntryOf,
   releaseEntriesOf,
   type ReleaseEntries,
 } from '../import-map/scripts'
@@ -57,6 +58,11 @@ export type ServeState = {
   island?: IslandNote
   /** The dir's `importmap.js` has the overlay (`sail build --overlay`): what it lists of each app's releases */
   overlay?: Record<string, OverlayReleases>
+  /**
+   * Lighthouse's core, relative to the dir (`_shared/mariner-fe@2/lighthouse-[hash].js`): the names-only map
+   * names it `mariner-fe/lighthouse` (the full map has it in `importmap.json`). Null: no app loads it
+   */
+  lighthouse: string | null
 }
 
 const NAVIGATOR = `${FILES.navigator}.js`
@@ -197,6 +203,7 @@ export const loadServeState = async (
           ),
         )
       : undefined
+  const lighthouse = lighthouseEntryOf(shared?.packages ?? [])
   return {
     ...(island && { island }),
     ...(overlay && { overlay }),
@@ -212,6 +219,7 @@ export const loadServeState = async (
     namesOnlyApps: manifests.filter(({ manifest }) => manifest.entry).map(({ app }) => app),
     entries: map === 'names-only' ? releaseEntriesOf(running) : {},
     fullEntries: map === 'full' ? releaseEntriesOf(running, true) : {},
+    lighthouse: lighthouse && `${FILES.sharedDir}/${lighthouse}`,
   }
 }
 

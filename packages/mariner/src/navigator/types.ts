@@ -39,22 +39,65 @@ export type NavigatorProps<N> = N extends Navigator<infer Props> ? Props : never
  * hook threw (Vue: also a watcher or an event handler); a Vue app keeps running, a React app is gone and the
  * target shows what it held before `mount()`. `update`, `unmount`: the handle's call threw
  */
-export type NavigatorErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
+export type MountErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
 
 /**
- * What `mariner:error` carries: the app (the adapter's `name`, else the `<mariner-island>` it mounts in, else
- * `navigator`), the mount it happened in (1 for the page's first mount of the app, 2, …), where it failed,
- * the error, and what the framework says about it (Vue's `info`, React's component stack)
+ * Where `mariner:error` says something failed: a mount of an adapter ({@link MountErrorPhase}), or `lighthouse`:
+ * a callback the page-wide store (`mariner-fe/lighthouse`) ran for an app ({@link LighthouseErrorDetail})
  */
-export type NavigatorErrorDetail = {
+export type NavigatorErrorPhase = MountErrorPhase | 'lighthouse'
+
+/**
+ * What an adapter's `mariner:error` carries: the app (the adapter's `name`, else the `<mariner-island>` it
+ * mounts in, else `navigator`), the mount it happened in (1 for the page's first mount of the app, 2, …), where
+ * it failed, the error, and what the framework says about it (Vue's `info`, React's component stack). Dispatched
+ * on the mount target (it bubbles)
+ */
+export type MountErrorDetail = {
   app: string
   instance: number
-  phase: NavigatorErrorPhase
+  phase: MountErrorPhase
   error: unknown
   info?: string
   /** The release the app runs, when the page's import map knows it (see {@link MarinerPage}) */
   release?: string
 }
+
+/**
+ * What failed in Lighthouse (`mariner-fe/lighthouse`): an `effect` (or its cleanup), a `subscriber` (a
+ * `subscribe` callback), a `computed` getter a subscriber read, an event `listener`, a write refused by the
+ * slice's `owner` (or a second owner claim), `persist` (storage, or a value JSON does not keep), `sync` (a value
+ * `BroadcastChannel` cannot clone), or an `inspect` listener
+ */
+export type LighthouseErrorInfo =
+  | 'effect'
+  | 'subscriber'
+  | 'computed'
+  | 'listener'
+  | 'owner'
+  | 'persist'
+  | 'sync'
+  | 'inspect'
+
+/**
+ * What Lighthouse's `mariner:error` carries, dispatched on `document`: the app of the callback that failed (the
+ * one it was attributed to, `forApp`; null: unattributed), the error, what failed (`info`), the slice's `key` or
+ * the `event`'s name when there is one. The callback's error never reaches the app that wrote the value or
+ * emitted the event: the other callbacks still run
+ */
+export type LighthouseErrorDetail = {
+  app: string | null
+  phase: 'lighthouse'
+  error: unknown
+  info: LighthouseErrorInfo
+  key?: string
+  event?: string
+  /** The release the app runs, when the page's import map knows it (see {@link MarinerPage}) */
+  release?: string
+}
+
+/** What `mariner:error` carries: a mount's error (`phase` `mount`, …) or Lighthouse's (`phase: 'lighthouse'`) */
+export type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail
 
 /**
  * What Mariner's scripts keep on the page, as `window.__MARINER__`. `releases`: the release each app runs,
@@ -77,6 +120,11 @@ export type MarinerPage = {
    * with one
    */
   nonce?: string
+  /**
+   * Lighthouse (`mariner-fe/lighthouse`): `record: true` set before the first app uses it starts its inspection
+   * log with the page (otherwise it starts when `inspect()` is first called)
+   */
+  lighthouse?: { record?: boolean }
 }
 
 /**

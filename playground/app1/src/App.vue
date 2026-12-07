@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import HelloWorld from './components/HelloWorld.vue'
+import CartShop from './components/CartShop.vue'
 import { useCargo } from 'mariner-fe/navigator'
 
 const cargo = useCargo<{ greeting: string; features: { darkMode: boolean } }>()
@@ -22,6 +23,7 @@ defineProps<{ title?: string }>()
     </a>
   </div>
   <HelloWorld msg="Vite + Vue" />
+  <CartShop />
 </template>
 
 <style scoped>

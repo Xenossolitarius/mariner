@@ -3,6 +3,8 @@
 // `importmap.js` loads the first time the overlay opens: from outside it, import types only. It shows what
 // `importmap.js` recorded since the page started (`window.__MARINER__.dev`), the islands on the page and the
 // `mariner:*` performance measures; each app's cargo in dev, its releases on a build
+import { LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from '../lighthouse/exports'
+import type { AppCount, Inspector, LighthouseRuntime, LogEntry, SliceInfo } from '../lighthouse/types'
 import type { MarinerPage } from '../navigator/types'
 import { type DevOverlayPage, OVERLAY_TAG, type OverlayReleases, type PanelCargo } from '../preview/shared'
 import { cargoData, cargoText, describeError, element } from '../preview/ui'
@@ -52,6 +54,41 @@ const islandApp = (island: Element, apps: string[]) =>
 
 const time = (at: number) => new Date(at).toLocaleTimeString()
 
+/**
+ * The page's Lighthouse (`mariner-fe/lighthouse`), as the first copy to run installed it: read, never loaded (the
+ * overlay has no core of its own). Null when there is none, or one of a protocol it does not know
+ */
+export const pageLighthouse = (scope: object = globalThis) => {
+  const runtime = (scope as Record<symbol, Partial<LighthouseRuntime> | undefined>)[Symbol.for(LIGHTHOUSE_GLOBAL)]
+  return runtime?.protocol === LIGHTHOUSE_PROTOCOL ? (runtime as LighthouseRuntime) : null
+}
+
+/** A slice's value in one line, cut to `max` characters */
+export const valuePreview = (value: unknown, max = 120) => {
+  let text: string
+  try {
+    text = JSON.stringify(value) ?? String(value)
+  } catch {
+    text = String(value)
+  }
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** Who reads a slice: its subscribers' and readers' apps, with their counts (`app1 ×2, page`) */
+export const readersLine = (slice: Pick<SliceInfo, 'subscribers' | 'readers'>) => {
+  const counts = new Map<string, number>()
+  for (const { app, count } of [...slice.subscribers, ...slice.readers] as AppCount[]) {
+    counts.set(app ?? 'page', (counts.get(app ?? 'page') ?? 0) + count)
+  }
+  return [...counts].map(([app, count]) => (count > 1 ? `${app} ×${count}` : app)).join(', ')
+}
+
+/** A log entry in one line: what changed (the keys of an object), who, how */
+export const logLine = (entry: LogEntry) =>
+  entry.type === 'event'
+    ? `event ${entry.name} · ${entry.app ?? 'page'}`
+    : `${entry.key} · ${entry.app ?? 'page'}${entry.changed ? ` · ${entry.changed.join(', ')}` : ''}${entry.source ? ` · ${entry.source}` : ''}`
+
 const STYLES = `
 :host { all: initial; display: block; position: fixed; left: 12px; bottom: 12px; z-index: 2147483647;
   font: 12px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #111827; }
@@ -77,6 +114,7 @@ ul, ol { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
 button { font: inherit; padding: 1px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #f9fafb; color: #111827; cursor: pointer; }
 header button { background: transparent; color: inherit; border-color: #93c5fd; }
 summary { cursor: pointer; }
+textarea { width: 100%; min-height: 60px; font: 11px/1.4 ui-monospace, monospace; }
 `
 
 /** What the overlay of a build says of an app's releases, in one line: the live one, a canary */
@@ -119,6 +157,8 @@ export const startOverlay = (doc: Document = document) => {
     '×',
   )
   const body = element(doc, 'div', { class: 'body' })
+  // Lighthouse's part is apart from the rest: it is not drawn again while a slice's JSON is being edited
+  const lighthouseView = element(doc, 'div', { class: 'body' })
   root.append(
     styles,
     element(
@@ -140,6 +180,7 @@ export const startOverlay = (doc: Document = document) => {
         close,
       ),
       body,
+      lighthouseView,
     ),
   )
   ;(doc.body ?? doc.documentElement).append(host)
@@ -280,8 +321,115 @@ export const startOverlay = (doc: Document = document) => {
     )
   }
 
+  // Lighthouse: the inspector once the page has one (its first use starts recording: a build's overlay records
+  // from when it opens), the drafts of the slices edited (dev)
+  let inspector: Inspector | undefined
+  const drafts = new Map<string, string>()
+
+  /** Dev: a slice's value edited as JSON and set, unattributed (the page's write) */
+  const editBlock = (runtime: LighthouseRuntime, slice: SliceInfo) => {
+    const area = element(doc, 'textarea', { 'aria-label': `${slice.key} as JSON` })
+    area.value = drafts.get(slice.key) ?? JSON.stringify(slice.value, null, 2) ?? ''
+    area.addEventListener('input', () => drafts.set(slice.key, area.value))
+    const failed = element(doc, 'span', { class: 'error' })
+    const set = element(doc, 'button', { type: 'button', 'data-action': 'set' }, 'Set')
+    set.addEventListener('click', () => {
+      try {
+        runtime.forApp(null).lighthouse(slice.key).set(JSON.parse(area.value))
+        drafts.delete(slice.key)
+        drawLighthouse(true)
+      } catch (error) {
+        failed.textContent = describeError(error)
+      }
+    })
+    return details(`edit:${slice.key}`, 'Edit', area, element(doc, 'div', { class: 'row' }, set, failed))
+  }
+
+  const lighthouseBlock = () => {
+    const runtime = pageLighthouse(view)
+    if (!runtime) return element(doc, 'p', { class: 'muted', 'data-lighthouse': 'none' }, 'No Lighthouse on this page')
+    if (!inspector) {
+      inspector = runtime.inspect()
+      inspector.subscribe(schedule)
+    }
+    const slices = inspector.slices()
+    const log = inspector.log()
+    return element(
+      doc,
+      'div',
+      { class: 'app', 'data-lighthouse': '' },
+      element(
+        doc,
+        'div',
+        { class: 'row' },
+        element(doc, 'span', { class: 'name' }, 'Lighthouse'),
+        element(doc, 'span', { class: 'muted' }, `${runtime.version} · ${slices.length} slices`),
+      ),
+      element(
+        doc,
+        'ul',
+        { class: 'slices' },
+        ...slices.map((slice) => {
+          const readers = readersLine(slice)
+          return element(
+            doc,
+            'li',
+            { 'data-slice': slice.key },
+            element(
+              doc,
+              'div',
+              { class: 'row' },
+              element(doc, 'code', { class: 'name' }, slice.key),
+              ...(slice.owner
+                ? [element(doc, 'span', { class: 'tag', 'data-owner': '' }, `owner ${slice.owner}`)]
+                : []),
+            ),
+            element(doc, 'pre', { 'data-value': '' }, valuePreview(slice.value)),
+            element(
+              doc,
+              'div',
+              { class: 'muted', 'data-writer': '' },
+              slice.at === undefined
+                ? 'not set'
+                : `set by ${slice.writer ?? 'page'} at ${time(slice.at)}${readers ? ` · read by ${readers}` : ''}`,
+            ),
+            ...(build ? [] : [editBlock(runtime, slice)]),
+          )
+        }),
+      ),
+      details(
+        'lighthouse-log',
+        `Log (${log.length})`,
+        element(
+          doc,
+          'ol',
+          { class: 'log' },
+          ...log
+            .slice(-20)
+            .reverse()
+            .map((entry) =>
+              element(
+                doc,
+                'li',
+                { 'data-entry': entry.type },
+                logLine(entry),
+                element(doc, 'span', { class: 'muted' }, ` ${time(entry.at)}`),
+              ),
+            ),
+        ),
+      ),
+    )
+  }
+
+  /** Lighthouse's part, unless the focus is in it (a slice's JSON being edited): drawn when it leaves */
+  const drawLighthouse = (force = false) => {
+    if (force || !lighthouseView.contains(root.activeElement)) lighthouseView.replaceChildren(lighthouseBlock())
+  }
+  lighthouseView.addEventListener('focusout', () => schedule())
+
   const update = () => {
     if (host.hidden) return
+    drawLighthouse()
     const measures = marinerMeasures(view.performance)
     const islands = [...doc.querySelectorAll('mariner-island')]
     const known = [...dev.apps]

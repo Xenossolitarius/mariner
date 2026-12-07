@@ -9,13 +9,15 @@ import {
   shallowReactive,
   type VNodeProps,
 } from 'vue'
-import { appName, measure, nextInstance, now, reportError } from './instrument'
+import { appName, knownAppName, measure, nextInstance, now, reportError } from './instrument'
 import { resolveTarget } from './target'
-import type { AnyProps, MountedNavigator, Navigator, NavigatorErrorPhase } from './types'
+import type { AnyProps, MountErrorPhase, MountedNavigator, Navigator } from './types'
 
 // The contract's types, from the adapter too: a navigator's declarations can name them by the module it imports
 export type {
   AnyProps,
+  MountErrorDetail,
+  MountErrorPhase,
   MountedNavigator,
   Navigator,
   NavigatorErrorDetail,
@@ -97,7 +99,7 @@ export function createVueNavigator<Props extends object = never, C extends Compo
       const element = resolveTarget(target)
       const name = appName(options.name, element)
       const instance = nextInstance(name)
-      const report = (phase: NavigatorErrorPhase, error: unknown, info?: string) =>
+      const report = (phase: MountErrorPhase, error: unknown, info?: string) =>
         reportError(element, { app: name, instance, phase, error, ...(info !== undefined && { info }) })
       // What the target holds (a fallback, server HTML): shown again when the first render fails
       const fallback = [...element.childNodes]
@@ -110,6 +112,11 @@ export function createVueNavigator<Props extends object = never, C extends Compo
 
       try {
         app = createApp({ render: () => h(component as Component, state) })
+        // The app's name, for `mariner-fe/lighthouse/vue` (`inject`): what its components do is attributed to it.
+        // Only a name the page gave (`name`, the island's): `navigator` is no app, so a mount without one is the
+        // page's (unattributed), never another app writing a slice its own app owns.
+        // `Symbol.for`: the same key in every copy of mariner-fe on the page
+        app.provide(Symbol.for('mariner.app'), knownAppName(options.name, element))
         options.setup?.(app)
         const own = app.config.errorHandler
         app.config.errorHandler = (error, vm, info) => {

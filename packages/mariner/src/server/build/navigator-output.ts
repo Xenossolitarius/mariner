@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { CARGO_INLINE_LINE, CARGO_RESOLVED_ID, FILES } from '../../constants'
+import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
 import { cargoModeOf, type CargoModes } from '../../config/cargo'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
@@ -11,8 +12,10 @@ import type { MarinerProject } from '../../setup/setup'
 import { marinerPackage } from '../../utils/package-root'
 import { collectNavigatorImports, recordedImports } from '../check/imports'
 import { inlineSourceMap, type RawSourceMap, withInlineSourceMap } from '../link/sourcemap'
+import type { LighthouseUsage } from '../lighthouse/usage'
 import { loadParser } from '../link/specifiers'
 import type { LinkMode } from '../link/types'
+import { sharedUrl } from '../shared/packages'
 import type { SharedUsage } from '../shared/types'
 import { type AppManifest, createPointerSource } from './manifest'
 
@@ -27,6 +30,8 @@ export type NavigatorOutputOptions = {
   rootBase?: string
   /** Shared dependencies each app resolved to `/_shared/` during the build */
   sharedUsage?: (mariner: string) => Record<string, SharedUsage>
+  /** What each app's code does with Lighthouse (`lighthouseUsage`'s), for the manifest */
+  lighthouseUsage?: (mariner: string) => LighthouseUsage | undefined
   /**
    * `pinned` (default): `navigator.js` stays the code. `pointer` (`--import-map`): the entry becomes a
    * content-hashed `navigator-[hash].js` and `navigator.js` a pointer re-exporting it
@@ -133,11 +138,30 @@ export const withInlineCargoLine = async (entryPath: string, code: string) => {
   return result
 }
 
+/**
+ * The shared dependencies an app loads: what the build resolved for it, Lighthouse's core only when the app's
+ * modules import its URL (a shared fleet resolves a dependency's import of it, a binding's, for every app)
+ */
+export const appSharedUsage = (
+  usage: Record<string, SharedUsage>,
+  imported: string[],
+  rootBase: string | undefined,
+): Record<string, SharedUsage> =>
+  Object.fromEntries(
+    Object.entries(usage).filter(
+      ([, entry]) =>
+        entry.name !== LIGHTHOUSE_PACKAGE ||
+        imported.includes(sharedUrl(rootBase, entry.name, entry.line, LIGHTHOUSE_SUBPATH)),
+    ),
+  )
+
 const exists = (file: string) =>
   fs.stat(file).then(
     () => true,
     () => false,
   )
+
+const withLighthouse = (usage: LighthouseUsage | undefined) => (usage ? { lighthouse: usage } : {})
 
 /**
  * Fails an app whose entry exports nothing, then writes each app's manifest. With `links: 'pointer'` (`--import-map`) it first turns the navigator
@@ -252,7 +276,8 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           integrity,
           navigators: [...new Set(navigators)].sort(),
           imports: recordedImports(found),
-          shared: options.sharedUsage?.(name) ?? {},
+          shared: appSharedUsage(options.sharedUsage?.(name) ?? {}, externals, options.rootBase),
+          ...withLighthouse(options.lighthouseUsage?.(name)),
           cargo,
           links,
           pins: {},

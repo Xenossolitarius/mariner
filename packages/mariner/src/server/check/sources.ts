@@ -10,7 +10,7 @@ import type { AppVersion, CheckOrigin } from './compare'
 import type { VersionTypes } from './types'
 
 const versionOf = (
-  manifest: Pick<AppManifest, 'name' | 'exports' | 'imports'>,
+  manifest: Pick<AppManifest, 'name' | 'exports' | 'imports' | 'lighthouse'>,
   version: string,
   origin: CheckOrigin,
   types?: VersionTypes | null,
@@ -21,6 +21,7 @@ const versionOf = (
   exports: manifest.exports ?? [],
   ...(manifest.imports && { imports: manifest.imports }),
   ...(types && { types }),
+  ...(manifest.lighthouse && { lighthouse: manifest.lighthouse }),
 })
 
 /** A version's declarations from the texts of its manifest's `types` files (null: it has none, or one is missing) */

@@ -4,9 +4,9 @@ Example microfrontend apps for testing and demonstrating Mariner.
 
 ## Apps
 
-- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue). Its navigator takes a `title` prop (`App.vue`'s `defineProps`, inferred: no explicit generic; `sail generate` reads it with Golar, `App1Props = NavigatorProps<typeof navigator>`), shown in place of 'APP 1'
+- `app1/` — Vue 3 SPA (JS config), imports `navigator:shared` for pinia store, lazy-imports `navigator:lazy`. Has `cargo.ts` for server-side data injection demo (uses `useCargo()` in App.vue). Its navigator takes a `title` prop (`App.vue`'s `defineProps`, inferred: no explicit generic; `sail generate` reads it with Golar, `App1Props = NavigatorProps<typeof navigator>`), shown in place of 'APP 1'. Owns the Lighthouse cart (`src/cart.ts`: `declare global` `MarinerState.cart: CartItem[]`, `MarinerEvents` `cart:add`/`cart:clear`; the slice with `owner: true`, `persist` in `sessionStorage`, `sync`; `addToCart` writes a new array and emits `cart:add`; `cart:clear` empties it). `src/components/CartShop.vue` ("Ship's store", below the rest of `App.vue`): three products (`button[data-product]` "Add to cart"), `[data-testid=app1-cart-count]` "N in the cart" through `useLighthouse('cart')`
 - `app2/` — Vue 3 SPA with env vars (`.env`, `.env.test`), imports `navigator:shared` and `navigator:js-test`
-- `app3/` — React 19 app with `createReactNavigator` (`main-navigator.tsx` wraps `App` in `<StrictMode>`); a `title` prop in place of 'Vite + React'
+- `app3/` — React 19 app with `createReactNavigator` (`main-navigator.tsx` wraps `App` in `<StrictMode>`); a `title` prop in place of 'Vite + React'. Reads the cart (`src/CartSummary.tsx`: `useLighthouse('cart', { select })` for the count and the total, `[data-testid=cart-count]`, `[data-testid=cart-total]`; "Clear cart" emits `cart:clear`, disabled at 0). Its `tsconfig.json` includes `../.mariner/mariner.d.ts`, so `MarinerState['cart']` is app1's type. Two buttons now: tests pick the counter by its name (`count is`)
 - `shared/` — Pinia store consumed by other apps via `navigator:shared`. Exports only `pinia` and `useCounter` (no wildcard re-export).
 - `lazy/` — Lazy loading example (simple function export)
 - `global-env/` — Environment variable handling example (mariner name: `envs`)
@@ -23,9 +23,9 @@ pnpm client:index    # Serve the test client
 pnpm client:build    # Serve built output
 ```
 
-Without props both render what they always did (the E2E snapshots and screenshots rely on it). Every Vue navigator is `createVueNavigator(App, { setup: (app) => app.use(pinia) })`: one Vue app per mount.
+Without props both render what they always did (the E2E snapshots and screenshots rely on it), plus the cart (empty at load). Every Vue navigator is `createVueNavigator(App, { setup: (app) => app.use(pinia) })`: one Vue app per mount; app1's and app3's adapters get `name: 'app1'`/`name: 'app3'`, since the client pages mount them with `mount()` and Lighthouse's bindings take the app from it (else `navigator`, whose writes to app1's cart would be refused).
 
-`client/index/index.html` mounts app2, app1 and app3 by selector (`mount('#app3')`, the handle on `window.app3`); `client/index/islands.html` loads `http://localhost:3000/mariner-island.js` and shows `<mariner-island>`s: two of app1 (a button renames the first through its `props` attribute), app3 (`loading="idle"`, a button removes it) and tailwind-vue (`loading="visible"`, below the fold).
+Both client pages load `http://localhost:3000/importmap.js` and log each `cart:add` in `#cart-log` from a module importing `mariner-fe/lighthouse` by the map's name (`Host page: app1 added Compass (1 so far)`). `client/index/index.html` mounts app2, app1 and app3 by selector (`mount('#app3')`, the handle on `window.app3`); `client/index/islands.html` loads `http://localhost:3000/mariner-island.js` and shows `<mariner-island>`s: two of app1 (a button renames the first through its `props` attribute), app3 (`loading="idle"`, a button removes it) and tailwind-vue (`loading="visible"`, below the fold).
 
 ## Every App Has
 
@@ -37,7 +37,7 @@ Without props both render what they always did (the E2E snapshots and screenshot
 
 ## Shared Dependencies
 
-`app1`, `app2` and `tailwind-vue` set `shared: ['vue']`, `shared` sets `shared: ['vue', 'pinia']`, and `app3` sets `shared: ['react', 'react-dom']`, so a build has `dist/_shared/{vue@3,pinia@4,react@19,react-dom@19}`. Other apps bundle their dependencies.
+`app1`, `app2` and `tailwind-vue` set `shared: ['vue']`, `shared` sets `shared: ['vue', 'pinia']`, and `app3` sets `shared: ['react', 'react-dom']`, so a build has `dist/_shared/{vue@3,pinia@4,react@19,react-dom@19}`, plus `mariner-fe@{major}` (Lighthouse's core, shared without a `shared` entry because app1 and app3 import it). Other apps bundle their dependencies.
 
 ## Cross-App Imports
 

@@ -7,6 +7,7 @@ It provides a number of ways it can be used while maintaining performance, scale
 - Backend template language integration
 - Standalone app islands
 - Microfrontend federations
+- Shared state and events across apps and frameworks (Lighthouse)
 
 ### Table of Contents
 
@@ -14,6 +15,7 @@ It provides a number of ways it can be used while maintaining performance, scale
 - 🚀 [Getting Started](#getting-started)
 - 💻 [Framework Development](#framework-development)
 - 🧩 [Combine microfrontends](#combine-microfrontends)
+- 💡 [Lighthouse (Shared State)](#lighthouse)
 - 🚢 [Fleets](#fleets)
 - 🌓 [Modes](#modes)
 - 🏠 [Local development](#local-development)
@@ -171,6 +173,38 @@ button {
 }
 </style>
 ```
+
+## <a name="lighthouse">💡 Lighthouse (Shared State)</a>
+
+Lighthouse (`mariner-fe/lighthouse`) is the page's store and event hub: every app on the page, whatever its framework, and the host page share the same slices of state and the same events, without importing each other. Slices are shallow signals (replace values, never mutate them), a slice can have one owner app, and apps type their keys with `declare global { interface MarinerState { … } }`, which type generation shares with the other apps. Mariner loads one small core per page (about 4 kB gzipped) and `sail check` catches two owners of one slice.
+
+```ts
+// app1 (Vue): owns the cart
+import { emit, lighthouse } from 'mariner-fe/lighthouse'
+
+export const cart = lighthouse('cart', () => [] as CartItem[], { owner: true })
+export const addToCart = (item: CartItem) => {
+  cart.update((items) => [...items, item])
+  emit('cart:add', item)
+}
+```
+
+```tsx
+// app3 (React): reads it
+import { useLighthouse } from 'mariner-fe/lighthouse/react'
+
+const [count] = useLighthouse('cart', { select: (cart) => cart?.length ?? 0 })
+```
+
+```html
+<!-- The host page, through importmap.js -->
+<script type="module">
+  import { on } from 'mariner-fe/lighthouse'
+  on('cart:add', (item, { app }) => console.log(`${app} added ${item.name}`))
+</script>
+```
+
+Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, and a section in the dev overlay. See the [Lighthouse guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/lighthouse.md).
 
 ## <a name="fleets">🚢 Fleets</a>
 

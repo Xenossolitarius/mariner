@@ -1,11 +1,14 @@
 // What the adapters (`mariner-fe/navigator/vue`, `/react`) share: the app's name, its instance number,
 // `mariner:error` and the performance measures. The island runtime has its own copy of the few lines it
 // needs: it imports nothing
-import type { MarinerPage, NavigatorErrorDetail } from './types'
+import type { MarinerPage, MountErrorDetail } from './types'
 
-/** The app a mount is of: the adapter's `name`, else the `<mariner-island>` it mounts in, else `navigator` */
-export const appName = (name: string | undefined, element: Element) =>
-  name || element.closest('mariner-island')?.getAttribute('name') || 'navigator'
+/** The app a mount is of when the page says: the adapter's `name`, else the `<mariner-island>` it mounts in */
+export const knownAppName = (name: string | undefined, element: Element): string | null =>
+  name || element.closest('mariner-island')?.getAttribute('name') || null
+
+/** The app a mount is of, for errors and measures: {@link knownAppName}, else `navigator` */
+export const appName = (name: string | undefined, element: Element) => knownAppName(name, element) ?? 'navigator'
 
 const instances = new Map<string, number>()
 
@@ -24,10 +27,10 @@ export const releaseOf = (app: string): string | undefined =>
  * Dispatches `mariner:error` on the mount target (it bubbles: a page listens on `document`), with the app's
  * release when the page knows it
  */
-export const reportError = (element: Element, detail: NavigatorErrorDetail) => {
+export const reportError = (element: Element, detail: MountErrorDetail) => {
   const release = releaseOf(detail.app)
   element.dispatchEvent(
-    new CustomEvent<NavigatorErrorDetail>('mariner:error', {
+    new CustomEvent<MountErrorDetail>('mariner:error', {
       bubbles: true,
       detail: release ? { ...detail, release } : detail,
     }),

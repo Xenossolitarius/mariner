@@ -1,6 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import path from 'node:path'
-import { generateTypes, createTypeGeneratorServer, isExternalTypeImport } from './generate-types'
+import realFs from 'node:fs'
+import os from 'node:os'
+import {
+  bundleDeclarations,
+  createTypeGeneratorServer,
+  generateTypes,
+  globalAugmentations,
+  isExternalTypeImport,
+  keepGlobalAugmentations,
+} from './generate-types'
 import { emittedDeclaration, emitterCommand } from './vue-declarations'
 import type { EmitterFacts } from './emitter'
 import type { ServerOptions } from '../options'
@@ -184,6 +193,51 @@ describe('isExternalTypeImport', () => {
     for (const id of ['./src', '../shared/types', '/projects/shared/src/index.ts', '\0virtual:dts']) {
       expect(isExternalTypeImport(id)).toBe(false)
     }
+  })
+})
+
+describe('globalAugmentations and keepGlobalAugmentations', () => {
+  it("names the TypeScript modules the navigator reaches that declare global, as the entry's declarations import them", () => {
+    const root = realFs.mkdtempSync(path.join(os.tmpdir(), 'mariner-globals-'))
+    const write = (file: string, content: string) => {
+      realFs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+      realFs.writeFileSync(path.join(root, file), content)
+    }
+    try {
+      const global = 'declare global { interface MarinerState { cart: string[] } }\nexport {}\n'
+      write(
+        'navigator.ts',
+        "import './src/cart'\nimport './src/plain'\nimport './src/view.tsx'\nimport './src/m.mts'\nimport './src/old.js'\nimport './src/App.vue'\ndeclare global { interface Window { x: 1 } }\n",
+      )
+      write('src/cart.ts', global)
+      write('src/plain.ts', 'export const plain = 1\n')
+      write('src/view.tsx', global)
+      write('src/m.mts', global)
+      write('src/old.js', global)
+      write('src/App.vue', `<script lang="ts">${global}</script>`)
+      // The entry's own blocks are kept anyway; JavaScript and .vue files are left out
+      expect(globalAugmentations(path.join(root, 'navigator.ts'))).toEqual(['./src/cart', './src/view', './src/m.mjs'])
+    } finally {
+      realFs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("imports them from the entry's declarations only", () => {
+    const plugin = keepGlobalAugmentations(['./src/cart'])
+    const transform = plugin.transform as { filter: { id: RegExp }; handler: (code: string, id: string) => unknown }
+    expect(transform.filter.id.test('/app/navigator.d.ts')).toBe(true)
+    expect(transform.filter.id.test('/app/navigator.ts')).toBe(false)
+    const context = (isEntry: boolean) => ({ getModuleInfo: () => ({ isEntry }) })
+    expect(transform.handler.call(context(true), 'export {}', '/app/navigator.d.ts')).toBe(
+      'export {}\nimport "./src/cart";\n',
+    )
+    expect(transform.handler.call(context(false), 'export {}', '/app/src/cart.d.ts')).toBeNull()
+  })
+
+  it('bundles with the plugin first when there are any', async () => {
+    await bundleDeclarations('/app/navigator.ts', '/app', '/out', [{ name: 'dts' }], ['./src/cart'])
+    const plugins = vi.mocked(rolldown).mock.calls[0][0].plugins as unknown[]
+    expect(plugins).toEqual([expect.objectContaining({ name: 'mariner-keep-global-augmentations' }), [{ name: 'dts' }]])
   })
 })
 

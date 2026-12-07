@@ -148,6 +148,25 @@ describe('with types (--types)', () => {
     ])
     expect(typeWarnings(types([{ ...problem, providerVersion: 'canary v2' }]), new Set(['shared']))).toEqual([])
   })
+
+  it('a Lighthouse key two apps type differently: the first of them built now and live, naming the other', () => {
+    const lighthouse: TypeProblem = {
+      ...problem,
+      consumer: 'app1',
+      provider: 'app2',
+      name: 'cart',
+      lighthouse: 'MarinerState',
+    }
+    const message = (other: string) =>
+      `declares MarinerState's "cart" with another type than ${other} does (sail check --types): Type 'string' is not assignable to type 'number'.`
+    expect(typeWarnings(types([lighthouse]), new Set(['app1', 'app2']))).toEqual([
+      { app: 'app1', warning: { code: 'breaking-type', message: message('app2') } },
+    ])
+    expect(typeWarnings(types([lighthouse]), new Set(['app2']))).toEqual([
+      { app: 'app2', warning: { code: 'breaking-type', message: message('app1') } },
+    ])
+    expect(typeWarnings(types([{ ...lighthouse, providerVersion: 'canary v2' }]), new Set(['app2']))).toEqual([])
+  })
 })
 
 describe('build warnings', () => {

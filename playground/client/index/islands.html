@@ -26,6 +26,8 @@
         <button type="button" id="rename">Change the first island's title</button>
         <button type="button" id="remove">Remove the React island</button>
       </p>
+      <!-- Islands cannot take callbacks: the page listens to them through Lighthouse, by name (importmap.js) -->
+      <p id="cart-log">Add something to app1's cart: the host page hears of it here</p>
 
       <!-- Two islands of one app: two instances, each with its own state -->
       <mariner-island id="first" name="app1" props='{"title":"First app1"}'><p>Loading app1…</p></mariner-island>
@@ -41,6 +43,13 @@
     </main>
 
     <script type="module">
+      import { on } from 'mariner-fe/lighthouse'
+
+      let added = 0
+      on('cart:add', (item, { app }) => {
+        document.querySelector('#cart-log').textContent = `Host page: ${app} added ${item.name} (${++added} so far)`
+      })
+
       let renamed = 0
       document.querySelector('#rename').addEventListener('click', () => {
         // An attribute change updates the app; it keeps its state (try the counters first)

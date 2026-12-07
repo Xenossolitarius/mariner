@@ -4,13 +4,14 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readIslandRecord } from '../island'
 import { readCanary, readRecords } from '../releases/records'
-import { readAppManifests } from '../shared/shared-dir'
+import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { urlBase } from '../utils/paths'
 import { type AppHistory, hasOverlay, overlayHistory } from './overlay'
 import {
   cargoModes,
   createNamesOnlyImportMapScript,
   islandNoteOf,
+  lighthouseEntryOf,
   type MapPageOptions,
   releaseEntriesOf,
   type ReleaseEntries,
@@ -84,6 +85,15 @@ export const liveReleaseIds = (distRoot: string) =>
       .map((manifest) => [manifest.name, manifest.release!.id]),
   )
 
+/**
+ * Lighthouse's core in the dir, relative to it (`_shared/mariner-fe@2/lighthouse-[hash].js`), from the shared
+ * packages' own manifests; null when no app of the dir loads it
+ */
+export const lighthouseMapPath = (distRoot: string) => {
+  const entry = lighthouseEntryOf(readSharedPackageManifests(path.join(distRoot, FILES.sharedDir)))
+  return entry && `${FILES.sharedDir}/${entry}`
+}
+
 /** The apps a linked dir's names-only map names: those with a live release (a manifest) */
 export const namesOnlyImportMapApps = (distRoot: string) =>
   readAppManifests(distRoot)
@@ -93,7 +103,8 @@ export const namesOnlyImportMapApps = (distRoot: string) =>
 /**
  * Writes the names-only `importmap.js` of a linked dir (and removes an `importmap.json` left beside it). With
  * `overrides` (`sail build --overrides`) it carries the releases the dir keeps, for `?mariner=`; without, none.
- * With `overlay` (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record)
+ * With `overlay` (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record),
+ * and maps `mariner-fe/lighthouse` to the core the apps pin when the dir has it
  */
 export const writeNamesOnlyImportMap = async (
   distRoot: string,
@@ -106,6 +117,7 @@ export const writeNamesOnlyImportMap = async (
     ...(overrides && { releases: releaseEntries(distRoot) }),
     running: liveReleaseIds(distRoot),
     cargo: cargoModes(readAppManifests(distRoot).filter((manifest) => manifest.entry)),
+    lighthouse: lighthouseMapPath(distRoot),
     fallback: `${urlBase(rootBase)}/`,
   })
   const file = path.join(distRoot, `${FILES.importMap}.js`)

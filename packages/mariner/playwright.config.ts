@@ -139,6 +139,12 @@ export default defineConfig({
       name: 'es-module-shims',
       testMatch: 'es-module-shims.e2e.ts',
     },
+    {
+      // Lighthouse: the playground's cart (app1 owns it, app3 reads it) on a host page that imports
+      // mariner-fe/lighthouse through importmap.js, against sail dev, dist/ (linked) and dist/live (--import-map)
+      name: 'lighthouse',
+      testMatch: 'lighthouse.e2e.ts',
+    },
     ...otherBrowsers,
   ],
   webServer: [

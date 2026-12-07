@@ -1,5 +1,7 @@
 import type { BuildWarning } from '../build/events'
+import type { LighthouseUsage } from '../lighthouse/usage'
 import { ALL_NAMES, type NavigatorImports } from './imports'
+import type { LighthouseReport } from './lighthouse'
 import type { TypeCheckReport, TypeProblem, VersionTypes } from './types'
 
 /**
@@ -23,6 +25,8 @@ export type AppVersion = {
   imports?: NavigatorImports
   /** Its declarations and what it was built against (`sail build --types`), when the check reads types */
   types?: VersionTypes
+  /** What it does with Lighthouse (the manifest's `lighthouse`); absent: nothing */
+  lighthouse?: LighthouseUsage
 }
 
 /** A release only an override runs (`--all-releases`): never compared with another such release */
@@ -55,6 +59,11 @@ export type CheckReport = {
   unrecorded: { app: string; version: string; origin: CheckOrigin }[]
   /** `--types`: the names imported whose types changed (each a problem too: `ok` is false) */
   types?: TypeCheckReport
+  /**
+   * What the apps do with Lighthouse (`lighthouse.ts`): a slice two apps own is a problem (`ok` is false), a slice
+   * no app creates or an event no app emits a warning. Absent: no version uses Lighthouse
+   */
+  lighthouse?: LighthouseReport
 }
 
 /**
@@ -149,15 +158,40 @@ export const BREAKING_TYPE = (problem: TypeProblem) =>
 export const IMPORTED_TYPE = (problem: TypeProblem) =>
   `imports ${problem.name} from navigator:${problem.provider}${problem.props ? ' (its props)' : ''}, whose type in ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} is another (sail check --types): ${firstLine(problem.message)}`
 
+/**
+ * `sail build --types`: an app it built declares a Lighthouse slice or event with another type than another app
+ * (`other`, its version) does
+ */
+export const LIGHTHOUSE_TYPE = (problem: TypeProblem, other: 'consumer' | 'provider') =>
+  `declares ${problem.lighthouse}'s "${problem.name}" with another type than ${
+    other === 'provider'
+      ? versionName(problem.provider, problem.providerVersion, problem.providerOrigin)
+      : versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)
+  } does (sail check --types): ${firstLine(problem.message)}`
+
 const firstLine = (message: string) => message.split('\n')[0]
 
 /**
  * `sail build --types`'s `breaking-type` warnings, as `exportWarnings`: the provider's when it was built,
- * else the importer's
+ * else the importer's (a Lighthouse key two apps type differently: the first of them that was built)
  */
 export const typeWarnings = (types: TypeCheckReport, built: ReadonlySet<string>) => {
   const warnings: { app: string; warning: BuildWarning }[] = []
   for (const problem of types.problems) {
+    if (problem.lighthouse) {
+      if (built.has(problem.consumer) && problem.consumerVersion === 'live') {
+        warnings.push({
+          app: problem.consumer,
+          warning: { code: 'breaking-type', message: LIGHTHOUSE_TYPE(problem, 'provider') },
+        })
+      } else if (built.has(problem.provider) && problem.providerVersion === 'live') {
+        warnings.push({
+          app: problem.provider,
+          warning: { code: 'breaking-type', message: LIGHTHOUSE_TYPE(problem, 'consumer') },
+        })
+      }
+      continue
+    }
     if (built.has(problem.provider) && problem.providerVersion === 'live') {
       warnings.push({ app: problem.provider, warning: { code: 'breaking-type', message: BREAKING_TYPE(problem) } })
     } else if (built.has(problem.consumer) && problem.consumerVersion === 'live') {

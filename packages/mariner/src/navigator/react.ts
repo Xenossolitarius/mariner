@@ -1,12 +1,15 @@
 import { Component, createElement, type ErrorInfo, type JSXElementConstructor, type ReactNode } from 'react'
 import { createRoot, type Root, type RootOptions } from 'react-dom/client'
-import { appName, measure, nextInstance, now, reportError } from './instrument'
+import { appName, knownAppName, measure, nextInstance, now, reportError } from './instrument'
+import { AppContext } from './react-app'
 import { resolveTarget } from './target'
-import type { AnyProps, MountedNavigator, Navigator, NavigatorErrorPhase } from './types'
+import type { AnyProps, MountErrorPhase, MountedNavigator, Navigator } from './types'
 
 // The contract's types, from the adapter too: a navigator's declarations can name them by the module it imports
 export type {
   AnyProps,
+  MountErrorDetail,
+  MountErrorPhase,
   MountedNavigator,
   Navigator,
   NavigatorErrorDetail,
@@ -90,7 +93,7 @@ export function createReactNavigator<Props extends object = Record<string, never
       const element = resolveTarget(target)
       const name = appName(options.name, element)
       const instance = nextInstance(name)
-      const report = (phase: NavigatorErrorPhase, error: unknown, info?: string) =>
+      const report = (phase: MountErrorPhase, error: unknown, info?: string) =>
         reportError(element, { app: name, instance, phase, error, ...(info && { info }) })
       // What the target holds (a fallback, server HTML): shown again when the app fails
       const fallback = [...element.childNodes]
@@ -105,7 +108,7 @@ export function createReactNavigator<Props extends object = Record<string, never
       // Handled here, so a page that never awaits it sees no unhandled rejection (whoever awaits it gets it)
       ready.catch(() => {})
 
-      const fail = (phase: NavigatorErrorPhase, error: unknown, info?: string) => {
+      const fail = (phase: MountErrorPhase, error: unknown, info?: string) => {
         if (!mounted) return
         mounted = false
         report(phase, error, info)
@@ -132,9 +135,17 @@ export function createReactNavigator<Props extends object = Record<string, never
         },
         onError: (error, info, committed) => fail(committed ? 'render' : 'mount', error, info.componentStack ?? ''),
       }
+      // The app's name around the tree: `mariner-fe/lighthouse/react` attributes what it does to the app. Only a
+      // name the page gave (`name`, the island's): without one the tree is the page's (unattributed), as
+      // `navigator` is no app and its writes to a slice its own app owns would be refused
+      const lighthouseApp = knownAppName(options.name, element)
       const render = (next: AnyProps) =>
         root?.render(
-          createElement(Boundary, boundary, createElement(component as JSXElementConstructor<AnyProps>, { ...next })),
+          createElement(
+            AppContext.Provider,
+            { value: lighthouseApp },
+            createElement(Boundary, boundary, createElement(component as JSXElementConstructor<AnyProps>, { ...next })),
+          ),
         )
 
       try {

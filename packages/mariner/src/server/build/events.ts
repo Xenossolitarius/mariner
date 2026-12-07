@@ -25,7 +25,9 @@ export const TYPES_TASK = '_types'
  * names-only `importmap.js` could not be written; `breaking-export`: an app no longer exports a name another
  * app of the dist dir (or its canary) imports, or imports one the other does not export (`sail check`);
  * `breaking-type` (`--types`): a name another app imports kept with a type that app was not built against,
- * or the reverse (`sail check --types`); `types` (`--types`): the app's declarations could not be written
+ * or the reverse, or a Lighthouse slice or event another app declares with another type (`sail check --types`);
+ * `lighthouse-owner`: the app owns a Lighthouse slice another app of the dist dir (or its canary) owns too (`sail
+ * check`); `types` (`--types`): the app's declarations could not be written
  */
 export type BuildWarningCode =
   | 'vite'
@@ -41,6 +43,7 @@ export type BuildWarningCode =
   | 'import-map'
   | 'breaking-export'
   | 'breaking-type'
+  | 'lighthouse-owner'
   | 'types'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }

@@ -17,7 +17,7 @@ import {
   sharedPointerPath,
 } from './packages'
 import { prefixFilter } from '../utils/vite'
-import { resolveShared } from './resolve-shared'
+import { resolveShared, withoutMarinerFe } from './resolve-shared'
 import { indexSharedDir, readAppManifests, readSharedPackageManifests } from './shared-dir'
 import type { SharedManifest, SharedPackageBuild, SharedPackageManifest } from './types'
 
@@ -247,11 +247,14 @@ const clearSharedIndex = async (sharedDir: string) => {
  * per package and compatibility line (`vue@3`), with an entry per specifier the apps import (and with
  * `links: 'pointer'` a stable pointer per entry), and `mariner-shared.json`. Apps that bundle everything
  * need none of it, so with no shared usage there is no index (earlier modules stay for `sail link --prune`).
+ * Lighthouse's core is one of them when an app loads it (`mariner-fe@{line}/lighthouse-[hash].js`): a build
+ * like any other, from the app's install, with `process.env.NODE_ENV` replaced as Vite does for the mode
  */
 export const buildSharedDeps = async (options: BuildSharedOptions): Promise<SharedManifest | null> => {
   const sharedDir = path.join(options.distRoot, FILES.sharedDir)
   const projectsByName = new Map(options.projects.map((project) => [project.mariner, project]))
-  const shared = mergeShared(options.projects.map((project) => project.configFile?.config?.shared))
+  // mariner-fe is never listed: its Lighthouse core comes in through the manifests, as the apps load it
+  const shared = withoutMarinerFe(mergeShared(options.projects.map((project) => project.configFile?.config?.shared)))
 
   const tasks = new Map<string, PackageTask>()
   const taskFor = (name: string, line: string) => {

@@ -19,6 +19,12 @@ export {
 } from './element'
 
 // What the adapters dispatch on an island's element (and the island relays as `mariner-island:error`)
-export type { NavigatorErrorDetail, NavigatorErrorPhase } from '../navigator/types'
+export type {
+  LighthouseErrorDetail,
+  MountErrorDetail,
+  MountErrorPhase,
+  NavigatorErrorDetail,
+  NavigatorErrorPhase,
+} from '../navigator/types'
 
 defineIsland()

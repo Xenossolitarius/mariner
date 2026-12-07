@@ -117,6 +117,10 @@ The page still works, but `app2` runs a version it was not built against. Align 
 
 Packages published as CommonJS (React, for example) work too. Mariner builds an ES module for them that exposes the package's named exports as well as `default`, so both `import React from 'react'` and `import { useState } from 'react'` work in every app.
 
+## Lighthouse
+
+One package is shared without being listed: [Lighthouse](./lighthouse)'s core, `mariner-fe/lighthouse`. Its store must be one per page, so an app whose code imports it loads it from `/{rootBase}/_shared/mariner-fe@{major}/lighthouse.js` (`mariner-fe@3/lighthouse-[hash].js` once linked), built once for the dir from the workspace's installed `mariner-fe`, as any shared package: in the manifest's `shared` (`mariner-fe@3`), pinned by the link step, a pointer and a map entry with `--import-map`, recorded in releases, kept by `sail link --prune`. Only that entry is shared: the Vue and React bindings and the rest of `mariner-fe` stay in each app's bundle, and an app that does not import the core loads nothing. Listing `mariner-fe` in `shared` changes nothing (the build warns). Every `importmap.js` also maps the name `mariner-fe/lighthouse` to it, for [host pages](./lighthouse#on-the-host-page). `sail dev` serves a development build of it (values frozen, a refused write thrown), `sail build` a production one.
+
 ## Dev Mode
 
 `sail dev` uses the same paths, as full URLs on the dev server (`http://localhost:3000/_shared/vue@3/index.js`). The dev server serves development builds of shared packages from `/{rootBase}/_shared/`, so apps on a page share one copy during development too.

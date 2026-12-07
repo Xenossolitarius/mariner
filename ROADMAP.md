@@ -2,6 +2,8 @@
 
 Work planned after 3.0. Directions A (import maps), B (shared dependencies) and C (navigator contract v2 and islands) shipped in 3.0: see the [CHANGELOG](CHANGELOG.md). Everything below is open, roughly in the order it should be done.
 
+Lighthouse, the page's shared state, shipped in 3.0 too ([below](#lighthouse-shared-state)).
+
 Two principles from A + B carry forward: import maps stay **optional** (built apps always work by plain URL: by default `sail build` links them, so one script loads an app and everything it imports; `--import-map` is the opt-in layout with pointers and a map), and **bundling stays the default** for dependencies.
 
 ## A + B follow-ups
@@ -35,6 +37,17 @@ Done in 3.0 (it breaks every host page, so it went in with 3.0's other breaking 
 Left:
 
 - New adapters: Svelte, Solid, Preact, Lit (`mariner-fe/navigator/svelte`, …, each with its framework as an optional peer). Until then a navigator for them is written by hand with `defineNavigator`.
+
+## Lighthouse (shared state)
+
+Done in 3.0: Lighthouse (`mariner-fe/lighthouse`), the page's store and event hub for every app and the host page, whatever the framework: shallow signals on `alien-signals`' core (slices, `computed`, `effect`, `batch`), events, ownership, `persist` and `sync`, one runtime per page through a `globalThis` handshake, shared by Mariner without a `shared` entry (one core per page, 9.3 kB, 3.9 kB gzipped), each app's import bound to its name by the build, Vue and React bindings, the apps' `MarinerState`/`MarinerEvents` declarations carried by type generation, `sail check` (two owners fail; unread slices and unheard events warn; `--types` compares declarations), the overlay's section, and `mariner-fe/lighthouse` in every import map for host pages. See the CHANGELOG and the Lighthouse guide.
+
+Left:
+
+- **The bindings' app name from the build.** The core's import is bound to the app by the build, but the Vue and React bindings take the name from the adapter (`name`, else the island's): an app mounted with `mount()` outside an island and without `name` is the page to them, so its components' calls are unattributed (allowed, but the overlay and errors cannot name the app). The build knows the app: it could give the adapters a default (a define, or the facade providing it), so `name` is needed only to override it.
+- **Bindings for the new adapters** (Svelte stores already fit `subscribe`; Solid, Preact, Lit) when those adapters come (C).
+
+Deliberately not done, and not planned: deep reactivity or proxies (slices are shallow: replace values, Immer's `produce` inside `update` for mutable-style writes; the user's decision, for values that cross frameworks unchanged), a request/response API over events (an event is fire-and-forget; a slice holds what must outlive it), and time travel in the overlay (the log shows writes, not past values to go back to).
 
 ## D. Developer experience
 
@@ -74,6 +87,7 @@ Server rendering is a plan; none of it is built. Every app renders in the browse
   - Per-request isolation: a server's module state is shared by every request. A Pinia store `navigator:shared` exports is a module singleton; on the server each request needs its own. `render` gets a request context, the adapters create the app (and its plugins, through `setup`) per request, and shared state moves from module scope into what `setup` installs. Dev can use a fresh module graph per request; production cannot afford it.
   - Cargo consistency: the server renders with this request's cargo, and the browser must hydrate with the same data, not fetch `cargo-data.js` again or get another `inline` cargo run in `navigator.js` (another response would not match the HTML). The island embeds the cargo as JSON (`<script type="application/json" data-mariner="cargo">` inside it: 3.0's islands already read a plain `application/json` child as props and leave this one alone), and `useCargo()` in the browser reads that first. The cargo function takes no arguments today (`runtime` and `inline` run it per request without the request); `render`'s `context` is where it could get the request's cookies and headers.
   - Server builds: a second Vite build per app (`ssr: true`, Node target) to `dist/{app}/server.js`, named in the manifest, its `navigator:*` imports resolved to the other apps' `server.js`.
+  - Lighthouse on the server: the runtime is one per page today, on `globalThis`; on a server that is one per process, shared by every request. Server rendering makes a Lighthouse graph per request (a `createRuntime()` in `render`'s context, which the facade and the bindings use instead of the global one while rendering), instead of a separate `defineShared` helper: apps keep the API they use in the browser. The state the render ends with goes into the page as `<script type="application/json" data-mariner="lighthouse">` (a slice's JSON per key, as `persist` already requires of values), and the browser restores it into the page's runtime before any island mounts or hydrates, so the first browser render reads what the server rendered; `persist` and `sync` start after the restore. Events are not replayed.
   - Shared dependencies on the server: `/_shared/` URLs are for browsers. Server builds import shared packages as bare specifiers from `node_modules` (one copy per process), and the build checks their versions against the compatibility line the browser gets, so server and browser render with one major.
 - **Order.** 1) The contract and the adapters' `render` and `hydrate`, with the island's `ssr` attribute. 2) Server builds and the CSS file per app. 3) Server rendering in the dev preview pages: the fastest loop for finding mismatches. 4) `sail serve --proxy` and the fragment endpoint. 5) The rewrite at the edge.
 

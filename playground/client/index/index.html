@@ -11,6 +11,15 @@
   </head>
   <body>
     <p><a href="./islands.html">The same apps as islands</a></p>
+    <!-- The host page on the apps' Lighthouse: importmap.js maps mariner-fe/lighthouse to their one copy -->
+    <p id="cart-log">Add something to app1's cart: the host page hears of it here</p>
+    <script type="module">
+      import { on } from 'mariner-fe/lighthouse'
+      let added = 0
+      on('cart:add', (item, { app }) => {
+        document.querySelector('#cart-log').textContent = `Host page: ${app} added ${item.name} (${++added} so far)`
+      })
+    </script>
     <div id="app2"></div>
 
     <!-- mount(target, props) takes a CSS selector (or an element) and returns { update, unmount } -->

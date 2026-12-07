@@ -14,7 +14,9 @@
     "noUnusedLocals": true,
     "resolveJsonModule": true,
     "lib": ["ESNext", "DOM"],
-    "types": ["node", "vite"]
+    "types": ["node", "vite"],
+    // The Lighthouse bindings import the core by its package name (kept external in the build): the source here
+    "paths": { "mariner-fe/lighthouse": ["./src/lighthouse/index.ts"] }
   },
   "exclude": ["**/dist/**"]
 }

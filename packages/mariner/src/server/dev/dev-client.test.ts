@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import type { DevOverlayPage } from '../../preview/shared'
-import { createDevClientScript, devClientPath, refreshRuntimes, usesReactRefresh } from './dev-client'
+import {
+  createDevClientScript,
+  devClientPath,
+  devLighthousePath,
+  refreshRuntimes,
+  usesReactRefresh,
+} from './dev-client'
 
 type Renderer = { setRefreshHandler: (handler: unknown) => void; scheduleRefresh: () => void }
 type Hook = {
@@ -71,6 +77,20 @@ describe('createDevClientScript', () => {
     expect(globals.$RefreshReg$).toBeUndefined()
     expect(document.querySelectorAll('script[type="module"]')).toHaveLength(0)
     expect(source).not.toContain('Refresh')
+  })
+
+  it("maps mariner-fe/lighthouse to the core the dev server serves, next to itself: the URL the apps' facades import", () => {
+    const source = createDevClientScript({
+      apps: ['app1'],
+      refresh: [],
+      url: 'http://localhost:3000/importmap.js',
+      lighthouse: '_shared/mariner-fe@2/lighthouse.js',
+    })
+    run(source, 'http://192.168.1.20:3000/mfe/importmap.js')
+    expect(importMapOf().imports).toEqual({
+      'navigator:app1': 'http://192.168.1.20:3000/mfe/app1/navigator.js',
+      'mariner-fe/lighthouse': 'http://192.168.1.20:3000/mfe/_shared/mariner-fe@2/lighthouse.js',
+    })
   })
 
   it('inserts an importmap-shim on a page that runs es-module-shims in shim mode, and only there', () => {
@@ -271,6 +291,21 @@ describe('createDevClientScript', () => {
     delete page.__MARINER__
   })
 
+  it("starts Lighthouse's log for the overlay, keeping what the page set (an explicit no too)", () => {
+    const page = window as unknown as { __MARINER__?: { nonce?: string; lighthouse?: { record?: boolean } } }
+    const source = createDevClientScript({ apps: [], refresh: [], url: 'http://localhost:3000/importmap.js' })
+    delete page.__MARINER__
+    run(source)
+    expect(page.__MARINER__).toEqual({ lighthouse: { record: true } })
+    page.__MARINER__ = { nonce: 'n', lighthouse: {} }
+    run(source)
+    expect(page.__MARINER__).toEqual({ nonce: 'n', lighthouse: { record: true } })
+    page.__MARINER__ = { lighthouse: { record: false } }
+    run(source)
+    expect(page.__MARINER__.lighthouse).toEqual({ record: false })
+    delete page.__MARINER__
+  })
+
   it("says how to load it, with the dev server's URL", () => {
     expect(createDevClientScript({ apps: [], refresh: [], url: 'http://localhost:3000/importmap.js' })).toContain(
       '// <script src="http://localhost:3000/importmap.js"></script>',
@@ -303,7 +338,7 @@ describe('createDevClientScript: the dev overlay', () => {
   it('without the option, there is none: no recorder, no shortcut', () => {
     const source = createDevClientScript({ apps: ['app1'], refresh: [], url: 'http://localhost:3000/importmap.js' })
     run(source)
-    expect(page.__MARINER__).toBeUndefined()
+    expect(page.__MARINER__?.dev).toBeUndefined()
     expect(source).not.toContain('mariner-overlay')
   })
 
@@ -451,6 +486,14 @@ describe('devClientPath', () => {
   it('is importmap.js at the root, as a build writes it', () => {
     expect(devClientPath('')).toBe('/importmap.js')
     expect(devClientPath('/mfe')).toBe('/mfe/importmap.js')
+  })
+})
+
+describe('devLighthousePath', () => {
+  it("is the core's stable URL in the shared dir, at the apps' mariner-fe line (the newest), else the running one's", () => {
+    expect(devLighthousePath(['2'], '3')).toBe('_shared/mariner-fe@2/lighthouse.js')
+    expect(devLighthousePath(['2', '10', '9'], '2')).toBe('_shared/mariner-fe@10/lighthouse.js')
+    expect(devLighthousePath([], '0.4')).toBe('_shared/mariner-fe@0.4/lighthouse.js')
   })
 })
 

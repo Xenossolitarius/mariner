@@ -7,14 +7,21 @@ import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { readAppManifest, readNavigatorCode, releaseEntries } from './navigator-code'
 import type { SharedManifest } from '../server/shared/types'
+import { compatibilityLine } from '../server/shared/packages'
+import { LIGHTHOUSE_PACKAGE } from '../lighthouse/exports'
 
 // Calls buildNavigator directly (bypasses WorkerPool which needs built .mjs workers).
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
 
 const monorepoRoot = path.resolve(__dirname, '../../../..')
+/** Lighthouse's core in `_shared/`: `mariner-fe@{the package's major}` */
+const LIGHTHOUSE_CORE = `${LIGHTHOUSE_PACKAGE}@${compatibilityLine(
+  JSON.parse(readFileSync(path.resolve(__dirname, '../../package.json'), 'utf-8')).version as string,
+)}`
 const distDir = path.join(monorepoRoot, 'dist')
 let originalCwd: string
 
@@ -131,14 +138,17 @@ describe('build integration', () => {
       const packages = Object.fromEntries(
         (await sharedManifest()).packages.map((pkg) => [`${pkg.name}@${pkg.line}`, pkg]),
       )
-      expect(Object.keys(packages).sort()).toEqual(['pinia@4', 'react-dom@19', 'react@19', 'vue@3'])
+      // and Lighthouse's core, shared without a `shared` entry: app1 and app3 import it (the playground's cart)
+      expect(Object.keys(packages).sort()).toEqual([LIGHTHOUSE_CORE, 'pinia@4', 'react-dom@19', 'react@19', 'vue@3'])
       expect(packages['vue@3'].apps).toEqual(['app1', 'app2', 'shared', 'tailwind-vue'])
       expect(packages['react@19'].apps).toEqual(['app3'])
+      expect(packages[LIGHTHOUSE_CORE].apps).toEqual(['app1', 'app3'])
     })
 
     it('app manifests record what each app loads from the shared dir', async () => {
       const app3 = await readAppManifest(path.join(distDir, 'app3'))
-      expect(Object.keys(app3.shared).sort()).toEqual(['react-dom@19', 'react@19'])
+      expect(Object.keys(app3.shared).sort()).toEqual([LIGHTHOUSE_CORE, 'react-dom@19', 'react@19'])
+      expect(app3.shared[LIGHTHOUSE_CORE].specifiers).toEqual(['mariner-fe/lighthouse'])
       expect(app3.shared['react@19'].specifiers).toEqual(['react', 'react/jsx-runtime'])
     })
 

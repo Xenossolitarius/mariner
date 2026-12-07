@@ -24,10 +24,18 @@ export type { KeptReason, PruneReport } from './server/releases/prune'
 /** The shape of `sail doctor --json` (types only) */
 export type { DoctorCheck, DoctorGroup, DoctorReport, DoctorStatus } from './cli/doctor/types'
 /**
- * The shape of `sail check --json` (with `--types`), and the `imports` and `types` a `mariner-manifest.json`
- * records (types only)
+ * The shape of `sail check --json` (with `--types`; its Lighthouse section), and the `imports`, `types` and
+ * `lighthouse` a `mariner-manifest.json` records (types only)
  */
 export type { CheckOrigin, CheckReport, ImportProblem } from './server/check/compare'
 export type { TypeCheckReport, TypeProblem, TypeSkip } from './server/check/types'
+export type { LighthouseInterface } from './server/check/lighthouse-types'
+export type {
+  LighthouseOwnerProblem,
+  LighthouseReport,
+  LighthouseVersion,
+  LighthouseWarning,
+} from './server/check/lighthouse'
 export type { NavigatorImports } from './server/check/imports'
 export type { AppTypes } from './server/build/manifest'
+export type { LighthouseUsage } from './server/lighthouse/usage'

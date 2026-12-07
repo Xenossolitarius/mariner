@@ -7,10 +7,12 @@ import { readAppManifests } from '../shared/shared-dir'
 import type { SharedManifest } from '../shared/types'
 import { urlBase } from '../utils/paths'
 import type { CargoMode } from '../../config/cargo'
+import { LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import {
   appDirsOf,
   cargoModes,
   createFullImportMapScript,
+  lighthouseEntryOf,
   liveReleaseIds,
   mapPageOptions,
   type MapPageOptions,
@@ -28,7 +30,8 @@ export { normalizePublicUrl } from './public-url'
  * dependencies by URL (`/app1/navigator.js`, `/_shared/vue@3/index.js`). A page that adds the map
  * gets every stable URL mapped straight to its content-hashed module (one request less per
  * module, and the map alone decides which build a page runs: `sail serve`'s canaries and overrides,
- * `?mariner=`), integrity checks for every module, and `navigator:<name>` names for its own imports.
+ * `?mariner=`), integrity checks for every module, and `navigator:<name>` names for its own imports
+ * (and `mariner-fe/lighthouse`, Lighthouse's core, when an app loads it).
  */
 export type ImportMap = {
   imports: Record<string, string>
@@ -102,6 +105,10 @@ export const composeImportMap = (options: ImportMapOptions): ImportMapResult => 
     }
   }
   for (const [file, hash] of Object.entries(shared?.integrity ?? {})) integrity[url(FILES.sharedDir, file)] = hash
+  // Lighthouse's core by its package name, for a host page's own imports: the hashed module the apps' pointer
+  // maps to (one module, one request; its integrity is the module's)
+  const lighthouse = lighthouseEntryOf(shared?.packages ?? [])
+  if (lighthouse) imports[LIGHTHOUSE_SPECIFIER] = url(FILES.sharedDir, lighthouse)
 
   return {
     map: { imports: sortKeys(imports), integrity: sortKeys(integrity) },

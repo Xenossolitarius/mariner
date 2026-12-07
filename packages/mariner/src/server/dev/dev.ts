@@ -16,12 +16,19 @@ import { readOverlay, readPreviewPanel } from '../preview/panel-file'
 import { previewBase } from '../preview/routes'
 import { hostTemplateFile } from '../preview/template'
 import { createSharedDev, type SharedDev } from '../shared/dev-shared'
-import { normalizeShared } from '../shared/packages'
+import { compatibilityLine, findInstalledPackage, normalizeShared } from '../shared/packages'
+import { LIGHTHOUSE_PACKAGE } from '../../lighthouse/exports'
 import { handleCors, listen } from '../utils/http'
 import { urlBase } from '../utils/paths'
 import { marinerPackage } from '../../utils/package-root'
 import { DEV_SERVER_DEFAULTS, getHmrPortBase } from './defaults'
-import { createDevClientScript, devClientPath, refreshRuntimes, usesReactRefresh } from './dev-client'
+import {
+  createDevClientScript,
+  devClientPath,
+  devLighthousePath,
+  refreshRuntimes,
+  usesReactRefresh,
+} from './dev-client'
 import { type DevEventListener, SERVER_SOURCE, SHARED_SOURCE } from './events'
 import { createFleetNavServers } from './fleet'
 import { setupCrossAppHmr } from './hmr-bridge'
@@ -94,7 +101,8 @@ export const createNavServer = async (
     root: project.root,
     plugins: [
       ...(config.plugins ?? []),
-      ...(sharedDev?.enabled && config.shared ? [sharedDev.plugin([project], normalizeShared(config.shared))] : []),
+      // Shared dependencies, and Lighthouse's core (shared by every app without listing it)
+      ...(sharedDev ? [sharedDev.plugin([project], normalizeShared(config.shared))] : []),
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       cargo,
     ],
@@ -183,7 +191,7 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
     }
 
     // Shared dependencies: one URL for every app
-    if (sharedDev?.enabled && sharedDev.matches(url)) {
+    if (sharedDev?.matches(url)) {
       answeredBy(SHARED_SOURCE)
       sharedDev.handle(req, res).catch(() => res.headersSent || res.writeHead(500).end())
       return
@@ -292,6 +300,19 @@ const appVersions = (options: DevServerOptions) =>
     ),
   )
 
+/**
+ * Lighthouse's core as the apps' facades import it, relative to `/{rootBase}/`: the line of the mariner-fe each
+ * app installs (the running one's when none does)
+ */
+const lighthousePath = (options: DevServerOptions) =>
+  devLighthousePath(
+    options.projects.flatMap((project) => {
+      const installed = findInstalledPackage(LIGHTHOUSE_PACKAGE, project.root)
+      return installed ? [compatibilityLine(installed.version)] : []
+    }),
+    compatibilityLine(marinerPackage().json.version),
+  )
+
 /** The apps the routes serve, in order */
 const appsOf = (routes: AppRoute[]): DevApp[] =>
   routes.map((route) => ({
@@ -367,7 +388,7 @@ const startSession = async (options: DevServerOptions): Promise<Session> => {
   sharedDev.setReload(() => {
     for (const vite of new Set(routes.map((route) => route.vite))) vite.ws.send({ type: 'full-reload' })
   })
-  if (sharedDev.enabled) void sharedDev.warm()
+  void sharedDev.warm()
 
   return { routes, sharedDev }
 }
@@ -484,8 +505,10 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
         : console.warn(`[mariner] ${message}`),
   })
 
-  const handlerOf = ({ routes, sharedDev }: Session) =>
-    createHandler(routes, {
+  const handlerOf = ({ routes, sharedDev }: Session) => {
+    // The core every app's facade imports: mapped as mariner-fe/lighthouse for the host page
+    const lighthouse = lighthousePath(current)
+    return createHandler(routes, {
       sharedDev,
       onEvent: options.onEvent,
       requestLog: () => requestLog,
@@ -513,10 +536,12 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
             url: `${url}${clientPath}`,
             overlay: { versions: appVersions(current), preview: PREVIEW_DIR },
             island: { version: marinerPackage().json.version },
+            lighthouse,
           }),
       },
       preview,
     })
+  }
   let handler = handlerOf(session)
 
   // While the Vite servers restart, requests wait for the new ones

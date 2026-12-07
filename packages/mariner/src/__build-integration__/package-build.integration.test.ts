@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
+import { minifySync } from 'rolldown/utils'
 
 // Tests the unbuild output: file structure, sizes, exports, types, and CLI bundle.
 // Rebuilds the package before running.
@@ -112,6 +113,13 @@ describe('package build — file structure', () => {
   it('produces the <mariner-island> runtime entry (mariner-fe/island)', () => {
     expect(fileExists('island/index.mjs')).toBe(true)
     expect(fileExists('island/index.d.mts')).toBe(true)
+  })
+
+  it('produces Lighthouse: the core (mariner-fe/lighthouse) and its bindings (/vue, /react)', () => {
+    for (const entry of ['index', 'vue', 'react']) {
+      expect(fileExists(`lighthouse/${entry}.mjs`), entry).toBe(true)
+      expect(fileExists(`lighthouse/${entry}.d.mts`), entry).toBe(true)
+    }
   })
 
   it('produces plugins entry files', () => {
@@ -241,10 +249,14 @@ describe('package build — bundle sizes', () => {
     console.log(`    📄 generate-types/worker.mjs: ${formatKB(typesWorker)}`)
 
     // The build worker holds the build plugins: navigators, cargo, assets, output hashing, the imports each
-    // app makes of the others (sail check), the CSS injection with the page's CSP nonce and shared
-    // dependency resolution (~31 KB)
-    expect(buildWorker).toBeLessThan(36 * 1024)
+    // app makes of the others (sail check), the CSS injection with the page's CSP nonce, shared
+    // dependency resolution and Lighthouse's per-app facade and usage plugin (~38 KB)
+    expect(buildWorker).toBeLessThan(40 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
+    // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
+    // module whose code names mariner-fe/lighthouse
+    expect(fileContent('server/build/worker.mjs')).not.toContain('const CORE_CALLS')
+    expect(relativeImports('server/build/worker.mjs').dynamic).toEqual([expect.stringMatching(/module-usage\.mjs$/)])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
     // only for a navigator that reaches .vue files
     const types = fileContent('server/generate-types/worker.mjs')
@@ -312,9 +324,10 @@ describe('package build — externals', () => {
   })
 
   it("each adapter imports only its own framework, external (the app's own copy, or the shared one)", () => {
-    const graphImports = (entry: string) => staticGraph(entry).flatMap((file) => packageImports(file))
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('navigator/vue.mjs')).toEqual(['vue'])
-    expect(graphImports('navigator/react.mjs').sort()).toEqual(['react', 'react-dom/client'])
+    // (react from the adapter and from `_chunks/library/react-app.mjs`, the context it shares with Lighthouse)
+    expect(graphImports('navigator/react.mjs')).toEqual(['react', 'react-dom/client'])
     // Not bundled: the adapters are a few kilobytes (their error handling and measures included)
     expect(fileSize('navigator/vue.mjs')).toBeLessThan(4 * 1024)
     expect(fileSize('navigator/react.mjs')).toBeLessThan(4 * 1024)
@@ -364,6 +377,92 @@ describe('package build — externals', () => {
     expect(map).toMatchObject({ file: 'mariner-island.js', sources: ['mariner-fe/island/index.mjs'] })
     expect(map.sourcesContent[0]).toBe(fileContent('island/index.mjs'))
     expect(map.mappings.length).toBeGreaterThan(100)
+  })
+
+  it('the Lighthouse core is self-contained: alien-signals bundled in, no import or export-from of anything', () => {
+    const code = fileContent('lighthouse/index.mjs')
+    expect(packageImports('lighthouse/index.mjs')).toEqual([])
+    expect(relativeImports('lighthouse/index.mjs')).toEqual({ static: [], dynamic: [] })
+    expect(code).not.toMatch(/^\s*import[\s{*"']/m)
+    expect(code).not.toMatch(/\bimport\s*\(/)
+    expect(code).not.toMatch(/^\s*export\s[^;]*?\sfrom\s*["']/m)
+    // alien-signals' reactive system, in the entry (not a `_chunks/library/libs/` chunk)
+    expect(code).toContain('checkDirty')
+    expect(code).toContain('shallowPropagate')
+    expect(fs.existsSync(path.join(distDir, '_chunks/library/libs'))).toBe(false)
+    // The version the build wrote in, for the runtime it installs
+    const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as { version: string }
+    expect(code).toContain(`const VERSION = ${JSON.stringify(version)}`)
+    expect(code).not.toContain('__MARINER_VERSION__')
+    // Read in development (freeze, refused writes throw), replaced by the app's bundler or the shared build
+    expect(code).toContain('process.env.NODE_ENV')
+  })
+
+  it('the Lighthouse core is small: under 10 KiB minified, 4 KiB gzipped (what a page downloads once)', () => {
+    const readable = fileContent('lighthouse/index.mjs')
+    // What an app's production build (or the shared build) makes of it: NODE_ENV replaced, minified
+    const production = readable.replaceAll('process.env.NODE_ENV', '"production"')
+    const minified = minifySync('index.mjs', production, { module: true, compress: true, mangle: { toplevel: true } })
+    expect(minified.errors).toEqual([])
+    const gzipped = gzipSync(minified.code).length
+    console.log(
+      `    📄 lighthouse/index.mjs: ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip; readable ${formatKB(readable.length)})`,
+    )
+    // ~9.3 KB, ~3.8 KB gzipped (readable ~20 KB): alien-signals' system is ~1.8 KB of it
+    expect(minified.code.length).toBeLessThan(10 * 1024)
+    expect(gzipped).toBeLessThan(4 * 1024)
+    expect(readable.length).toBeLessThan(24 * 1024)
+  })
+
+  it('the Lighthouse bindings import their framework and the core by its name, nothing else', () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(graphImports('lighthouse/vue.mjs')).toEqual(['mariner-fe/lighthouse', 'vue'])
+    expect(graphImports('lighthouse/react.mjs')).toEqual(['mariner-fe/lighthouse', 'react'])
+    expect(relativeImports('lighthouse/vue.mjs')).toEqual({ static: [], dynamic: [] })
+    // The context createReactNavigator provides the app with: one chunk, both entries import it
+    expect(relativeImports('lighthouse/react.mjs')).toEqual({ static: ['_chunks/library/react-app.mjs'], dynamic: [] })
+    expect(relativeImports('navigator/react.mjs').static).toContain('_chunks/library/react-app.mjs')
+    expect(fileContent('_chunks/library/react-app.mjs')).toMatch(/createContext\(null\)/)
+    for (const entry of ['lighthouse/vue.mjs', 'lighthouse/react.mjs']) {
+      expect(fileSize(entry), entry).toBeLessThan(3 * 1024)
+      // The core is never bundled into a binding
+      expect(fileContent(entry), entry).not.toContain('checkDirty')
+    }
+  })
+
+  it('the adapters and the navigator entry never load Lighthouse: an app that does not use it does not get it', () => {
+    for (const entry of ['navigator/index.mjs', 'navigator/vue.mjs', 'navigator/react.mjs']) {
+      const graph = fullGraph(entry)
+      expect(graph.flatMap(packageImports), entry).not.toContain('mariner-fe/lighthouse')
+      expect(graph, entry).not.toContain('lighthouse/index.mjs')
+      for (const file of graph) expect(fileContent(file), `${entry}: ${file}`).not.toContain('checkDirty')
+    }
+    // What they do give it: the mount's app name
+    expect(fileContent('navigator/vue.mjs')).toContain('Symbol.for("mariner.app")')
+    expect(fileContent('lighthouse/vue.mjs')).toContain('Symbol.for("mariner.app")')
+  })
+
+  it('runs the built core: one runtime on globalThis, its protocol and version, a slice and a computed', async () => {
+    const key = Symbol.for('mariner.lighthouse')
+    const holder = globalThis as Record<symbol, unknown>
+    Reflect.deleteProperty(holder, key)
+    try {
+      const core = (await import(path.join(distDir, 'lighthouse/index.mjs'))) as {
+        lighthouse: (key: string, init?: () => unknown) => { get(): unknown; set(value: unknown): void }
+        computed: (fn: () => unknown) => { get(): unknown }
+      }
+      expect(holder[key]).toBeUndefined()
+      const count = core.lighthouse('count', () => 1)
+      const double = core.computed(() => (count.get() as number) * 2)
+      count.set(4)
+      expect(double.get()).toBe(8)
+      const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as {
+        version: string
+      }
+      expect(holder[key]).toMatchObject({ protocol: 1, version })
+    } finally {
+      Reflect.deleteProperty(holder, key)
+    }
   })
 
   it('the preview panel is self-contained too: sail dev and sail serve --preview serve it as one file', () => {
@@ -426,6 +525,10 @@ describe('package build — externals', () => {
     }
     const licenses = fileContent('THIRD-PARTY-LICENSES.md')
     expect(licenses).not.toMatch(/^## (chalk|boxen|ora|inquirer|@inquirer\/|node-forge)/m)
+  })
+
+  it("names alien-signals in the bundled licenses (the Lighthouse core's engine)", () => {
+    expect(fileContent('THIRD-PARTY-LICENSES.md')).toMatch(/^## alien-signals\n\nLicense: MIT/m)
   })
 
   it('CLI uses node:http and node:https (not http2)', () => {
@@ -716,6 +819,30 @@ describe('package build — type declarations', () => {
     expect(dts).toContain('NavigatorErrorDetail')
   })
 
+  it('Lighthouse types: the global state and event maps, the API; the bindings name the core by its package', () => {
+    const dts = fileContent('lighthouse/index.d.mts')
+    for (const name of [
+      'interface MarinerState',
+      'interface MarinerEvents',
+      'declare global',
+      'Slice',
+      'Lighthouse',
+      'LighthouseRuntime',
+      'Inspector',
+      'forApp',
+      'persist',
+      'sync',
+    ]) {
+      expect(dts, name).toContain(name)
+    }
+    for (const binding of ['vue', 'react']) {
+      const types = fileContent(`lighthouse/${binding}.d.mts`)
+      expect(types, binding).toMatch(/from ["']mariner-fe\/lighthouse["']/)
+      expect(types, binding).toContain('useLighthouse')
+      expect(types, binding).toContain('useLighthouseEvent')
+    }
+  })
+
   it('plugins types export plugin functions', () => {
     const dts = fileContent('server/plugins/index.d.mts')
     expect(dts).toContain('resolveVirtualNavigators')
@@ -728,6 +855,9 @@ describe('package build — type declarations', () => {
     expect(fileExists('navigator/vue.d.mts')).toBe(true)
     expect(fileExists('navigator/react.d.mts')).toBe(true)
     expect(fileExists('island/index.d.mts')).toBe(true)
+    expect(fileExists('lighthouse/index.d.mts')).toBe(true)
+    expect(fileExists('lighthouse/vue.d.mts')).toBe(true)
+    expect(fileExists('lighthouse/react.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
     expect(fileExists('server/index.d.mts')).toBe(true)
     expect(fileExists('nitro/index.d.mts')).toBe(true)
@@ -821,11 +951,26 @@ describe('package build — package.json consistency', () => {
     }
   })
 
-  it('exports the adapters and the island runtime as entries of their own', () => {
+  it('exports the adapters, the island runtime and Lighthouse as entries of their own', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
     expect(Object.keys(pkg.exports)).toEqual(
-      expect.arrayContaining(['./navigator', './navigator/vue', './navigator/react', './island']),
+      expect.arrayContaining([
+        './navigator',
+        './navigator/vue',
+        './navigator/react',
+        './island',
+        './lighthouse',
+        './lighthouse/vue',
+        './lighthouse/react',
+      ]),
     )
+  })
+
+  it('bundles alien-signals (an exact devDependency), never installs it', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(pkg.devDependencies['alien-signals']).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(pkg.dependencies['alien-signals']).toBeUndefined()
+    expect(pkg.peerDependencies['alien-signals']).toBeUndefined()
   })
 
   it("keeps `import 'mariner-fe/island'` (it defines the element): the one module with side effects", () => {

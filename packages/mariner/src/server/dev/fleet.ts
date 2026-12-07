@@ -62,7 +62,7 @@ export const createFleetNavServers = async (
     plugins: [
       ...mergeFleetPlugins(configs),
       // One module graph for the whole fleet: what any app shares, every app shares
-      ...(sharedDev?.enabled ? [sharedDev.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))] : []),
+      ...(sharedDev ? [sharedDev.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))] : []),
       resolveVirtualNavigatorsFleet({
         navigators: navigatorNames(options),
         fleet: group.projects,

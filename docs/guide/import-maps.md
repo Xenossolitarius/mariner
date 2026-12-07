@@ -57,7 +57,7 @@ A page with the map gets:
 - **One request less per module**: no pointer is fetched, imports go straight to the hashed files
 - **Pinned versions**: the map, not the pointers, decides which build the page runs. [`sail serve`](./releases#how-a-choice-is-applied) answers the map per request: a [canary or an override](./releases) is a different map for some browsers, and `sail rollback` changes the map everyone gets
 - **Integrity**: the browser refuses a module whose content does not match the map
-- **Names**: host page code can import `navigator:app1` instead of a URL
+- **Names**: host page code can import `navigator:app1` instead of a URL, and `mariner-fe/lighthouse`, [Lighthouse](./lighthouse#on-the-host-page)'s core (`"mariner-fe/lighthouse": "/_shared/mariner-fe@3/lighthouse-[hash].js"`, with its integrity), when an app of the dir uses it
 
 ### Adding It to a Page
 
@@ -97,11 +97,11 @@ A page can use names and URLs side by side: with the map, `import('navigator:sha
 </script>
 ```
 
-The dev map has names only: dev URLs have no hashes to map and no integrity. Its URLs are built from the script's own `src`, so it works on a page of any origin. See [The Dev Import Map](./dev-server#the-dev-import-map).
+It also maps `mariner-fe/lighthouse` to the dev server's development build of [Lighthouse](./lighthouse)'s core (`/_shared/mariner-fe@3/lighthouse.js`), so a host page module imports the page's store by name. The dev map has names only: dev URLs have no hashes to map and no integrity. Its URLs are built from the script's own `src`, so it works on a page of any origin. See [The Dev Import Map](./dev-server#the-dev-import-map).
 
 ## The Names-Only Map of a Linked Build
 
-A linked build (the default) needs no map: its pages import `navigator.js` by URL, or load apps with [`<mariner-island>`](./islands), which needs no map in any mode. It still writes `importmap.js`, a **names-only** map: `navigator:<app>` for each app, pointing at its `navigator.js` (URLs built from the script's own `src`, as the dev map's are), with no pointers and no integrity, since the linked code names its hashed modules itself. So the tag above works against a linked build too:
+A linked build (the default) needs no map: its pages import `navigator.js` by URL, or load apps with [`<mariner-island>`](./islands), which needs no map in any mode. It still writes `importmap.js`, a **names-only** map: `navigator:<app>` for each app, pointing at its `navigator.js` (URLs built from the script's own `src`, as the dev map's are), and `mariner-fe/lighthouse`, pointing at the pinned `_shared/mariner-fe@3/lighthouse-[hash].js` when an app uses [Lighthouse](./lighthouse#on-the-host-page), with no pointers and no integrity, since the linked code names its hashed modules itself. So the tag above works against a linked build too:
 
 ```html
 <script src="https://mfe.example.com/importmap.js"></script>

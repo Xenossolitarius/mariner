@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { type InputOptions, rolldown } from 'rolldown'
+import { type InputOptions, type Plugin, rolldown } from 'rolldown'
 import { dts } from 'rolldown-plugin-dts'
 import { FILES } from '../../constants'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
@@ -18,19 +19,75 @@ export const isExternalTypeImport = (id: string) => !id.startsWith('.') && !path
 /** What a type worker reports about an app: the tool that wrote its declarations, and why not a better one */
 export type DeclarationsEvent = { type: 'declarations'; tool: DeclarationTool; note?: string }
 
-/** Rolldown with rolldown-plugin-dts over one input: the declarations bundled into `{outDir}/index.d.ts` */
+/** `declare global` in a module: an augmentation of the page's globals (Lighthouse's `MarinerState`, `Window`) */
+const DECLARES_GLOBAL = /\bdeclare\s+global\b/
+
+/** A script file's specifier as a declaration import names it: `.ts`/`.tsx` without, `.mts` as `.mjs` */
+const DECLARATION_SPECIFIER: [RegExp, string][] = [
+  [/\.d\.ts$|\.tsx?$/, ''],
+  [/(?:\.d)?\.mts$/, '.mjs'],
+  [/(?:\.d)?\.cts$/, '.cjs'],
+]
+
+/**
+ * The TypeScript modules the navigator reaches (`declarationSources`, the entry left out) that augment the global
+ * scope, as imports relative to the entry (`./src/cart`). rolldown-plugin-dts keeps a module's declarations only
+ * for the types the entry names, so an app's `declare global { interface MarinerState … }` in a module whose
+ * types the navigator never names would not reach `.mariner/mariner.d.ts`: {@link keepGlobalAugmentations}
+ * imports them from the entry's declarations. JavaScript and `.vue` files are left out
+ */
+export const globalAugmentations = (entry: string, sources = declarationSources(entry)) => {
+  const specifiers: string[] = []
+  for (const file of sources) {
+    if (path.normalize(file) === path.normalize(entry)) continue
+    const rule = DECLARATION_SPECIFIER.find(([pattern]) => pattern.test(file))
+    if (!rule) continue
+    let text: string
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
+    if (!DECLARES_GLOBAL.test(text)) continue
+    const relative = path.relative(path.dirname(entry), file.replace(rule[0], rule[1])).split(path.sep).join('/')
+    specifiers.push(relative.startsWith('.') ? relative : `./${relative}`)
+  }
+  return specifiers
+}
+
+/**
+ * The entry's declarations import the modules that augment the global scope (`globalAugmentations`), for their
+ * side effects: rolldown-plugin-dts then keeps their `declare global` blocks (and what those name)
+ */
+export const keepGlobalAugmentations = (specifiers: string[]): Plugin => ({
+  name: 'mariner-keep-global-augmentations',
+  transform: {
+    order: 'pre',
+    filter: { id: /\.d\.[cm]?ts$/ },
+    handler(code, id) {
+      if (!this.getModuleInfo(id)?.isEntry) return null
+      return `${code}\n${specifiers.map((specifier) => `import ${JSON.stringify(specifier)};`).join('\n')}\n`
+    },
+  },
+})
+
+/**
+ * Rolldown with rolldown-plugin-dts over one input: the declarations bundled into `{outDir}/index.d.ts`, with
+ * the global augmentations of the modules `augmentations` names (`globalAugmentations`)
+ */
 export const bundleDeclarations = async (
   input: string,
   cwd: string,
   outDir: string,
   plugins: InputOptions['plugins'],
+  augmentations: string[] = [],
 ) => {
   const bundle = await rolldown({
     input: { index: input },
     cwd,
     external: isExternalTypeImport,
     logLevel: 'warn',
-    plugins,
+    plugins: augmentations.length > 0 ? [keepGlobalAugmentations(augmentations), plugins] : plugins,
   })
   try {
     await bundle.write({ dir: outDir, format: 'es' })
@@ -58,16 +115,25 @@ export const generateTypes = async (
   await fs.rm(outDir, { recursive: true, force: true })
   const entry = path.join(project.root, project.navigator!)
 
-  const vueFiles = declarationSources(entry).filter(isVueFile)
+  const sources = declarationSources(entry)
+  const vueFiles = sources.filter(isVueFile)
+  const augmentations = globalAugmentations(entry, sources)
   if (vueFiles.length > 0) {
     // A chunk of its own: only a navigator whose declarations can come from .vue files loads the Vue tools' code
     const { vueDeclarations } = await import('./vue-declarations')
-    return vueDeclarations({ project, entry, vueFiles, outDir, emit, bundle: bundleDeclarations })
+    return vueDeclarations({
+      project,
+      entry,
+      vueFiles,
+      outDir,
+      emit,
+      bundle: (input, cwd, dir, plugins) => bundleDeclarations(input, cwd, dir, plugins, augmentations),
+    })
   }
   emit?.({ type: 'declarations', tool: 'typescript' })
   // Declarations only: rolldown-plugin-dts runs the project's TypeScript against the app's own tsconfig (tsc on
   // TS 5/6, tsgo on TS 7), so no Vite plugins are involved
-  await bundleDeclarations(entry, project.root, outDir, [dts({ dtsOnly: true, cwd: project.root })])
+  await bundleDeclarations(entry, project.root, outDir, [dts({ dtsOnly: true, cwd: project.root })], augmentations)
   return { tool: 'typescript' }
 }
 

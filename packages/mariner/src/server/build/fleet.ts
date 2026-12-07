@@ -13,6 +13,7 @@ import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-naviga
 import { type BuildServerOptions, navigatorNames } from '../options'
 import { mergeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
+import { lighthouseUsage } from '../lighthouse/usage'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
@@ -58,6 +59,8 @@ export const buildFleet = async (
     shared: mergeShared(configs.map((config) => config.shared)),
     rootBase: appsInBuild.rootBase,
   })
+  // What each app's own modules do with Lighthouse (by their root)
+  const lighthouse = lighthouseUsage(group.projects)
 
   await build({
     appType: 'custom',
@@ -81,7 +84,13 @@ export const buildFleet = async (
       resolveCargo({ ...appsInBuild, onRun: hooks.onCargo }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),
-      navigatorOutput({ ...appsInBuild, sharedUsage: shared.usage, links: options.importMap ? 'pointer' : 'pinned' }),
+      lighthouse,
+      navigatorOutput({
+        ...appsInBuild,
+        sharedUsage: shared.usage,
+        lighthouseUsage: lighthouse.usage,
+        links: options.importMap ? 'pointer' : 'pinned',
+      }),
     ],
     build: {
       manifest: true,

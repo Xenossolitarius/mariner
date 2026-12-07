@@ -165,6 +165,81 @@ describe('sail check', () => {
     expect(text).toContain('1 type changed (2 pairs checked)')
   })
 
+  it('Lighthouse: a slice two apps own fails (exit code 1), a slice no app creates is a warning', async () => {
+    const usage = (extra: object) => ({ creates: [], reads: [], owns: [], emits: [], listens: [], ...extra })
+    app('cart', ['navigator'], {}, { lighthouse: usage({ creates: ['cart'], owns: ['cart'], emits: ['cart:add'] }) })
+    app('app1', ['navigator'], {}, { lighthouse: usage({ owns: ['cart'], reads: ['user'], listens: ['cart:add'] }) })
+    const stdout: string[] = []
+    const stderr: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((text) => stdout.push(String(text)) > 0)
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => stderr.push(String(text)) > 0)
+
+    const report = await check({ dist, rootBase: '', json: true })
+
+    expect(report.ok).toBe(false)
+    expect(process.exitCode).toBe(1)
+    expect(JSON.parse(stdout.join('')).lighthouse).toEqual({
+      apps: [
+        { app: 'app1', version: 'live', origin: 'dist' },
+        { app: 'cart', version: 'live', origin: 'dist' },
+      ],
+      slices: 2,
+      events: 1,
+      problems: [
+        {
+          key: 'cart',
+          owners: [
+            { app: 'app1', version: 'live', origin: 'dist' },
+            { app: 'cart', version: 'live', origin: 'dist' },
+          ],
+        },
+      ],
+      warnings: [{ kind: 'not-created', key: 'user', app: 'app1', version: 'live', origin: 'dist' }],
+      dynamic: [],
+    })
+    expect(stderr.join('')).toContain(
+      'app1 and cart both own the Lighthouse slice "cart": on a page with both, the second claim is refused',
+    )
+    expect(stderr.join('')).toContain(
+      'app1 reads the Lighthouse slice "user", which no app creates (fine if the host page creates it)',
+    )
+
+    // One owner: it passes, the warning stays, the summary counts what the apps name
+    app('app1', ['navigator'], {}, { lighthouse: usage({ reads: ['user', 'cart'], listens: ['cart:add'] }) })
+    expect((await check({ dist, rootBase: '' })).ok).toBe(true)
+    expect(process.exitCode).toBe(0)
+    expect(logs.join('\n')).toContain('Lighthouse: 2 slices and 1 event of 2 apps, one owner at most each')
+  })
+
+  it('--types: a Lighthouse slice two apps type differently fails, naming the key and both apps', async () => {
+    const state = (type: string) =>
+      `export declare const navigator: {};\ndeclare global {\n  interface MarinerState {\n    cart: ${type}\n  }\n}\nexport {};\n`
+    const lighthouse = { creates: ['cart'], reads: [], owns: [], emits: [], listens: [] }
+    for (const [name, type] of [
+      ['app1', 'string[]'],
+      ['app2', 'number[]'],
+    ]) {
+      fs.mkdirSync(path.join(dist, name), { recursive: true })
+      fs.writeFileSync(path.join(dist, name, `navigator-${name}.d.ts`), state(type))
+      app(name, ['navigator'], {}, { types: { file: `navigator-${name}.d.ts` }, lighthouse })
+    }
+
+    const report = await check({ dist, rootBase: '', types: true })
+
+    expect(report.ok).toBe(false)
+    expect(process.exitCode).toBe(1)
+    expect(report.types).toMatchObject({
+      lighthouse: { checked: 1, keys: 1 },
+      problems: [{ consumer: 'app1', provider: 'app2', name: 'cart', lighthouse: 'MarinerState' }],
+    })
+    const text = logs.join('\n')
+    expect(text).toContain(
+      'app1 and app2 declare the Lighthouse slice "cart" (MarinerState) with types not assignable to each other:',
+    )
+    expect(text).toContain("Type 'string[]' is not assignable to type 'number[]'.")
+    expect(text).toContain('1 Lighthouse key typed differently (0 pairs checked)')
+  })
+
   it('--types: passes a compatible change (a parameter fewer, a name more)', async () => {
     typed('shared', ['greet', 'more'], 'export declare const greet: () => string;\nexport declare const more: 1;\n')
     typed(

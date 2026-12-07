@@ -1,6 +1,16 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  resolve: {
+    // The Lighthouse bindings import the core by its package name (kept external in the build): the source here
+    alias: [
+      {
+        find: /^mariner-fe\/lighthouse$/,
+        replacement: fileURLToPath(new URL('./src/lighthouse/index.ts', import.meta.url)),
+      },
+    ],
+  },
   test: {
     coverage: {
       provider: 'v8',

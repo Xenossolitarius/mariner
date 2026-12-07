@@ -13,9 +13,11 @@ export const IMPORT_PROBLEM = (problem: ImportProblem) =>
 export const TYPE_PROBLEM = (problem: TypeProblem) => {
   const consumer = versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)
   const provider = versionName(problem.provider, problem.providerVersion, problem.providerOrigin)
-  const what = problem.props
-    ? `${consumer} mounts navigator:${problem.provider}'s navigator with props ${provider} does not take`
-    : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
+  const what = problem.lighthouse
+    ? `${consumer} and ${provider} declare the Lighthouse ${problem.lighthouse === 'MarinerState' ? 'slice' : 'event'} "${problem.name}" (${problem.lighthouse}) with types not assignable to each other`
+    : problem.props
+      ? `${consumer} mounts navigator:${problem.provider}'s navigator with props ${provider} does not take`
+      : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
   return `${what}:\n${elaboration(problem.message)
     .map((line) => `  ${line}`)
     .join('\n')}`
@@ -57,21 +59,36 @@ export const CHECK_UNKNOWN = (consumer: string, version: string, provider: strin
 export const CHECK_UNRECORDED = (app: string, version: string, origin: CheckOrigin) =>
   `${versionName(app, version, origin)}: its manifest records no imports (built before sail check could check them): build it again`
 
-export const CHECK_OK = (report: CheckReport) =>
-  report.types
-    ? `${style('green', '✓')} Every import is exported, with the type it was built against: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked (types: ${plural(report.types.names, 'name')} of ${plural(report.types.checked, 'pair')}, TypeScript ${report.types.typescript})`
-    : `${style('green', '✓')} Every import is exported: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked`
+/** The Lighthouse part of the summary: what the apps name, each slice with one owner at most */
+const lighthouseSummary = (report: CheckReport) =>
+  report.lighthouse
+    ? `; Lighthouse: ${plural(report.lighthouse.slices, 'slice')} and ${plural(report.lighthouse.events, 'event')} of ${plural(new Set(report.lighthouse.apps.map((app) => app.app)).size, 'app')}, one owner at most each${report.types?.lighthouse ? ` (types: ${plural(report.types.lighthouse.keys, 'key')} of ${plural(report.types.lighthouse.checked, 'pair')})` : ''}`
+    : ''
 
-export const CHECK_FAILED = (report: CheckReport) =>
-  [
-    report.problems.length > 0 && `${plural(report.problems.length, 'import')} not exported`,
-    report.types?.problems.length && `${plural(report.types.problems.length, 'type')} changed`,
-  ]
-    .filter(Boolean)
-    .join(', ') + ` (${plural(report.checked, 'pair')} checked)`
+export const CHECK_OK = (report: CheckReport) =>
+  (report.types
+    ? `${style('green', '✓')} Every import is exported, with the type it was built against: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked (types: ${plural(report.types.names, 'name')} of ${plural(report.types.checked, 'pair')}, TypeScript ${report.types.typescript})`
+    : `${style('green', '✓')} Every import is exported: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked`) +
+  lighthouseSummary(report)
+
+export const CHECK_FAILED = (report: CheckReport) => {
+  const types = report.types?.problems ?? []
+  const lighthouseTypes = types.filter((problem) => problem.lighthouse).length
+  return (
+    [
+      report.problems.length > 0 && `${plural(report.problems.length, 'import')} not exported`,
+      types.length > lighthouseTypes && `${plural(types.length - lighthouseTypes, 'type')} changed`,
+      report.lighthouse?.problems.length &&
+        `${plural(report.lighthouse.problems.length, 'Lighthouse slice')} with two owners`,
+      lighthouseTypes > 0 && `${plural(lighthouseTypes, 'Lighthouse key')} typed differently`,
+    ]
+      .filter(Boolean)
+      .join(', ') + ` (${plural(report.checked, 'pair')} checked)`
+  )
+}
 
 export const CHECK_FAILED_HINT =
-  'Export the names again (with their types), or build and deploy the importing apps without them first; then run sail check again'
+  'Export the names again (with their types), or build and deploy the importing apps without them first; give each Lighthouse slice one owner; then run sail check again'
 
 export const AGAINST_FAILED_HINT =
   'Pass a dist dir, or the URL the apps are served from (its {app}/mariner-manifest.json)'

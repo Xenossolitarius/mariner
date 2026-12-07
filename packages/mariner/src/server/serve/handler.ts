@@ -758,6 +758,7 @@ const importMapBody = (
       chosen: Object.fromEntries([...chosen].map(([app, record]) => [app, mapEntry(app, record, inline).entry])),
       running,
       cargo,
+      lighthouse: current.lighthouse,
       fallback: `${root}/`,
     })
   }

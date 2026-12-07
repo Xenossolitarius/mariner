@@ -80,15 +80,33 @@ const MOUNT_APPS = `<script type="module" nonce="${NONCE}">
 
 const APP_DIVS = '<div id="app1"></div><div id="app3"></div>'
 
+/** The host page on Lighthouse: a nonced module importing `mariner-fe/lighthouse` by the map's name */
+const CART_LOG = `<p id="cart-log"></p>
+<script type="module" nonce="${NONCE}">
+  import { on } from 'mariner-fe/lighthouse'
+  on('cart:add', (item, { app }) => (document.getElementById('cart-log').textContent = app + ' added ' + item.name))
+</script>`
+
 test.describe('a strict Content Security Policy (nonce, strict-dynamic)', () => {
-  test('a linked build: importmap.js (names only) and the apps with their CSS', async ({ page }) => {
+  test('a linked build: importmap.js (names only) and the apps with their CSS; the cart through Lighthouse', async ({
+    page,
+  }) => {
     const messages = cspMessages(page)
-    await open(page, BUILD, `<script src="${BUILD}/importmap.js" nonce="${NONCE}"></script>${MOUNT_APPS}`, APP_DIVS)
+    await open(
+      page,
+      BUILD,
+      `<script src="${BUILD}/importmap.js" nonce="${NONCE}"></script>${MOUNT_APPS}`,
+      `${CART_LOG}${APP_DIVS}`,
+    )
 
     await expect(page.locator('#app1').getByText('Strict app1', { exact: true })).toBeVisible({ timeout: 15000 })
     await expect(page.locator('#app3 h1')).toHaveText('Strict app3', { timeout: 15000 })
     expect(await logoPadding(page, '#app1')).toBe('24px')
     expect(await logoPadding(page, '#app3')).toBe('24px')
+    // Lighthouse under the policy: app1 adds, app3 follows, the page's module hears it by name
+    await page.locator('#app1 [data-product="compass"]').click()
+    await expect(page.locator('#app3 [data-testid="cart-count"]')).toHaveText('1')
+    await expect(page.locator('#cart-log')).toHaveText('app1 added Compass')
     // The map and the apps' styles went in with the nonce
     expect(await page.locator('script[type="importmap"]').evaluate((map) => (map as HTMLScriptElement).nonce)).toBe(
       NONCE,

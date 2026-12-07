@@ -51,6 +51,29 @@ interface MarinerIslands {
 }
 ```
 
+### Global Declarations: Lighthouse
+
+A `declare global` block in a TypeScript module the navigator reaches (not only the navigator file) is kept in the app's `declare module` block, so `.mariner/mariner.d.ts` carries it to every app that includes the file. That is how apps share [Lighthouse](./lighthouse#types)'s types: app1 declares its slices and events, and app3 is checked against them without importing app1:
+
+```ts
+// .mariner/mariner.d.ts (auto-generated)
+declare module 'navigator:app1' {
+  type CartItem = { id: string; name: string; price: number }
+  global {
+    interface MarinerState {
+      cart: CartItem[]
+    }
+    interface MarinerEvents {
+      'cart:add': CartItem
+      'cart:clear': void
+    }
+  }
+  export type { CartItem }
+}
+```
+
+[`sail check --types`](./check#lighthouse-types) compares two apps' declarations of one key.
+
 ## Navigator Props
 
 A navigator's type carries its props: `Navigator<{ readonly title?: string }>` above. Another app that mounts app1 through `navigator:app1` gets them checked:

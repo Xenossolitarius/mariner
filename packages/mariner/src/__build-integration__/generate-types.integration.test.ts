@@ -4,8 +4,10 @@ import { generateMarinerTypeFile } from '../server/generate-types/combine'
 import { getMarinerSetup } from '../setup'
 import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { installedTool } from '../server/generate-types/emitter'
 
 // Calls generateTypes directly (bypasses WorkerPool which needs built .mjs workers).
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -228,5 +230,152 @@ describe('.vue props without a Vue-aware emitter: the compiler-sfc fallback', ()
       'Setup.vue',
       'theme.ts',
     ])
+  })
+})
+
+describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) reaches .mariner/mariner.d.ts", () => {
+  // Two apps of their own (playground app1's install linked in): plain TypeScript, and Vue through Golar. Each
+  // declares its slices and events in a module whose types the navigator never names
+  const root = path.join(monorepoRoot, '.mariner-test-global')
+  let combined = ''
+
+  const cart = (app: string) =>
+    [
+      "import { lighthouse } from 'mariner-fe/lighthouse'",
+      "import type { Item } from './item'",
+      '',
+      'declare global {',
+      '  interface MarinerState {',
+      `    '${app}-cart': { items: Item[] }`,
+      '  }',
+      '  interface MarinerEvents {',
+      `    '${app}:add': Item`,
+      '  }',
+      '}',
+      '',
+      `export const startCart = () => lighthouse('${app}-cart', () => ({ items: [] }))`,
+      '',
+    ].join('\n')
+
+  const writeApp = async (app: string, files: Record<string, string>) => {
+    const dir = path.join(root, app)
+    for (const [file, content] of Object.entries({
+      'package.json': JSON.stringify({ name: app, private: true, type: 'module' }),
+      'mariner.config.js': `export default { mariner: '${app}' }\n`,
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+          jsx: 'preserve',
+        },
+        include: ['navigator.ts', 'src/**/*.ts', 'src/**/*.vue'],
+      }),
+      'src/item.ts': 'export type Item = { id: number; name: string }\n',
+      'src/cart.ts': cart(app),
+      ...files,
+    })) {
+      await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true })
+      await fs.writeFile(path.join(dir, file), content)
+    }
+    await fs.symlink(
+      path.join(monorepoRoot, 'playground/app1/node_modules'),
+      path.join(dir, 'node_modules'),
+      'junction',
+    )
+    return { mariner: app, root: dir, navigator: 'navigator.ts', isJs: false, isValid: true } as MarinerProject
+  }
+
+  beforeAll(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+    const plain = await writeApp('global-ts', {
+      'navigator.ts': [
+        "import { defineNavigator } from 'mariner-fe/navigator'",
+        "import { startCart } from './src/cart'",
+        'export const navigator = defineNavigator<{ title?: string }>({',
+        '  mount: () => {',
+        '    startCart()',
+        '    return { update: () => {}, unmount: () => {} }',
+        '  },',
+        '})',
+        '',
+      ].join('\n'),
+    })
+    const vue = await writeApp('global-vue', {
+      'golar.config.ts':
+        "import { defineConfig } from 'golar/unstable'\nimport '@golar/vue'\nexport default defineConfig({})\n",
+      'src/App.vue':
+        '<script setup lang="ts">\nimport { startCart } from \'./cart\'\ndefineProps<{ title?: string }>()\nstartCart()\n</script>\n<template><p>cart</p></template>\n',
+      'navigator.ts': [
+        "import { createVueNavigator } from 'mariner-fe/navigator/vue'",
+        "import App from './src/App.vue'",
+        "import './src/cart'",
+        'export const navigator = createVueNavigator(App)',
+        '',
+      ].join('\n'),
+    })
+    const cwd = process.cwd()
+    process.chdir(root)
+    try {
+      const options = makeServerOptions([plain, vue])
+      expect(await generateTypes(options, plain)).toEqual({ tool: 'typescript' })
+      expect((await generateTypes(options, vue))?.tool).toBe('golar')
+      await generateMarinerTypeFile(() => {})
+    } finally {
+      process.chdir(cwd)
+    }
+    combined = await fs.readFile(path.join(root, '.mariner/mariner.d.ts'), 'utf-8')
+  }, 120000)
+
+  afterAll(() => fs.rm(root, { recursive: true, force: true }))
+
+  it("keeps each global block in its app's module block, with the types it names", () => {
+    for (const app of ['global-ts', 'global-vue']) {
+      const start = combined.indexOf(`declare module 'navigator:${app}'`)
+      const block = combined.slice(start, combined.indexOf('\n}', start))
+      expect(block).toMatch(/\bglobal \{/)
+      expect(block).toContain(`'${app}-cart': {`)
+      expect(block).toContain(`'${app}:add': Item;`)
+      expect(block).toMatch(/type Item = \{/)
+    }
+  })
+
+  it('TypeScript sees the slices and events in the global interfaces', async () => {
+    const tool = installedTool('typescript', monorepoRoot, 'tsc')!
+    await fs.writeFile(
+      path.join(root, 'use.ts'),
+      [
+        "const cart: MarinerState['global-ts-cart'] = { items: [{ id: 1, name: 'a' }] }",
+        "const added: MarinerEvents['global-vue:add'] = { id: 2, name: 'b' }",
+        '// @ts-expect-error: a number is not an item',
+        "const wrong: MarinerState['global-vue-cart'] = { items: [1] }",
+        'export { added, cart, wrong }',
+        'declare global {',
+        '  interface MarinerState {}',
+        '  interface MarinerEvents {}',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    await fs.writeFile(
+      path.join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          types: [],
+        },
+        files: ['.mariner/mariner.d.ts', 'use.ts'],
+      }),
+    )
+    const run = spawnSync(process.execPath, [tool.bin!, '-p', root, '--pretty', 'false'], { encoding: 'utf8' })
+    expect(`${run.stdout}${run.stderr}`).toBe('')
+    expect(run.status).toBe(0)
   })
 })
