@@ -1,6 +1,6 @@
 {
   "name": "mariner-fe",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Open-source microfrontend framework built on Vite. Framework-agnostic, supports Vue, React, and plain JS.",
   "author": "Ivan Pešić",
   "repository": {
