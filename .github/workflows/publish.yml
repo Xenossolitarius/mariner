@@ -25,15 +25,6 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Lint, format check & typecheck
-        run: pnpm lint && pnpm format:check && pnpm typecheck
-
-      - name: Unit tests
-        run: pnpm test
-
-      - name: Integration tests
-        run: pnpm test:integration
-
       # Before the build: the build writes the version into the Lighthouse core (its runtime's `version`)
       - name: Set version from release tag
         run: |
@@ -42,8 +33,19 @@ jobs:
           cd packages/mariner
           npm version "$VERSION" --no-git-tag-version --allow-same-version
 
+      # Before the checks: the playground's mariner-fe imports get their types from the package's dist/, and the
+      # tests run the build that is published
       - name: Build package
         run: pnpm --filter mariner-fe build
+
+      - name: Lint, format check & typecheck
+        run: pnpm lint && pnpm format:check && pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Integration tests
+        run: pnpm test:integration
 
       # pnpm packs (the tarball as pnpm publish made it: the root LICENSE added, workspace:
       # protocols rewritten) and npm publishes it, authenticated by npm trusted publishing:

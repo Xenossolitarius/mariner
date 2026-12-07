@@ -106,9 +106,9 @@ Uses GitHub Actions (`.github/workflows/publish.yml`). Triggered by creating a G
 
 1. Create a git tag: `git tag v2.1.0 && git push --tags`
 2. Create a GitHub Release from that tag (via UI or `gh release create v2.1.0`)
-3. The workflow runs: lint → typecheck → unit tests → integration tests → version → build → publish
+3. The workflow runs: version → build → lint → typecheck → unit tests → integration tests → publish (the build first: the playground's `mariner-fe` imports take their types from `dist/`; CI builds before linting too)
 4. Version in `package.json` is overwritten by the release tag (`v2.1.0` → `2.1.0`), before the build: the build writes it into the Lighthouse core
-5. Requires `NPM_TOKEN` secret configured in repo settings
+5. Authenticated by npm trusted publishing (OIDC, configured on npmjs.com for this repo and `publish.yml`): no npm token or secret
 
 ## Roadmap
 
