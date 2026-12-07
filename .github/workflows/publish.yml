@@ -45,7 +45,14 @@ jobs:
       - name: Build package
         run: pnpm --filter mariner-fe build
 
+      # pnpm packs (the tarball as pnpm publish made it: the root LICENSE added, workspace:
+      # protocols rewritten) and npm publishes it, authenticated by npm trusted publishing:
+      # npm exchanges this job's OIDC token (id-token: write) for a one-off publish token.
+      # No npm secret is involved. Needs npm >= 11.5.1: Node 26 (.nvmrc) bundles npm 11.
+      # Configured on npmjs.com for Xenossolitarius/mariner, workflow publish.yml.
+      # Provenance is attached automatically (the repository is public).
       - name: Publish to npm
-        run: pnpm --filter mariner-fe publish --no-git-checks --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          cd packages/mariner
+          pnpm pack --out mariner-fe.tgz
+          npm publish ./mariner-fe.tgz --access public --provenance
