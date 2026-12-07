@@ -28,7 +28,11 @@ vi.mock('../../setup', async () => {
   return { ...actual, loadMarinerConfigFile: vi.fn() }
 })
 
-vi.mock('./combine', () => ({ generateMarinerTypeFile: vi.fn() }))
+vi.mock('./combine', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./combine')>()),
+  generateMarinerTypeFile: vi.fn(),
+}))
+vi.mock('../helm/dev-routes', () => ({ appsRoutesOf: vi.fn(async () => ({})) }))
 vi.mock('../worker-pool', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../worker-pool')>()),
   WorkerPool: vi.fn().mockImplementation(function () {
@@ -391,7 +395,7 @@ describe('createTypeGeneratorServer', () => {
       keep,
       onEvent: (event) => events.push(event),
     })
-    expect(generateMarinerTypeFile).toHaveBeenLastCalledWith(expect.any(Function), { keep })
+    expect(generateMarinerTypeFile).toHaveBeenLastCalledWith(expect.any(Function), { keep, routes: {} })
     expect(partly).toMatchObject({ ok: false, file: '.mariner/mariner.d.ts' })
     expect(events.at(-1)).toMatchObject({ type: 'combined', file: '.mariner/mariner.d.ts' })
 
@@ -423,5 +427,27 @@ describe('createTypeGeneratorServer', () => {
 
     expect(events.at(-1)).toEqual({ type: 'combined', file: '.mariner/mariner.d.ts', apps: ['app1'] })
     expect(report).toMatchObject({ ok: true, file: '.mariner/mariner.d.ts' })
+  })
+
+  it("writes every app's named routes into the file (the caller's, else read from the apps), and counts them", async () => {
+    const { generateMarinerTypeFile } = await import('./combine')
+    const { appsRoutesOf } = await import('../helm/dev-routes')
+    const routes = { 'shop-app': { product: '/shop/:id', home: '/shop' } }
+    const events: GenerateEvent[] = []
+
+    vi.mocked(appsRoutesOf).mockResolvedValueOnce(routes)
+    await createTypeGeneratorServer({ ...makeOpts(), projects: [makeProject('app1')], onEvent: () => {} })
+    expect(appsRoutesOf).toHaveBeenCalledTimes(1)
+    expect(generateMarinerTypeFile).toHaveBeenLastCalledWith(expect.any(Function), { keep: undefined, routes })
+
+    vi.mocked(generateMarinerTypeFile).mockResolvedValueOnce({ file: path.join(process.cwd(), 'x.d.ts'), apps: [] })
+    await createTypeGeneratorServer({
+      ...makeOpts(),
+      projects: [makeProject('app1')],
+      routes: async () => routes,
+      onEvent: (event) => events.push(event),
+    })
+    expect(appsRoutesOf).toHaveBeenCalledTimes(1)
+    expect(events.at(-1)).toEqual({ type: 'combined', file: 'x.d.ts', apps: [], routes: 2 })
   })
 })

@@ -114,7 +114,7 @@ export function createVueNavigator<Props extends object = never, C extends Compo
         app = createApp({ render: () => h(component as Component, state) })
         // The app's name, for `mariner-fe/lighthouse/vue` (`inject`): what its components do is attributed to it.
         // Only a name the page gave (`name`, the island's): `navigator` is no app, so a mount without one is the
-        // page's (unattributed), never another app writing a slice its own app owns.
+        // page's (unattributed), never another app writing a beacon its own app owns.
         // `Symbol.for`: the same key in every copy of mariner-fe on the page
         app.provide(Symbol.for('mariner.app'), knownAppName(options.name, element))
         options.setup?.(app)

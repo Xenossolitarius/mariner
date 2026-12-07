@@ -128,13 +128,14 @@ describe('sail build (linked, the default)', () => {
     // vue, pinia, react, react-dom and Lighthouse's core
     expect(report.link.packages).toBe(5)
     expect(fs.existsSync(path.join(dir, 'importmap.json'))).toBe(false)
-    // navigator:<app> for host pages (no pointers, no integrity): nothing the code needs; and mariner-fe/lighthouse,
-    // the pinned core, for a host page's own module
+    // navigator:<app> for host pages (no pointers, no integrity): nothing the code needs; and mariner-fe/lighthouse
+    // and mariner-fe/helm (the playground's routing apps), the pinned cores, for a host page's own module
     const map = fs.readFileSync(path.join(dir, 'importmap.js'), 'utf-8')
     expect(map).toMatch(/^\/\/ mariner-import-map: names-only\n/)
     const core = readJson<SharedPackageManifest>(path.join(dir, `_shared/${CORE}/mariner-package.json`))
     expect(map.split('\n').filter((line) => line.includes('_shared'))).toEqual([
       `  imports["mariner-fe/lighthouse"] = new URL("_shared/${core.entries['mariner-fe/lighthouse']}", dir).href`,
+      `  imports["mariner-fe/helm"] = new URL("_shared/${core.entries['mariner-fe/helm']}", dir).href`,
     ])
   })
 

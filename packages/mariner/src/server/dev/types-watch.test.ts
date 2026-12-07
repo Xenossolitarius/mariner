@@ -58,7 +58,7 @@ const report = (apps: string[], failed: Record<string, string> = {}): GenerateRe
 }
 
 /** A watch with a generation that waits until the test lets it finish */
-const setup = (projects = ['a', 'b', 'c']) => {
+const setup = (projects = ['a', 'b', 'c'], writeRoutes?: () => Promise<string | null>) => {
   const events: DevEvent[] = []
   const calls: string[][] = []
   const finish: ((failed?: Record<string, string>) => void)[] = []
@@ -76,6 +76,7 @@ const setup = (projects = ['a', 'b', 'c']) => {
     projects: () => projects.map(project),
     generate,
     file: typeFile,
+    ...(writeRoutes && { writeRoutes }),
     onEvent: (event) => events.push(event),
     delay: 20,
   })
@@ -257,6 +258,69 @@ describe('createTypesWatch', () => {
     watch.changed(file('b/navigator.ts'))
     await until(() => events.length === 3)
     expect(generate).toHaveBeenLastCalledWith(['b'])
+  })
+
+  it("a change to an app's routes writes MarinerRoutes alone (a JavaScript app too): one event when it changed", async () => {
+    settleAges()
+    const writeRoutes = vi.fn<() => Promise<string | null>>().mockResolvedValue('.mariner/mariner.d.ts')
+    const { watch, generate, events } = setup(['a', 'b', 'c'], writeRoutes)
+
+    watch.routesChanged(['js-app'], file('js-app/routes.js'))
+    watch.routesChanged(['js-app', 'other'], file('js-app/routes.js'))
+    await until(() => events.length === 1)
+
+    expect(writeRoutes).toHaveBeenCalledTimes(1)
+    expect(generate).not.toHaveBeenCalled()
+    expect(events).toEqual([
+      {
+        type: 'types',
+        source: 'mariner',
+        apps: ['js-app', 'other'],
+        ms: expect.any(Number),
+        file: '.mariner/mariner.d.ts',
+        changed: file('js-app/routes.js'),
+        failed: [],
+      },
+    ])
+
+    // The routes as they were: nothing written, nothing said
+    writeRoutes.mockResolvedValueOnce(null)
+    watch.routesChanged(['js-app'], file('js-app/routes.js'))
+    await until(() => writeRoutes.mock.calls.length === 2)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(events).toHaveLength(1)
+
+    // Failing: a types event naming the apps, and the watch goes on
+    writeRoutes.mockRejectedValueOnce(new Error('EACCES'))
+    watch.routesChanged(['js-app'], file('js-app/routes.js'))
+    await until(() => events.length === 2)
+    expect(events[1]).toMatchObject({ source: 'js-app', file: null, failed: [{ app: 'js-app', error: 'EACCES' }] })
+  })
+
+  it('routes and a TypeScript app changed together: one generation (which writes the routes), one event', async () => {
+    settleAges()
+    const writeRoutes = vi.fn<() => Promise<string | null>>().mockResolvedValue('.mariner/mariner.d.ts')
+    const { watch, calls, finish, events } = setup(['a', 'b', 'c'], writeRoutes)
+
+    watch.routesChanged(['a'], file('a/navigator.ts'))
+    watch.changed(file('a/navigator.ts'))
+    await until(() => calls.length === 1)
+    finish[0]()
+    await until(() => events.length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(calls).toEqual([['a']])
+    expect(writeRoutes).not.toHaveBeenCalled()
+    expect(events).toHaveLength(1)
+  })
+
+  it('without writeRoutes (types off for routes), route changes do nothing', async () => {
+    settleAges()
+    const { watch, generate, events } = setup()
+    watch.routesChanged(['a'], file('a/navigator.ts'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(generate).not.toHaveBeenCalled()
+    expect(events).toEqual([])
   })
 
   it('close drops what waits: no generation after it, t resolves with nothing', async () => {

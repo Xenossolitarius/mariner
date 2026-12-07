@@ -165,10 +165,18 @@ describe('sail check', () => {
     expect(text).toContain('1 type changed (2 pairs checked)')
   })
 
-  it('Lighthouse: a slice two apps own fails (exit code 1), a slice no app creates is a warning', async () => {
-    const usage = (extra: object) => ({ creates: [], reads: [], owns: [], emits: [], listens: [], ...extra })
-    app('cart', ['navigator'], {}, { lighthouse: usage({ creates: ['cart'], owns: ['cart'], emits: ['cart:add'] }) })
-    app('app1', ['navigator'], {}, { lighthouse: usage({ owns: ['cart'], reads: ['user'], listens: ['cart:add'] }) })
+  it('Lighthouse: an action called that the definer lacks fails (exit code 1), a beacon no app defines is a warning', async () => {
+    const usage = (extra: object) => ({ defines: [], reads: [], calls: [], emits: [], listens: [], ...extra })
+    const cart = (actions: string[]) => ({ key: 'cart', owners: ['cart'], actions, literal: true, initial: [] })
+    app('cart', ['navigator'], {}, { lighthouse: usage({ defines: [cart(['add'])], emits: ['cart:add'] }) })
+    app(
+      'app1',
+      ['navigator'],
+      {},
+      {
+        lighthouse: usage({ calls: [{ key: 'cart', action: 'clear' }], reads: ['user'], listens: ['cart:add'] }),
+      },
+    )
     const stdout: string[] = []
     const stderr: string[] = []
     vi.spyOn(process.stdout, 'write').mockImplementation((text) => stdout.push(String(text)) > 0)
@@ -183,38 +191,105 @@ describe('sail check', () => {
         { app: 'app1', version: 'live', origin: 'dist' },
         { app: 'cart', version: 'live', origin: 'dist' },
       ],
-      slices: 2,
+      beacons: 2,
       events: 1,
       problems: [
         {
+          kind: 'unknown-action',
           key: 'cart',
-          owners: [
-            { app: 'app1', version: 'live', origin: 'dist' },
-            { app: 'cart', version: 'live', origin: 'dist' },
-          ],
+          action: 'clear',
+          caller: { app: 'app1', version: 'live', origin: 'dist' },
+          definer: { app: 'cart', version: 'live', origin: 'dist', owners: ['cart'], actions: ['add'] },
         },
       ],
-      warnings: [{ kind: 'not-created', key: 'user', app: 'app1', version: 'live', origin: 'dist' }],
+      warnings: [{ kind: 'not-defined', key: 'user', actions: [], app: 'app1', version: 'live', origin: 'dist' }],
       dynamic: [],
     })
     expect(stderr.join('')).toContain(
-      'app1 and cart both own the Lighthouse slice "cart": on a page with both, the second claim is refused',
+      'app1 calls clear() of the Lighthouse beacon "cart", which cart defines without it (its actions: add()): on a page with both the call does nothing',
     )
     expect(stderr.join('')).toContain(
-      'app1 reads the Lighthouse slice "user", which no app creates (fine if the host page creates it)',
+      'app1 reads the Lighthouse beacon "user", which no app defines (fine if the host page defines it)',
     )
 
-    // One owner: it passes, the warning stays, the summary counts what the apps name
-    app('app1', ['navigator'], {}, { lighthouse: usage({ reads: ['user', 'cart'], listens: ['cart:add'] }) })
+    // Without --json: the summary of the failure
+    await check({ dist, rootBase: '' })
+    expect(logs.join('\n')).toContain('1 Lighthouse action call not defined (0 pairs checked)')
+
+    // The action defined: it passes, the warning stays, the summary counts what the apps name
+    app('cart', ['navigator'], {}, { lighthouse: usage({ defines: [cart(['add', 'clear'])], emits: ['cart:add'] }) })
     expect((await check({ dist, rootBase: '' })).ok).toBe(true)
     expect(process.exitCode).toBe(0)
-    expect(logs.join('\n')).toContain('Lighthouse: 2 slices and 1 event of 2 apps, one owner at most each')
+    expect(logs.join('\n')).toContain(
+      'Lighthouse: 2 beacons and 1 event of 2 apps, their definitions and action calls in agreement',
+    )
   })
 
-  it('--types: a Lighthouse slice two apps type differently fails, naming the key and both apps', async () => {
+  it('Helm: two apps on one URL and a broken link fail (exit code 1), an overlap is a warning; --json', async () => {
+    const routes = (table: Record<string, string>, base?: string) => ({
+      tables: [{ kind: 'defineRoutes', file: 'navigator.ts', routes: table, ...(base && { base }) }],
+    })
+    app('shop', ['navigator'], {}, { helm: routes({ product: '/:id', create: '/new' }, '/shop') })
+    app('deals', ['navigator'], {}, { helm: routes({ item: '/shop/:pid', all: '/deals' }) })
+    app(
+      'home',
+      ['navigator'],
+      {},
+      {
+        helm: {
+          ...routes({ start: '/' }),
+          links: {
+            targets: [
+              { to: 'shop:product', params: [] },
+              { to: 'shop:gone', params: [] },
+            ],
+          },
+        },
+      },
+    )
+    const stdout: string[] = []
+    const stderr: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((text) => stdout.push(String(text)) > 0)
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => stderr.push(String(text)) > 0)
+
+    const report = await check({ dist, rootBase: '', json: true })
+
+    expect(report.ok).toBe(false)
+    expect(process.exitCode).toBe(1)
+    const json = JSON.parse(stdout.join('')) as typeof report
+    expect(json.helm).toMatchObject({ routes: 5, links: 2, dynamic: [] })
+    expect(json.helm!.problems.map((problem) => problem.kind)).toEqual(['conflict', 'missing-params', 'no-route'])
+    expect(json.helm!.warnings).toEqual([expect.objectContaining({ kind: 'overlap', more: 0 })])
+    expect(stderr.join('')).toContain(
+      "deals's route item (/shop/:pid) and shop's product (/shop/:id) match the same URLs: on a page with both, both apps render there",
+    )
+    expect(stderr.join('')).toContain("home links to shop:product without id, which shop's /shop/:id requires")
+    expect(stderr.join('')).toContain('home links to shop:gone, which shop does not have')
+    expect(stderr.join('')).toContain(
+      "deals's route item (/shop/:pid) and shop's create (/shop/new) both match some URLs",
+    )
+
+    // Fixed: it passes, the summary counts the routes and links
+    app('deals', ['navigator'], {}, { helm: routes({ item: '/:pid', all: '/' }, '/deals') })
+    app(
+      'home',
+      ['navigator'],
+      {},
+      { helm: { ...routes({ start: '/' }), links: { targets: [{ to: 'shop:product', params: ['id'] }] } } },
+    )
+    expect((await check({ dist, rootBase: '' })).ok).toBe(true)
+    expect(process.exitCode).toBe(0)
+    expect(logs.join('\n')).toContain(
+      'Helm: 5 routes of 3 apps, no URL two apps claim, 1 link by name to routes there with their params',
+    )
+  })
+
+  it('--types: a Lighthouse beacon two apps type differently fails, naming the key and both apps', async () => {
     const state = (type: string) =>
       `export declare const navigator: {};\ndeclare global {\n  interface MarinerState {\n    cart: ${type}\n  }\n}\nexport {};\n`
-    const lighthouse = { creates: ['cart'], reads: [], owns: [], emits: [], listens: [] }
+    // Both define it, as its owners
+    const cart = { key: 'cart', owners: ['app1', 'app2'], actions: [], literal: true, initial: [] }
+    const lighthouse = { defines: [cart], reads: [], calls: [], emits: [], listens: [] }
     for (const [name, type] of [
       ['app1', 'string[]'],
       ['app2', 'number[]'],
@@ -234,7 +309,7 @@ describe('sail check', () => {
     })
     const text = logs.join('\n')
     expect(text).toContain(
-      'app1 and app2 declare the Lighthouse slice "cart" (MarinerState) with types not assignable to each other:',
+      'app1 and app2 declare the Lighthouse beacon "cart" (MarinerState) with types not assignable to each other:',
     )
     expect(text).toContain("Type 'string[]' is not assignable to type 'number[]'.")
     expect(text).toContain('1 Lighthouse key typed differently (0 pairs checked)')

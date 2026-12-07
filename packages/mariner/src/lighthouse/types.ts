@@ -5,9 +5,11 @@ export type { LighthouseErrorDetail, LighthouseErrorInfo }
 
 declare global {
   /**
-   * The page's slices by key, for typed slices: `declare global { interface MarinerState { cart: Cart } }`. A key
-   * declared here is typed everywhere (`lighthouse('cart')` is a `Slice<Cart | undefined>`); any other key takes an
-   * explicit type (`lighthouse<Cart>('cart')`) or is `unknown`
+   * The page's beacons by key, for typed reads from any app: the app defining one declares it in one line,
+   * `declare global { interface MarinerState { cart: typeof cart } }`, which type generation carries to the other
+   * apps (`.mariner/mariner.d.ts`): `lighthouse('cart')` is then the beacon with its value and its actions. A key
+   * may also be declared with its value's type alone (`cart: CartItem[]`: a beacon without actions). Any other key
+   * takes explicit types (`lighthouse<Cart>('cart')`) or is `unknown`
    */
   // oxlint-disable-next-line typescript/consistent-type-definitions -- merged by the apps' declarations
   interface MarinerState {}
@@ -29,11 +31,11 @@ export type UndeclaredEvent<N extends string> = N extends keyof MarinerEvents ? 
 /** An event's payload argument: optional when the payload is `void` (or `undefined`) */
 export type PayloadArgs<P> = [P] extends [void] ? [payload?: P] : [payload: P]
 
-/** Stops what returned it (a subscription, an effect, a listener, `persist`, `sync`); calling it again does nothing */
+/** Stops what returned it (a subscription, an effect, a listener); calling it again does nothing */
 export type Stop = () => void
 
 /**
- * Something to read and subscribe to: a slice or a `computed`. `get` reads it and, inside an `effect` or a
+ * Something to read and subscribe to: a beacon or a `computed`. `get` reads it and, inside an `effect` or a
  * `computed`, makes it a dependency; `peek` only reads it. `subscribe(fn)` is the Svelte store contract: `fn`
  * runs at once with the value, then after each change (`Object.is`), until the returned function is called
  */
@@ -44,52 +46,132 @@ export type Readable<T> = {
 }
 
 /**
- * One slice of the page's state: a single value under `key`, shared by every app on the page. Shallow: `set`
- * replaces the value and notifies its readers when it is another value (`Object.is`); a change made inside the
- * value (`cart.items.push(…)`) notifies no one, and in development throws (values are deep-frozen there). Write a
- * new value instead (`update((cart) => ({ ...cart, items: [...cart.items, item] }))`, or Immer's `produce`)
+ * A beacon's actions: each takes the current value (and what the caller passes) and returns the next one,
+ * synchronously, without changing the value it got (`(items, item) => [...items, item]`)
  */
-export type Slice<T> = Readable<T> & {
-  readonly key: string
-  /** The app that owns the slice: only it (and the page itself, unattributed) may write it. null: anyone */
-  readonly owner: string | null
-  set(value: T): void
-  /** `set(fn(current))`, `fn` untracked */
-  update(fn: (current: T) => T): void
-}
+export type BeaconActions<T> = Record<string, (current: T, ...args: never) => T>
 
-/** A value derived from slices (or other computeds): computed when read, again only after what it read changed */
-export type Computed<T> = Readable<T>
+/** No actions */
+export type NoActions = Record<never, never>
 
 /**
- * `lighthouse(key, init, options)`. `owner`: claim the slice for the attributed app (`true`, see `forApp`) or the
- * app named. Once owned, a write from another app is refused: a `mariner:error` with `info: 'owner'` and the value
- * stays (development also throws it at the writer); the page's own writes (unattributed) are not. A second,
- * different claim is reported the same way and ignored
+ * The actions `defineBeacon` was given, as its beacon has them: none when it was given none (a type parameter
+ * without a default, so TypeScript types each action's `current` from `initial`)
  */
-export type SliceOptions = { owner?: true | string }
+export type DefinedActions<T, A> = BeaconActions<T> extends A ? NoActions : A
+
+/** What an action takes after the current value */
+export type ActionArgs<F> = F extends (current: never, ...args: infer P) => unknown ? P : never
+
+/** The names a beacon's own members take: no action may have one */
+export type BeaconMember = 'key' | 'owners' | 'get' | 'peek' | 'set' | 'update' | 'subscribe'
+
+/**
+ * The actions as a beacon offers them: `cart.add(item)` runs the definition's `add` with the current value and
+ * writes what it returns. True when it ran; false when it did not (no app has defined the beacon on the page yet,
+ * the definition has no such action, or it threw: a `mariner:error` with `info: 'action'`)
+ */
+export type ActionMethods<A> = { readonly [K in keyof A]: (...args: ActionArgs<A[K]>) => boolean }
+
+/**
+ * A beacon: one value under `key`, shared by every app on the page (one signal of the page's graph), with its
+ * actions. Shallow: `set` replaces the value and notifies its readers when it is another value (`Object.is`); a
+ * change made inside the value (`items.push(…)`) notifies no one, and in development throws (values are
+ * deep-frozen there). Write a new value instead (an action, `update`, or Immer's `produce` in one).
+ *
+ * Any app may call its actions. `set` and `update` are for its owners (and the page itself, unattributed): another
+ * app's direct write is refused (a `mariner:error` with `info: 'owner'`; development throws it at the writer)
+ */
+export type Beacon<T, A = NoActions> = Readable<T> &
+  ActionMethods<A> & {
+    readonly key: string
+    /** The apps that may `set` and `update` it (anyone may call its actions); null: anyone */
+    readonly owners: readonly string[] | null
+    set(value: T): void
+    /** `set(fn(current))`, `fn` untracked */
+    update(fn: (current: T) => T): void
+  }
+
+/** What `defineBeacon` keeps the value in: `localStorage` or `sessionStorage`, under `key` */
+export type PersistOptions = { storage: 'local' | 'session'; key?: string }
+
+/** The `BroadcastChannel` `defineBeacon`'s `sync` shares the value on */
+export type SyncOptions = { channel?: string }
+
+/**
+ * `defineBeacon(key, options)`: its first value, who may write it directly, where it is kept, and its actions.
+ * The first definition on the page wins: its `initial`, its actions, its `persist` and `sync`
+ */
+export type BeaconOptions<T, A> = {
+  /**
+   * The value until something else is written (a value, not a factory). A JSON literal (`[]`, `{ open: false }`,
+   * `0`, `'light'`, `[] as CartItem[]`) also reaches the page's import map, so another app reads it before the
+   * defining app loads; anything else is `undefined` to them until then
+   */
+  initial: T
+  /**
+   * The apps that may `set` and `update` the beacon (the page itself always may): one name or a list. Every app
+   * defining the beacon must be in it and give the same list (shared ownership). Omitted: anyone may write it
+   */
+  owner?: string | readonly string[]
+  /**
+   * Keeps the value in `localStorage` (`'local'`) or `sessionStorage` (`'session'`) as JSON, under
+   * `mariner-lighthouse:{key}` (or `{ storage, key }`): a stored value is set when the beacon is defined, then each
+   * change is stored (`undefined` removes it). A value JSON does not keep (a `Map`, a `Date`, a class, `NaN`, a
+   * cycle) is not stored: a `mariner:error` with `info: 'persist'`
+   */
+  persist?: 'local' | 'session' | PersistOptions
+  /**
+   * Shares the value with the page's other tabs (`BroadcastChannel` `mariner-lighthouse:{key}`, or `{ channel }`):
+   * each change goes to them whole, theirs are set here (the last write wins); what came from another tab is not
+   * sent back. A value that cannot be cloned is not sent: a `mariner:error` with `info: 'sync'`
+   */
+  sync?: boolean | SyncOptions
+  /**
+   * The beacon's actions, `(current, ...args) => next`: any app on the page may call them (`cart.add(item)`,
+   * `lighthouse('cart').add(item)`), and they run this code. The write is the caller's, logged with the action's
+   * name. An action named like a member of the beacon (`set`, `get`, …) is not one
+   */
+  actions?: A & { readonly [K in BeaconMember]?: never }
+}
+
+/** `[V]` when it is a beacon, else a beacon of it: how `MarinerState` declares a key (`typeof cart`, or a value) */
+type BeaconLike = { readonly key: string; readonly owners: readonly string[] | null; peek(): unknown }
+
+/** The beacon `MarinerState` declares for `key`: the one declared (`typeof cart`), or a beacon of the value declared */
+export type StateBeacon<K extends keyof MarinerState> = [MarinerState[K]] extends [BeaconLike]
+  ? MarinerState[K]
+  : Beacon<MarinerState[K]>
+
+/** The value of a beacon (or of anything `Readable`) */
+export type ValueOf<B> = B extends Readable<infer T> ? T : never
+
+/** A value derived from beacons (or other computeds): computed when read, again only after what it read changed */
+export type Computed<T> = Readable<T>
 
 /** What an event listener gets besides the payload: the emitting app (null: unattributed) and when (`Date.now()`) */
 export type EventMeta = { app: string | null; at: number }
 
-/** `persist`'s options: the storage, and the storage key (default `mariner-lighthouse:{slice key}`) */
-export type PersistOptions = { storage: 'local' | 'session'; key?: string }
-
-/** `sync`'s options: the `BroadcastChannel`'s name (default `mariner-lighthouse:{slice key}`) */
-export type SyncOptions = { channel?: string }
-
 /** An app's count of something, in `inspect()` (null: unattributed) */
 export type AppCount = { app: string | null; count: number }
 
-/** A slice as `inspect()` sees it now */
-export type SliceInfo = {
+/** A beacon as `inspect()` sees it now */
+export type BeaconInfo = {
   key: string
-  owner: string | null
-  /** The value last set (undefined: none yet) */
+  /** Defined on the page (false: read or called before any app defined it) */
+  defined: boolean
+  /** The app whose definition won (null: the page); undefined: not defined */
+  definer?: string | null
+  /** Who may `set` it (null: anyone) */
+  owners: readonly string[] | null
+  /** Its actions, as the definition that won has them */
+  actions: string[]
+  /** The value last set (undefined: none yet; before a definition, the import map's `initial`) */
   value: unknown
-  /** The app that last changed it, and when (`Date.now()`); undefined: never written */
+  /** The app that last changed it, when, and with which action; undefined: never written */
   writer?: string | null
   at?: number
+  action?: string
   /** The effects and subscriptions reading it, by app */
   subscribers: AppCount[]
   /** The computeds reading it (while something reads them, or since they were last read), by app */
@@ -97,8 +179,10 @@ export type SliceInfo = {
 }
 
 /**
- * An entry of `inspect()`'s log: a change of a slice (`changed`: the top-level keys whose value changed, when the
- * old and the new value are plain objects; `source`: a write `init`, `persist` or `sync` made) or an event
+ * An entry of `inspect()`'s log: a write of a beacon (`changed`: the top-level keys whose value changed, when the
+ * old and the new value are plain objects; `source`: a write the definition's `initial`, `persist` or `sync`
+ * made; `action`: the action that wrote it, called by `app`; `same`: an action call that left the value as it was)
+ * or an event
  */
 export type LogEntry =
   | {
@@ -108,17 +192,19 @@ export type LogEntry =
       at: number
       changed?: string[]
       source?: 'init' | 'persist' | 'sync'
+      action?: string
+      same?: true
     }
   | { type: 'event'; name: string; app: string | null; at: number }
 
 /**
- * What `inspect()` gives (the overlay, tests): the slices now, the log (the last 100 writes and events, oldest
- * first) while recording, `subscribe(listener)` for each new entry (and `undefined` when a slice is created or
- * claimed), and `record(on)`. Recording starts with the first `inspect()` (or the page's
+ * What `inspect()` gives (the overlay, tests): the beacons now, the log (the last 100 writes, action calls and
+ * events, oldest first) while recording, `subscribe(listener)` for each new entry (and `undefined` when a beacon is
+ * made or defined), and `record(on)`. Recording starts with the first `inspect()` (or the page's
  * `window.__MARINER__.lighthouse.record`); nothing is logged before
  */
 export type Inspector = {
-  slices(): SliceInfo[]
+  beacons(): BeaconInfo[]
   log(): LogEntry[]
   subscribe(listener: (entry: LogEntry | undefined) => void): Stop
   record(on: boolean): void
@@ -127,38 +213,29 @@ export type Inspector = {
 
 /**
  * Lighthouse, as one app (or the page) uses it: `mariner-fe/lighthouse`'s functions are the page's (unattributed),
- * `forApp(app)` gives the same functions attributed to `app` (writes, emits, slices it creates or claims, effects,
+ * `forApp(app)` gives the same functions attributed to `app` (its definitions, writes, action calls, emits, effects,
  * computeds, subscriptions and listeners: their errors and `inspect()` name it)
  */
 export type Lighthouse = {
   /** The app this is attributed to; null: the page */
   readonly app: string | null
   /**
-   * The slice `key`, the same one for every app on the page. `init` gives its first value when it has none yet (the
-   * first app to create it wins); without one (or before any app gave it one) its value is `undefined`, so an app
-   * may read a slice before the app owning it loaded. Typed: a key `MarinerState` declares has its type (`T | undefined`
-   * without `init`), any other one the explicit type (`lighthouse<Cart>('cart')`) or `unknown`
+   * Defines the beacon `key` where it is owned, and returns it: its `initial`, who may write it directly
+   * (`owner`), where it is kept (`persist`, `sync`) and its actions. The first definition on the page wins; another
+   * app may define it too when both are listed owners with the same list (a mismatch is a `mariner:error` with
+   * `info: 'owner'`). Declare it for the other apps with `declare global { interface MarinerState { key: typeof beacon } }`
    */
-  lighthouse<K extends keyof MarinerState>(
-    key: K,
-    init: () => MarinerState[K],
-    options?: SliceOptions,
-  ): Slice<MarinerState[K]>
-  lighthouse<K extends keyof MarinerState>(
-    key: K,
-    init?: () => MarinerState[K],
-    options?: SliceOptions,
-  ): Slice<MarinerState[K] | undefined>
-  lighthouse<T = unknown, K extends string = string>(
-    key: UndeclaredKey<K>,
-    init: () => T,
-    options?: SliceOptions,
-  ): Slice<T>
-  lighthouse<T = unknown, K extends string = string>(
-    key: UndeclaredKey<K>,
-    init?: () => T,
-    options?: SliceOptions,
-  ): Slice<T | undefined>
+  defineBeacon<T, A extends BeaconActions<T>>(
+    key: string,
+    options: BeaconOptions<T, A>,
+  ): Beacon<T, DefinedActions<T, A>>
+  /**
+   * The beacon `key` from any app: its value (before any app defined it, the `initial` the page's import map
+   * carries, else `undefined`), its actions (run by the definition) and, for its owners, `set`/`update`. Typed by
+   * `MarinerState`; any other key takes explicit types (`lighthouse<Cart, CartActions>('cart')`) or is `unknown`
+   */
+  lighthouse<K extends keyof MarinerState>(key: K): StateBeacon<K>
+  lighthouse<T = unknown, A = NoActions, K extends string = string>(key: UndeclaredKey<K>): Beacon<T, A>
   /** A value derived from what `fn` reads with `get()`: lazy (computed when read) and cached until that changes */
   computed<T>(fn: () => T): Computed<T>
   /**
@@ -180,19 +257,7 @@ export type Lighthouse = {
     name: UndeclaredEvent<N>,
     listener: (payload: T, meta: EventMeta) => void,
   ): Stop
-  /**
-   * Keeps the slice in `localStorage` or `sessionStorage` (as JSON): a stored value is set at once, then each change
-   * is stored (`undefined` removes it). A value JSON does not keep (a `Map`, a `Date`, a class, `NaN`, a cycle) is
-   * not stored: a `mariner:error` with `info: 'persist'`
-   */
-  persist<T>(slice: Slice<T>, options: PersistOptions): Stop
-  /**
-   * Shares the slice's changes with the page's other tabs (`BroadcastChannel`): each change goes to them whole,
-   * theirs are set here (the last write wins); what came from another tab is not sent back. A value that cannot be
-   * cloned is not sent: a `mariner:error` with `info: 'sync'`
-   */
-  sync<T>(slice: Slice<T>, options?: SyncOptions): Stop
-  /** The page's slices and its log (see {@link Inspector}); the first call starts recording */
+  /** The page's beacons and its log (see {@link Inspector}); the first call starts recording */
   inspect(): Inspector
 }
 

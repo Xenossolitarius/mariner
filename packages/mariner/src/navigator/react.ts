@@ -137,7 +137,7 @@ export function createReactNavigator<Props extends object = Record<string, never
       }
       // The app's name around the tree: `mariner-fe/lighthouse/react` attributes what it does to the app. Only a
       // name the page gave (`name`, the island's): without one the tree is the page's (unattributed), as
-      // `navigator` is no app and its writes to a slice its own app owns would be refused
+      // `navigator` is no app and its writes to a beacon its own app owns would be refused
       const lighthouseApp = knownAppName(options.name, element)
       const render = (next: AnyProps) =>
         root?.render(

@@ -132,7 +132,10 @@ export const SCREENSHOTS_DIR = path.join(import.meta.dirname, 'screenshots')
  * attached to the test, so the HTML report shows it too. Never compared (no `toHaveScreenshot`): a
  * change is reviewed in the git diff. Deterministic, so a run rewrites the file only when the page
  * changed: taken once the fonts and images are loaded, with animations stopped (React's spinning logo)
- * and no caret, over the fixed background of `SCREENSHOT_STYLES`.
+ * and no caret, over the fixed background of `SCREENSHOT_STYLES`. The composited layers are drawn
+ * again where they end up: a layer (the logos' `will-change: filter`) keeps the raster of where it was
+ * first drawn, and on a busy machine (the whole suite in parallel) that is a layout on the way, a
+ * subpixel off (app3's Vite logo sits on a half pixel), so the same page gave two images.
  */
 export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: string) => {
   await page.evaluate(async () => {
@@ -140,6 +143,14 @@ export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: strin
     await Promise.all(
       [...document.images].filter((image) => !image.complete).map((image) => image.decode().catch(() => undefined)),
     )
+    const style = document.createElement('style')
+    style.textContent = '* { will-change: auto !important; }'
+    document.head.append(style)
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    style.remove()
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
   })
   const file = path.join(SCREENSHOTS_DIR, `${name}.jpeg`)
   await page.screenshot({

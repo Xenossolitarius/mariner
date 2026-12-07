@@ -1,9 +1,12 @@
 import type { Plugin, ResolvedConfig } from 'vite'
 import path from 'node:path'
 import { FILES } from '../../constants'
-import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
+import { LIGHTHOUSE_SPECIFIER, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
+import { HELM_SPECIFIER, HELM_SUBPATH } from '../../helm/exports'
 import type { MarinerProject } from '../../setup/setup'
 import { facadeApp, LIGHTHOUSE_FACADE_PREFIX, lighthouseFacade, lighthouseFacadeId } from '../lighthouse/facade'
+import { HELM_FACADE_PREFIX, helmFacadeApp, helmFacadeId } from '../helm/facade'
+import { MARINER_FE } from './mariner-cores'
 import {
   compareVersions,
   compatibilityLine,
@@ -26,8 +29,8 @@ export type ResolveSharedOptions = {
   projects: MarinerProject[]
   /**
    * Packages loaded from the shared dir → the range the config gives (null: the app's package.json says).
-   * Lighthouse's core (`mariner-fe/lighthouse`) is shared without being listed; `mariner-fe` listed is ignored
-   * (a warning): the rest of it stays bundled
+   * Lighthouse's core (`mariner-fe/lighthouse`) and Helm's (`mariner-fe/helm`) are shared without being
+   * listed; `mariner-fe` listed is ignored (a warning): the rest of it stays bundled
    */
   shared: Map<string, string | null>
   rootBase?: string
@@ -63,23 +66,54 @@ const externalNames = (external: unknown): string[] => {
   return list.filter((entry): entry is string => typeof entry === 'string')
 }
 
-/** `shared: ['mariner-fe']`: only its Lighthouse core is shared, and always */
-export const MARINER_FE_LISTED = `[mariner] "${LIGHTHOUSE_PACKAGE}" in shared is ignored: ${LIGHTHOUSE_SPECIFIER} (Lighthouse) is always loaded from the shared dir, without listing it, and the rest of ${LIGHTHOUSE_PACKAGE} stays bundled. Remove it from shared.`
+/** `shared: ['mariner-fe']`: only its cores are shared, and always */
+export const MARINER_FE_LISTED = `[mariner] "${MARINER_FE}" in shared is ignored: ${LIGHTHOUSE_SPECIFIER} (Lighthouse) and ${HELM_SPECIFIER} (Helm) are always loaded from the shared dir, without listing them, and the rest of ${MARINER_FE} stays bundled. Remove it from shared.`
 
 /** A `shared` option without `mariner-fe`, which is never shared as a whole */
 export const withoutMarinerFe = (shared: Map<string, string | null>) => {
   const listed = new Map(shared)
-  listed.delete(LIGHTHOUSE_PACKAGE)
+  listed.delete(MARINER_FE)
   return listed
 }
 
 /**
+ * mariner-fe's cores: an app's own import of one is its facade, the core attributed to the app (Helm's code is a
+ * chunk of its own, loaded when an app first imports it)
+ */
+const CORES: {
+  subpath: string
+  prefix: string
+  id: (app: string) => string
+  appOf: (id: string) => string | null
+  code: (app: string, url: string) => string | Promise<string>
+}[] = [
+  {
+    subpath: LIGHTHOUSE_SUBPATH,
+    prefix: LIGHTHOUSE_FACADE_PREFIX,
+    id: lighthouseFacadeId,
+    appOf: facadeApp,
+    code: lighthouseFacade,
+  },
+  {
+    subpath: HELM_SUBPATH,
+    prefix: HELM_FACADE_PREFIX,
+    id: helmFacadeId,
+    appOf: helmFacadeApp,
+    code: async (app, url) => (await import('../helm/facade-code')).helmFacade(app, url),
+  },
+]
+
+const coreOfSubpath = (subpath: string) => CORES.find((core) => core.subpath === subpath)
+
+/**
  * Rewrites imports of shared packages to their URL in the shared dir (`vue` →
  * `/_shared/vue@3/index.js`), so every app that shares a package loads the same module, with or
- * without an import map. Packages that are not listed stay bundled, except Lighthouse's core:
- * `mariner-fe/lighthouse` is always shared (`/_shared/mariner-fe@{line}/lighthouse.js`), and an app's own
- * import of it is its facade (`\0mariner-lighthouse:{app}`, the API attributed to the app), so one store
- * serves the page whatever bundled each app.
+ * without an import map. Packages that are not listed stay bundled, except mariner-fe's cores:
+ * `mariner-fe/lighthouse` and `mariner-fe/helm` are always shared (`/_shared/mariner-fe@{line}/lighthouse.js`,
+ * `helm.js`), and an app's own import of one is its facade (`\0mariner-lighthouse:{app}`,
+ * `\0mariner-helm:{app}`: the API attributed to the app), so one store and one Helm serve the page whatever
+ * bundled each app. In the build of mariner-fe itself, its modules' imports of each other (Helm's of
+ * `mariner-fe/lighthouse`) resolve from the install it is built from.
  */
 export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugin => {
   const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
@@ -87,9 +121,9 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
   const defaultDir = options.resolveFrom ?? options.projects[0]?.root ?? process.cwd()
   const resolutions = new Map<string, SharedResolution>()
   const shared = withoutMarinerFe(options.shared)
-  /** Lighthouse's core is shared by this build: every build but the core's own */
-  const lighthouse = options.self !== LIGHTHOUSE_PACKAGE
-  /** Each app's facade → the core's URL it imports */
+  /** mariner-fe's cores are shared by this build: every build but their own */
+  const cores = options.self !== MARINER_FE
+  /** Each app's facade (`{subpath}:{app}`) → the core's URL it imports */
   const facades = new Map<string, string>()
   /** Required peers of shared packages that are not shared themselves → the shared packages that need them */
   const unsharedPeers = new Map<string, string[]>()
@@ -108,16 +142,17 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
   /** Set in dev: shared URLs are full URLs there */
   let serveConfig: ResolvedConfig | undefined
 
-  // Hook filter: imports of shared packages and of their unshared peers, Lighthouse's core, the shared dir, the
-  // require proxy, the facades
+  // Hook filter: imports of shared packages and of their unshared peers, mariner-fe's cores (in mariner-fe's own
+  // build: any of its paths), the shared dir, the require proxy, the facades
   const packageNames = [...shared.keys(), ...unsharedPeers.keys()].map(escapeRegExp)
   const idFilter = new RegExp(
     `^(?:${[
       ...(packageNames.length ? [`(?:${packageNames.join('|')})(?:/|$)`] : []),
-      ...(lighthouse ? [`${escapeRegExp(LIGHTHOUSE_SPECIFIER)}$`] : []),
+      ...(cores ? [`${escapeRegExp(MARINER_FE)}/(?:${CORES.map((core) => core.subpath).join('|')})$`] : []),
+      ...(options.self === MARINER_FE ? [`${escapeRegExp(MARINER_FE)}/`] : []),
       escapeRegExp(sharedBase),
       escapeRegExp(SHARED_REQUIRE_PREFIX),
-      escapeRegExp(LIGHTHOUSE_FACADE_PREFIX),
+      ...CORES.map((core) => escapeRegExp(core.prefix)),
     ].join('|')})`,
   )
 
@@ -141,34 +176,30 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     options.onResolve?.(resolution)
   }
 
-  /** The core's URL for the mariner-fe installed from `dir`, null when there is none */
-  const lighthouseUrl = (dir: string) => {
-    const installed =
-      findInstalledPackage(LIGHTHOUSE_PACKAGE, dir) ?? findInstalledPackage(LIGHTHOUSE_PACKAGE, defaultDir)
-    return (
-      installed &&
-      sharedUrl(options.rootBase, LIGHTHOUSE_PACKAGE, compatibilityLine(installed.version), LIGHTHOUSE_SUBPATH)
-    )
+  /** A core's URL for the mariner-fe installed from `dir`, null when there is none */
+  const coreUrl = (dir: string, subpath: string) => {
+    const installed = findInstalledPackage(MARINER_FE, dir) ?? findInstalledPackage(MARINER_FE, defaultDir)
+    return installed && sharedUrl(options.rootBase, MARINER_FE, compatibilityLine(installed.version), subpath)
   }
 
   /** A facade's code: the core's URL as the app resolved it (or as its install says, after a dev restart) */
-  const facadeCode = (app: string) => {
+  const facadeCode = (core: (typeof CORES)[number], app: string) => {
     const root = options.projects.find((project) => project.mariner === app)?.root
-    const url = facades.get(app) ?? (root ? lighthouseUrl(root) : null)
-    return url ? lighthouseFacade(app, externalUrl(url).id) : null
+    const url = facades.get(`${core.subpath}:${app}`) ?? (root ? coreUrl(root, core.subpath) : null)
+    return url ? core.code(app, externalUrl(url).id) : null
   }
 
   /**
-   * Shared specifier → its URL (or the ESM proxy, for require(); an app's own import of Lighthouse's core: its
-   * facade, unless `facade` is false), recording the use; null if not shared
+   * Shared specifier → its URL (or the ESM proxy, for require(); an app's own import of one of mariner-fe's cores:
+   * its facade, unless `facade` is false), recording the use; null if not shared
    */
   const resolveSharedId = (source: string, importer: string | undefined, kind: string | undefined, facade = true) => {
     const specifier = parseSpecifier(source)
     if (!specifier) return null
-    const core = specifier.name === LIGHTHOUSE_PACKAGE
-    if (core) {
-      // Only the core is shared, by every app and without listing it: the rest of mariner-fe stays bundled
-      if (!lighthouse || specifier.subpath !== LIGHTHOUSE_SUBPATH) return null
+    const core = specifier.name === MARINER_FE ? coreOfSubpath(specifier.subpath) : undefined
+    if (specifier.name === MARINER_FE) {
+      // Only the cores are shared, by every app and without listing them: the rest of mariner-fe stays bundled
+      if (!cores || !core) return null
     } else if (!shared.has(specifier.name)) {
       if (unsharedPeers.has(specifier.name)) bundledPeers.add(specifier.name)
       return null
@@ -189,8 +220,8 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     if (kind === 'require-call') return { id: `${SHARED_REQUIRE_PREFIX}${url}` }
     // The app's own code: the core attributed to the app
     if (core && facade && mariner !== null) {
-      if (!facades.has(mariner)) facades.set(mariner, url)
-      return { id: lighthouseFacadeId(mariner) }
+      if (!facades.has(`${core.subpath}:${mariner}`)) facades.set(`${core.subpath}:${mariner}`, url)
+      return { id: core.id(mariner) }
     }
     return externalUrl(url)
   }
@@ -200,8 +231,11 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     if (id.startsWith(SHARED_REQUIRE_PREFIX)) {
       return `export * from ${JSON.stringify(id.slice(SHARED_REQUIRE_PREFIX.length))}\n`
     }
-    const app = facadeApp(id)
-    return app === null ? null : facadeCode(app)
+    for (const core of CORES) {
+      const app = core.appOf(id)
+      if (app !== null) return facadeCode(core, app)
+    }
+    return null
   }
 
   return {
@@ -210,11 +244,12 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
 
     config(config, { command }) {
       if (command !== 'serve' || options.self) return
-      // Dev: Vite must not pre-bundle a shared package (nor Lighthouse's core), and the deps it does pre-bundle
-      // (vue-router → vue, mariner-fe/lighthouse/vue → mariner-fe/lighthouse) must load them by URL too
+      // Dev: Vite must not pre-bundle a shared package (nor mariner-fe's cores), and the deps it does pre-bundle
+      // (vue-router → vue, mariner-fe/lighthouse/vue → mariner-fe/lighthouse, mariner-fe/helm/react-router →
+      // mariner-fe/helm) must load them by URL too
       return {
         optimizeDeps: {
-          exclude: [...(config.optimizeDeps?.exclude ?? []), ...shared.keys(), LIGHTHOUSE_SPECIFIER],
+          exclude: [...(config.optimizeDeps?.exclude ?? []), ...shared.keys(), LIGHTHOUSE_SPECIFIER, HELM_SPECIFIER],
           rolldownOptions: {
             plugins: [
               {
@@ -241,7 +276,7 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     configResolved(config) {
       if (config.command === 'serve' && !options.self) serveConfig = config
       if (options.self) return
-      if (options.shared.has(LIGHTHOUSE_PACKAGE)) config.logger.warn(MARINER_FE_LISTED)
+      if (options.shared.has(MARINER_FE)) config.logger.warn(MARINER_FE_LISTED)
       const external = externalNames(config.build.rolldownOptions?.external)
       for (const name of shared.keys()) {
         if (external.includes(name)) {
@@ -271,13 +306,20 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
       filter: { id: idFilter },
       handler(source, importer, extra) {
         if (source.startsWith(sharedBase)) return externalUrl(source)
-        if (source.startsWith(SHARED_REQUIRE_PREFIX) || source.startsWith(LIGHTHOUSE_FACADE_PREFIX)) return source
+        if (source.startsWith(SHARED_REQUIRE_PREFIX) || CORES.some((core) => source.startsWith(core.prefix))) {
+          return source
+        }
+        // mariner-fe's own build: its modules import each other by their bare names (Helm its Lighthouse),
+        // which resolve from the install it is built from (a linked package does not find itself from its files)
+        if (options.self === MARINER_FE && source.startsWith(`${MARINER_FE}/`)) {
+          return this.resolve(source, path.join(defaultDir, '__mariner_shared__.js'), { skipSelf: true })
+        }
         return resolveSharedId(source, importer, extra?.kind)
       },
     },
 
     load: {
-      filter: { id: prefixFilter(SHARED_REQUIRE_PREFIX, LIGHTHOUSE_FACADE_PREFIX) },
+      filter: { id: prefixFilter(SHARED_REQUIRE_PREFIX, ...CORES.map((core) => core.prefix)) },
       handler: loadVirtual,
     },
 

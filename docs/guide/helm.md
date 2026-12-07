@@ -1,0 +1,432 @@
+# Helm: Navigation Across Apps
+
+**Helm, the page router** (`mariner-fe/helm`), is one router for the whole page, shared by every microfrontend on it, whatever its framework and whichever bundle it came in. Each app keeps its own router (vue-router, React Router) or a small table of routes (`defineRoutes`), and declares its routes there once. Helm owns the URL and the history, and decides which app renders a page. Links cross apps by name with typed params. [`sail check`](./check#helm) checks those links and the URLs each app claims before a deploy.
+
+```ts
+// catalog (Vue): vue-router on Helm's history
+import { createRouter } from 'vue-router'
+import { createHelmHistory, elsewhereRoute } from 'mariner-fe/helm/vue-router'
+
+export const router = createRouter({
+  history: createHelmHistory(),
+  routes: [
+    { path: '/catalog', name: 'list', component: CatalogList },
+    { path: '/catalog/:id', name: 'item', component: CatalogItem },
+    elsewhereRoute(),
+  ],
+})
+```
+
+```tsx
+// orders (React): a React Router data router on Helm's history
+import { createHelmRouter } from 'mariner-fe/helm/react-router'
+
+export const router = createHelmRouter([
+  { path: '/orders', id: 'list', Component: OrderList },
+  { path: '/orders/:id', id: 'order', loader: ({ params }) => loadOrder(params.id), Component: OrderPage },
+])
+```
+
+```ts
+// help (Vue, no router): a table of routes, with the bindings
+import { defineRoutes } from 'mariner-fe/helm'
+
+export const routes = defineRoutes(
+  { index: '/help', contact: '/help/contact', topic: '/help/:topic' },
+  { load: { topic: ({ params, signal }) => loadArticle(params.topic, signal) } },
+)
+```
+
+```ts
+// Any of them reaches the others' routes by name
+import { helm } from 'mariner-fe/helm'
+import { useHelm } from 'mariner-fe/helm/vue'
+
+const shipping = helm('help:topic').href({ topic: 'shipping' }) // '/help/shipping'
+// In a component: another app's route followed, undefined unless the page is at an order
+const order = useHelm('orders:order', (match) => match?.params.id)
+```
+
+```vue
+<!-- In a template, a link by name -->
+<HelmLink to="orders:order" :params="{ id: '1' }">Order 1</HelmLink>
+```
+
+The API has [Lighthouse](./lighthouse)'s shape: **`defineRoutes(table)` where the routes are owned** (as `defineBeacon`), **`helm('app:name')` for one route from any app** (as `lighthouse(key)`: its URL, a navigation to it, whether the page is there), and **`useHelm('app:name', select?)` in a component** (as `useLighthouse(key, select?)`).
+
+The three apps above are the playground's `catalog`, `orders` and `help` (`playground/catalog`, `playground/orders`, `playground/help`), on a host page that mounts all three (`playground/client/helm/index.html`). Run `pnpm dev`, then `pnpm client:helm`, and open `http://localhost:8081/catalog`. Each app renders its own pages and nothing at the others' URLs.
+
+## Why
+
+Apps on one page share one URL, with no coordination. Each may bring its own router. They fight over `history` and the back button. They link to each other with hand-written URLs that break when an app moves a page, and nothing knows which app owns which URL.
+
+With Helm:
+
+- **One history.** Every app's navigation is one navigation of the page: a link, `navigate()`, a vue-router `push` or a React Router `<Link>`. The browser's back and forward work across apps.
+- **Each app keeps its router.** vue-router and React Router keep their components, guards, loaders and types. Only their history is the page's. At a URL that is not the app's, the app renders nothing, without a warning or an error boundary.
+- **Links by name.** `helm('orders:order')` is another app's route, from that app's own table: `href({ id })` builds its URL, `navigate({ id })` goes there, `get()` says whether the page is there, all typed by the generated `MarinerRoutes`. A link to an app that is not on the page loads the page there.
+- **Checked.** Every build records the routes each app declares and the links it makes. `sail check` fails when two apps claim the same URLs, or a link goes to a route that is not there or lacks a param.
+
+## How It Works
+
+- **One Helm per page.** The first app to use it installs it on the page (`globalThis[Symbol.for('mariner.helm')]`), and every other copy uses that one. The current route is one value in [Lighthouse](./lighthouse)'s graph: one write per navigation, read by every app.
+- **The live-app rule.** Helm handles a navigation only when it goes to a route of an app that is on the page now: a **live** app, one whose router or binding is subscribed. Everything else stays the browser's: a page load, a hash link on the same page, a download, a form that posts, another origin, a URL no live app has. A link to an app that is not mounted is therefore an ordinary page load, and the page that loads mounts that app.
+- **One navigation.** The guards are asked first: any live app may refuse, and a guard may be async. Then the loaders run, in parallel. Then one commit sets the route once, and every app renders its part. The commit runs inside a View Transition where the browser has one, and waits for the apps' renders (at most half a second). Then come the scroll, the focus and an announcement for screen readers, and a `mariner-helm:navigate` event.
+- **The newest wins.** A navigation that starts aborts the one in progress: its loaders' signals abort. `navigate` calls made in one task are one navigation and one history entry, at the last URL.
+- **The Navigation API**, with a History API fallback (`popstate` and link clicks) where a browser has none.
+
+## Setting Up an App
+
+The build fills in the app's name and its routes: no registration call in the app's code. In `sail dev` and in every build, an app's import of `mariner-fe/helm` (or of a history) is bound to the app (see [How It Loads](#how-it-loads)).
+
+### vue-router
+
+```ts
+// src/router.ts
+import { createRouter } from 'vue-router'
+import { createHelmHistory, elsewhereRoute } from 'mariner-fe/helm/vue-router'
+
+export const router = createRouter({
+  history: createHelmHistory(),
+  routes: [
+    { path: '/catalog', name: 'list', component: CatalogList },
+    { path: '/catalog/:id', name: 'item', component: CatalogItem },
+    elsewhereRoute(),
+  ],
+})
+```
+
+```ts
+// navigator.ts
+import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import App from './src/App.vue' // <RouterView />
+import { router } from './src/router'
+
+export const navigator = createVueNavigator(App, { name: 'catalog', setup: (app) => app.use(router) })
+```
+
+`createHelmHistory()` takes the place of `createWebHistory()`. `RouterLink`, `router.push`, `useRoute` and the router's guards work as they always do, and each `push` is a navigation of the page. Add `elsewhereRoute()` to the routes: at a URL that is not the app's, the history gives vue-router that route's path, so the app renders nothing there and vue-router does not warn of a missing match. Its name is `Symbol.for('mariner:elsewhere')`: a `beforeEach` of the app should let it through.
+
+`createHelmHistory({ base: '/shop' })` gives the router a base of its own (as `createWebHistory(base)` does), under the [page base](#the-page-base).
+
+### React Router
+
+```tsx
+// src/router.tsx
+import { createHelmRouter } from 'mariner-fe/helm/react-router'
+
+export const router = createHelmRouter([
+  { path: '/orders', id: 'list', Component: OrderList },
+  {
+    path: '/orders/:id',
+    id: 'order',
+    loader: ({ params }) => loadOrder(params.id),
+    Component: OrderPage,
+    HydrateFallback: () => <p>Loading the order…</p>,
+  },
+])
+```
+
+```tsx
+// src/App.tsx
+import { RouterProvider } from 'react-router'
+import { router } from './router'
+
+export const App = () => <RouterProvider router={router} />
+```
+
+`createHelmRouter(routes, options)` is `createBrowserRouter`'s twin, with the same options (`basename`, `patchRoutesOnNavigation`, …) and Helm's history. It adds `elsewhereRoute()` itself. `<Link>`, `useNavigate`, loaders, `useLoaderData` and `useParams` work as they always do. The app is live while a `<RouterProvider>` renders the router.
+
+Declarative mode (`<Routes>` in JSX) uses `createHelmHistory()` with `unstable_HistoryRouter`, and adds `<Route {...elsewhereRoute()} />` to its routes. The build reads the `<Route>`s of the module that makes the history.
+
+### Without a Router: `defineRoutes`
+
+An app with a few pages needs no router: `defineRoutes(table, { load })` declares them where they are owned, and the bindings render by the match.
+
+```ts
+// src/routes.ts
+import { defineRoutes } from 'mariner-fe/helm'
+
+export const routes = defineRoutes(
+  { index: '/help', contact: '/help/contact', topic: '/help/:topic' },
+  { load: { topic: ({ params, signal }) => loadArticle(params.topic, signal) } },
+)
+```
+
+```vue
+<!-- src/App.vue -->
+<script setup lang="ts">
+import { useHelm } from 'mariner-fe/helm/vue'
+import { routes } from './routes'
+
+const match = useHelm(routes) // null at a URL none of its routes matches: render nothing
+</script>
+
+<template>
+  <HelpIndex v-if="match?.name === 'index'" />
+  <ContactForm v-else-if="match?.name === 'contact'" />
+  <HelpTopic v-else-if="match?.name === 'topic'" :article="match.data" />
+</template>
+```
+
+`useHelm(routes)` is the page's match among the table's routes: `{ name, params, search, data }`, a union by `name`, so `match.params` is typed once the name is narrowed. `data` is what the route's loader resolved with. In Vue it is a read-only computed ref; in React, `useHelm(routes)` returns the match, and the component renders again only when it changes, not when another app navigates. `useHelm(routes, select)` gives `select(match)` instead, and changes (React: renders again) only when the selection does. While a component using it is mounted, the app is live.
+
+The bindings, in `mariner-fe/helm/vue` and `mariner-fe/helm/react`:
+
+| Binding                        | Does                                                                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `useHelm(routes, select?)`     | The table's match, or `select(match)` (Vue: a computed ref); the app is live, and the commit waits for the component's render |
+| `useHelm('app:name', select?)` | Another app's route: `{ params, data? }` while the page is at it, else `null` (see [Following a Route](#following-a-route))   |
+| `<HelmLink to params>`         | An `<a href>`: a name of `routes`, another app's `'app:name'`, or a URL                                                       |
+| `useHelmNavigate()`            | `navigate`, as the component's app                                                                                            |
+| `useLeaveGuard(guard)`         | A guard asked only when a navigation leaves the app's current page, removed with the component                                |
+
+Their names never clash with vue-router's or React Router's, so an app on a router may use them too (`HelmLink` to another app, `useLeaveGuard` in React Router).
+
+A plain JavaScript app subscribes to the table itself: `routes.subscribe((match) => render(match))` calls it at once and after each change, and keeps the app live until the returned function is called.
+
+### Patterns
+
+A route's path is a pattern of whole segments:
+
+| Pattern        | Matches                | Params                   |
+| -------------- | ---------------------- | ------------------------ |
+| `/help`        | `/help` (and `/help/`) | none                     |
+| `/help/:topic` | `/help/shipping`       | `topic`, required        |
+| `/shop/:id?`   | `/shop`, `/shop/42`    | `id`, optional           |
+| `/docs/:path*` | `/docs`, `/docs/a/b`   | `path`, optional (`a/b`) |
+| `/docs/:path+` | `/docs/a`, `/docs/a/b` | `path`, required         |
+
+Params are decoded strings. Matching is case-sensitive. When two routes match, the more specific one wins: a static segment over a param, a required param over an optional one. vue-router's and React Router's paths are translated to these patterns by the build and at run time: vue-router's `:id`, `:id?`, `:id+`, `:id*` and `:rest(.*)*`, React Router's `:id`, `:id?`, optional static segments and a trailing `*` (as `:splat*`). A path a pattern cannot say (a param sharing its segment, `file-:id.json`) is left out and reported: its URLs are page loads (see [Limitations](#limitations)).
+
+### The App's Name
+
+Helm attributes what an app does to the app: its tables, its guards and the navigations it starts (`mariner-helm:navigate`'s `app`, the overlay, the errors). The build binds the app's `mariner-fe/helm` and its history to the app's name. The bindings take the name from the adapter, so give it: `createVueNavigator(App, { name: 'help' })`, `createReactNavigator(App, { name: 'orders' })` (else the island's name, see [The App's Name](./navigators#the-app-s-name)). A plain link click is attributed to the `<mariner-island>` it is in. In an app mounted with `navigator.mount()` outside an island, a plain link's navigation is the page's (`app: null`).
+
+## Links Between Apps
+
+```ts
+import { helm } from 'mariner-fe/helm'
+
+const order = helm('orders:order')
+order.href({ id: '1' }) // '/orders/1'
+order.navigate({ id: '1' }, { state: { from: 'cart' } })
+order.get() // { params: { id: '1' }, data } while the page is at an order, else null
+```
+
+```vue
+<HelmLink to="orders:order" :params="{ id: '1' }">Order 1</HelmLink>
+```
+
+```tsx
+<HelmLink to="catalog:item" params={{ id: item.id }}>
+  {item.name}
+</HelmLink>
+```
+
+A route's name is `'app:name'`: the app's name, and the route's name in its router (vue-router's `name`, React Router's `id`, a key of `defineRoutes`). A route without a name is still the app's (Helm handles its URLs), but nothing links to it by name.
+
+`helm('app:name')` is the route's handle, from any app: `key`, `app`, `name`, `pattern`, `href(params)`, `navigate(params, options?)` (as the calling app), and its match (`get()`, `peek()`, `subscribe(fn)`). One handle per app and name. It can be taken before the app that has the route loads, as `lighthouse(key)` can before the beacon's definition: every `importmap.js` (`sail dev`'s, a build's names-only or full map, `sail serve`'s) notes each app's routes in `window.__MARINER__.helm.routes`, so the handle knows the routes of apps that are not on the page, before any app loaded, and a link there is a page load that mounts the app. A name no table on the page has: `pattern` is `undefined`, `get()` is `null`, `href` and `navigate` throw (`no route "orders:order" on this page`), and the handle follows the route once the app registers it. A malformed key (no `app:`) throws at once.
+
+`href` and `navigate` take the name too, as shortcuts: `href('orders:order', { id: '1' })` is `helm('orders:order').href({ id: '1' })`, and `navigate('orders:order', { params: { id: '1' } })` is `helm('orders:order').navigate({ id: '1' })`. A URL works too (`navigate('/orders/1')`, `<HelmLink to="/orders/1">`), unchecked.
+
+### Following a Route
+
+A component follows another app's route by its name: help shows a line while the page is at one of orders' orders.
+
+```vue
+<script setup lang="ts">
+import { useHelm } from 'mariner-fe/helm/vue'
+
+const order = useHelm('orders:order', (match) => match?.params.id)
+</script>
+
+<template>
+  <aside v-if="order">Waiting for order {{ order }}? …</aside>
+</template>
+```
+
+`useHelm('app:name')` is the handle's match (`{ params, data? }`, `data` what the route's loader gave when it has one; `null` when the page is elsewhere), the same object until it changes; with `select`, the selection, changing (React: rendering again) only when it does. Unlike `useHelm(routes)`, it does not make the component's app live, nor the route's app: it only follows. A navigation's commit waits for the component's render when the match changes. In plain JavaScript, `helm('orders:order').subscribe((match) => …)` calls `fn` at once and after each change.
+
+### Typed Names: `MarinerRoutes`
+
+[Type generation](./type-generation) (`sail generate`, and `sail dev` as the apps change) writes every app's named routes into `.mariner/mariner.d.ts`:
+
+```ts
+interface MarinerRoutes {
+  /** /orders/:id */
+  'orders:order': { id: string }
+  /** /help/:topic */
+  'help:topic': { topic: string }
+  // …
+}
+```
+
+With the file in an app's `tsconfig.json` (`"include": [..., "../.mariner/mariner.d.ts"]`), `helm(key)` (its `href`, `navigate` and match), `useHelm(key)`, the `href` and `navigate` shortcuts and `HelmLink` check a declared name's params: `helm('orders:order').href()` is an error (`id` is required), and so is a param of another type. JavaScript apps' routes are in it as well. A name the file does not declare (or every name, without the file) takes any params: [`sail check`](#sail-check-and-the-build) is what finds a link to a route that is not there.
+
+## Guards, Loaders and Leaving
+
+### Guards
+
+```ts
+import { addGuard } from 'mariner-fe/helm'
+
+const stop = addGuard(async ({ from, to, type, app, leaving, signal }) => {
+  if (leaving && hasUnsavedChanges()) return confirm('Leave without saving?')
+})
+```
+
+Every guard on the page is asked about a navigation Helm handles, in the order they were added. `false` (or a promise of it) refuses it; anything else lets it go on. A guard gets the navigation: `from` and `to` (URLs), `type` (`push`, `replace`, `traverse`), the `app` that started it, `info`, the navigation's `signal`, `cancelable`, and `leaving`: whether the navigation changes the guard's own app's page (another route of it, other params, or none of its routes).
+
+A refused push stays where it is. A back or forward the browser lets the page cancel is canceled. One it does not (Chromium lets a page cancel one traversal per user activation) is undone: the page goes back to the entry it left, and the apps never see the URL in between. A guard that throws is reported and lets the navigation go on.
+
+`useLeaveGuard(guard)` is the bindings' way: asked only when the navigation leaves the component's app page, and removed with the component. The playground's contact form keeps an unsent message:
+
+```ts
+const message = ref('')
+const navigate = useHelmNavigate()
+
+useLeaveGuard(() => !message.value.trim() || confirm('Leave without sending your message?'))
+
+const send = () => {
+  message.value = '' // sent: nothing to ask about
+  navigate('help:index')
+}
+```
+
+Leaving the document (another site, closing the tab, a reload) is the browser's `beforeunload`, which Helm does not touch.
+
+### The Routers' Own Guards and Loaders
+
+vue-router's guards and React Router's loaders run first, as the router's own navigation, and the page's guards are asked when the router hands the navigation to the page. When a page guard refuses (or a newer navigation overtakes it), the router is rolled back to where the page is. To ask the page's guards before the router starts (no loader runs for a refused navigation), add `pageGuardsFirst(router)` once:
+
+```ts
+import { pageGuardsFirst } from 'mariner-fe/helm/vue-router' // or 'mariner-fe/helm/react-router'
+
+pageGuardsFirst(router)
+```
+
+For vue-router it is a `beforeEach`, added before the app's own. For React Router it is the router's blocker: React Router keeps one blocker at a time, so with it the app's leave guards are `useLeaveGuard` from `mariner-fe/helm/react`, not `useBlocker`.
+
+### Loaders
+
+`defineRoutes`' loaders (`load: { topic: ({ params, url, signal }) => … }`) run before the commit, in parallel for every live table whose route matches, with the navigation's signal (aborted when a newer one starts). The match's `data` is what the loader resolved with, so the page commits with the data in place: the playground's help topic shows its article in the same frame as the URL changes. A loader that fails is reported, and the navigation commits without its data (`data` is `undefined`). A deep link (the page loading at a route) runs the loader when the app becomes live, and the match gets the data when it resolves.
+
+React Router's loaders are the router's own and run in its navigation, as above.
+
+## After a Navigation
+
+- **Scroll and focus**: a new page scrolls to the top (or to the URL's hash target), back and forward restore the scroll, and the focus moves to an `[autofocus]` element if the page has one, else it is reset to the document (the next <kbd>Tab</kbd> starts from the top).
+- **An announcement**: one polite, visually hidden live region per page (`[data-mariner-announcer]`) says where the page went: the new `document.title` when it changed, else the page's first `<h1>`, else the path.
+- **`mariner-helm:navigate`** on `document` (it bubbles): `{ from, to, type, app, ms }`, the URLs, how it moved, the app that started it (`null`: the page, back and forward, a link outside any island) and how long it took.
+
+```ts
+document.addEventListener('mariner-helm:navigate', ({ detail }) => {
+  analytics.page(detail.to, { app: detail.app, ms: detail.ms })
+})
+```
+
+## Navigating From Code
+
+```ts
+const { committed, finished } = navigate('help:contact')
+await finished // the apps rendered the new page
+
+navigate('/orders/1', { replace: true, state: { from: 'cart' } })
+navigate((url) => {
+  url.searchParams.set('sort', 'price')
+  return url
+}) // against the URL current when the navigation starts
+```
+
+`committed` resolves when the apps got the new route, `finished` after they rendered it. Both reject when the navigation is refused or overtaken. `state` is the app's own part of the history entry (`forApp(app).state()`): another app's navigation never overwrites it. A URL no live app has is a page load, and its promises never settle (the document goes away).
+
+## A URL That Is Not the App's
+
+An app renders nothing at another app's URL: `elsewhereRoute()` for the histories, `null` for `useHelm`. A URL that is no app's at all is a page load: the server answers it, as it answers a reload or a deep link at any of the apps' URLs. So the host page must be served for every URL of the apps (a fallback page). The playground's demo page uses `sirv --single`.
+
+## The Page Base
+
+When the apps live under a path (`/shop/catalog/…`), give the page a base: their patterns then match the path under it, and `href` builds URLs under it.
+
+```html
+<script>
+  window.__MARINER__ = { helm: { base: '/shop' } }
+</script>
+<script src="https://mfe.example.com/importmap.js"></script>
+```
+
+The base is read when the first app uses Helm. `setHelmBase('/shop')` changes it at once, for every app. A URL outside the base is no app's.
+
+## Preview Pages
+
+Each [preview page](./preview) is a page base: `/_preview/catalog`, `/_preview/catalog,orders,help` and `/_preview/@all`. A path below it is a route of the apps, so a preview can open at a deep URL and a reload keeps it:
+
+```
+http://localhost:3000/_preview/catalog,orders,help/catalog/compass
+```
+
+A link in the catalog to `orders:order` goes to `/_preview/catalog,orders,help/orders/1`, where the orders island renders the order. The old forms (`/_preview`, `/_preview?apps=app1,app3`) move to these with `history.replaceState`.
+
+## On the Host Page
+
+Every `importmap.js` maps `mariner-fe/helm` to the page's one core whenever an app of the dir uses it, so the host page imports it by name, unattributed (`app: null`):
+
+```html
+<script src="https://mfe.example.com/importmap.js"></script>
+<script type="module">
+  import { addGuard, href } from 'mariner-fe/helm'
+
+  document.querySelector('#spyglass').href = href('catalog:item', { id: 'spyglass' })
+  addGuard(({ from }) => from.pathname !== '/checkout' || confirm('Leave the checkout?'))
+</script>
+```
+
+The host page's own `<a href>` links are handled like the apps' once the app of the URL is on the page.
+
+## `sail check` and the Build
+
+Every build records the routes each app declares and the links it makes by name in its manifest's `helm` (`tables`, as the build read them from the app's source; `links`: the target and the params given, `null` for a route followed or named without params). [`sail check`](./check#helm) compares them for every pair of versions a page may run together:
+
+- **Exit 1**: two apps' routes match the same URLs (`/shop/:id` and `/shop/:pid` too); a link to a route the target's version does not have; a link without a param the pattern requires; a link to an app that is not there
+- **Warnings**: routes that overlap on some URLs (`/shop/:id` and `/shop/new`); a link to a route the build could not read in the target (it may register it at run time); a param the pattern does not have (left out of the URL)
+
+```text
+✓ Every import is exported: …; Helm: 7 routes of 3 apps, no URL two apps claim, 9 links by name to routes there with their params
+```
+
+`sail build` warns about the same on the apps it built (`helm-conflict`, `helm-link`), and about what it could not read: `helm-table` (a computed route list, `addRoute`, routes in a module the navigator does not reach) and `helm-pattern` (a path a pattern cannot say: skipped, or loosened). A link whose target the build cannot read (a computed name) is counted, not checked.
+
+The build reads `createRouter({ history: createHelmHistory(), routes })`, `createHelmRouter(routes)` (`createRoutesFromElements` too), the `<Route>`s next to a declarative `createHelmHistory()`, and `defineRoutes`, following the route list to its literal in the module or one it imports. Links: `helm(key)` (its `href` and `navigate` with their params; a handle used otherwise, and `useHelm(key)`, as a link without params: the route must be there), the `href` and `navigate` shortcuts, `useHelmNavigate()`'s function and `HelmLink` (in JSX and in Vue templates). Routes the build could not read can be registered at run time with `registerRoutes(router)`: unchecked.
+
+## The Overlay
+
+The [dev overlay](./dev-server#the-dev-overlay) (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>) has a Helm section: the version and the page base, each app's routes (`live`: the app is on the page; `map`: known from the import map only), each live app's match, and the last navigations (from → to, the app that started it, `committed`, `aborted`, `refused by …` or `failed`, and how long it took). A build has it with [`sail build --overlay`](./building#the-overlay-on-a-build).
+
+## Errors
+
+A guard, loader, subscriber, `navigate` function or inspector listener that throws is a `mariner:error` on `document` with `phase: 'helm'`, the event the [adapters](./navigators#errors-and-fallbacks) use. It is on the console too in development. It never reaches the app that started the navigation:
+
+```ts
+document.addEventListener('mariner:error', ({ detail }) => {
+  if (detail.phase === 'helm') report(detail.app, detail.info, detail.route, detail.url, detail.error)
+})
+```
+
+`info` says what failed (`guard`, `loader`, `subscriber`, `navigate`, `inspect`), `route` and `url` where it did, `release` the app's release when the map knows it. `<mariner-island>` does not relay these (they belong to no island).
+
+## How It Loads
+
+- **One core per page.** An app whose code imports `mariner-fe/helm` (its own, a history's or a binding's) loads the core from `/{rootBase}/_shared/mariner-fe@{major}/helm.js`, built once for the dir with Lighthouse's core, which it imports: one graph, loaded once, without a `shared` entry (as [Lighthouse](./lighthouse#how-it-loads)). An app that never imports it loads nothing: the adapters, the island runtime and Lighthouse never import Helm.
+- **The histories and the bindings** are bundled into each app, with the app's router: vue-router or React Router stay the app's own dependency.
+- **Sizes** (minified, gzipped): the core about 17.3 kB and 7.1 kB, plus Lighthouse's about 10.8 kB and 4.5 kB; vue-router's history about 6.8 kB and 3.1 kB, React Router's about 7.6 kB and 3.5 kB.
+- **A copy of another protocol** (a much newer or older mariner-fe bundled by an app) warns once and follows the page's navigations without handling any.
+
+## Limitations
+
+- **React Router**: route masking (`mask`), `future.unstable_routePatternMatching` and absolute same-origin redirects under a page base are not supported. React Router matches case-insensitively by default, Helm's patterns are case-sensitive: a URL in another case renders the app's route but is not intercepted (a page load). `createHelmRouter` uses React Router's `UNSAFE_createRouter` as `createBrowserRouter` does, so the supported range is narrow: `react-router` `~8.5.3`.
+- **vue-router**: a param's custom RegExp (`:id(\\d+)`) is dropped: the pattern matches more than the route (`helm-pattern`, loosened), and vue-router decides on its own whether the route matches. Any vue-router `^4.0.0 || ^5.0.0` works (only its public `RouterHistory` interface is used).
+- **Patterns**: a param must be a whole segment, and `*` only at the end; other paths are left out (their URLs are page loads).
+- **Renders after the commit**: the histories do not hold the commit for their router's render, so the View Transition and the announcement may see the router's page a moment after the URL changed (the announcement is then the path). `defineRoutes` apps with the bindings, and components following a route with `useHelm(key)`, render inside the commit.
+- **Attribution**: a plain link click is attributed to the island it is in; outside any island, it is the page's.
+- **No server side**: the server does not know the routes (no 404s, no `modulepreload` of the matched app), and there is no server rendering of the matched apps yet (see the roadmap). TanStack Router's history is planned.

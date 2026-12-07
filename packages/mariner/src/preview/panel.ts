@@ -1,8 +1,10 @@
 // The preview pages' panel. This folder is built into one browser module with no imports
 // (`dist/preview/index.mjs`), which `sail dev` and `sail serve --preview` serve at `/{rootBase}/_preview/@panel.js`:
 // from outside it, import types only
-import type { AnyProps } from '../navigator/types'
+import type { AnyProps, MarinerPage } from '../navigator/types'
 import type { IslandErrorDetail, MarinerIslandElement } from '../island/element'
+import { HELM_GLOBAL, HELM_PROTOCOL } from '../helm/exports'
+import type { HelmRuntime } from '../helm/types'
 import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelCargo, type PanelConfig } from './shared'
 import { cargoData, cargoText, describeError as describe, element, MEASURED_PHASES, pageNonce, roundMs } from './ui'
 
@@ -38,6 +40,29 @@ export const recordErrors = (target: Window = window) => {
   target.addEventListener('unhandledrejection', (event) => {
     record({ source: 'unhandled rejection', message: describe(event.reason) })
   })
+}
+
+/**
+ * Puts the page's routes under the page's own path (`config.helmBase`: `/_preview/app1`, `/_preview/app1,app3`,
+ * `/_preview/@all`), before any app loads: `window.__MARINER__.helm.base`, and a Helm already on the page (a
+ * host template's script) follows at once. A path below it is a route of the apps, so a reload keeps it. The old
+ * forms (`/_preview`, `?apps=`) are outside it: the URL moves to the base (other query parameters and the hash kept)
+ */
+export const previewHelmBase = (config: PanelConfig, view: Window = window) => {
+  const base = config.helmBase
+  if (!base) return
+  const { pathname, search, hash } = view.location
+  if (pathname !== base && !pathname.startsWith(`${base}/`)) {
+    const query = new URLSearchParams(search)
+    query.delete('apps')
+    const rest = query.toString()
+    view.history.replaceState(view.history.state, '', `${base}${rest ? `?${rest}` : ''}${hash}`)
+  }
+  // The object importmap.js made (it keeps it): changed, never replaced
+  const page = ((view as Window & { __MARINER__?: MarinerPage }).__MARINER__ ??= {})
+  page.helm = { ...page.helm, base }
+  const runtime = (view as unknown as Record<symbol, Partial<HelmRuntime> | undefined>)[Symbol.for(HELM_GLOBAL)]
+  if (runtime?.protocol === HELM_PROTOCOL) runtime.forApp?.(null).setBase(base)
 }
 
 /** Stops the panel started last: its listeners and its event stream */
@@ -214,6 +239,7 @@ export const startPreviewPanel = (doc: Document = document) => {
       return created
     })()
   const config = JSON.parse(host.getAttribute('config') ?? '{}') as PanelConfig
+  previewHelmBase(config, view)
   const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
   root.replaceChildren()
 

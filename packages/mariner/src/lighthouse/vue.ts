@@ -1,64 +1,57 @@
 // `mariner-fe/lighthouse/vue`: Lighthouse in Vue components. Imports vue and the core by its package name (kept
 // external in the build, so the app's copy of the core, or the page's shared one, is the one used), nothing else.
 // What a component does is attributed to its app: the name `createVueNavigator` provides for each mount
-import { customRef, getCurrentScope, hasInjectionContext, inject, onScopeDispose, type Ref } from 'vue'
+import {
+  computed,
+  type ComputedRef,
+  getCurrentScope,
+  hasInjectionContext,
+  inject,
+  onScopeDispose,
+  shallowRef,
+} from 'vue'
 import {
   type EventMeta,
   forApp,
   type Lighthouse,
+  type StateBeacon,
   type Stop,
   type UndeclaredEvent,
   type UndeclaredKey,
+  type ValueOf,
 } from 'mariner-fe/lighthouse'
 
 /** What `createVueNavigator` provides the mount's app name as (`Symbol.for`: the same key in every copy) */
 const APP = Symbol.for('mariner.app')
 
-/** `useLighthouse`'s options: `init` gives the slice its first value when it has none, `owner` claims it */
-export type UseLighthouseOptions<T> = { init?: () => T; owner?: true | string }
-
 /** Lighthouse as the component's app: the name its Vue app provides (`createVueNavigator`), else the page's */
 const attributed = (): Lighthouse => forApp(hasInjectionContext() ? inject<string | null>(APP, null) : null)
 
 /**
- * The slice `key` as a writable ref: reading `.value` reads the slice (a dependency of the component's render, a
- * `computed`, a `watch`), assigning it sets the slice for the whole page. Shallow, as the slice: assign a new value,
- * never change the one it holds. The subscription ends with the component (or the effect scope it was called in)
+ * The value of the beacon `key` as a read-only ref (`select`: what the component uses of it, computed again only for
+ * another value): reading `.value` makes it a dependency of the component's render, a `computed`, a `watch`. Write
+ * through the beacon's actions (`lighthouse(key).add(item)`), or its `set` for its owners. The subscription ends with
+ * the component (or the effect scope it was called in)
  */
-export function useLighthouse<K extends keyof MarinerState>(
+export function useLighthouse<K extends keyof MarinerState>(key: K): ComputedRef<ValueOf<StateBeacon<K>>>
+export function useLighthouse<K extends keyof MarinerState, S>(
   key: K,
-  options: UseLighthouseOptions<MarinerState[K]> & { init: () => MarinerState[K] },
-): Ref<MarinerState[K]>
-export function useLighthouse<K extends keyof MarinerState>(
-  key: K,
-  options?: UseLighthouseOptions<MarinerState[K]>,
-): Ref<MarinerState[K] | undefined>
-export function useLighthouse<T = unknown, K extends string = string>(
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): ComputedRef<S>
+export function useLighthouse<T = unknown, K extends string = string>(key: UndeclaredKey<K>): ComputedRef<T>
+export function useLighthouse<T = unknown, S = T, K extends string = string>(
   key: UndeclaredKey<K>,
-  options: UseLighthouseOptions<T> & { init: () => T },
-): Ref<T>
-export function useLighthouse<T = unknown, K extends string = string>(
-  key: UndeclaredKey<K>,
-  options?: UseLighthouseOptions<T>,
-): Ref<T | undefined>
-export function useLighthouse(key: string, options: UseLighthouseOptions<unknown> = {}): Ref<unknown> {
-  const owner = options.owner === undefined ? undefined : { owner: options.owner }
-  const slice = attributed().lighthouse(key, options.init, owner)
-  return customRef((track, trigger) => {
-    let first = true
-    const stop = slice.subscribe(() => {
-      if (first) first = false
-      else trigger()
-    })
-    if (getCurrentScope()) onScopeDispose(stop)
-    return {
-      get() {
-        track()
-        return slice.peek()
-      },
-      set: (value) => slice.set(value),
-    }
+  select: (value: T) => S,
+): ComputedRef<S>
+export function useLighthouse(key: string, select?: (value: unknown) => unknown): ComputedRef<unknown> {
+  const beacon = attributed().lighthouse<unknown>(key)
+  // A shallow ref: the value as the beacon holds it (never made reactive), set again for each change
+  const value = shallowRef(beacon.peek())
+  const stop = beacon.subscribe((next) => {
+    value.value = next
   })
+  if (getCurrentScope()) onScopeDispose(stop)
+  return computed(() => (select ? select(value.value) : value.value))
 }
 
 /**

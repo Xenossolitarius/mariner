@@ -3,10 +3,10 @@ import path from 'node:path'
 import type http from 'node:http'
 import type { Logger } from 'vite'
 import { FILES } from '../../constants'
-import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import type { MarinerProject } from '../../setup/setup'
 import { MIME_TYPES } from '../utils/mime'
 import { buildSharedPackage, pickSource, type PackageSource } from './build-shared'
+import { isCoreSpecifier, MARINER_FE } from './mariner-cores'
 import { compatibilityLine, findInstalledPackage, mergeShared, normalizeShared, parseSpecifier } from './packages'
 import { resolveShared, type ResolveSharedPlugin, type SharedResolution, withoutMarinerFe } from './resolve-shared'
 import { urlBase } from '../utils/paths'
@@ -64,9 +64,8 @@ const parseKey = (key: string) => {
   return at > 0 ? { name: key.slice(0, at), line: key.slice(at + 1) } : null
 }
 
-/** Only Lighthouse's core is shared of mariner-fe: any other specifier of it is never built here */
-const servedSpecifier = (name: string, specifier: string) =>
-  name !== LIGHTHOUSE_PACKAGE || specifier === LIGHTHOUSE_SPECIFIER
+/** Only the cores are shared of mariner-fe (Lighthouse's, Helm's): any other specifier of it is never built here */
+const servedSpecifier = (name: string, specifier: string) => name !== MARINER_FE || isCoreSpecifier(specifier)
 
 /**
  * Shared dependencies in dev: every app's dev server resolves them to `/{rootBase}/_shared/…`
@@ -74,13 +73,14 @@ const servedSpecifier = (name: string, specifier: string) =>
  * page use one copy. Packages are built when first requested, with the specifiers the apps have
  * imported so far; when an app imports a new one (`react/jsx-dev-runtime`), the package is rebuilt
  * and pages reload, as with Vite's own dependency optimizer. Known specifiers are kept for the
- * next session. Lighthouse's core (`mariner-fe/lighthouse`) is shared without being listed: served once an
- * app imports it (`/_shared/mariner-fe@{line}/lighthouse.js`)
+ * next session. mariner-fe's cores (`mariner-fe/lighthouse`, `mariner-fe/helm`) are shared without being listed:
+ * served once an app imports one (`/_shared/mariner-fe@{line}/lighthouse.js`, `helm.js`; Helm's build has
+ * Lighthouse's entry too)
  */
 export const createSharedDev = (options: SharedDevOptions): SharedDev => {
   const shared = withoutMarinerFe(
     mergeShared(options.projects.map((project) => project.configFile?.config?.shared)),
-  ).set(LIGHTHOUSE_PACKAGE, null)
+  ).set(MARINER_FE, null)
   const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
   const buildDir = path.join(options.cacheDir, 'build')
   const specifiersFile = path.join(options.cacheDir, 'specifiers.json')
@@ -108,8 +108,8 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       pkg = { name, line, specifiers: new Set(), sources: [], built: null, building: null, served: false }
       packages.set(key, pkg)
       for (const project of options.projects) {
-        // Lighthouse's core: from any app's install (no app lists it)
-        const lists = name === LIGHTHOUSE_PACKAGE || normalizeShared(project.configFile?.config?.shared).has(name)
+        // mariner-fe's cores: from any app's install (no app lists them)
+        const lists = name === MARINER_FE || normalizeShared(project.configFile?.config?.shared).has(name)
         if (lists) addSource(pkg, project.root, project)
       }
     }
@@ -143,7 +143,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
     const replacesServed = pkg.served
     const added = specifiers.filter((specifier) => !pkg.built?.has(specifier)).sort()
     const started = performance.now()
-    const { resolutions } = await buildSharedPackage({
+    const { build, resolutions } = await buildSharedPackage({
       name: pkg.name,
       line: pkg.line,
       specifiers,
@@ -155,7 +155,8 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
       minify: false,
       customLogger: options.logger,
     })
-    pkg.built = new Set(specifiers)
+    // With the entries a build adds (Helm's Lighthouse): learning one later needs no new build
+    pkg.built = new Set([...specifiers, ...Object.keys(build.entries)])
     pkg.served = false
     options.onEvent?.({
       type: 'shared-build',

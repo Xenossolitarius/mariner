@@ -4,8 +4,11 @@ import type { ServeState } from './state'
 // `sail serve --release-index`: what `sail check --against <url>` reads of a server's releases. No Node: the
 // handler runs at the edge too
 
-/** What the index tells of a version: the names it exports and imports, its declarations' files, its Lighthouse usage */
-export type IndexedManifest = Pick<AppManifest, 'name' | 'exports' | 'imports' | 'types' | 'lighthouse'>
+/**
+ * What the index tells of a version: the names it exports and imports, its declarations' files, its Lighthouse usage,
+ * its routes and its links to routes (`helm`)
+ */
+export type IndexedManifest = Pick<AppManifest, 'name' | 'exports' | 'imports' | 'types' | 'lighthouse' | 'helm'>
 
 /** One app of the index: its live manifest and release, its canary, every release the dir keeps */
 export type IndexedApp = {
@@ -29,6 +32,7 @@ const indexed = (manifest: AppManifest): IndexedManifest => ({
   ...(manifest.imports && { imports: manifest.imports }),
   ...(manifest.types && { types: manifest.types }),
   ...(manifest.lighthouse && { lighthouse: manifest.lighthouse }),
+  ...(manifest.helm && { helm: manifest.helm }),
 })
 
 /** The index of what the handler read of the dir */

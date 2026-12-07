@@ -122,6 +122,13 @@ describe('package build — file structure', () => {
     }
   })
 
+  it('produces Helm: the core (mariner-fe/helm), its bindings (/vue, /react) and histories (/vue-router, /react-router)', () => {
+    for (const entry of ['index', 'vue', 'react', 'vue-router', 'react-router']) {
+      expect(fileExists(`helm/${entry}.mjs`), entry).toBe(true)
+      expect(fileExists(`helm/${entry}.d.mts`), entry).toBe(true)
+    }
+  })
+
   it('produces plugins entry files', () => {
     expect(fileExists('server/plugins/index.mjs')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
@@ -250,13 +257,25 @@ describe('package build — bundle sizes', () => {
 
     // The build worker holds the build plugins: navigators, cargo, assets, output hashing, the imports each
     // app makes of the others (sail check), the CSS injection with the page's CSP nonce, shared
-    // dependency resolution and Lighthouse's per-app facade and usage plugin (~38 KB)
-    expect(buildWorker).toBeLessThan(40 * 1024)
+    // dependency resolution, Lighthouse's per-app facade and usage plugin, and Helm's per-app modules plugin
+    // with the ids of its facade and history modules (~45 KB; ~38 KB before Helm's ~7 KB: the plugin's hooks,
+    // which every build needs to see an app import Helm, and the shared cores generalized)
+    expect(buildWorker).toBeLessThan(48 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
     // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
-    // module whose code names mariner-fe/lighthouse
-    expect(fileContent('server/build/worker.mjs')).not.toContain('const CORE_CALLS')
-    expect(relativeImports('server/build/worker.mjs').dynamic).toEqual([expect.stringMatching(/module-usage\.mjs$/)])
+    // module whose code names mariner-fe/lighthouse; so are Helm's reader (the app's routes and links:
+    // `scan.mjs`, with the normalizers and the patterns) and the code of its per-app modules (`facade-code.mjs`),
+    // loaded only when an app's code imports mariner-fe/helm
+    const worker = fileContent('server/build/worker.mjs')
+    expect(worker).not.toContain('const CORE_CALLS')
+    expect(worker).not.toContain('const vueRouterTable')
+    expect(worker).not.toContain('const readModuleRoutes')
+    expect(worker).not.toContain('const helmFacade =')
+    expect([...new Set(relativeImports('server/build/worker.mjs').dynamic)].sort()).toEqual([
+      expect.stringMatching(/facade-code\.mjs$/),
+      expect.stringMatching(/module-usage\.mjs$/),
+      expect.stringMatching(/scan\.mjs$/),
+    ])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
     // only for a navigator that reaches .vue files
     const types = fileContent('server/generate-types/worker.mjs')
@@ -398,7 +417,7 @@ describe('package build — externals', () => {
     expect(code).toContain('process.env.NODE_ENV')
   })
 
-  it('the Lighthouse core is small: under 10 KiB minified, 4 KiB gzipped (what a page downloads once)', () => {
+  it('the Lighthouse core is small: under 11.5 KiB minified, 4.75 KiB gzipped (what a page downloads once)', () => {
     const readable = fileContent('lighthouse/index.mjs')
     // What an app's production build (or the shared build) makes of it: NODE_ENV replaced, minified
     const production = readable.replaceAll('process.env.NODE_ENV', '"production"')
@@ -408,9 +427,12 @@ describe('package build — externals', () => {
     console.log(
       `    📄 lighthouse/index.mjs: ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip; readable ${formatKB(readable.length)})`,
     )
-    // ~9.3 KB, ~3.8 KB gzipped (readable ~20 KB): alien-signals' system is ~1.8 KB of it
-    expect(minified.code.length).toBeLessThan(10 * 1024)
-    expect(gzipped).toBeLessThan(4 * 1024)
+    // ~10.8 KB, ~4.5 KB gzipped (readable ~22.5 KB): alien-signals' system is ~1.8 KB of it. Beacons raised it from
+    // 10 KiB and 4 KiB (~9.3 and ~3.8 KB before): their actions (a method on every app's handle, learned from a
+    // definition or the map), owner lists and the second definition's checks, the map's initial values; and the
+    // development messages stay in a production build, as `dev()` must survive a page with no `process`
+    expect(minified.code.length).toBeLessThan(11.5 * 1024)
+    expect(gzipped).toBeLessThan(4.75 * 1024)
     expect(readable.length).toBeLessThan(24 * 1024)
   })
 
@@ -442,19 +464,22 @@ describe('package build — externals', () => {
     expect(fileContent('lighthouse/vue.mjs')).toContain('Symbol.for("mariner.app")')
   })
 
-  it('runs the built core: one runtime on globalThis, its protocol and version, a slice and a computed', async () => {
+  it('runs the built core: one runtime on globalThis, its protocol and version, a beacon, its action and a computed', async () => {
     const key = Symbol.for('mariner.lighthouse')
     const holder = globalThis as Record<symbol, unknown>
     Reflect.deleteProperty(holder, key)
+    type Beacon = { get(): unknown; set(value: unknown): void }
     try {
       const core = (await import(path.join(distDir, 'lighthouse/index.mjs'))) as {
-        lighthouse: (key: string, init?: () => unknown) => { get(): unknown; set(value: unknown): void }
+        defineBeacon: (key: string, options: object) => Beacon & { inc(): boolean }
+        lighthouse: (key: string) => Beacon & { inc(): boolean }
         computed: (fn: () => unknown) => { get(): unknown }
       }
       expect(holder[key]).toBeUndefined()
-      const count = core.lighthouse('count', () => 1)
+      const count = core.defineBeacon('count', { initial: 1, actions: { inc: (n: number) => n + 1 } })
       const double = core.computed(() => (count.get() as number) * 2)
-      count.set(4)
+      count.set(3)
+      expect(core.lighthouse('count').inc()).toBe(true)
       expect(double.get()).toBe(8)
       const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as {
         version: string
@@ -463,6 +488,228 @@ describe('package build — externals', () => {
     } finally {
       Reflect.deleteProperty(holder, key)
     }
+  })
+
+  it('the Helm core imports only mariner-fe/lighthouse, by its name: nothing bundled, no import()', () => {
+    const code = fileContent('helm/index.mjs')
+    expect(packageImports('helm/index.mjs')).toEqual(['mariner-fe/lighthouse'])
+    expect(relativeImports('helm/index.mjs')).toEqual({ static: [], dynamic: [] })
+    expect(code).not.toMatch(/\bimport\s*\(/)
+    expect(code).not.toMatch(/^\s*export\s[^;]*?\sfrom\s*["']/m)
+    // Lighthouse (and its alien-signals) is never bundled in: no license of its own to name
+    expect(code).not.toContain('checkDirty')
+    const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as { version: string }
+    expect(code).toContain(`const VERSION = ${JSON.stringify(version)}`)
+    expect(code).not.toContain('__MARINER_VERSION__')
+    expect(code).toContain('process.env.NODE_ENV')
+  })
+
+  it('the Helm core is under 18 KiB minified, 7.25 KiB gzipped (Lighthouse not counted: the page has it once)', () => {
+    const readable = fileContent('helm/index.mjs')
+    const production = readable.replaceAll('process.env.NODE_ENV', '"production"')
+    const minified = minifySync('index.mjs', production, { module: true, compress: true, mangle: { toplevel: true } })
+    expect(minified.errors).toEqual([])
+    const gzipped = gzipSync(minified.code).length
+    console.log(
+      `    📄 helm/index.mjs: ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip; readable ${formatKB(readable.length)})`,
+    )
+    // ~17.3 KB, ~7.1 KB gzipped (readable ~32.1 KB): the Navigation API's path and the History fallback, guards,
+    // loaders, the commit in a View Transition, scroll/focus/announcement, coalescing, the pattern matcher, inspect;
+    // (round 2, ~2.2 KB, ~0.7 KB gzipped) what the histories need: go, ask, settled, setState, match,
+    // registerRoutes(router); (round 3a, ~0.6 KB) the map's tables; and the route handles, helm('app:name') (~0.85 KB,
+    // ~0.3 KB gzipped: the API's main form, so the budget went from 17 to 18 KiB minified, 32 to 34 KiB readable)
+    expect(minified.code.length).toBeLessThan(18 * 1024)
+    expect(gzipped).toBeLessThan(7.25 * 1024)
+    expect(readable.length).toBeLessThan(34 * 1024)
+  })
+
+  it('the Helm bindings import their framework and the core by its name, nothing else', () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(graphImports('helm/vue.mjs')).toEqual(['mariner-fe/helm', 'vue'])
+    expect(graphImports('helm/react.mjs')).toEqual(['mariner-fe/helm', 'react'])
+    expect(relativeImports('helm/vue.mjs')).toEqual({ static: [], dynamic: [] })
+    // The context createReactNavigator provides the app with (the chunk Lighthouse's binding shares)
+    expect(relativeImports('helm/react.mjs')).toEqual({ static: ['_chunks/library/react-app.mjs'], dynamic: [] })
+    expect(fileContent('helm/vue.mjs')).toContain('Symbol.for("mariner.app")')
+    for (const entry of ['helm/vue.mjs', 'helm/react.mjs']) {
+      expect(fileSize(entry), entry).toBeLessThan(3 * 1024)
+      // The core is never bundled into a binding
+      expect(fileContent(entry), entry).not.toContain('startViewTransition')
+      expect(fileContent(entry), entry).not.toContain('mariner-fe/lighthouse')
+    }
+  })
+
+  it('the histories import their router (vue-router: types only) and the core by its name, through one shared chunk', () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(graphImports('helm/vue-router.mjs')).toEqual(['mariner-fe/helm'])
+    expect(graphImports('helm/react-router.mjs')).toEqual(['mariner-fe/helm', 'react-router'])
+    // The page history and the normalizers: one chunk both share, importing only the core
+    for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs'])
+      expect(relativeImports(entry), entry).toEqual({ static: ['_chunks/library/history.mjs'], dynamic: [] })
+    expect(packageImports('_chunks/library/history.mjs')).toEqual(['mariner-fe/helm'])
+    expect(relativeImports('_chunks/library/history.mjs')).toEqual({ static: [], dynamic: [] })
+    for (const file of ['helm/vue-router.mjs', 'helm/react-router.mjs', '_chunks/library/history.mjs']) {
+      // The core is never bundled in
+      expect(fileContent(file), file).not.toContain('startViewTransition')
+      expect(fileContent(file), file).not.toMatch(/\bimport\s*\(/)
+    }
+    // React Router's UNSAFE API: in its history's entry alone, of every library file
+    const library = fs
+      .readdirSync(distDir, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.mjs') && !file.startsWith('cli') && !file.startsWith(`_chunks${path.sep}libs`))
+      .filter((file) => !/^_chunks[\\/][^\\/]+\.mjs$/.test(file))
+    const unsafe = library.filter((file) => fileContent(file).includes('UNSAFE_'))
+    expect(unsafe.map((file) => file.split(path.sep).join('/'))).toEqual(['helm/react-router.mjs'])
+    expect(fileContent('helm/react-router.mjs')).toMatch(
+      /import \{[^}]*\bUNSAFE_createRouter\b[^}]*\} from "react-router"/,
+    )
+  })
+
+  it('the histories are under 8.5 KiB minified, 4 KiB gzipped each, with the chunk they share', () => {
+    const measure = (entry: string) => {
+      // One module: the chunk, then the entry, their relative imports dropped
+      const chunk = fileContent('_chunks/library/history.mjs').replace(/^export\s*\{[^}]*\};?$/m, '')
+      const code = [chunk, fileContent(entry)].join('\n').replace(/^import[^;\n]*from\s*"\.[^"]+";?$/gm, '')
+      const minified = minifySync('history.mjs', code.replaceAll('process.env.NODE_ENV', '"production"'), {
+        module: true,
+        compress: true,
+        mangle: { toplevel: true },
+      })
+      expect(minified.errors, entry).toEqual([])
+      const gzipped = gzipSync(minified.code).length
+      console.log(
+        `    📄 ${entry} (+ history chunk): ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip)`,
+      )
+      return { minified: minified.code.length, gzipped }
+    }
+    // ~6.8 KB and ~3.1 KB (vue-router), ~7.6 KB and ~3.5 KB (React Router): the page history, the normalizers
+    for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs']) {
+      const { minified, gzipped } = measure(entry)
+      expect(minified, entry).toBeLessThan(8.5 * 1024)
+      expect(gzipped, entry).toBeLessThan(4 * 1024)
+    }
+    expect(fileSize('helm/vue-router.mjs')).toBeLessThan(3 * 1024)
+    expect(fileSize('helm/react-router.mjs')).toBeLessThan(6 * 1024)
+  })
+
+  it('the core, its bindings, the adapters, Lighthouse and the island never reach vue-router or React Router, nor the histories', () => {
+    for (const entry of [
+      'helm/index.mjs',
+      'helm/vue.mjs',
+      'helm/react.mjs',
+      'navigator/index.mjs',
+      'navigator/vue.mjs',
+      'navigator/react.mjs',
+      'lighthouse/index.mjs',
+      'lighthouse/vue.mjs',
+      'lighthouse/react.mjs',
+      'island/index.mjs',
+    ]) {
+      const graph = fullGraph(entry)
+      const imports = graph.flatMap(packageImports)
+      expect(imports, entry).not.toContain('vue-router')
+      expect(imports, entry).not.toContain('react-router')
+      expect(graph, entry).not.toContain('_chunks/library/history.mjs')
+    }
+  })
+
+  it('the adapters, the navigator entry, Lighthouse and the island never load Helm: an app that does not route does not get it', () => {
+    for (const entry of [
+      'navigator/index.mjs',
+      'navigator/vue.mjs',
+      'navigator/react.mjs',
+      'lighthouse/index.mjs',
+      'lighthouse/vue.mjs',
+      'lighthouse/react.mjs',
+      'island/index.mjs',
+    ]) {
+      const graph = fullGraph(entry)
+      expect(graph.flatMap(packageImports), entry).not.toContain('mariner-fe/helm')
+      expect(graph, entry).not.toContain('helm/index.mjs')
+      for (const file of graph) {
+        expect(fileContent(file), `${entry}: ${file}`).not.toContain('startViewTransition')
+        expect(fileContent(file), `${entry}: ${file}`).not.toContain('mariner.helm')
+      }
+    }
+  })
+
+  it('runs the built Helm core: one runtime on globalThis, its protocol and version, a table, a route handle, the route beacon', async () => {
+    const key = Symbol.for('mariner.helm')
+    const holder = globalThis as Record<symbol, unknown>
+    Reflect.deleteProperty(holder, key)
+    try {
+      const helm = (await import(path.join(distDir, 'helm/index.mjs'))) as typeof import('../helm/index')
+      expect(holder[key]).toBeUndefined()
+      const routes = helm.registerRoutes('shop', { product: '/shop/:id', files: '/files/:path*' })
+      expect(routes.href('product', { id: 'a b' })).toBe('/shop/a%20b')
+      expect(routes.href('files', { path: 'x/y' })).toBe('/files/x/y')
+      expect(routes.match('/shop/7')).toEqual({ name: 'product', params: { id: '7' }, search: '', data: undefined })
+      expect(helm.href('shop:product', { id: '1' })).toBe('/shop/1')
+      // The route's handle, from any app: its pattern and URL; no page, so no match
+      const product = helm.forApp('cart').helm('shop:product')
+      expect(product).toMatchObject({ key: 'shop:product', app: 'shop', name: 'product', pattern: '/shop/:id' })
+      expect(product.href({ id: '2' })).toBe('/shop/2')
+      expect(product.get()).toBeNull()
+      // No page here (Node): no route, and nothing to navigate
+      expect(helm.currentRoute()).toMatchObject({ path: null, type: 'load' })
+      expect(() => helm.navigate('/shop/1')).toThrow('no page to navigate')
+      const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as {
+        version: string
+      }
+      expect(holder[key]).toMatchObject({ protocol: 1, version })
+      expect(helm.inspect().tables()).toEqual([
+        { app: 'shop', live: false, routes: { product: '/shop/:id', files: '/files/:path*' } },
+      ])
+      // The route is a beacon of the page's Lighthouse, owned by mariner
+      const lighthouse = holder[Symbol.for('mariner.lighthouse')] as {
+        inspect(): { beacons(): { key: string; owners: string[] | null }[] }
+      }
+      expect(lighthouse.inspect().beacons()).toContainEqual(
+        expect.objectContaining({ key: 'mariner:helm', owners: ['mariner'] }),
+      )
+    } finally {
+      Reflect.deleteProperty(holder, key)
+    }
+  })
+
+  it('runs the built histories in Node: by the package’s names, their tables registered with its core, a URL that is not the app’s', () => {
+    // In a Node of its own: the histories import the core as `mariner-fe/helm` (here an alias for the source), the
+    // package's own dist by its exports, one runtime for all
+    const script = `
+      const vueRouter = await import('mariner-fe/helm/vue-router')
+      const reactRouter = await import('mariner-fe/helm/react-router')
+      const core = await import('mariner-fe/helm')
+      const history = vueRouter.createHelmHistory({ app: 'docs', base: '/docs', routes: { page: '/:slug' } })
+      const router = reactRouter.createHelmRouter([{ id: 'item', path: '/shop/:id' }], { app: 'shop' })
+      const out = {
+        location: history.location,
+        href: history.createHref('/intro'),
+        elsewhere: vueRouter.elsewhereRoute().name === Symbol.for('mariner:elsewhere'),
+        last: router.routes.at(-1).id,
+        matches: router.state.matches.map((match) => match.route.id),
+        registered: core.registerRoutes(router),
+        tables: core.inspect().tables(),
+      }
+      router.dispose()
+      history.destroy()
+      console.log(JSON.stringify(out))
+    `
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: pkgDir,
+      encoding: 'utf-8',
+    })
+    expect(JSON.parse(output)).toEqual({
+      location: '/@mariner-elsewhere',
+      href: '/docs/intro',
+      elsewhere: true,
+      last: 'mariner:elsewhere',
+      matches: ['mariner:elsewhere'],
+      registered: { table: { item: '/shop/:id' }, issues: [] },
+      tables: [
+        { app: 'docs', live: false, routes: { page: '/docs/:slug' } },
+        { app: 'shop', live: false, routes: { item: '/shop/:id' } },
+      ],
+    })
   })
 
   it('the preview panel is self-contained too: sail dev and sail serve --preview serve it as one file', () => {
@@ -483,7 +730,9 @@ describe('package build — externals', () => {
     expect(code).not.toMatch(/^\s*import\s/m)
     expect(code).toContain('mariner-dev-overlay')
     expect(fileExists('overlay/index.d.mts')).toBe(false)
-    expect(fileSize('overlay/index.mjs')).toBeLessThan(16 * 1024)
+    // ~18.3 KiB unminified (readable where it is served): Helm's section (~2.5 KiB) took it past 16 KiB. A page
+    // loads it only when the overlay opens (Alt+Shift+M, ?mariner-overlay), never otherwise
+    expect(fileSize('overlay/index.mjs')).toBeLessThan(20 * 1024)
     // What pages load never names it: the island, the navigators, an app's build
     for (const file of ['index.mjs', 'island/index.mjs', 'navigator/index.mjs', 'server/build/worker.mjs']) {
       expect(fileContent(file)).not.toContain('mariner-overlay')
@@ -825,7 +1074,9 @@ describe('package build — type declarations', () => {
       'interface MarinerState',
       'interface MarinerEvents',
       'declare global',
-      'Slice',
+      'defineBeacon',
+      'Beacon',
+      'StateBeacon',
       'Lighthouse',
       'LighthouseRuntime',
       'Inspector',
@@ -843,6 +1094,72 @@ describe('package build — type declarations', () => {
     }
   })
 
+  it('Helm types: the global route map and event, the API and its types; the bindings name the core by its package', () => {
+    const dts = fileContent('helm/index.d.mts')
+    for (const name of [
+      'declare global',
+      'interface MarinerRoutes',
+      "'mariner-helm:navigate'",
+      'ParamsOf',
+      'RouteMatch',
+      'Routes',
+      'Helm',
+      'HelmRuntime',
+      'HelmInspector',
+      'PendingNavigation',
+      'LinkParams',
+      'RouteHandle',
+      'HandleMatch',
+      'defineRoutes',
+      'helm',
+      'registerRoutes',
+      'setHelmBase',
+      'HelmErrorDetail',
+    ]) {
+      expect(dts, name).toContain(name)
+    }
+    for (const binding of ['vue', 'react']) {
+      const types = fileContent(`helm/${binding}.d.mts`)
+      expect(types, binding).toMatch(/from ["']mariner-fe\/helm["']/)
+      for (const name of ['useHelm', 'useHelmNavigate', 'useLeaveGuard', 'HelmLink', 'HelmLinkProps'])
+        expect(types, `${binding}: ${name}`).toContain(name)
+    }
+    // What the adapters dispatch: Helm's error joins the union
+    expect(fileContent('navigator/index.d.mts')).toContain('HelmErrorDetail')
+    // registerRoutes(router), and what it gives
+    for (const name of ['RoutedRouter', 'RouterRoutes', 'RouteIssue', 'AskOptions']) expect(dts, name).toContain(name)
+  })
+
+  it("the histories' types: their router's own types, the core by its package", () => {
+    const vue = fileContent('helm/vue-router.d.mts')
+    expect(vue).toMatch(/from ["']vue-router["']/)
+    expect(vue).toMatch(/from ["']mariner-fe\/helm["']/)
+    for (const name of [
+      'createHelmHistory',
+      'elsewhereRoute',
+      'pageGuardsFirst',
+      'HelmHistoryOptions',
+      'RouterHistory',
+    ])
+      expect(vue, name).toContain(name)
+    const react = fileContent('helm/react-router.d.mts')
+    expect(react).toMatch(/from ["']react-router["']/)
+    expect(react).toMatch(/from ["']mariner-fe\/helm["']/)
+    for (const name of [
+      'createHelmRouter',
+      'createHelmHistory',
+      'elsewhereRoute',
+      'pageGuardsFirst',
+      'HelmRouterOptions',
+      'HelmHistoryOptions',
+      'ReactRouterHistory',
+      'DataRouter',
+    ])
+      expect(react, name).toContain(name)
+    // The declarations name no chunk of Mariner's own: what an app's TypeScript sees is the public API
+    for (const types of [vue, react]) expect(types).not.toMatch(/from ["']\.\.?\//)
+  })
+
   it('plugins types export plugin functions', () => {
     const dts = fileContent('server/plugins/index.d.mts')
     expect(dts).toContain('resolveVirtualNavigators')
@@ -858,6 +1175,11 @@ describe('package build — type declarations', () => {
     expect(fileExists('lighthouse/index.d.mts')).toBe(true)
     expect(fileExists('lighthouse/vue.d.mts')).toBe(true)
     expect(fileExists('lighthouse/react.d.mts')).toBe(true)
+    expect(fileExists('helm/index.d.mts')).toBe(true)
+    expect(fileExists('helm/vue.d.mts')).toBe(true)
+    expect(fileExists('helm/react.d.mts')).toBe(true)
+    expect(fileExists('helm/vue-router.d.mts')).toBe(true)
+    expect(fileExists('helm/react-router.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
     expect(fileExists('server/index.d.mts')).toBe(true)
     expect(fileExists('nitro/index.d.mts')).toBe(true)
@@ -951,7 +1273,7 @@ describe('package build — package.json consistency', () => {
     }
   })
 
-  it('exports the adapters, the island runtime and Lighthouse as entries of their own', () => {
+  it('exports the adapters, the island runtime, Lighthouse and Helm as entries of their own', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
     expect(Object.keys(pkg.exports)).toEqual(
       expect.arrayContaining([
@@ -962,6 +1284,11 @@ describe('package build — package.json consistency', () => {
         './lighthouse',
         './lighthouse/vue',
         './lighthouse/react',
+        './helm',
+        './helm/vue',
+        './helm/react',
+        './helm/vue-router',
+        './helm/react-router',
       ]),
     )
   })
@@ -980,10 +1307,20 @@ describe('package build — package.json consistency', () => {
 
   it('the frameworks are optional peers: an app installs only its own', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
-    for (const name of ['vue', 'react', 'react-dom']) {
+    for (const name of ['vue', 'react', 'react-dom', 'vue-router', 'react-router']) {
       expect(pkg.peerDependencies[name], name).toBeDefined()
       expect(pkg.peerDependenciesMeta[name], name).toEqual({ optional: true })
     }
+  })
+
+  it("the routers: optional peers, exact devDependencies; React Router's range narrow (its UNSAFE createRouter)", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    // vue-router: its public RouterHistory interface, unchanged since 4.0
+    expect(pkg.peerDependencies['vue-router']).toBe('^4.0.0 || ^5.0.0')
+    // React Router: the minor createHelmRouter mirrors createBrowserRouter of (react-router.test.ts checks it)
+    expect(pkg.peerDependencies['react-router']).toBe('~8.5.3')
+    for (const name of ['vue-router', 'react-router'])
+      expect(pkg.devDependencies[name], name).toMatch(/^\d+\.\d+\.\d+$/)
   })
 
   it('installs the CLI as sail and sail-cli', () => {

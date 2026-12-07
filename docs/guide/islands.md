@@ -351,16 +351,20 @@ Props go into an island; to hear from the apps (an item added to the cart, a use
 <mariner-island name="app3" loading="idle"></mariner-island>
 
 <script type="module">
-  import { lighthouse, on } from 'mariner-fe/lighthouse'
+  import { defineBeacon, on } from 'mariner-fe/lighthouse'
 
   on('cart:add', (item, { app }) => {
     document.getElementById('cart-log').textContent = `${app} added ${item.name}`
   })
-  lighthouse('user').set({ id: 42 }) // the page may write any slice, owned or not
+  defineBeacon('user', { initial: { id: 42 } }) // the page may define and set any beacon, owned or not
 </script>
 ```
 
-The islands' apps share the same slices and events: app1 (Vue) adds to the cart, app3 (React) shows the total, each island of an app mounting another instance on the same state. The page's listener works whichever island loads first, or none yet. Lighthouse's errors are `mariner:error` events on `document` with `phase: 'lighthouse'`; an island does not relay them as `mariner-island:error` (they belong to no island).
+The islands' apps share the same beacons and events: app1 (Vue) adds to the cart, app3 (React) shows the total and clears it through the cart's action, each island of an app mounting another instance on the same state. The page's listener works whichever island loads first, or none yet. Lighthouse's errors are `mariner:error` events on `document` with `phase: 'lighthouse'`; an island does not relay them as `mariner-island:error` (they belong to no island).
+
+## Islands and the URL: Helm
+
+Islands of apps on [Helm](./helm), the page router, share the page's URL: each renders its app's page for it, and nothing at another app's URL. A page with a catalog island and an orders island is one site to the visitor: a link in the catalog to `orders:order` shows the order in the orders island, in one history entry, and back returns to the catalog. A link click in an island is that island's app's navigation (`mariner-helm:navigate`'s `app`, the guards' `app`). The host page imports `mariner-fe/helm` by the map's name, like Lighthouse, to build links by name or add guards. The server answers every URL of the apps with the page, since a reload or a deep link loads it there.
 
 ## From JavaScript: `mountIsland`
 

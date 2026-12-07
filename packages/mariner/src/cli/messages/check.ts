@@ -14,7 +14,7 @@ export const TYPE_PROBLEM = (problem: TypeProblem) => {
   const consumer = versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)
   const provider = versionName(problem.provider, problem.providerVersion, problem.providerOrigin)
   const what = problem.lighthouse
-    ? `${consumer} and ${provider} declare the Lighthouse ${problem.lighthouse === 'MarinerState' ? 'slice' : 'event'} "${problem.name}" (${problem.lighthouse}) with types not assignable to each other`
+    ? `${consumer} and ${provider} declare the Lighthouse ${problem.lighthouse === 'MarinerState' ? 'beacon' : 'event'} "${problem.name}" (${problem.lighthouse}) with types not assignable to each other`
     : problem.props
       ? `${consumer} mounts navigator:${problem.provider}'s navigator with props ${provider} does not take`
       : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
@@ -59,28 +59,41 @@ export const CHECK_UNKNOWN = (consumer: string, version: string, provider: strin
 export const CHECK_UNRECORDED = (app: string, version: string, origin: CheckOrigin) =>
   `${versionName(app, version, origin)}: its manifest records no imports (built before sail check could check them): build it again`
 
-/** The Lighthouse part of the summary: what the apps name, each slice with one owner at most */
+/** The Lighthouse part of the summary: what the apps name, every definition and action call in agreement */
 const lighthouseSummary = (report: CheckReport) =>
   report.lighthouse
-    ? `; Lighthouse: ${plural(report.lighthouse.slices, 'slice')} and ${plural(report.lighthouse.events, 'event')} of ${plural(new Set(report.lighthouse.apps.map((app) => app.app)).size, 'app')}, one owner at most each${report.types?.lighthouse ? ` (types: ${plural(report.types.lighthouse.keys, 'key')} of ${plural(report.types.lighthouse.checked, 'pair')})` : ''}`
+    ? `; Lighthouse: ${plural(report.lighthouse.beacons, 'beacon')} and ${plural(report.lighthouse.events, 'event')} of ${plural(new Set(report.lighthouse.apps.map((app) => app.app)).size, 'app')}, their definitions and action calls in agreement${report.types?.lighthouse ? ` (types: ${plural(report.types.lighthouse.keys, 'key')} of ${plural(report.types.lighthouse.checked, 'pair')})` : ''}`
+    : ''
+
+/** Helm's part of the summary: the routes and links the apps declare, no URL two apps claim */
+const helmSummary = (report: CheckReport) =>
+  report.helm
+    ? `; Helm: ${plural(report.helm.routes, 'route')} of ${plural(new Set(report.helm.apps.map((app) => app.app)).size, 'app')}, no URL two apps claim, ${plural(report.helm.links, 'link')} by name to routes there with their params`
     : ''
 
 export const CHECK_OK = (report: CheckReport) =>
   (report.types
     ? `${style('green', '✓')} Every import is exported, with the type it was built against: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked (types: ${plural(report.types.names, 'name')} of ${plural(report.types.checked, 'pair')}, TypeScript ${report.types.typescript})`
     : `${style('green', '✓')} Every import is exported: ${plural(report.checked, 'pair')} of ${plural(new Set(report.apps.map((app) => app.app)).size, 'app')} checked`) +
-  lighthouseSummary(report)
+  lighthouseSummary(report) +
+  helmSummary(report)
 
 export const CHECK_FAILED = (report: CheckReport) => {
   const types = report.types?.problems ?? []
   const lighthouseTypes = types.filter((problem) => problem.lighthouse).length
+  const actions = report.lighthouse?.problems.filter((problem) => problem.kind === 'unknown-action').length ?? 0
+  const definitions = (report.lighthouse?.problems.length ?? 0) - actions
+  const conflicts = report.helm?.problems.filter((problem) => problem.kind === 'conflict').length ?? 0
+  const links = (report.helm?.problems.length ?? 0) - conflicts
   return (
     [
       report.problems.length > 0 && `${plural(report.problems.length, 'import')} not exported`,
       types.length > lighthouseTypes && `${plural(types.length - lighthouseTypes, 'type')} changed`,
-      report.lighthouse?.problems.length &&
-        `${plural(report.lighthouse.problems.length, 'Lighthouse slice')} with two owners`,
+      definitions > 0 && `${plural(definitions, 'Lighthouse beacon definition')} refused`,
+      actions > 0 && `${plural(actions, 'Lighthouse action call')} not defined`,
       lighthouseTypes > 0 && `${plural(lighthouseTypes, 'Lighthouse key')} typed differently`,
+      conflicts > 0 && `${plural(conflicts, 'route conflict')} (two apps on one URL)`,
+      links > 0 && `${plural(links, 'broken route link')}`,
     ]
       .filter(Boolean)
       .join(', ') + ` (${plural(report.checked, 'pair')} checked)`
@@ -88,7 +101,7 @@ export const CHECK_FAILED = (report: CheckReport) => {
 }
 
 export const CHECK_FAILED_HINT =
-  'Export the names again (with their types), or build and deploy the importing apps without them first; give each Lighthouse slice one owner; then run sail check again'
+  'Export the names again (with their types), or build and deploy the importing apps without them first; define each Lighthouse beacon in its owners only, with one owner list, and the actions the apps call; give each URL one app (a base per app) and link to routes that exist, with their params; then run sail check again'
 
 export const AGAINST_FAILED_HINT =
   'Pass a dist dir, or the URL the apps are served from (its {app}/mariner-manifest.json)'

@@ -4,7 +4,6 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { CARGO_INLINE_LINE, CARGO_RESOLVED_ID, FILES } from '../../constants'
-import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
 import { cargoModeOf, type CargoModes } from '../../config/cargo'
 import { hasCargo } from '../cargo'
 import { escapeRegExp, urlBase } from '../utils/paths'
@@ -13,9 +12,11 @@ import { marinerPackage } from '../../utils/package-root'
 import { collectNavigatorImports, recordedImports } from '../check/imports'
 import { inlineSourceMap, type RawSourceMap, withInlineSourceMap } from '../link/sourcemap'
 import type { LighthouseUsage } from '../lighthouse/usage'
+import type { HelmUsage } from '../helm/types'
 import { loadParser } from '../link/specifiers'
 import type { LinkMode } from '../link/types'
-import { sharedUrl } from '../shared/packages'
+import { MARINER_FE } from '../shared/mariner-cores'
+import { parseSpecifier, sharedUrl } from '../shared/packages'
 import type { SharedUsage } from '../shared/types'
 import { type AppManifest, createPointerSource } from './manifest'
 
@@ -32,6 +33,8 @@ export type NavigatorOutputOptions = {
   sharedUsage?: (mariner: string) => Record<string, SharedUsage>
   /** What each app's code does with Lighthouse (`lighthouseUsage`'s), for the manifest */
   lighthouseUsage?: (mariner: string) => LighthouseUsage | undefined
+  /** What each app's source declares of routes and links (`helmModules`' `usage`), for the manifest */
+  helmUsage?: (mariner: string) => HelmUsage | undefined
   /**
    * `pinned` (default): `navigator.js` stays the code. `pointer` (`--import-map`): the entry becomes a
    * content-hashed `navigator-[hash].js` and `navigator.js` a pointer re-exporting it
@@ -139,8 +142,9 @@ export const withInlineCargoLine = async (entryPath: string, code: string) => {
 }
 
 /**
- * The shared dependencies an app loads: what the build resolved for it, Lighthouse's core only when the app's
- * modules import its URL (a shared fleet resolves a dependency's import of it, a binding's, for every app)
+ * The shared dependencies an app loads: what the build resolved for it, mariner-fe's cores (Lighthouse's,
+ * Helm's) only those whose URL the app's modules import (a shared fleet resolves a dependency's import of one, a
+ * binding's, for every app)
  */
 export const appSharedUsage = (
   usage: Record<string, SharedUsage>,
@@ -148,11 +152,13 @@ export const appSharedUsage = (
   rootBase: string | undefined,
 ): Record<string, SharedUsage> =>
   Object.fromEntries(
-    Object.entries(usage).filter(
-      ([, entry]) =>
-        entry.name !== LIGHTHOUSE_PACKAGE ||
-        imported.includes(sharedUrl(rootBase, entry.name, entry.line, LIGHTHOUSE_SUBPATH)),
-    ),
+    Object.entries(usage).flatMap(([key, entry]) => {
+      if (entry.name !== MARINER_FE) return [[key, entry]]
+      const specifiers = entry.specifiers.filter((specifier) =>
+        imported.includes(sharedUrl(rootBase, entry.name, entry.line, parseSpecifier(specifier)?.subpath ?? '')),
+      )
+      return specifiers.length > 0 ? [[key, { ...entry, specifiers }]] : []
+    }),
   )
 
 const exists = (file: string) =>
@@ -162,6 +168,9 @@ const exists = (file: string) =>
   )
 
 const withLighthouse = (usage: LighthouseUsage | undefined) => (usage ? { lighthouse: usage } : {})
+
+/** The manifest's `helm`, when the app declares routes or links to them */
+const withHelm = (usage: HelmUsage | undefined) => (usage ? { helm: usage } : {})
 
 /**
  * Fails an app whose entry exports nothing, then writes each app's manifest. With `links: 'pointer'` (`--import-map`) it first turns the navigator
@@ -278,6 +287,7 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           imports: recordedImports(found),
           shared: appSharedUsage(options.sharedUsage?.(name) ?? {}, externals, options.rootBase),
           ...withLighthouse(options.lighthouseUsage?.(name)),
+          ...withHelm(options.helmUsage?.(name)),
           cargo,
           links,
           pins: {},

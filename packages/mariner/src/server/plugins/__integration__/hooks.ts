@@ -36,10 +36,16 @@ const handlerOf = (hook: unknown): { handler: AnyHandler; filter?: HookFilter } 
 export const filteredOut = Symbol('filtered out')
 
 /** `resolveId(source, importer?, extra?)`, or `filteredOut` when its filter skips the id */
-export const callResolveId = (plugin: Plugin, source: string, importer?: string, extra: object = {}) => {
+export const callResolveId = (
+  plugin: Plugin,
+  source: string,
+  importer?: string,
+  extra: object = {},
+  context: object = {},
+) => {
   const { handler, filter } = handlerOf(plugin.resolveId)
   if (!matches(filter?.id, source)) return filteredOut
-  return handler.call({}, source, importer, extra)
+  return handler.call(context, source, importer, extra)
 }
 
 /** `load(id)`, or `filteredOut` when its filter skips the id */

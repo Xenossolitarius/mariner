@@ -20,16 +20,18 @@ export const LIGHTHOUSE_BINDINGS = [`${LIGHTHOUSE_SPECIFIER}/vue`, `${LIGHTHOUSE
 export const LIGHTHOUSE_EXPORTS = [
   'batch',
   'computed',
+  'defineBeacon',
   'effect',
   'emit',
   'forApp',
   'inspect',
   'lighthouse',
   'on',
-  'persist',
-  'sync',
   'untracked',
 ] as const
+
+/** A beacon's own members (`Beacon`'s keys): an action may not take one of these names, a call of one is no action */
+export const BEACON_MEMBERS = ['key', 'owners', 'get', 'peek', 'set', 'update', 'subscribe'] as const
 
 /** Where the page's runtime is: `globalThis[Symbol.for(LIGHTHOUSE_GLOBAL)]` */
 export const LIGHTHOUSE_GLOBAL = 'mariner.lighthouse'

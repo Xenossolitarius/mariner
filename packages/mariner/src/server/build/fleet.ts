@@ -14,6 +14,7 @@ import { type BuildServerOptions, navigatorNames } from '../options'
 import { mergeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
+import { helmModules } from '../helm/plugin'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
@@ -61,6 +62,8 @@ export const buildFleet = async (
   })
   // What each app's own modules do with Lighthouse (by their root)
   const lighthouse = lighthouseUsage(group.projects)
+  // Each app's history modules of Helm, and its routes and links (by its root)
+  const helm = helmModules(group.projects)
 
   await build({
     appType: 'custom',
@@ -74,6 +77,7 @@ export const buildFleet = async (
     plugins: [
       ...mergeFleetPlugins(configs),
       cssInjectedByJs(CSS_INJECTION),
+      helm,
       shared,
       resolveVirtualNavigatorsFleet({
         navigators: navigatorNames(options),
@@ -89,6 +93,7 @@ export const buildFleet = async (
         ...appsInBuild,
         sharedUsage: shared.usage,
         lighthouseUsage: lighthouse.usage,
+        helmUsage: helm.usage,
         links: options.importMap ? 'pointer' : 'pinned',
       }),
     ],

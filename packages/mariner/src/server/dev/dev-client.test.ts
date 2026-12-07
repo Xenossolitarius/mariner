@@ -5,6 +5,7 @@ import {
   createDevClientScript,
   devClientPath,
   devLighthousePath,
+  devHelmPath,
   refreshRuntimes,
   usesReactRefresh,
 } from './dev-client'
@@ -91,6 +92,50 @@ describe('createDevClientScript', () => {
       'navigator:app1': 'http://192.168.1.20:3000/mfe/app1/navigator.js',
       'mariner-fe/lighthouse': 'http://192.168.1.20:3000/mfe/_shared/mariner-fe@2/lighthouse.js',
     })
+  })
+
+  it("maps mariner-fe/helm to the dev core and notes the apps' routes for the page (window.__MARINER__.helm.routes)", () => {
+    const page = window as unknown as {
+      __MARINER__?: { helm?: { base?: string; routes?: Record<string, Record<string, string>> } }
+    }
+    page.__MARINER__ = { helm: { base: '/app', routes: { host: { home: '/' } } } }
+    const source = createDevClientScript({
+      apps: ['shop'],
+      refresh: [],
+      url: 'http://localhost:3000/importmap.js',
+      helm: '_shared/mariner-fe@2/helm.js',
+      routes: { shop: { product: '/shop/:id' } },
+    })
+    run(source, 'http://localhost:3000/mfe/importmap.js')
+    expect(importMapOf().imports['mariner-fe/helm']).toBe('http://localhost:3000/mfe/_shared/mariner-fe@2/helm.js')
+    // Merged into what the page set
+    expect(page.__MARINER__?.helm).toEqual({
+      base: '/app',
+      routes: { host: { home: '/' }, shop: { product: '/shop/:id' } },
+    })
+    delete page.__MARINER__
+    expect(createDevClientScript({ apps: ['a'], refresh: [], url: 'http://x/importmap.js', routes: {} })).not.toContain(
+      'routes',
+    )
+  })
+
+  it("notes the apps' beacons for the page (window.__MARINER__.lighthouse), merged, the page's own kept", () => {
+    const page = window as unknown as { __MARINER__?: { lighthouse?: object } }
+    page.__MARINER__ = { lighthouse: { initial: { theme: 'dark' } } }
+    const source = createDevClientScript({
+      apps: ['app1'],
+      refresh: [],
+      url: 'http://localhost:3000/importmap.js',
+      beacons: { initial: { cart: [], theme: 'light' }, actions: { cart: ['add', 'clear'] } },
+    })
+    run(source, 'http://localhost:3000/importmap.js')
+    expect(page.__MARINER__?.lighthouse).toEqual({
+      record: true,
+      initial: { theme: 'dark', cart: [] },
+      actions: { cart: ['add', 'clear'] },
+    })
+    delete page.__MARINER__
+    expect(createDevClientScript({ apps: ['a'], refresh: [], url: 'http://x/importmap.js' })).not.toContain('beacons')
   })
 
   it('inserts an importmap-shim on a page that runs es-module-shims in shim mode, and only there', () => {
@@ -494,6 +539,13 @@ describe('devLighthousePath', () => {
     expect(devLighthousePath(['2'], '3')).toBe('_shared/mariner-fe@2/lighthouse.js')
     expect(devLighthousePath(['2', '10', '9'], '2')).toBe('_shared/mariner-fe@10/lighthouse.js')
     expect(devLighthousePath([], '0.4')).toBe('_shared/mariner-fe@0.4/lighthouse.js')
+  })
+})
+
+describe('devHelmPath', () => {
+  it("is the stable URL of Helm's core in the shared dir, at the apps' mariner-fe line", () => {
+    expect(devHelmPath(['2', '10'], '2')).toBe('_shared/mariner-fe@10/helm.js')
+    expect(devHelmPath([], '3')).toBe('_shared/mariner-fe@3/helm.js')
   })
 })
 

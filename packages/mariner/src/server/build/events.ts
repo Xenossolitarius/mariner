@@ -25,9 +25,19 @@ export const TYPES_TASK = '_types'
  * names-only `importmap.js` could not be written; `breaking-export`: an app no longer exports a name another
  * app of the dist dir (or its canary) imports, or imports one the other does not export (`sail check`);
  * `breaking-type` (`--types`): a name another app imports kept with a type that app was not built against,
- * or the reverse, or a Lighthouse slice or event another app declares with another type (`sail check --types`);
- * `lighthouse-owner`: the app owns a Lighthouse slice another app of the dist dir (or its canary) owns too (`sail
- * check`); `types` (`--types`): the app's declarations could not be written
+ * or the reverse, or a Lighthouse beacon or event another app declares with another type (`sail check --types`);
+ * `lighthouse-owner`: the app defines a Lighthouse beacon with other owners than another app of the dist dir (or its
+ * canary) defining it, or without owners as another does, or with owners that leave it out (`sail check`);
+ * `lighthouse-action`: the app defines a beacon without an action another app calls, or calls one a definer lacks
+ * (`sail check`); `lighthouse-initial`: the app defines a beacon whose `initial` is no JSON literal, which the import
+ * maps cannot carry; `helm-table`: the build could not read part of the app's routes (a computed list, routes added at run time,
+ * a module relative imports from the navigator do not reach): what it read is in the manifest, the rest registers at
+ * run time; `helm-pattern`: a route of the app's router a Helm pattern cannot say (skipped: its URLs load the
+ * page; loosened: it matches more); `helm-conflict`: the app declares a route whose pattern matches the same URLs as a
+ * route of another app of the dist dir (or its canary) (`sail check`); `helm-link`: the app links by name to a route
+ * another app of the dist dir does not have, or without a param its pattern requires, or no longer has (or requires a
+ * param more for) a route another app links to (`sail check`); `types` (`--types`): the app's declarations could not
+ * be written
  */
 export type BuildWarningCode =
   | 'vite'
@@ -44,6 +54,12 @@ export type BuildWarningCode =
   | 'breaking-export'
   | 'breaking-type'
   | 'lighthouse-owner'
+  | 'lighthouse-action'
+  | 'lighthouse-initial'
+  | 'helm-table'
+  | 'helm-pattern'
+  | 'helm-conflict'
+  | 'helm-link'
   | 'types'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }

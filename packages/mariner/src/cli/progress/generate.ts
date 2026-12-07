@@ -110,8 +110,8 @@ export const createGeneratePrinter = (options: GeneratePrinterOptions): Generate
         if (event.file)
           say(
             list
-              ? `${s('green', S_STEP_SUBMIT)}  ${TYPES_WRITTEN(event.file, event.apps.length)}`
-              : TYPES_WRITTEN(event.file, event.apps.length),
+              ? `${s('green', S_STEP_SUBMIT)}  ${TYPES_WRITTEN(event.file, event.apps.length, event.routes)}`
+              : TYPES_WRITTEN(event.file, event.apps.length, event.routes),
           )
         return
     }

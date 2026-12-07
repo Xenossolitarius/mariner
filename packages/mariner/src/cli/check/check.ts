@@ -35,19 +35,24 @@ export type CheckOptions = {
 
 /**
  * `sail check`: what each app of the dist dir (and its canary; with `--all-releases` every release)
- * imports from other apps' navigators against what they export, and what the apps do with Lighthouse (a slice
- * two apps own; a slice no app creates, an event no app emits: warnings); with `--against`, the deployed apps
- * too, both ways; with `--types`, the type of each name imported against the one the importer was built
- * against, and the Lighthouse slices and events two apps both declare. Exit code 1 when an import is not
- * exported, its type changed, a slice has two owners, or two apps type a slice or event differently
+ * imports from other apps' navigators against what they export, what the apps do with Lighthouse (a beacon
+ * definition a page refuses, an action called that a definer lacks; a beacon no app defines, an event no app emits:
+ * warnings) and with Helm (two apps'
+ * routes matching the same URLs, a link by name to a route that is not there or without a required param;
+ * routes that only overlap, a param no pattern has: warnings); with `--against`, the deployed apps too, both
+ * ways; with `--types`, the type of each name imported against the one the importer was built against, and the
+ * Lighthouse beacons and events two apps both declare. Exit code 1 when an import is not exported, its type
+ * changed, a beacon's definitions clash or an action called is not defined, two apps type a beacon or event
+ * differently, two apps claim one URL or a link by name breaks
  */
 export const check = async (options: CheckOptions) => {
   const distRoot = path.resolve(options.dist, options.rootBase)
   const dir = path.relative(process.cwd(), distRoot) || '.'
   if (!fs.existsSync(distRoot)) throw new CliError(NO_BUILD(dir), NO_BUILD_HINT)
   const { compareImports, deployedOver, withTypes } = await import('../../server/check/compare')
-  const { checkLighthouse, LIGHTHOUSE_OWNERS, LIGHTHOUSE_WARNING, withLighthouse } =
+  const { checkLighthouse, LIGHTHOUSE_PROBLEM, LIGHTHOUSE_WARNING, withLighthouse } =
     await import('../../server/check/lighthouse')
+  const { checkHelm, ROUTE_PROBLEM, ROUTE_WARNING, withHelm } = await import('../../server/check/helm')
   const { AgainstError, deployedVersions, distVersions } = await import('../../server/check/sources')
 
   const read = { types: options.types, releases: options.allReleases }
@@ -55,8 +60,16 @@ export const check = async (options: CheckOptions) => {
   if (dist.length === 0) throw new CliError(CHECK_NOTHING(dir), NO_BUILD_HINT)
   let versions = dist
   if (options.against) {
-    // The apps of the dist dir and those they import, and what the deployed import map lists
-    const apps = [...new Set(dist.flatMap((version) => [version.app, ...Object.keys(version.imports ?? {})]))]
+    // The apps of the dist dir, those they import and link to, and what the deployed import map lists
+    const apps = [
+      ...new Set(
+        dist.flatMap((version) => [
+          version.app,
+          ...Object.keys(version.imports ?? {}),
+          ...(version.helm?.links?.targets ?? []).map(({ to }) => to.slice(0, to.indexOf(':'))),
+        ]),
+      ),
+    ]
     try {
       versions = deployedOver(dist, await deployedVersions(options.against, apps, undefined, read))
     } catch (error) {
@@ -64,18 +77,20 @@ export const check = async (options: CheckOptions) => {
       throw error
     }
   }
-  let report = withLighthouse(compareImports(versions), checkLighthouse(versions))
+  let report = withHelm(withLighthouse(compareImports(versions), checkLighthouse(versions)), checkHelm(versions))
   if (options.types) report = withTypes(report, await compareTypes(versions))
 
   const problems = [
     ...report.problems.map(IMPORT_PROBLEM),
-    ...(report.lighthouse?.problems ?? []).map(LIGHTHOUSE_OWNERS),
+    ...(report.lighthouse?.problems ?? []).map(LIGHTHOUSE_PROBLEM),
+    ...(report.helm?.problems ?? []).map(ROUTE_PROBLEM),
     ...(report.types?.problems ?? []).map(TYPE_PROBLEM),
   ]
   const warnings = [
     ...report.unknown.map(({ consumer, version, provider }) => CHECK_UNKNOWN(consumer, version, provider)),
     ...report.unrecorded.map(({ app, version, origin }) => CHECK_UNRECORDED(app, version, origin)),
     ...(report.lighthouse?.warnings ?? []).map(LIGHTHOUSE_WARNING),
+    ...(report.helm?.warnings ?? []).map(ROUTE_WARNING),
     ...(report.types?.skipped ?? []).map(TYPE_SKIP),
   ]
   if (options.json) {

@@ -2,12 +2,14 @@
 // `sail dev` serves at `/{rootBase}/mariner-overlay.js` (and `sail build --overlay` writes there) and its
 // `importmap.js` loads the first time the overlay opens: from outside it, import types only. It shows what
 // `importmap.js` recorded since the page started (`window.__MARINER__.dev`), the islands on the page and the
-// `mariner:*` performance measures; each app's cargo in dev, its releases on a build
+// `mariner:*` performance measures; each app's cargo in dev, its releases on a build; the page's Lighthouse and Helm
 import { LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from '../lighthouse/exports'
-import type { AppCount, Inspector, LighthouseRuntime, LogEntry, SliceInfo } from '../lighthouse/types'
+import type { AppCount, BeaconInfo, Inspector, LighthouseRuntime, LogEntry } from '../lighthouse/types'
 import type { MarinerPage } from '../navigator/types'
 import { type DevOverlayPage, OVERLAY_TAG, type OverlayReleases, type PanelCargo } from '../preview/shared'
 import { cargoData, cargoText, describeError, element } from '../preview/ui'
+import { HELM_GLOBAL, HELM_PROTOCOL } from '../helm/exports'
+import type { NavigationEntry, RouteMatchInfo, HelmInspector, HelmRuntime, RouteTableInfo } from '../helm/types'
 
 export { OVERLAY_TAG } from '../preview/shared'
 
@@ -63,7 +65,7 @@ export const pageLighthouse = (scope: object = globalThis) => {
   return runtime?.protocol === LIGHTHOUSE_PROTOCOL ? (runtime as LighthouseRuntime) : null
 }
 
-/** A slice's value in one line, cut to `max` characters */
+/** A beacon's value in one line, cut to `max` characters */
 export const valuePreview = (value: unknown, max = 120) => {
   let text: string
   try {
@@ -74,20 +76,60 @@ export const valuePreview = (value: unknown, max = 120) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
-/** Who reads a slice: its subscribers' and readers' apps, with their counts (`app1 ×2, page`) */
-export const readersLine = (slice: Pick<SliceInfo, 'subscribers' | 'readers'>) => {
+/** Who reads a beacon: its subscribers' and readers' apps, with their counts (`app1 ×2, page`) */
+export const readersLine = (beacon: Pick<BeaconInfo, 'subscribers' | 'readers'>) => {
   const counts = new Map<string, number>()
-  for (const { app, count } of [...slice.subscribers, ...slice.readers] as AppCount[]) {
+  for (const { app, count } of [...beacon.subscribers, ...beacon.readers] as AppCount[]) {
     counts.set(app ?? 'page', (counts.get(app ?? 'page') ?? 0) + count)
   }
   return [...counts].map(([app, count]) => (count > 1 ? `${app} ×${count}` : app)).join(', ')
 }
 
-/** A log entry in one line: what changed (the keys of an object), who, how */
+/** A log entry in one line: who, through which action, what changed (the keys of an object), how */
 export const logLine = (entry: LogEntry) =>
   entry.type === 'event'
     ? `event ${entry.name} · ${entry.app ?? 'page'}`
-    : `${entry.key} · ${entry.app ?? 'page'}${entry.changed ? ` · ${entry.changed.join(', ')}` : ''}${entry.source ? ` · ${entry.source}` : ''}`
+    : `${entry.key} · ${entry.app ?? 'page'}${entry.action ? ` · ${entry.action}()` : ''}${entry.changed ? ` · ${entry.changed.join(', ')}` : ''}${entry.same ? ' · unchanged' : ''}${entry.source ? ` · ${entry.source}` : ''}`
+
+/** Who last wrote a beacon (with the action), when, and who reads it */
+export const writerLine = (beacon: Pick<BeaconInfo, 'writer' | 'at' | 'action' | 'subscribers' | 'readers'>) => {
+  const readers = readersLine(beacon)
+  return `${beacon.at === undefined ? 'not set' : `set by ${beacon.writer ?? 'page'}${beacon.action ? ` via ${beacon.action}()` : ''} at ${time(beacon.at)}`}${readers ? ` · read by ${readers}` : ''}`
+}
+
+/**
+ * The page's Helm (`mariner-fe/helm`), as the first copy to run installed it: read, never loaded. Null when there
+ * is none, or one of a protocol the overlay does not know
+ */
+export const pageHelm = (scope: object = globalThis) => {
+  const runtime = (scope as Record<symbol, Partial<HelmRuntime> | undefined>)[Symbol.for(HELM_GLOBAL)]
+  return runtime?.protocol === HELM_PROTOCOL ? (runtime as HelmRuntime) : null
+}
+
+/**
+ * A navigation in one line: from → to (the page's own URLs from their path), who started it, how it ended (refused:
+ * by whose guard), how long
+ */
+export const navigationLine = (entry: NavigationEntry, origin = '') => {
+  const url = (href: string) => (origin && href.startsWith(`${origin}/`) ? href.slice(origin.length) : href)
+  return `${url(entry.from)} → ${url(entry.to)} · ${entry.app ?? 'page'} · ${entry.status}${
+    entry.status === 'refused' && entry.refusedBy !== undefined ? ` by ${entry.refusedBy ?? 'page'}` : ''
+  } · ${entry.ms} ms`
+}
+
+/** The tables by app (the page's as `page`), each app's match of the URL with them */
+export const helmApps = (tables: RouteTableInfo[], matches: RouteMatchInfo[]) => {
+  const apps = new Map<string, { tables: RouteTableInfo[]; match?: RouteMatchInfo }>()
+  for (const table of tables) {
+    const app = table.app ?? 'page'
+    apps.set(app, { tables: [...(apps.get(app)?.tables ?? []), table] })
+  }
+  for (const match of matches) {
+    const app = apps.get(match.app ?? 'page')
+    if (app) app.match = match
+  }
+  return apps
+}
 
 const STYLES = `
 :host { all: initial; display: block; position: fixed; left: 12px; bottom: 12px; z-index: 2147483647;
@@ -157,8 +199,9 @@ export const startOverlay = (doc: Document = document) => {
     '×',
   )
   const body = element(doc, 'div', { class: 'body' })
-  // Lighthouse's part is apart from the rest: it is not drawn again while a slice's JSON is being edited
+  // Lighthouse's and Helm's parts are apart from the rest: neither is drawn again while the focus is in it
   const lighthouseView = element(doc, 'div', { class: 'body' })
+  const helmView = element(doc, 'div', { class: 'body' })
   root.append(
     styles,
     element(
@@ -181,6 +224,7 @@ export const startOverlay = (doc: Document = document) => {
       ),
       body,
       lighthouseView,
+      helmView,
     ),
   )
   ;(doc.body ?? doc.documentElement).append(host)
@@ -322,28 +366,30 @@ export const startOverlay = (doc: Document = document) => {
   }
 
   // Lighthouse: the inspector once the page has one (its first use starts recording: a build's overlay records
-  // from when it opens), the drafts of the slices edited (dev)
+  // from when it opens), the drafts of the beacons edited (dev)
   let inspector: Inspector | undefined
   const drafts = new Map<string, string>()
 
-  /** Dev: a slice's value edited as JSON and set, unattributed (the page's write) */
-  const editBlock = (runtime: LighthouseRuntime, slice: SliceInfo) => {
-    const area = element(doc, 'textarea', { 'aria-label': `${slice.key} as JSON` })
-    area.value = drafts.get(slice.key) ?? JSON.stringify(slice.value, null, 2) ?? ''
-    area.addEventListener('input', () => drafts.set(slice.key, area.value))
+  /** Dev: a beacon's value edited as JSON and set, unattributed (the page's write, which any owner list allows) */
+  const editBlock = (runtime: LighthouseRuntime, beacon: BeaconInfo) => {
+    const area = element(doc, 'textarea', { 'aria-label': `${beacon.key} as JSON` })
+    area.value = drafts.get(beacon.key) ?? JSON.stringify(beacon.value, null, 2) ?? ''
+    area.addEventListener('input', () => drafts.set(beacon.key, area.value))
     const failed = element(doc, 'span', { class: 'error' })
     const set = element(doc, 'button', { type: 'button', 'data-action': 'set' }, 'Set')
     set.addEventListener('click', () => {
       try {
-        runtime.forApp(null).lighthouse(slice.key).set(JSON.parse(area.value))
-        drafts.delete(slice.key)
+        runtime.forApp(null).lighthouse(beacon.key).set(JSON.parse(area.value))
+        drafts.delete(beacon.key)
         drawLighthouse(true)
       } catch (error) {
         failed.textContent = describeError(error)
       }
     })
-    return details(`edit:${slice.key}`, 'Edit', area, element(doc, 'div', { class: 'row' }, set, failed))
+    return details(`edit:${beacon.key}`, 'Edit', area, element(doc, 'div', { class: 'row' }, set, failed))
   }
+
+  const tag = (attribute: string, text: string) => element(doc, 'span', { class: 'tag', [attribute]: '' }, text)
 
   const lighthouseBlock = () => {
     const runtime = pageLighthouse(view)
@@ -352,7 +398,7 @@ export const startOverlay = (doc: Document = document) => {
       inspector = runtime.inspect()
       inspector.subscribe(schedule)
     }
-    const slices = inspector.slices()
+    const beacons = inspector.beacons()
     const log = inspector.log()
     return element(
       doc,
@@ -363,39 +409,33 @@ export const startOverlay = (doc: Document = document) => {
         'div',
         { class: 'row' },
         element(doc, 'span', { class: 'name' }, 'Lighthouse'),
-        element(doc, 'span', { class: 'muted' }, `${runtime.version} · ${slices.length} slices`),
+        element(doc, 'span', { class: 'muted' }, `${runtime.version} · ${beacons.length} beacons`),
       ),
       element(
         doc,
         'ul',
-        { class: 'slices' },
-        ...slices.map((slice) => {
-          const readers = readersLine(slice)
-          return element(
+        { class: 'beacons' },
+        ...beacons.map((beacon) =>
+          element(
             doc,
             'li',
-            { 'data-slice': slice.key },
+            { 'data-beacon': beacon.key },
             element(
               doc,
               'div',
               { class: 'row' },
-              element(doc, 'code', { class: 'name' }, slice.key),
-              ...(slice.owner
-                ? [element(doc, 'span', { class: 'tag', 'data-owner': '' }, `owner ${slice.owner}`)]
+              element(doc, 'code', { class: 'name' }, beacon.key),
+              ...(beacon.defined ? [] : [tag('data-undefined', 'not defined')]),
+              ...(beacon.owners ? [tag('data-owners', `owned by ${beacon.owners.join(', ')}`)] : []),
+              ...(beacon.actions.length
+                ? [tag('data-actions', beacon.actions.map((name) => `${name}()`).join(' '))]
                 : []),
             ),
-            element(doc, 'pre', { 'data-value': '' }, valuePreview(slice.value)),
-            element(
-              doc,
-              'div',
-              { class: 'muted', 'data-writer': '' },
-              slice.at === undefined
-                ? 'not set'
-                : `set by ${slice.writer ?? 'page'} at ${time(slice.at)}${readers ? ` · read by ${readers}` : ''}`,
-            ),
-            ...(build ? [] : [editBlock(runtime, slice)]),
-          )
-        }),
+            element(doc, 'pre', { 'data-value': '' }, valuePreview(beacon.value)),
+            element(doc, 'div', { class: 'muted', 'data-writer': '' }, writerLine(beacon)),
+            ...(build ? [] : [editBlock(runtime, beacon)]),
+          ),
+        ),
       ),
       details(
         'lighthouse-log',
@@ -421,15 +461,103 @@ export const startOverlay = (doc: Document = document) => {
     )
   }
 
-  /** Lighthouse's part, unless the focus is in it (a slice's JSON being edited): drawn when it leaves */
+  /** Lighthouse's part, unless the focus is in it (a beacon's JSON being edited): drawn when it leaves */
   const drawLighthouse = (force = false) => {
     if (force || !lighthouseView.contains(root.activeElement)) lighthouseView.replaceChildren(lighthouseBlock())
   }
   lighthouseView.addEventListener('focusout', () => schedule())
 
+  // Helm: its inspector once the page has one
+  let routes: HelmInspector | undefined
+  const helmBlock = () => {
+    const runtime = pageHelm(view)
+    if (!runtime) return element(doc, 'p', { class: 'muted', 'data-helm': 'none' }, 'No Helm on this page')
+    if (!routes) {
+      routes = runtime.inspect()
+      routes.subscribe(schedule)
+    }
+    const apps = helmApps(routes.tables(), routes.matches())
+    const log = routes.log()
+    const base = runtime.forApp(null).base
+    return element(
+      doc,
+      'div',
+      { class: 'app', 'data-helm': '' },
+      element(
+        doc,
+        'div',
+        { class: 'row' },
+        element(doc, 'span', { class: 'name' }, 'Helm'),
+        element(doc, 'span', { class: 'muted' }, `${runtime.version}${base ? ` · base ${base}` : ''}`),
+      ),
+      ...[...apps].map(([app, { tables, match }]) =>
+        element(
+          doc,
+          'div',
+          { 'data-routes': app },
+          element(
+            doc,
+            'div',
+            { class: 'row' },
+            element(doc, 'code', { class: 'name' }, app),
+            element(
+              doc,
+              'span',
+              { class: 'tag' },
+              tables.some((table) => table.live) ? 'live' : tables.every((table) => table.fromMap) ? 'map' : 'not live',
+            ),
+          ),
+          element(
+            doc,
+            'ul',
+            {},
+            ...tables.flatMap((table) =>
+              Object.entries(table.routes).map(([name, pattern]) =>
+                element(doc, 'li', {}, element(doc, 'code', {}, name.startsWith('/') ? pattern : `${name} ${pattern}`)),
+              ),
+            ),
+          ),
+          ...(match
+            ? [
+                element(
+                  doc,
+                  'div',
+                  { class: 'muted', 'data-match': '' },
+                  `matches ${match.name}${Object.keys(match.params).length > 0 ? ` ${JSON.stringify(match.params)}` : ''}`,
+                ),
+              ]
+            : []),
+        ),
+      ),
+      details(
+        'helm-log',
+        `Navigations (${log.length})`,
+        element(
+          doc,
+          'ol',
+          { class: 'log' },
+          ...log
+            .slice(-20)
+            .reverse()
+            .map((entry) =>
+              element(
+                doc,
+                'li',
+                { 'data-navigation': entry.status, ...(entry.status === 'failed' && { class: 'error' }) },
+                navigationLine(entry, view.location.origin),
+                element(doc, 'span', { class: 'muted' }, ` ${time(entry.at)}`),
+              ),
+            ),
+        ),
+      ),
+    )
+  }
+  helmView.addEventListener('focusout', () => schedule())
+
   const update = () => {
     if (host.hidden) return
     drawLighthouse()
+    if (!helmView.contains(root.activeElement)) helmView.replaceChildren(helmBlock())
     const measures = marinerMeasures(view.performance)
     const islands = [...doc.querySelectorAll('mariner-island')]
     const known = [...dev.apps]

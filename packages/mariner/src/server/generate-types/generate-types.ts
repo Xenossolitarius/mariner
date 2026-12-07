@@ -8,7 +8,7 @@ import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
 import { declarationSources, isVueFile } from '../dev/sources'
 import type { GenerateTypesOptions, ServerOptions } from '../options'
 import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
-import { generateMarinerTypeFile } from './combine'
+import { generateMarinerTypeFile, routeCount } from './combine'
 import type { DeclarationTool, EmitterChoice } from './emitter'
 import type { GenerateAppReport, GenerateReport } from './events'
 
@@ -158,7 +158,7 @@ export const createTypeGeneratorServer = async (
 ): Promise<GenerateReport> => {
   const started = performance.now()
   const { onEvent } = options
-  const sent = { ...withoutConfigs(options), onEvent: undefined }
+  const sent = { ...withoutConfigs(options), onEvent: undefined, routes: undefined }
   const tsProjects = sent.projects.filter((project) => !project.isJs)
   const skipped = sent.projects.filter((project) => project.isJs).map((project) => project.mariner!)
   const threads = Math.min(poolSize(options.threads), Math.max(1, tsProjects.length))
@@ -219,8 +219,17 @@ export const createTypeGeneratorServer = async (
   const ok = apps.every((app) => app.status !== 'failed')
   if (options.typesDir) return { ok, threads, ms: since(started), apps, file: null }
   const combine = ok || (!!options.keep && apps.some((app) => app.status === 'generated'))
-  const combined = combine ? await generateMarinerTypeFile(onEvent ? () => {} : log, { keep: options.keep }) : null
+  // `MarinerRoutes`: every app's tables, read by Mariner's parser (a chunk loaded only now), JavaScript apps too
+  const routes = !combine
+    ? {}
+    : options.routes
+      ? await options.routes()
+      : await (await import('../helm/dev-routes')).appsRoutesOf(sent.projects)
+  const combined = combine
+    ? await generateMarinerTypeFile(onEvent ? () => {} : log, { keep: options.keep, routes })
+    : null
   const file = combined && path.relative(process.cwd(), combined.file).split(path.sep).join('/')
-  if (combine) onEvent?.({ type: 'combined', file, apps: combined?.apps ?? [] })
+  const named = routeCount(routes)
+  if (combine) onEvent?.({ type: 'combined', file, apps: combined?.apps ?? [], ...(named > 0 && { routes: named }) })
   return { ok, threads, ms: since(started), apps, file }
 }

@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { emit } from 'mariner-fe/lighthouse'
 import { useLighthouse } from 'mariner-fe/lighthouse/vue'
-import { addToCart, PRODUCTS } from '../cart'
+import { cart, type CartItem, PRODUCTS } from '../cart'
 
-// The page's cart as a ref (app3, a React app, reads the same slice)
-const cart = useLighthouse('cart')
-const count = computed(() => cart.value?.length ?? 0)
+// How many items the page's cart holds, a read-only ref (app3, a React app, reads the same beacon)
+const count = useLighthouse('cart', (items) => items.length)
+
+/** Adds the product through the cart's action and tells the page */
+const add = (product: CartItem) => {
+  cart.add(product)
+  emit('cart:add', product)
+}
 </script>
 
 <template>
@@ -14,7 +19,7 @@ const count = computed(() => cart.value?.length ?? 0)
     <ul>
       <li v-for="product in PRODUCTS" :key="product.id">
         <span class="product">{{ product.name }} · €{{ product.price }}</span>
-        <button type="button" :data-product="product.id" @click="addToCart(product)">Add to cart</button>
+        <button type="button" :data-product="product.id" @click="add(product)">Add to cart</button>
       </li>
     </ul>
     <p data-testid="app1-cart-count">{{ count }} in the cart</p>

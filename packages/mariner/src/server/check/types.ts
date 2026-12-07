@@ -49,7 +49,7 @@ export type TypeProblem = {
   name: string
   /** A `navigator`'s props: the props the consumer was built to pass are not the ones it takes now */
   props?: true
-  /** A Lighthouse slice (`MarinerState`) or event (`MarinerEvents`) both declare, `name` its key */
+  /** A Lighthouse beacon (`MarinerState`) or event (`MarinerEvents`) both declare, `name` its key */
   lighthouse?: LighthouseInterface
   /** TypeScript's message */
   message: string

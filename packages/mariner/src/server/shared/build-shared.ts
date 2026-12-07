@@ -16,12 +16,17 @@ import {
   sharedEntryName,
   sharedPointerPath,
 } from './packages'
+import { escapeRegExp } from '../utils/paths'
 import { prefixFilter } from '../utils/vite'
+import { MARINER_FE, withCompanions } from './mariner-cores'
 import { resolveShared, withoutMarinerFe } from './resolve-shared'
 import { indexSharedDir, readAppManifests, readSharedPackageManifests } from './shared-dir'
 import type { SharedManifest, SharedPackageBuild, SharedPackageManifest } from './types'
 
 const ENTRY_PREFIX = 'mariner-shared-entry:'
+
+/** The module a shared build resolves a package's specifiers from: a file of that name in the install's dir */
+const RESOLVE_FROM = '__mariner_shared__.js'
 
 /** Names a `export { … } from` may re-export through Rolldown's CommonJS interop */
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
@@ -48,7 +53,7 @@ export const commonjsExportNames = (requireFrom: NodeJS.Require, specifier: stri
  * default export, so the names come from Node and are re-exported one by one.
  */
 export const sharedEntries = (resolveFrom: string): Plugin => {
-  const importer = path.join(resolveFrom, '__mariner_shared__.js')
+  const importer = path.join(resolveFrom, RESOLVE_FROM)
   const requireFrom = createRequire(importer)
 
   return {
@@ -85,6 +90,25 @@ export const sharedEntries = (resolveFrom: string): Plugin => {
     },
   }
 }
+
+/**
+ * mariner-fe's own build: an import of one of the build's entries from another of its modules (Helm's
+ * `mariner-fe/lighthouse`) is that entry's module, so the entry's chunk holds the code and the importer imports it.
+ * Resolved to the package's module instead, the code would go in a chunk of its own that the entry only re-exports:
+ * a second module on every page that loads the entry. Only the package's own files are redirected: the entry modules
+ * (`\0…`) and the resolutions made from `RESOLVE_FROM` reach the package's module
+ */
+export const coreEntryImports = (specifiers: readonly string[]): Plugin => ({
+  name: 'mariner-shared-core-entries',
+  enforce: 'pre',
+  resolveId: {
+    filter: { id: new RegExp(`^(?:${specifiers.map(escapeRegExp).join('|')})$`) },
+    handler: (source, importer) =>
+      specifiers.includes(source) && importer && !importer.startsWith('\0') && path.basename(importer) !== RESOLVE_FROM
+        ? `\0${ENTRY_PREFIX}${source}`
+        : null,
+  },
+})
 
 export type PackageSource = { dir: string; version: string; project?: MarinerProject }
 
@@ -148,11 +172,12 @@ export type SharedPackageOptions = {
 /**
  * Builds one package at one compatibility line: an entry per specifier (content-hashed) and a
  * stable pointer per entry (unless `pointers: false`). Returns what it built and the shared specifiers
- * its code imports.
+ * its code imports. mariner-fe's Helm comes with Lighthouse's entry (`withCompanions`): Helm imports that entry's
+ * module, which holds Lighthouse's code (`coreEntryImports`)
  */
 export const buildSharedPackage = async (options: SharedPackageOptions) => {
   const key = `${options.name}@${options.line}`
-  const specifiers = [...options.specifiers].sort()
+  const specifiers = withCompanions(options.name, [...options.specifiers]).sort()
   const resolver = resolveShared({
     projects: [],
     shared: options.shared,
@@ -170,7 +195,12 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
     customLogger: options.customLogger,
     publicDir: false,
     define: appConfig?.define,
-    plugins: [...(appConfig?.plugins ?? []), resolver, sharedEntries(options.source.dir)],
+    plugins: [
+      ...(options.name === MARINER_FE ? [coreEntryImports(specifiers)] : []),
+      ...(appConfig?.plugins ?? []),
+      resolver,
+      sharedEntries(options.source.dir),
+    ],
     build: {
       outDir: path.join(options.sharedDir, key),
       // The modules an earlier build wrote stay: a page or a release may still load them (`sail link --prune`)
@@ -247,8 +277,9 @@ const clearSharedIndex = async (sharedDir: string) => {
  * per package and compatibility line (`vue@3`), with an entry per specifier the apps import (and with
  * `links: 'pointer'` a stable pointer per entry), and `mariner-shared.json`. Apps that bundle everything
  * need none of it, so with no shared usage there is no index (earlier modules stay for `sail link --prune`).
- * Lighthouse's core is one of them when an app loads it (`mariner-fe@{line}/lighthouse-[hash].js`): a build
- * like any other, from the app's install, with `process.env.NODE_ENV` replaced as Vite does for the mode
+ * mariner-fe's cores are one of them when an app loads one (`mariner-fe@{line}/lighthouse-[hash].js`,
+ * `helm-[hash].js`, Helm importing Lighthouse's entry): a build like any other, from the app's install, with
+ * `process.env.NODE_ENV` replaced as Vite does for the mode
  */
 export const buildSharedDeps = async (options: BuildSharedOptions): Promise<SharedManifest | null> => {
   const sharedDir = path.join(options.distRoot, FILES.sharedDir)

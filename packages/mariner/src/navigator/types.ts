@@ -42,10 +42,11 @@ export type NavigatorProps<N> = N extends Navigator<infer Props> ? Props : never
 export type MountErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
 
 /**
- * Where `mariner:error` says something failed: a mount of an adapter ({@link MountErrorPhase}), or `lighthouse`:
- * a callback the page-wide store (`mariner-fe/lighthouse`) ran for an app ({@link LighthouseErrorDetail})
+ * Where `mariner:error` says something failed: a mount of an adapter ({@link MountErrorPhase}), `lighthouse`: a
+ * callback the page-wide store (`mariner-fe/lighthouse`) ran for an app ({@link LighthouseErrorDetail}), or
+ * `helm`: a callback Helm, the page router (`mariner-fe/helm`), ran for an app ({@link HelmErrorDetail})
  */
-export type NavigatorErrorPhase = MountErrorPhase | 'lighthouse'
+export type NavigatorErrorPhase = MountErrorPhase | 'lighthouse' | 'helm'
 
 /**
  * What an adapter's `mariner:error` carries: the app (the adapter's `name`, else the `<mariner-island>` it
@@ -65,15 +66,16 @@ export type MountErrorDetail = {
 
 /**
  * What failed in Lighthouse (`mariner-fe/lighthouse`): an `effect` (or its cleanup), a `subscriber` (a
- * `subscribe` callback), a `computed` getter a subscriber read, an event `listener`, a write refused by the
- * slice's `owner` (or a second owner claim), `persist` (storage, or a value JSON does not keep), `sync` (a value
- * `BroadcastChannel` cannot clone), or an `inspect` listener
+ * `subscribe` callback), a `computed` getter a subscriber read, an event `listener`, an `action` that threw, a
+ * write refused by the beacon's owners (or a definition whose owners do not match: `owner`), `persist` (storage, or
+ * a value JSON does not keep), `sync` (a value `BroadcastChannel` cannot clone), or an `inspect` listener
  */
 export type LighthouseErrorInfo =
   | 'effect'
   | 'subscriber'
   | 'computed'
   | 'listener'
+  | 'action'
   | 'owner'
   | 'persist'
   | 'sync'
@@ -81,9 +83,10 @@ export type LighthouseErrorInfo =
 
 /**
  * What Lighthouse's `mariner:error` carries, dispatched on `document`: the app of the callback that failed (the
- * one it was attributed to, `forApp`; null: unattributed), the error, what failed (`info`), the slice's `key` or
- * the `event`'s name when there is one. The callback's error never reaches the app that wrote the value or
- * emitted the event: the other callbacks still run
+ * one it was attributed to, `forApp`; for an action, the app that called it; null: unattributed), the error, what
+ * failed (`info`), the beacon's `key` (and the `action`'s name) or the `event`'s name when there is one. The
+ * callback's error never reaches the app that wrote the value, called the action or emitted the event: the other
+ * callbacks still run
  */
 export type LighthouseErrorDetail = {
   app: string | null
@@ -91,13 +94,40 @@ export type LighthouseErrorDetail = {
   error: unknown
   info: LighthouseErrorInfo
   key?: string
+  action?: string
   event?: string
   /** The release the app runs, when the page's import map knows it (see {@link MarinerPage}) */
   release?: string
 }
 
-/** What `mariner:error` carries: a mount's error (`phase` `mount`, …) or Lighthouse's (`phase: 'lighthouse'`) */
-export type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail
+/**
+ * What failed in Helm (`mariner-fe/helm`): a `guard` (it threw: the navigation goes on), a `loader`
+ * (it threw or rejected: the navigation commits without its data), a `subscriber` (a `subscribe` callback, a
+ * binding's), `navigate` (a function given to `navigate` threw, or named no route), or an `inspect` listener
+ */
+export type HelmErrorInfo = 'guard' | 'loader' | 'subscriber' | 'navigate' | 'inspect'
+
+/**
+ * What Helm's `mariner:error` carries, dispatched on `document`: the app of the callback that failed
+ * (the one it was attributed to, `forApp`; null: unattributed), the error, what failed (`info`), the route's
+ * name and the URL when there are. The error never reaches the app that started the navigation
+ */
+export type HelmErrorDetail = {
+  app: string | null
+  phase: 'helm'
+  error: unknown
+  info: HelmErrorInfo
+  route?: string
+  url?: string
+  /** The release the app runs, when the page's import map knows it (see {@link MarinerPage}) */
+  release?: string
+}
+
+/**
+ * What `mariner:error` carries: a mount's error (`phase` `mount`, …), Lighthouse's (`phase: 'lighthouse'`) or
+ * Helm's (`phase: 'helm'`)
+ */
+export type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail | HelmErrorDetail
 
 /**
  * What Mariner's scripts keep on the page, as `window.__MARINER__`. `releases`: the release each app runs,
@@ -107,6 +137,7 @@ export type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail
  * app with a cargo gets it, from a build's map (`build`, `runtime`, `inline`; `sail dev`'s map names none: dev
  * runs every cargo on each page load): `<mariner-island>` starts loading a `runtime` app's `cargo-data.js` with
  * its `navigator.js`. `island`: the island runtime the map's dir serves (see {@link MarinerIslandRuntime}).
+ * `helm`: the page base and the apps' route tables, for Helm.
  * `nonce`: set by the page, not by Mariner (see {@link MarinerPage.nonce})
  */
 export type MarinerPage = {
@@ -121,10 +152,21 @@ export type MarinerPage = {
    */
   nonce?: string
   /**
-   * Lighthouse (`mariner-fe/lighthouse`): `record: true` set before the first app uses it starts its inspection
-   * log with the page (otherwise it starts when `inspect()` is first called)
+   * Lighthouse (`mariner-fe/lighthouse`), read when it starts. `record: true` starts its inspection log with the
+   * page (otherwise it starts when `inspect()` is first called). `initial`: each beacon's `initial` (a JSON literal in
+   * its definition), set by the import map from the apps' manifests (`sail dev`: from their source), so an app reads
+   * it before the app defining the beacon loads; `actions`: each beacon's action names, so they can be called (and
+   * do nothing) before then
    */
-  lighthouse?: { record?: boolean }
+  lighthouse?: { record?: boolean; initial?: Record<string, unknown>; actions?: Record<string, string[]> }
+  /**
+   * Helm (`mariner-fe/helm`), read when it starts. `base`: the path every app's routes are under on this page (a
+   * host mounting the apps under `/app`, the preview pages' `/_preview/{app}`; `setHelmBase()` changes it later).
+   * `routes`: the named routes of the apps the import map names (app → route name → pattern, under the app's router
+   * base), from their manifests (`sail dev`: from their source), set by the import map: `href('app3:product', …)`
+   * then works for an app that is not on the page (its URL loads the page). An app's own registration comes first
+   */
+  helm?: { base?: string; routes?: Record<string, Record<string, string>> }
 }
 
 /**

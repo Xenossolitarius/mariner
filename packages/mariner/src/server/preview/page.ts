@@ -2,7 +2,7 @@ import { FILES } from '../../constants'
 import type { AnyProps } from '../../navigator/types'
 import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelConfig } from '../../preview/shared'
 import { escapeHtml } from '../utils/html'
-import { hostBase, previewBase } from './routes'
+import { hostBase, previewBase, previewPagePath } from './routes'
 import { injectIntoTemplate, PLACEHOLDER, rewriteTemplateUrls } from './template'
 
 /** One `<mariner-island>` of a preview page */
@@ -25,6 +25,11 @@ export type PreviewPageOptions = {
   root: string
   /** The apps on the page, in order */
   apps: string[]
+  /**
+   * The page's Helm base: its own path as the request had it (`previewRoute`'s `base`), the panel sets it before
+   * the apps load. Default: the page of these apps (`/_preview/app1,app3`)
+   */
+  helmBase?: string
   /** Every app there is to preview (the panel links them) */
   available: string[]
   /** `sail dev`, or `sail serve --preview` */
@@ -129,6 +134,7 @@ export const renderPreviewPage = (options: PreviewPageOptions) => {
   const config: PanelConfig = {
     mode: options.mode,
     base: previewBase(options.root),
+    helmBase: options.helmBase ?? previewPagePath(options.root, options.apps),
     apps: options.apps,
     available: options.available,
     ...(options.templateVersion !== undefined && { template: options.templateVersion }),

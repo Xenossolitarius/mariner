@@ -1,12 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import path from 'node:path'
-import { exportsNavigator, generateMarinerTypeFile, readModuleBlocks } from './combine'
+import {
+  exportsNavigator,
+  generateMarinerTypeFile,
+  readModuleBlocks,
+  routeParamsType,
+  routesBlock,
+  withRoutesBlock,
+  writeRoutesBlock,
+} from './combine'
 
 vi.mock('node:fs/promises', () => ({
   default: {
     readdir: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
+    mkdir: vi.fn(),
     access: vi.fn(),
     rm: vi.fn(),
   },
@@ -271,5 +280,102 @@ describe('generateMarinerTypeFile with keep (sail dev: only the apps that change
     vi.mocked(fs.readdir).mockRejectedValue(new Error('ENOENT'))
     expect(await generateMarinerTypeFile(() => {}, { keep: ['app1'] })).toBeNull()
     expect(fs.writeFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('MarinerRoutes', () => {
+  const routes = {
+    'vr-app': { home: '/vr', item: '/vr/item/:id' },
+    'def-app': {
+      product: '/def/p/:id/:tab?',
+      files: '/def/files/:path*',
+      docs: '/def/docs/:slug+',
+      'post-it': '/:post-id',
+    },
+  }
+
+  it("types each pattern's params as ParamsOf does: :name and :name+ required, ? and * optional", () => {
+    expect(routeParamsType('/')).toBe('{}')
+    expect(routeParamsType('/shop')).toBe('{}')
+    expect(routeParamsType('/shop/:id')).toBe('{ id: string }')
+    expect(routeParamsType('/shop/:id/reviews/:page?')).toBe('{ id: string; page?: string }')
+    expect(routeParamsType('/files/:path*')).toBe('{ path?: string }')
+    expect(routeParamsType('/docs/:slug+')).toBe('{ slug: string }')
+    expect(routeParamsType('/:post-id')).toBe("{ 'post-id': string }")
+  })
+
+  it("is a global interface of 'app:name' entries, the apps in name order, each pattern in a doc comment", () => {
+    expect(routesBlock(routes)).toBe(
+      [
+        "/** Each app's routes by 'app:name', with their params: mariner-fe/helm's helm(key), useHelm(key), href, navigate and HelmLink check them */",
+        'interface MarinerRoutes {',
+        '  /** /def/p/:id/:tab? */',
+        "  'def-app:product': { id: string; tab?: string }",
+        '  /** /def/files/:path* */',
+        "  'def-app:files': { path?: string }",
+        '  /** /def/docs/:slug+ */',
+        "  'def-app:docs': { slug: string }",
+        '  /** /:post-id */',
+        "  'def-app:post-it': { 'post-id': string }",
+        '  /** /vr */',
+        "  'vr-app:home': {}",
+        '  /** /vr/item/:id */',
+        "  'vr-app:item': { id: string }",
+        '}',
+      ].join('\n'),
+    )
+    expect(routesBlock({})).toBe('')
+    // A comment never ends inside a pattern; a quote in a name is escaped
+    expect(routesBlock({ a: { "it's": '/:rest*/x' } })).toContain(
+      "  /** /:rest*\\/x */\n  'a:it\\'s': { rest?: string }",
+    )
+  })
+
+  it('replaces the routes block where it is, adds one at the end, removes it when no app routes', () => {
+    const blocks = "declare module 'navigator:app1' {\n\n  export const x: string;\n}"
+    const first = withRoutesBlock(blocks, routesBlock(routes))
+    expect(first).toBe(`${blocks}\n${routesBlock(routes)}`)
+    const next = withRoutesBlock(first, routesBlock({ 'vr-app': { home: '/vr' } }))
+    expect(next).toBe(`${blocks}\n${routesBlock({ 'vr-app': { home: '/vr' } })}`)
+    expect(withRoutesBlock(next, '')).toBe(blocks)
+    expect(withRoutesBlock('', routesBlock(routes))).toBe(routesBlock(routes))
+    expect(withRoutesBlock(blocks, '')).toBe(blocks)
+  })
+
+  it('sail generate: after the module blocks and MarinerIslands; JavaScript apps alone still write their routes', async () => {
+    vi.mocked(fs.readdir).mockResolvedValue([{ name: 'app1', isDirectory: () => true }] as never)
+    vi.mocked(fs.access).mockResolvedValue(undefined)
+    vi.mocked(fs.readFile).mockResolvedValue('export declare const navigator: Navigator;')
+    await generateMarinerTypeFile(() => {}, { routes })
+    const content = vi.mocked(fs.writeFile).mock.calls[0][1] as string
+    expect(content.endsWith(routesBlock(routes))).toBe(true)
+    expect(content.indexOf('interface MarinerRoutes')).toBeGreaterThan(content.indexOf('interface MarinerIslands'))
+
+    // No TypeScript app: the routes alone; with keep (sail dev), nothing generated writes nothing
+    vi.mocked(fs.writeFile).mockClear()
+    vi.mocked(fs.readdir).mockResolvedValue([])
+    expect(await generateMarinerTypeFile(() => {}, { routes })).toMatchObject({ apps: [] })
+    expect(vi.mocked(fs.writeFile).mock.calls[0][1]).toBe(routesBlock(routes))
+    vi.mocked(fs.writeFile).mockClear()
+    expect(await generateMarinerTypeFile(() => {}, { routes, keep: ['app1'] })).toBeNull()
+    expect(await generateMarinerTypeFile(() => {}, {})).toBeNull()
+    expect(fs.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('sail dev: writes the routes block again, the rest of the file as it is; nothing when it is the same', async () => {
+    const blocks = "declare module 'navigator:app1' {\n\n  export const x: string;\n}"
+    vi.mocked(fs.readFile).mockResolvedValueOnce(blocks)
+    expect(await writeRoutesBlock(routes, '/repo/.mariner/mariner.d.ts')).toBe('/repo/.mariner/mariner.d.ts')
+    expect(vi.mocked(fs.writeFile).mock.calls[0]).toEqual([
+      '/repo/.mariner/mariner.d.ts',
+      `${blocks}\n${routesBlock(routes)}`,
+    ])
+    vi.mocked(fs.readFile).mockResolvedValueOnce(`${blocks}\n${routesBlock(routes)}`)
+    expect(await writeRoutesBlock(routes, '/repo/.mariner/mariner.d.ts')).toBeNull()
+    expect(fs.writeFile).toHaveBeenCalledOnce()
+    // No file yet: one with the routes alone
+    vi.mocked(fs.readFile).mockRejectedValueOnce(new Error('ENOENT'))
+    await writeRoutesBlock(routes, '/repo/.mariner/mariner.d.ts')
+    expect(vi.mocked(fs.writeFile).mock.calls[1][1]).toBe(routesBlock(routes))
   })
 })

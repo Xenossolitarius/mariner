@@ -119,6 +119,11 @@ export type GenerateTypesOptions = ServerOptions & {
    * Default: `.mariner/` in the working directory, combined into `.mariner/mariner.d.ts`
    */
   typesDir?: string
+  /**
+   * Every app's named routes for the file's `MarinerRoutes` (`sail dev`: its scans, kept current). Default: read from
+   * the source of the apps given (`projects`), JavaScript apps too
+   */
+  routes?: () => Promise<Record<string, Record<string, string>>>
 }
 
 /** The selected apps by group: `fleetGroups`, or one isolated group per app */

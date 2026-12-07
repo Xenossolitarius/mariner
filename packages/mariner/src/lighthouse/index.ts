@@ -1,14 +1,22 @@
 // `mariner-fe/lighthouse`: the page-wide store and event hub every app on the page shares, whatever its framework.
 // Built into one module importing nothing (alien-signals bundled in), like the island runtime. Every app bundles
 // a copy, so the first copy used installs its runtime at `globalThis[Symbol.for('mariner.lighthouse')]` and every
-// later one uses that one: one graph, one set of slices and listeners per page. Nothing happens on import: the
+// later one uses that one: one graph, one set of beacons and listeners per page. Nothing happens on import: the
 // runtime is installed by the first call
 import { createRuntime, PROTOCOL, VERSION } from './runtime'
 import type { Lighthouse, LighthouseRuntime } from './types'
 
 export type {
+  ActionArgs,
+  ActionMethods,
   AppCount,
+  Beacon,
+  BeaconActions,
+  BeaconInfo,
+  BeaconMember,
+  BeaconOptions,
   Computed,
+  DefinedActions,
   EventMeta,
   Inspector,
   Lighthouse,
@@ -16,16 +24,16 @@ export type {
   LighthouseErrorInfo,
   LighthouseRuntime,
   LogEntry,
+  NoActions,
   PayloadArgs,
   PersistOptions,
   Readable,
-  Slice,
-  SliceInfo,
-  SliceOptions,
+  StateBeacon,
   Stop,
   SyncOptions,
   UndeclaredEvent,
   UndeclaredKey,
+  ValueOf,
 } from './types'
 
 /** Where the page's runtime is: the same key in every copy */
@@ -63,6 +71,7 @@ const delegate =
   (...args: unknown[]) =>
     (api()[name] as Call)(...args)
 
+export const defineBeacon = delegate('defineBeacon') as Lighthouse['defineBeacon']
 export const lighthouse = delegate('lighthouse') as Lighthouse['lighthouse']
 export const computed = delegate('computed') as Lighthouse['computed']
 export const effect = delegate('effect') as Lighthouse['effect']
@@ -70,17 +79,16 @@ export const batch = delegate('batch') as Lighthouse['batch']
 export const untracked = delegate('untracked') as Lighthouse['untracked']
 export const emit = delegate('emit') as Lighthouse['emit']
 export const on = delegate('on') as Lighthouse['on']
-export const persist = delegate('persist') as Lighthouse['persist']
-export const sync = delegate('sync') as Lighthouse['sync']
 
-/** The page's slices and its log (see {@link Inspector}); the first call starts recording */
+/** The page's beacons and its log (see {@link Inspector}); the first call starts recording */
 export const inspect = () => installed().inspect()
 
 /**
- * Lighthouse attributed to `app`: the same functions, the same slices and events, with what it does named after
- * the app (its writes and emits, the slices it creates or claims with `owner: true`, its effects, computeds,
- * subscriptions and listeners: their errors, `inspect()`). A slice owned by `app` refuses another app's writes.
- * One object per app. null: the page's, unattributed (what the plain exports use). The bindings
- * (`mariner-fe/lighthouse/vue`, `/react`) attribute through the mount's app on their own
+ * Lighthouse attributed to `app`: the same functions, the same beacons and events, with what it does named after
+ * the app (its definitions, writes, action calls and emits, its effects, computeds, subscriptions and listeners:
+ * their errors, `inspect()`). A beacon owned by apps other than `app` refuses its `set`. One object per app. null:
+ * the page's, unattributed (what the plain exports use). In a Mariner build an app's own imports of
+ * `mariner-fe/lighthouse` are already its; the bindings (`mariner-fe/lighthouse/vue`, `/react`) attribute through
+ * the mount's app on their own
  */
 export const forApp = (app: string | null): Lighthouse => installed().forApp(app)

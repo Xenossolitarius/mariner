@@ -1,14 +1,29 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import type { Computed, LighthouseRuntime, Slice } from './index'
+import type { Beacon, Computed, LighthouseRuntime } from './index'
+import { defineBeacon } from './index'
+
+type TypedItem = { id: number }
+
+/** A beacon as an app defines it, for the types: `typeof typedCart` is what `MarinerState` declares */
+const typedCart = () =>
+  defineBeacon('typed:cart', {
+    initial: { items: [] as string[] },
+    owner: 'app1',
+    actions: {
+      add: (cart, item: string) => ({ items: [...cart.items, item] }),
+      clear: () => ({ items: [] as string[] }),
+    },
+  })
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- what an app writes
   interface MarinerState {
-    'typed:cart': { items: string[] }
+    'typed:cart': ReturnType<typeof typedCart>
+    'typed:count': number
   }
   // oxlint-disable-next-line typescript/consistent-type-definitions -- what an app writes
   interface MarinerEvents {
-    'typed:added': { id: number }
+    'typed:added': TypedItem
     'typed:cleared': void
   }
 }
@@ -39,20 +54,21 @@ describe('one graph per page, whatever bundled each app', () => {
     expect(holder[RUNTIME]).toMatchObject({ protocol: 1, version: expect.any(String) })
   })
 
-  it('two copies of the module share one graph: a computed in one tracks a slice set through the other', async () => {
+  it('two copies of the module share one graph: a computed in one tracks a beacon written through the other', async () => {
     const first = await copy()
     const second = await copy()
     expect(second).not.toBe(first)
 
-    const total = first.computed(() => (first.lighthouse<number>('n').get() ?? 0) * 10)
+    const total = first.computed(() => (first.lighthouse<number | undefined>('n').get() ?? 0) * 10)
     const seen: number[] = []
     first.effect(() => {
       seen.push(total.get())
     })
-    second.lighthouse('n', () => 1)
-    second.lighthouse<number>('n').set(2)
+    const n = second.defineBeacon('n', { initial: 1, actions: { inc: (n) => n + 1 } })
+    first.lighthouse<number, { inc: (n: number) => number }>('n').inc()
 
     expect(seen).toEqual([0, 10, 20])
+    expect(n.get()).toBe(2)
     expect(first.inspect()).toBe(second.inspect())
     // The events too
     const heard = vi.fn()
@@ -63,10 +79,10 @@ describe('one graph per page, whatever bundled each app', () => {
 
   it('a copy loaded after the runtime was installed uses it; forApp attributes through it', async () => {
     const first = await copy()
-    first.lighthouse('n', () => 0)
+    first.defineBeacon('n', { initial: 0 })
     const second = await copy()
     second.forApp('app2').lighthouse<number>('n').set(5)
-    expect(first.inspect().slices()).toEqual([expect.objectContaining({ key: 'n', value: 5, writer: 'app2' })])
+    expect(first.inspect().beacons()).toEqual([expect.objectContaining({ key: 'n', value: 5, writer: 'app2' })])
   })
 
   it('a runtime of another protocol: warns once and keeps a store of its own', async () => {
@@ -75,7 +91,7 @@ describe('one graph per page, whatever bundled each app', () => {
     Object.assign(holder, { [RUNTIME]: other })
     const lighthouse = await copy()
 
-    lighthouse.lighthouse('n', () => 1)
+    lighthouse.defineBeacon('n', { initial: 1 })
     lighthouse.lighthouse<number>('n').set(2)
 
     expect(warn).toHaveBeenCalledTimes(1)
@@ -87,21 +103,44 @@ describe('one graph per page, whatever bundled each app', () => {
 })
 
 describe('types', () => {
-  it('a key MarinerState declares is typed; any other takes an explicit type or is unknown', async () => {
-    const { lighthouse, computed, emit, on, forApp } = await copy()
+  it('a key MarinerState declares is its beacon (typeof a definition: the value and the actions, or a value)', async () => {
+    const { lighthouse, computed, defineBeacon, emit, on, forApp } = await copy()
     // Never called: the types are the test
     const types = () => {
-      expectTypeOf(lighthouse('typed:cart')).toEqualTypeOf<Slice<{ items: string[] } | undefined>>()
-      expectTypeOf(lighthouse('typed:cart', () => ({ items: [] }))).toEqualTypeOf<Slice<{ items: string[] }>>()
-      // @ts-expect-error a declared key takes its declared type
-      lighthouse('typed:cart', () => 42)
-      expectTypeOf(lighthouse('undeclared')).toEqualTypeOf<Slice<unknown>>()
-      expectTypeOf(lighthouse<number>('undeclared')).toEqualTypeOf<Slice<number | undefined>>()
-      expectTypeOf(lighthouse('undeclared', () => 'x')).toEqualTypeOf<Slice<string>>()
-      const key: string = 'dynamic'
-      expectTypeOf(lighthouse(key, () => 1)).toEqualTypeOf<Slice<number>>()
-      expectTypeOf(forApp('app1').lighthouse('typed:cart')).toEqualTypeOf<Slice<{ items: string[] } | undefined>>()
+      const cart = lighthouse('typed:cart')
+      expectTypeOf(cart).toEqualTypeOf<ReturnType<typeof typedCart>>()
+      expectTypeOf(cart.get()).toEqualTypeOf<{ items: string[] }>()
+      expectTypeOf(cart.add).toEqualTypeOf<(item: string) => boolean>()
+      expectTypeOf(cart.clear).toEqualTypeOf<() => boolean>()
+      expectTypeOf(cart.owners).toEqualTypeOf<readonly string[] | null>()
+      // @ts-expect-error the action's argument
+      cart.add(1)
+      // @ts-expect-error no such action
+      cart.reset()
+      expectTypeOf(lighthouse('typed:count')).toEqualTypeOf<Beacon<number>>()
+      expectTypeOf(forApp('app1').lighthouse('typed:cart').get()).toEqualTypeOf<{ items: string[] }>()
+      expectTypeOf(lighthouse('undeclared')).toEqualTypeOf<Beacon<unknown>>()
+      expectTypeOf(lighthouse<number>('undeclared').get()).toEqualTypeOf<number>()
+      expectTypeOf(lighthouse<number, { inc: (n: number, by: number) => number }>('undeclared').inc).toEqualTypeOf<
+        (by: number) => boolean
+      >()
       expectTypeOf(computed(() => 1)).toEqualTypeOf<Computed<number>>()
+
+      // defineBeacon: the value from `initial`, each action's current value from it too
+      const theme = defineBeacon('undeclared:theme', { initial: 'light' as 'light' | 'dark' })
+      expectTypeOf(theme).toEqualTypeOf<Beacon<'light' | 'dark'>>()
+      const count = defineBeacon('undeclared:count', {
+        initial: 0,
+        actions: { add: (n, by: number) => n + by, reset: () => 0 },
+      })
+      expectTypeOf(count.add).toEqualTypeOf<(by: number) => boolean>()
+      expectTypeOf(count.reset).toEqualTypeOf<() => boolean>()
+      // @ts-expect-error an action returns the next value
+      defineBeacon('x', { initial: 0, actions: { wrong: () => 'text' } })
+      // @ts-expect-error an action may not be named like a member
+      defineBeacon('x', { initial: 0, actions: { set: (n: number) => n } })
+      // @ts-expect-error owners are app names
+      defineBeacon('x', { initial: 0, owner: true })
 
       emit('typed:added', { id: 1 })
       // @ts-expect-error the declared payload
@@ -109,7 +148,7 @@ describe('types', () => {
       emit('typed:cleared')
       emit('undeclared', { any: 'thing' })
       on('typed:added', (payload, meta) => {
-        expectTypeOf(payload).toEqualTypeOf<{ id: number }>()
+        expectTypeOf(payload).toEqualTypeOf<TypedItem>()
         expectTypeOf(meta.app).toEqualTypeOf<string | null>()
       })
       on('undeclared', (payload) => expectTypeOf(payload).toEqualTypeOf<unknown>())

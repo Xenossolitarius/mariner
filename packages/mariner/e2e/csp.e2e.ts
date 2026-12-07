@@ -14,18 +14,18 @@ const BUILD = 'http://localhost:4173'
 const DEV = 'http://localhost:3000'
 
 /**
- * A page served with the policy (as a header) at `{origin}/__csp.html`: the nonce meta tag (unless `meta` is
- * false), a recorder of policy violations, then `head` and `body`. No inline style attribute anywhere: the
- * policy blocks those
+ * A page served with the policy (as a header) at `{origin}{path}` (`/__csp.html` by default): the nonce meta tag
+ * (unless `meta` is false), a recorder of policy violations, then `head` and `body`. No inline style attribute
+ * anywhere: the policy blocks those
  */
 const open = async (
   page: Page,
   origin: string,
   head: string,
   body: string,
-  { meta = true, policy = POLICY }: { meta?: boolean; policy?: string } = {},
+  { meta = true, policy = POLICY, path = '/__csp.html' }: { meta?: boolean; policy?: string; path?: string } = {},
 ) => {
-  const url = `${origin}/__csp.html`
+  const url = `${origin}${path}`
   const html = `<!doctype html>
     <html>
       <head>
@@ -80,6 +80,9 @@ const MOUNT_APPS = `<script type="module" nonce="${NONCE}">
 
 const APP_DIVS = '<div id="app1"></div><div id="app3"></div>'
 
+/** The page's Lighthouse runtime, as far as the test sets a beacon through it */
+type LighthouseRuntime = { forApp(app: string): { lighthouse(key: string): { set(value: unknown): void } } }
+
 /** The host page on Lighthouse: a nonced module importing `mariner-fe/lighthouse` by the map's name */
 const CART_LOG = `<p id="cart-log"></p>
 <script type="module" nonce="${NONCE}">
@@ -104,13 +107,60 @@ test.describe('a strict Content Security Policy (nonce, strict-dynamic)', () => 
     expect(await logoPadding(page, '#app1')).toBe('24px')
     expect(await logoPadding(page, '#app3')).toBe('24px')
     // Lighthouse under the policy: app1 adds, app3 follows, the page's module hears it by name
+    const count = page.locator('#app3 [data-testid="cart-count"]')
     await page.locator('#app1 [data-product="compass"]').click()
-    await expect(page.locator('#app3 [data-testid="cart-count"]')).toHaveText('1')
+    await expect(count).toHaveText('1')
     await expect(page.locator('#cart-log')).toHaveText('app1 added Compass')
+    // app3 empties the cart through app1's action (`clear`)
+    await page.locator('#app3').getByRole('button', { name: 'Clear cart' }).click()
+    await expect(count).toHaveText('0')
+    await page.locator('#app1 [data-product="lantern"]').click()
+    await expect(count).toHaveText('1')
+    // A set by app3 stays refused: reported (production: not thrown), the cart as it was
+    const refused = await page.evaluate(() => {
+      const infos: unknown[] = []
+      const listen = (event: Event) => infos.push((event as CustomEvent<{ info?: string }>).detail.info)
+      document.addEventListener('mariner:error', listen)
+      const runtime = (globalThis as unknown as Record<symbol, LighthouseRuntime>)[Symbol.for('mariner.lighthouse')]
+      runtime.forApp('app3').lighthouse('cart').set([])
+      document.removeEventListener('mariner:error', listen)
+      return infos
+    })
+    expect(refused).toEqual(['owner'])
+    await expect(count).toHaveText('1')
     // The map and the apps' styles went in with the nonce
     expect(await page.locator('script[type="importmap"]').evaluate((map) => (map as HTMLScriptElement).nonce)).toBe(
       NONCE,
     )
+    expect(await violations(page)).toEqual([])
+    expect(messages).toEqual([])
+  })
+
+  test('a linked build: Helm (its View Transition, the focus, the announcer) across two apps', async ({ page }) => {
+    const messages = cspMessages(page)
+    await open(
+      page,
+      BUILD,
+      `<script src="${BUILD}/importmap.js" nonce="${NONCE}"></script>
+      <script type="module" nonce="${NONCE}">
+        const [{ navigator: catalog }, { navigator: orders }] = await Promise.all([
+          import('navigator:catalog'),
+          import('navigator:orders'),
+        ])
+        catalog.mount('#catalog')
+        orders.mount('#orders')
+      </script>`,
+      '<div id="catalog"></div><div id="orders"></div>',
+      { path: '/catalog' },
+    )
+
+    await expect(page.locator('#catalog h1')).toHaveText('Catalog', { timeout: 15000 })
+    await page.locator('#catalog').getByRole('link', { name: 'Your orders' }).click()
+    await expect(page.locator('#orders h1')).toHaveText('Your orders')
+    await expect(page.locator('#catalog > *')).toHaveCount(0)
+    expect(new URL(page.url()).pathname).toBe('/orders')
+    // The announcer's region, styled through the CSSOM (a style attribute would be refused)
+    await expect(page.locator('[data-mariner-announcer]')).toHaveCSS('position', 'absolute')
     expect(await violations(page)).toEqual([])
     expect(messages).toEqual([])
   })

@@ -127,7 +127,7 @@ export const createPreviewHandler = (options: PreviewHandlerOptions): PreviewHan
   /** The template's HTML; null without one (the built-in page) */
   const readTemplate = () => fs.promises.readFile(template, 'utf8').catch(() => null)
 
-  const page = async (req: http.IncomingMessage, res: http.ServerResponse, apps: string[] | null) => {
+  const page = async (req: http.IncomingMessage, res: http.ServerResponse, apps: string[] | null, base: string) => {
     watchTemplate()
     const available = options.apps()
     const unknown = (apps ?? []).filter((app) => !available.includes(app))
@@ -140,6 +140,7 @@ export const createPreviewHandler = (options: PreviewHandlerOptions): PreviewHan
     const rendered = renderPreviewPage({
       root,
       apps: apps ?? available.filter((app) => options.mounts?.(app) ?? true),
+      helmBase: base,
       available,
       mode: options.mode,
       importMap: options.importMap(),
@@ -211,7 +212,7 @@ export const createPreviewHandler = (options: PreviewHandlerOptions): PreviewHan
       const failed = () => res.headersSent || res.writeHead(500).end()
       switch (route.type) {
         case 'page':
-          page(req, res, route.apps).catch(failed)
+          page(req, res, route.apps, route.base).catch(failed)
           break
         case 'events':
           events(req, res)

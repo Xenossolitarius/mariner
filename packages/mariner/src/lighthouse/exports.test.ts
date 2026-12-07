@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { LIGHTHOUSE_EXPORTS, LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from './exports'
+import { BEACON_MEMBERS, LIGHTHOUSE_EXPORTS, LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from './exports'
 import * as core from './index'
-import { PROTOCOL } from './runtime'
+import { MEMBERS, PROTOCOL } from './runtime'
 
 describe('what the server and the overlay know of the core', () => {
   it("LIGHTHOUSE_EXPORTS are the core's run-time exports, sorted (an app's facade re-exports each)", () => {
@@ -14,5 +14,9 @@ describe('what the server and the overlay know of the core', () => {
     core.lighthouse('exports:probe')
     const installed = (globalThis as Record<symbol, { protocol?: number } | undefined>)[Symbol.for(LIGHTHOUSE_GLOBAL)]
     expect(installed?.protocol).toBe(PROTOCOL)
+  })
+
+  it("BEACON_MEMBERS are the runtime's beacon members (the names no action takes, no call of which is an action)", () => {
+    expect([...BEACON_MEMBERS]).toEqual(MEMBERS)
   })
 })

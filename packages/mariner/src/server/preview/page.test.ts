@@ -91,6 +91,7 @@ describe('renderPreviewPage', () => {
     expect(configOf(html)).toEqual({
       mode: 'dev',
       base: '/_preview',
+      helmBase: '/_preview/app1,app3',
       apps: ['app1', 'app3'],
       available: ['app1', 'app2', 'app3'],
     })
@@ -108,6 +109,7 @@ describe('renderPreviewPage', () => {
       mode: 'serve',
       importMap: false,
       template,
+      helmBase: '/live/_preview/@all',
     })
     expect(placeholder).toBe(true)
     expect(html).toContain(
@@ -116,7 +118,7 @@ describe('renderPreviewPage', () => {
     )
     expect(html).toContain('<img src="/live/_preview/@host/logo.svg">')
     expect(html).toContain('</header>\n<mariner-island id="mariner-preview-app1-1" name="app1"')
-    expect(configOf(html)).toMatchObject({ mode: 'serve', base: '/live/_preview' })
+    expect(configOf(html)).toMatchObject({ mode: 'serve', base: '/live/_preview', helmBase: '/live/_preview/@all' })
   })
 
   it('a template without a placeholder: the islands at the end of <body>, and placeholder false', () => {

@@ -1,5 +1,6 @@
 import type { CargoMode } from '../../config/cargo'
 import type { NavigatorImports } from '../check/imports'
+import type { HelmUsage } from '../helm/types'
 import type { LighthouseUsage } from '../lighthouse/usage'
 import type { LinkMode } from '../link/types'
 import type { SharedUsage } from '../shared/types'
@@ -49,16 +50,25 @@ export type AppManifest = {
    */
   imports?: NavigatorImports
   /**
-   * Dependencies this app loads from `/_shared/` instead of bundling (Lighthouse's core, `mariner-fe@{line}`, when
-   * its modules import `mariner-fe/lighthouse`, directly or through a binding)
+   * Dependencies this app loads from `/_shared/` instead of bundling (Lighthouse's and Helm's cores,
+   * `mariner-fe@{line}`, when its modules import `mariner-fe/lighthouse` or `mariner-fe/helm`, directly or through a
+   * binding or a history)
    */
   shared: Record<string, SharedUsage>
   /**
-   * What the app's code does with Lighthouse: the slices it creates, reads and owns, the events it emits and listens
-   * to, read from its source (`sail check` compares the apps'). Absent: it names no slice and no event (or it was
-   * built before Mariner recorded them)
+   * What the app's code does with Lighthouse, read from its source (`sail check` compares the apps'): the beacons it
+   * defines (owners, action names, a JSON-literal `initial`), reads and whose actions it calls, the events it emits
+   * and listens to. Absent: it names no beacon and no event (or it was built before Mariner recorded them)
    */
   lighthouse?: LighthouseUsage
+  /**
+   * What the app's code does with Helm, read from its source: its route tables (`tables`: vue-router's, React
+   * Router's, `helm`'s; the import maps carry them for the page, `window.__MARINER__.helm.routes`), what the build
+   * could not read of them (`unread`), and the routes it links to by name (`links`: `href`, `navigate`, `HelmLink`
+   * with `'app:name'`, with the param keys each gives). Absent: the app declares no route the build saw and links to
+   * none (or it was built before Mariner recorded them)
+   */
+  helm?: HelmUsage
   /**
    * How the app's cargo is delivered: in the code by the build (`build`), as `cargo-data.js` per request
    * (`runtime`), in `navigator.js` per request (`inline`), or not at all (null: no `cargo.ts`)

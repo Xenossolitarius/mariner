@@ -4,6 +4,7 @@ The page-wide store and event hub: `mariner-fe/lighthouse` (the core), `mariner-
 
 ```ts
 import {
+  defineBeacon,
   lighthouse,
   computed,
   effect,
@@ -11,8 +12,6 @@ import {
   untracked,
   emit,
   on,
-  persist,
-  sync,
   inspect,
   forApp,
 } from 'mariner-fe/lighthouse'
@@ -22,44 +21,78 @@ import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/react'
 
 In an app built by Mariner, the core's functions are attributed to the app (the build binds them to its name); on the host page, through the import map, they are the page's (unattributed, `app: null`).
 
+## defineBeacon
+
+```ts
+function defineBeacon<T, A extends BeaconActions<T>>(
+  key: string,
+  options: BeaconOptions<T, A>,
+): Beacon<T, DefinedActions<T, A>>
+
+type BeaconOptions<T, A> = {
+  initial: T
+  owner?: string | readonly string[]
+  persist?: 'local' | 'session' | PersistOptions
+  sync?: boolean | SyncOptions
+  actions?: A // no key named like a Beacon member
+}
+
+type BeaconActions<T> = Record<string, (current: T, ...args: never) => T>
+type PersistOptions = { storage: 'local' | 'session'; key?: string }
+type SyncOptions = { channel?: string }
+```
+
+Defines the beacon `key` and returns it. `T` comes from `initial` (`[] as CartItem[]`), and each action's `current` is a `T`.
+
+- `initial`: the value until something else is written (a value, not a factory). Written as the definer's (`source: 'init'`) unless the beacon has a value written already. A JSON literal (or a module-level `const` of one, through `as` and `satisfies`) is read by the build into the manifest and carried by the import maps ([`window.__MARINER__.lighthouse`](#the-import-maps-notes)).
+- `owner`: the apps that may `set` and `update` it, one name or a list (sorted, without repeats); the page always may. Omitted (`owners: null`): anyone may.
+- `actions`: `(current, ...args) => next`, each a method of the beacon for every app ([`Beacon`](#beacon)).
+- `persist`: the value stored as JSON in `localStorage` (`'local'`) or `sessionStorage` (`'session'`), under `mariner-lighthouse:{key}` or `{ storage, key }`: a stored value is set when the beacon is defined, then each change is stored (`undefined` removes it). A value JSON would change (a `Map`, `Date`, class, function, `NaN`, bigint, a cycle), a storage error or stored text that is not JSON is reported (`info: 'persist'`), not stored.
+- `sync`: each change shared with the page's other tabs over a `BroadcastChannel` (`mariner-lighthouse:{key}` or `{ channel }`), theirs set here (the last write wins; a value received is not posted back). A value that cannot be cloned is reported (`info: 'sync'`).
+
+The first definition on the page wins: its `initial`, actions, `persist` and `sync`. A later one:
+
+| Who defines it again                                             | What happens                                                               |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| The same app (its module run again: a hot update)                | Its actions and owners replace the first definition's                      |
+| Another app listed in both owner lists, with the same list       | Joins: its action names are added (development warns when they differ)     |
+| Another app: other owners, not among them, or neither has owners | Refused: a `mariner:error` with `info: 'owner'`, the first definition kept |
+| The page (`app: null`)                                           | Joins (development warns when the actions differ)                          |
+
+The first definition is refused the same way (and still made) when its app is not among its own owners. The returned beacon is the calling app's handle either way.
+
 ## lighthouse
 
 ```ts
-function lighthouse<K extends keyof MarinerState>(
-  key: K,
-  init: () => MarinerState[K],
-  options?: SliceOptions,
-): Slice<MarinerState[K]>
-function lighthouse<K extends keyof MarinerState>(
-  key: K,
-  init?: () => MarinerState[K],
-  options?: SliceOptions,
-): Slice<MarinerState[K] | undefined>
-function lighthouse<T = unknown>(key: string, init: () => T, options?: SliceOptions): Slice<T>
-function lighthouse<T = unknown>(key: string, init?: () => T, options?: SliceOptions): Slice<T | undefined>
+function lighthouse<K extends keyof MarinerState>(key: K): StateBeacon<K>
+function lighthouse<T = unknown, A = NoActions>(key: string): Beacon<T, A> // a key MarinerState does not declare
 
-type SliceOptions = { owner?: true | string }
+type StateBeacon<K> = MarinerState[K] extends Beacon ? MarinerState[K] : Beacon<MarinerState[K]>
 ```
 
-The slice `key`, the same one for every app on the page. It is created on the first call (value `undefined`); `init` runs (untracked) only while the slice has no value: the first app to give one wins. A key declared in [`MarinerState`](#marinerstate-and-marinerevents) has its declared type and takes no other; any other key takes the explicit type or is `unknown`.
+The beacon `key`, the same one for every app on the page, whichever app asks and whether or not it is defined yet. Before a definition it holds the `initial` the page's import map carries for the key (`window.__MARINER__.lighthouse.initial`), else `undefined`, and has a method for each action the map names (calling one returns `false`). A key declared in [`MarinerState`](#marinerstate-and-marinerevents) is typed by its declaration: `typeof cart` gives the beacon with its actions, a value type a beacon without actions. Any other key takes explicit types or is `unknown`.
 
-`owner`: `true` claims the slice for the calling app, a string for the app named. Once owned, a write from another app is refused (the value stays; a [`mariner:error`](#errors) with `info: 'owner'`; development also throws it); the page's writes are not. A second, different claim is reported and ignored.
-
-### Slice
+### Beacon
 
 ```ts
-type Slice<T> = {
+type Beacon<T, A = NoActions> = {
   readonly key: string
-  readonly owner: string | null
+  readonly owners: readonly string[] | null // who may set it; null: anyone
   get(): T // a dependency inside effect/computed
   peek(): T // never a dependency
-  set(value: T): void // notifies when !Object.is(old, new)
+  set(value: T): void // owners and the page; notifies when !Object.is(old, new)
   update(fn: (current: T) => T): void // set(fn(peek())), fn untracked
   subscribe(fn: (value: T) => void): () => void // now, then after each change
-}
+} & { readonly [K in keyof A]: (...args: ActionArgs<A[K]>) => boolean } // the actions
+
+type ValueOf<B> = B extends Readable<infer T> ? T : never
 ```
 
-Shallow: `set` replaces the value; a change inside it notifies no one. In development every value set is deep-frozen (plain objects and arrays).
+One handle per app and key. Shallow: a write replaces the value; a change inside it notifies no one. In development every value written is deep-frozen (plain objects and arrays).
+
+`set`/`update` by an app that is not among `owners` is refused: the value stays, a [`mariner:error`](#errors) with `info: 'owner'`, and in development the call throws. The page's writes (`app: null`) are never refused.
+
+An action method, `beacon.add(item)`, may be called by any app: it runs the definition's action with the current value (untracked) and writes what it returns as the calling app's, logged with the action's name (`action: 'add'`; a call that returns the same value is logged with `same: true` and notifies no one). It returns `true` when it ran, `false` when it did not: no definition on the page yet or no such action in it (development warns), or the action threw (`info: 'action'`, `action` named; the value unchanged). Action names are learned from the definitions and the import map's notes; an action named like a member is skipped (development warns).
 
 ## computed
 
@@ -104,38 +137,29 @@ type EventMeta = { app: string | null; at: number } // the emitter (null: the pa
 
 `emit` calls the event's listeners (a snapshot: a listener added meanwhile hears the next one) with the payload, which is neither stored nor frozen. A `void` payload is optional. A listener's error is a `mariner:error` (`info: 'listener'`, `event`); the others still run.
 
-## persist, sync
-
-```ts
-function persist<T>(slice: Slice<T>, options: { storage: 'local' | 'session'; key?: string }): () => void
-function sync<T>(slice: Slice<T>, options?: { channel?: string }): () => void
-```
-
-`persist` sets the value stored under `key` (default `mariner-lighthouse:{slice key}`, JSON) at once, then stores each change (`undefined` removes it). A value JSON would change (a `Map`, `Date`, class, function, `NaN`, bigint, a cycle), a storage error or stored text that is not JSON is reported (`info: 'persist'`), not stored.
-
-`sync` shares each change with the page's other tabs over a `BroadcastChannel` (default `mariner-lighthouse:{slice key}`) and sets theirs (the last write wins; a value received is not posted back). A value that cannot be cloned is reported (`info: 'sync'`).
-
-Both write through the slice's handle, as its app: call them in the slice's owner.
-
 ## inspect
 
 ```ts
 function inspect(): Inspector
 
 type Inspector = {
-  slices(): SliceInfo[]
+  beacons(): BeaconInfo[]
   log(): LogEntry[] // the last 100, oldest first
-  subscribe(listener: (entry: LogEntry | undefined) => void): () => void // undefined: a slice created or claimed
+  subscribe(listener: (entry: LogEntry | undefined) => void): () => void // undefined: a beacon made or defined
   record(on: boolean): void
   readonly recording: boolean
 }
 
-type SliceInfo = {
+type BeaconInfo = {
   key: string
-  owner: string | null
+  defined: boolean // false: read or called before any app defined it
+  definer?: string | null // the app whose definition won (null: the page)
+  owners: readonly string[] | null
+  actions: string[] // the winning definition's (before one: the map's)
   value: unknown
-  writer?: string | null // who changed it last, and when
+  writer?: string | null // who changed it last, when, and with which action
   at?: number
+  action?: string
   subscribers: AppCount[] // effects and subscriptions reading it, by app
   readers: AppCount[] // computeds reading it, by app
 }
@@ -146,10 +170,12 @@ type LogEntry =
   | {
       type: 'write'
       key: string
-      app: string | null
+      app: string | null // the writer, or the action's caller
       at: number
       changed?: string[]
       source?: 'init' | 'persist' | 'sync'
+      action?: string
+      same?: true // an action call that left the value as it was
     }
   | { type: 'event'; name: string; app: string | null; at: number }
 ```
@@ -163,6 +189,7 @@ function forApp(app: string | null): Lighthouse
 
 type Lighthouse = {
   readonly app: string | null
+  defineBeacon: typeof defineBeacon
   lighthouse: typeof lighthouse
   computed: typeof computed
   effect: typeof effect
@@ -170,61 +197,71 @@ type Lighthouse = {
   untracked: typeof untracked
   emit: typeof emit
   on: typeof on
-  persist: typeof persist
-  sync: typeof sync
   inspect: typeof inspect
 }
 ```
 
-The same API attributed to `app` (`null`: the page): its writes, emits, claims, effects and listeners carry the name. Mariner's builds do this for each app; use it in tests, or in code Mariner does not build that acts for an app.
+The same API attributed to `app` (`null`: the page): its definitions, writes, action calls, emits, effects and listeners carry the name. Mariner's builds do this for each app; use it in tests, or in code Mariner does not build that acts for an app.
 
 ## MarinerState and MarinerEvents
 
 ```ts
 declare global {
   interface MarinerState {
-    cart: CartItem[]
+    cart: typeof cart // the beacon: its value and its actions
+    theme: 'light' | 'dark' // or a value type: a beacon without actions
   }
   interface MarinerEvents {
     'cart:add': CartItem
-    'cart:clear': void
+    'cart:opened': void
   }
 }
 ```
 
-Global interfaces the apps augment: a declared key or event is typed everywhere (and takes no other type); [type generation](../guide/type-generation) carries the blocks to `.mariner/mariner.d.ts`, and [`sail check --types`](../guide/check#lighthouse) compares two apps' declarations of one key.
+Global interfaces the apps augment: a declared key or event is typed everywhere (and takes no other type); [type generation](../guide/type-generation) carries the blocks, and the declarations they name, to `.mariner/mariner.d.ts`, and [`sail check --types`](../guide/check#lighthouse) compares two apps' declarations of one key.
 
 ## Vue: `mariner-fe/lighthouse/vue`
 
 ```ts
-function useLighthouse<K extends keyof MarinerState>(
+function useLighthouse<K extends keyof MarinerState>(key: K): ComputedRef<ValueOf<StateBeacon<K>>>
+function useLighthouse<K extends keyof MarinerState, S>(
   key: K,
-  options?: { init?: () => MarinerState[K]; owner?: true | string },
-): Ref<MarinerState[K] | undefined>
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): ComputedRef<S>
 function useLighthouseEvent<N extends keyof MarinerEvents>(
   name: N,
   listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
 ): () => void
 ```
 
-`useLighthouse` returns a ref (`Ref<MarinerState[K]>` with an `init`; a key not declared takes a type argument): `.value` reads the slice (tracked by Vue), assigning it sets the slice. Both end with the component's (or effect scope's) end; `useLighthouseEvent` also returns the function that removes the listener sooner. Attributed to the app `createVueNavigator` mounted (its `name`), else the page.
+`useLighthouse` returns a read-only ref of the beacon's value, or of `select`'s result (computed again only for another value): `.value` is tracked by Vue. A key not declared takes type arguments (`useLighthouse<Theme>('theme')`). Write through the beacon's actions (`lighthouse(key).add(item)`) or, for its owners, its `set`. Both end with the component's (or effect scope's) end; `useLighthouseEvent` also returns the function that removes the listener sooner. Attributed to the app `createVueNavigator` mounted (its `name`), else the page.
 
 ## React: `mariner-fe/lighthouse/react`
 
 ```ts
-function useLighthouse<K extends keyof MarinerState, S = MarinerState[K] | undefined>(
-  key: K,
-  options?: { init?: () => MarinerState[K]; owner?: true | string; select?: (value: MarinerState[K] | undefined) => S },
-): [S, SetLighthouse<MarinerState[K] | undefined>]
+function useLighthouse<K extends keyof MarinerState>(key: K): ValueOf<StateBeacon<K>>
+function useLighthouse<K extends keyof MarinerState, S>(key: K, select: (value: ValueOf<StateBeacon<K>>) => S): S
 function useLighthouseEvent<N extends keyof MarinerEvents>(
   name: N,
   listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
 ): void
-
-type SetLighthouse<T> = (value: T | ((current: T) => T)) => void
 ```
 
-`useLighthouse` is `useState` for the page (`useSyncExternalStore`): the component renders again when the value, or with `select` the selection, changes (`Object.is`). `set` takes a value or an updater. React hears of a write one microtask later. `useLighthouseEvent` keeps the latest listener without subscribing again. Attributed to the app `createReactNavigator` mounted (its `name`), else the page.
+`useLighthouse` returns the beacon's value, or `select`'s result (`useSyncExternalStore`): the component renders again only when that changes (`Object.is`). React hears of a write one microtask later. A key not declared takes type arguments. Write through the beacon's actions in event handlers. `useLighthouseEvent` keeps the latest listener without subscribing again. Attributed to the app `createReactNavigator` mounted (its `name`), else the page.
+
+## The Import Maps' Notes
+
+Every `importmap.js` (`sail dev`'s, a linked build's, an `--import-map` build's, `sail serve`'s) notes the beacons the apps define, merged into what the page set:
+
+```ts
+window.__MARINER__.lighthouse = {
+  record: true, // sail dev only: log from the page's start
+  initial: { cart: [] }, // each literal initial, by key
+  actions: { cart: ['add', 'clear'] }, // each beacon's action names
+}
+```
+
+`sail dev` reads them from the running apps' sources (each app's navigator and the modules it imports, read again when they change); a build from the live apps' manifests (`lighthouse.defines`: the first app by name with a literal `initial` gives it, the action names are every definer's); `sail serve` from the releases the request runs. A page that set `initial` or `actions` for a key keeps its own.
 
 ## Errors
 
@@ -232,18 +269,19 @@ Lighthouse reports on `document` with the adapters' event, [`mariner:error`](./n
 
 ```ts
 type LighthouseErrorDetail = {
-  app: string | null // the app the callback or write belongs to; null: the page
+  app: string | null // the app the callback, write or action call belongs to; null: the page
   phase: 'lighthouse'
   error: unknown
-  info: 'effect' | 'subscriber' | 'computed' | 'listener' | 'owner' | 'persist' | 'sync' | 'inspect'
-  key?: string // the slice
+  info: 'action' | 'effect' | 'subscriber' | 'computed' | 'listener' | 'owner' | 'persist' | 'sync' | 'inspect'
+  key?: string // the beacon
+  action?: string // the action that threw
   event?: string // the event
   release?: string // the release the app runs, when the page's import map knows it
 }
 ```
 
-`NavigatorErrorDetail` (`mariner-fe/navigator`) is `MountErrorDetail | LighthouseErrorDetail`; `LighthouseErrorDetail` and `LighthouseErrorInfo` are exported by `mariner-fe/navigator` and `mariner-fe/lighthouse`.
+`NavigatorErrorDetail` (`mariner-fe/navigator`) is `MountErrorDetail | LighthouseErrorDetail | HelmErrorDetail` ([Helm's](./helm#errors)); `LighthouseErrorDetail` and `LighthouseErrorInfo` are exported by `mariner-fe/navigator` and `mariner-fe/lighthouse`.
 
 ## Types
 
-Exported by `mariner-fe/lighthouse` (type-only): `Slice`, `Readable`, `Computed`, `SliceOptions`, `EventMeta`, `PayloadArgs`, `PersistOptions`, `SyncOptions`, `Stop`, `Inspector`, `SliceInfo`, `LogEntry`, `AppCount`, `Lighthouse`, `LighthouseRuntime` (what is installed at `globalThis[Symbol.for('mariner.lighthouse')]`: `{ protocol, version, forApp, inspect }`), `LighthouseErrorDetail`, `LighthouseErrorInfo`. The bindings export `UseLighthouseOptions` (and React's `SetLighthouse`).
+Exported by `mariner-fe/lighthouse` (type-only): `Beacon`, `BeaconOptions`, `BeaconActions`, `DefinedActions`, `ActionMethods`, `ActionArgs`, `BeaconMember`, `NoActions`, `StateBeacon`, `ValueOf`, `Readable`, `Computed`, `EventMeta`, `PayloadArgs`, `PersistOptions`, `SyncOptions`, `Stop`, `Inspector`, `BeaconInfo`, `LogEntry`, `AppCount`, `UndeclaredKey`, `UndeclaredEvent`, `Lighthouse`, `LighthouseRuntime` (what is installed at `globalThis[Symbol.for('mariner.lighthouse')]`: `{ protocol, version, forApp, inspect }`), `LighthouseErrorDetail`, `LighthouseErrorInfo`.

@@ -22,7 +22,7 @@ export const EFFECT = 2
 
 type Base = ReactiveNode & { flags: number; app: string | null }
 
-/** A value (a slice's): `pending` is the last one set, `value` the one readers saw, made current when read */
+/** A value (a beacon's): `pending` is the last one set, `value` the one readers saw, made current when read */
 export type SignalNode = Base & { kind: typeof SIGNAL; value: unknown; pending: unknown }
 
 /** A computed: `failed` when its getter threw (`value` is the error then) */

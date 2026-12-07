@@ -3,10 +3,12 @@
 `sail dev` answers a page for every app it runs: the app as an [island](./islands), on a page of its own, with a panel to change its props, add and remove instances, read its cargo and see what failed. No host page to write, and nothing written to disk: the pages are made per request.
 
 ```
-http://localhost:3000/_preview/app1             one app
-http://localhost:3000/_preview?apps=app1,app3   several apps, in that order
-http://localhost:3000/_preview                  every app with a navigator to mount
+http://localhost:3000/_preview/app1        one app
+http://localhost:3000/_preview/app1,app3   several apps, in that order
+http://localhost:3000/_preview/@all        every app with a navigator to mount
 ```
+
+`/_preview` and `/_preview?apps=app1,app3` open the same pages (the address moves to `/_preview/@all` and `/_preview/app1,app3`).
 
 The [dev index page](./dev-server#dev-index-page) links each app's preview, and all of them together. The [ready box](./dev-server#the-dev-console) lists the path (`_preview   /_preview/{app}`).
 
@@ -26,7 +28,7 @@ A preview page is what a host page with islands is, plus the panel. At the top o
 
 Then each app is a `<mariner-island name="app1">` with a "Loading app1…" fallback, as a backend template would write it. Without a [host template](#the-host-template), the islands are in a `<main>` of an otherwise empty page; the page's only CSS is for its own elements, so an app's CSS shows as it is.
 
-The page of every app (`/_preview`) leaves out the apps whose navigator module exports no `navigator` (a library of shared code, such as the playground's `shared`): there is nothing to mount. Each still has its page by name. A name no app has is a 404 that links the apps there are.
+The page of every app (`/_preview/@all`) leaves out the apps whose navigator module exports no `navigator` (a library of shared code, such as the playground's `shared`): there is nothing to mount. Each still has its page by name. A name no app has is a 404 that links the apps there are.
 
 ## The Panel
 
@@ -89,6 +91,10 @@ The template is read on every request. When it changes, or a file it loaded chan
 
 One template for the workspace, not one per app: a page shows several apps at once, and `sail serve --preview` reads only the build, never an app's config.
 
+## Routes
+
+Each preview page is a [page base](./helm#the-page-base) for [Helm](./helm), the page router: its apps' routes match the path below the page's own. `/_preview/catalog,orders/catalog/compass` shows the catalog's page at `/catalog/compass`; a link to `orders:order` goes to `/_preview/catalog,orders/orders/1`, where the orders island renders it, and a reload keeps it. So a preview can open at any page of its apps, and the browser's back and forward move between them. The panel sets the base (`window.__MARINER__.helm.base`) before the island runtime starts.
+
 ## Against a Build
 
 `sail serve --preview` serves the same pages for a build:
@@ -96,7 +102,7 @@ One template for the workspace, not one per app: a page shows several apps at on
 ```bash
 sail build --all
 sail serve --preview
-# http://localhost:3000/_preview
+# http://localhost:3000/_preview/@all
 ```
 
 The islands load the built navigators, with the same template (`mariner.host.html` in the directory `sail serve` runs from) and the same panel. The page loads the build's `importmap.js` first (a linked build's names-only map, or an [`--import-map`](./import-maps) build's), and shows the same times as in `sail dev`. Built React apps need no preamble.
@@ -107,16 +113,19 @@ The islands load the built navigators, with the same template (`mariner.host.htm
 
 Everything is under `/{rootBase}/_preview` (`/mfe/_preview/app1` with `--rootBase mfe`):
 
-| URL                      | What                                                        |
-| ------------------------ | ----------------------------------------------------------- |
-| `/_preview`              | Every app with a navigator to mount, or `?apps=app1,app3`   |
-| `/_preview/{app}`        | One app                                                     |
-| `/_preview/@panel.js`    | The panel's module                                          |
-| `/_preview/@events`      | Server-sent events: `reload` when the host template changes |
-| `/_preview/@host/{path}` | A file of the host template's folder                        |
-| `/_preview/@cargo/{app}` | The app's last cargo run, as JSON                           |
+| URL                       | What                                                             |
+| ------------------------- | ---------------------------------------------------------------- |
+| `/_preview/{app}`         | One app                                                          |
+| `/_preview/{app},{app}`   | These apps, in that order                                        |
+| `/_preview/@all`          | Every app with a navigator to mount                              |
+| `/_preview/{apps}/{path}` | The same page, its apps' routes at `/{path}` ([Routes](#routes)) |
+| `/_preview`               | Every app, or `?apps=app1,app3`: moved to the forms above        |
+| `/_preview/@panel.js`     | The panel's module                                               |
+| `/_preview/@events`       | Server-sent events: `reload` when the host template changes      |
+| `/_preview/@host/{path}`  | A file of the host template's folder                             |
+| `/_preview/@cargo/{app}`  | The app's last cargo run, as JSON                                |
 
-The preview's own URLs start with `@`, which no app name has. `_preview` is a name Mariner keeps, as it keeps `_shared` and `_fleet`: in `sail dev` an app named `_preview` keeps its URLs and hides the previews, and `sail doctor` fails an app named after any of them.
+The preview's own URLs start with `@`, and a page of several apps names them with `,`: no app name has either. `_preview` is a name Mariner keeps, as it keeps `_shared` and `_fleet`: in `sail dev` an app named `_preview` keeps its URLs and hides the previews, and `sail doctor` fails an app named after any of them.
 
 ## Server Rendering
 

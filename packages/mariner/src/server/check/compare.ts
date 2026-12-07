@@ -1,6 +1,8 @@
 import type { BuildWarning } from '../build/events'
+import type { HelmUsage } from '../helm/types'
 import type { LighthouseUsage } from '../lighthouse/usage'
 import { ALL_NAMES, type NavigatorImports } from './imports'
+import type { HelmReport } from './helm'
 import type { LighthouseReport } from './lighthouse'
 import type { TypeCheckReport, TypeProblem, VersionTypes } from './types'
 
@@ -27,10 +29,21 @@ export type AppVersion = {
   types?: VersionTypes
   /** What it does with Lighthouse (the manifest's `lighthouse`); absent: nothing */
   lighthouse?: LighthouseUsage
+  /** The routes it declares and links to by name (the manifest's `helm`); absent: none the build saw */
+  helm?: HelmUsage
 }
 
 /** A release only an override runs (`--all-releases`): never compared with another such release */
 export const isReleaseVersion = (version: string) => version.startsWith('release ')
+
+/**
+ * Two versions of different apps a page may run together, as `compareImports` pairs them: not two deployed ones
+ * (how things are, not what deploying the dist dir changes), not two releases only an override runs
+ */
+export const together = (a: AppVersion, b: AppVersion) =>
+  a.app !== b.app &&
+  !(a.origin === 'deployed' && b.origin === 'deployed') &&
+  !(isReleaseVersion(a.version) && isReleaseVersion(b.version))
 
 /** An app importing names another app's version does not export */
 export type ImportProblem = {
@@ -60,10 +73,19 @@ export type CheckReport = {
   /** `--types`: the names imported whose types changed (each a problem too: `ok` is false) */
   types?: TypeCheckReport
   /**
-   * What the apps do with Lighthouse (`lighthouse.ts`): a slice two apps own is a problem (`ok` is false), a slice
-   * no app creates or an event no app emits a warning. Absent: no version uses Lighthouse
+   * What the apps do with Lighthouse (`lighthouse.ts`): definers that list different owners or define outside them,
+   * a beacon owned by apps none of which defines it, an action called that no definer has are problems (`ok` is
+   * false); a beacon read that no app defines, an event no app emits, definers' different actions warnings. Absent:
+   * no version uses Lighthouse
    */
   lighthouse?: LighthouseReport
+  /**
+   * What the apps declare of routes and link to by name (`helm.ts`): two apps' patterns matching the same URLs, a
+   * link to a route a version of its app does not have or without a param its pattern requires are problems (`ok` is
+   * false); routes that only overlap, a link to a route an app may register at run time, a param no pattern has,
+   * warnings. Absent: no version routes
+   */
+  helm?: HelmReport
 }
 
 /**
@@ -159,7 +181,7 @@ export const IMPORTED_TYPE = (problem: TypeProblem) =>
   `imports ${problem.name} from navigator:${problem.provider}${problem.props ? ' (its props)' : ''}, whose type in ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} is another (sail check --types): ${firstLine(problem.message)}`
 
 /**
- * `sail build --types`: an app it built declares a Lighthouse slice or event with another type than another app
+ * `sail build --types`: an app it built declares a Lighthouse beacon or event with another type than another app
  * (`other`, its version) does
  */
 export const LIGHTHOUSE_TYPE = (problem: TypeProblem, other: 'consumer' | 'provider') =>

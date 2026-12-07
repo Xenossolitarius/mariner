@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mariner Helm</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body {
+        margin: 0 auto;
+        max-width: 40rem;
+        padding: 1rem;
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+      }
+      header nav {
+        display: flex;
+        gap: 1rem;
+      }
+      #navigations {
+        color: #666;
+        font-size: 0.875rem;
+      }
+    </style>
+    <!-- sail dev's import map (navigator:catalog → http://localhost:3000/catalog/navigator.js, mariner-fe/helm, and
+         window.__MARINER__.helm.routes: every running app's routes, so href() knows them before the apps load), with
+         React Fast Refresh's preamble: a classic script, before any module -->
+    <script src="http://localhost:3000/importmap.js"></script>
+  </head>
+  <body>
+    <!-- Served for every path (pnpm client:helm: sirv --single), so a reload of /orders/1 is this page again -->
+    <header>
+      <!-- The host page's links: plain hrefs, which Helm handles once the app is on the page -->
+      <nav>
+        <a href="/catalog">Catalog</a>
+        <a href="/orders">Orders</a>
+        <a href="/help">Help</a>
+        <a id="spyglass">The spyglass</a>
+      </nav>
+      <p id="navigations">Each app renders its pages and nothing at the others' URLs. Pick a page above.</p>
+    </header>
+
+    <main>
+      <div id="catalog"></div>
+      <div id="orders"></div>
+      <div id="help"></div>
+    </main>
+
+    <!-- The host page on Helm, through the map's mariner-fe/helm: the apps' one copy -->
+    <script type="module">
+      import { href } from 'mariner-fe/helm'
+      // A route of an app by name (the shortcut for helm('catalog:item').href(…)): from the map's tables, before the
+      // app has loaded
+      document.querySelector('#spyglass').href = href('catalog:item', { id: 'spyglass' })
+      document.addEventListener('mariner-helm:navigate', ({ detail }) => {
+        const { from, to, type, app, ms } = detail
+        document.querySelector('#navigations').textContent =
+          `${app ?? 'page'}: ${new URL(from).pathname} → ${new URL(to).pathname} (${type}, ${Math.round(ms)} ms)`
+      })
+    </script>
+
+    <!-- The three apps, each mounted once: the URL decides what each of them renders -->
+    <script type="module">
+      const apps = ['catalog', 'orders', 'help']
+      const navigators = await Promise.all(apps.map((app) => import(`navigator:${app}`)))
+      navigators.forEach(({ navigator }, index) => navigator.mount(`#${apps[index]}`))
+    </script>
+  </body>
+</html>

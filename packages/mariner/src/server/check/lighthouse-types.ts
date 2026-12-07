@@ -3,7 +3,7 @@ import { type AppVersion, isReleaseVersion } from './compare'
 import type { TypeProblem, TypeSkip } from './types'
 
 /**
- * `sail check --types`' Lighthouse part: the slices (`MarinerState`) and events (`MarinerEvents`) two apps both
+ * `sail check --types`' Lighthouse part: the beacons (`MarinerState`) and events (`MarinerEvents`) two apps both
  * declare must have types assignable both ways, in every pair of versions a page may run together. Each version's
  * declarations (`navigator-[hash].d.ts`, from `sail build --types`) hold the app's `declare global { interface
  * MarinerState … }` blocks; in the check each version's are its own (the blocks become an exported namespace,

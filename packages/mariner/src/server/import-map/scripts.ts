@@ -1,6 +1,7 @@
 import type { CargoMode } from '../../config/cargo'
 import { FILES } from '../../constants'
 import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
+import { HELM_SPECIFIER } from '../../helm/exports'
 import type { AppManifest } from '../build/manifest'
 import type { OverlayReleases } from '../../preview/shared'
 import type { ReleaseRecord } from '../releases/types'
@@ -8,6 +9,7 @@ import type { SharedPackageBuild } from '../shared/types'
 import { NONCE_LINES, trustedScriptLines } from '../utils/csp'
 import { MAP_TYPE_LINES } from '../utils/import-map-type'
 import type { IslandNote } from '../island-record'
+import type { PageBeacons } from '../lighthouse/page-beacons'
 import { OVERLAY_MARKER, overlaySetup } from './overlay'
 
 export { type IslandNote, islandNoteOf, type IslandRecord, islandRecordOf } from '../island-record'
@@ -63,16 +65,36 @@ export const releaseEntriesOf = (records: Map<string, ReleaseRecord[]>, integrit
  * so a host page (a server template, no bundler) imports the apps' own copy by name
  */
 export const lighthouseEntryOf = (packages: Pick<SharedPackageBuild, 'name' | 'line' | 'entries'>[]) =>
+  coreEntryOf(packages, LIGHTHOUSE_SPECIFIER)
+
+/**
+ * Helm's core as the dir has it (`mariner-fe@2/helm-[hash].js`), as {@link lighthouseEntryOf}: every map
+ * Mariner writes names it `mariner-fe/helm`; null when no app of the dir loads it
+ */
+export const helmEntryOf = (packages: Pick<SharedPackageBuild, 'name' | 'line' | 'entries'>[]) =>
+  coreEntryOf(packages, HELM_SPECIFIER)
+
+/** One of mariner-fe's cores (`specifier`) as the dir has it: the newest line's entry, relative to the shared dir */
+const coreEntryOf = (packages: Pick<SharedPackageBuild, 'name' | 'line' | 'entries'>[], specifier: string) =>
   packages
-    .filter((pkg) => pkg.name === LIGHTHOUSE_PACKAGE && pkg.entries[LIGHTHOUSE_SPECIFIER])
-    .sort((a, b) => b.line.localeCompare(a.line, 'en', { numeric: true }))[0]?.entries[LIGHTHOUSE_SPECIFIER] ?? null
+    .filter((pkg) => pkg.name === LIGHTHOUSE_PACKAGE && pkg.entries[specifier])
+    .sort((a, b) => b.line.localeCompare(a.line, 'en', { numeric: true }))[0]?.entries[specifier] ?? null
+
+/** The line of a names-only or dev map script that maps `specifier` to `path` (relative to the script's dir) */
+const coreImportLines = (specifier: string, path: string | null | undefined) =>
+  path ? [`  imports[${JSON.stringify(specifier)}] = new URL(${JSON.stringify(path)}, dir).href`] : []
 
 /**
  * The line of a names-only or dev map script that maps `mariner-fe/lighthouse` to the core (`path`: relative to
  * the script's dir, `dir` in the script); none without one
  */
-export const lighthouseImportLines = (path: string | null | undefined) =>
-  path ? [`  imports[${JSON.stringify(LIGHTHOUSE_SPECIFIER)}] = new URL(${JSON.stringify(path)}, dir).href`] : []
+export const lighthouseImportLines = (path: string | null | undefined) => coreImportLines(LIGHTHOUSE_SPECIFIER, path)
+
+/** The line that maps `mariner-fe/helm` to Helm's core, as {@link lighthouseImportLines} */
+export const helmImportLines = (path: string | null | undefined) => coreImportLines(HELM_SPECIFIER, path)
+
+/** The apps' route tables for the page (`window.__MARINER__.helm.routes`): app → route name → pattern */
+export type PageRoutes = Record<string, Record<string, string>>
 
 /** Each app's cargo mode, for the page (`window.__MARINER__.cargo`): the apps with a cargo */
 export const cargoModes = (manifests: Pick<AppManifest, 'name' | 'cargo'>[]): Record<string, CargoMode> =>
@@ -146,6 +168,40 @@ const noteCargo = (cargo: Record<string, CargoMode>) =>
       ]
 
 /**
+ * The apps' route tables, for Helm (`window.__MARINER__.helm.routes`, merged into what the page has): it reads them
+ * when it starts, so `href('app:name')` works for an app not on the page. Written only when an app has routes
+ */
+const noteRoutes = (routes: PageRoutes | undefined) =>
+  !routes || Object.keys(routes).length === 0
+    ? []
+    : [
+        `  var routes = ${JSON.stringify(routes)}`,
+        '  var helm = page.helm = page.helm || {}',
+        '  helm.routes = helm.routes || {}',
+        '  Object.keys(routes).forEach(function (app) { helm.routes[app] = routes[app] })',
+      ]
+
+/**
+ * The apps' beacons, for Lighthouse (`window.__MARINER__.lighthouse.initial` and `.actions`, merged into what the
+ * page has, a key the page set kept): what `lighthouse(key)` reads, and the actions its handle has, before the
+ * definer loads. `page`: the variable holding `window.__MARINER__`. Written only when an app defines a beacon
+ */
+export const noteBeacons = (beacons: PageBeacons | undefined, page = 'page') =>
+  !beacons
+    ? []
+    : [
+        `  var beacons = ${JSON.stringify(beacons)}`,
+        `  var lighthouse = ${page}.lighthouse = ${page}.lighthouse || {}`,
+        "  var parts = ['initial', 'actions']",
+        '  parts.forEach(function (part) {',
+        '    var notes = lighthouse[part] = lighthouse[part] || {}',
+        '    Object.keys(beacons[part]).forEach(function (key) {',
+        '      if (!Object.prototype.hasOwnProperty.call(notes, key)) notes[key] = beacons[part][key]',
+        '    })',
+        '  })',
+      ]
+
+/**
  * Overrides (only in a map that takes them): the tester's own choice, `?mariner=app1@pr-123` on the page's
  * URL, kept for the tab in `sessionStorage` (`app1@current` drops one, an empty value or `off` all), among
  * `releases`. Without them the script never reads `?mariner=` or `sessionStorage`
@@ -180,18 +236,22 @@ const overrideClient = () => [
 
 /**
  * The releases part of a script: the server's choice, with `releases` the overrides, then the release each
- * app runs noted for the page (`running`: what the map knows before any override)
+ * app runs noted for the page (`running`: what the map knows before any override), the cargo modes, the routes and
+ * the beacons
  */
 const releaseClient = (
   releases: ReleaseEntries | undefined,
   running: Record<string, string>,
   cargo: Record<string, CargoMode>,
+  { routes, beacons }: Pick<MapPageOptions, 'routes' | 'beacons'>,
 ) => [
   `  var running = ${JSON.stringify(running)}`,
   ...CHOSEN_RELEASES,
   ...(releases ? [`  var releases = ${JSON.stringify(releases)}`, ...overrideClient()] : []),
   ...NOTE_RELEASES,
   ...noteCargo(cargo),
+  ...noteRoutes(routes),
+  ...noteBeacons(beacons),
 ]
 
 /**
@@ -234,6 +294,16 @@ export type MapPageOptions = {
    * app's releases. None: no overlay, the script never reads `?mariner-overlay` or the shortcut
    */
   overlay?: Record<string, OverlayReleases>
+  /**
+   * The apps' route tables (`pageRoutesOf` of their manifests, `sail serve`: of the releases the request runs):
+   * `window.__MARINER__.helm.routes`. None or empty: not noted
+   */
+  routes?: PageRoutes
+  /**
+   * The beacons the apps define (`pageBeaconsOf` of their manifests, `sail serve`: of the releases the request runs):
+   * `window.__MARINER__.lighthouse.initial` and `.actions`. None: not noted
+   */
+  beacons?: PageBeacons
 }
 
 export type NamesOnlyImportMapOptions = MapPageOptions & {
@@ -261,6 +331,8 @@ export type NamesOnlyImportMapOptions = MapPageOptions & {
    * `mariner-fe/lighthouse`, the module the apps' code pins, for a host page's own imports. None: not mapped
    */
   lighthouse?: string | null
+  /** Helm's core, relative to the dir (`_shared/mariner-fe@2/helm-[hash].js`): mapped as `mariner-fe/helm` */
+  helm?: string | null
   /** The dir's URL path (`/{rootBase}/`), used only where `document.currentScript` is not there */
   fallback: string
 }
@@ -277,9 +349,12 @@ export const createNamesOnlyImportMapScript = ({
   running = {},
   cargo = {},
   lighthouse,
+  helm,
   fallback,
   island,
   overlay,
+  routes,
+  beacons,
 }: NamesOnlyImportMapOptions) =>
   [
     NAMES_ONLY_MARKER,
@@ -298,7 +373,8 @@ export const createNamesOnlyImportMapScript = ({
     '  var integrity = null',
     "  apps.forEach(function (app) { imports['navigator:' + app] = appDir(app) + 'navigator.js' })",
     ...lighthouseImportLines(lighthouse),
-    ...releaseClient(releases, running, cargo),
+    ...helmImportLines(helm),
+    ...releaseClient(releases, running, cargo, { routes, beacons }),
     ...noteIsland(island),
     ...insertMap(),
     ...buildOverlay(overlay),
@@ -331,7 +407,7 @@ export const createFullImportMapScript = (
   dirs: Record<string, string> = {},
   running: Record<string, string> = {},
   cargo: Record<string, CargoMode> = {},
-  { island, overlay, root = mapRoot(dirs, '/') }: MapPageOptions & { root?: string } = {},
+  { island, overlay, routes, beacons, root = mapRoot(dirs, '/') }: MapPageOptions & { root?: string } = {},
 ) =>
   [
     ...(releases ? [OVERRIDES_MARKER] : []),
@@ -352,7 +428,7 @@ export const createFullImportMapScript = (
     `  var dirs = ${JSON.stringify(dirs)}`,
     '  function appDir(app) { return dirs[app] }',
     '  var chosen = {}',
-    ...releaseClient(releases, running, cargo),
+    ...releaseClient(releases, running, cargo, { routes, beacons }),
     ...noteIsland(island),
     ...insertMap(),
     ...buildOverlay(overlay),

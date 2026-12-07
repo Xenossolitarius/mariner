@@ -1,24 +1,36 @@
 # Lighthouse: Shared State and Events
 
-**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads and writes the same state and hears the same events, whatever its framework (Vue, React, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 3.9 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
+**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads the same state, changes it through the same actions and hears the same events, whatever its framework (Vue, React, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 4.5 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
+
+A piece of shared state is a **beacon**: one value under a key, defined by the app that owns it, with its actions.
 
 ```ts
-// app1 (Vue): owns the cart
-import { emit, lighthouse } from 'mariner-fe/lighthouse'
+// app1 (Vue): defines the cart and owns it
+import { defineBeacon } from 'mariner-fe/lighthouse'
 
-export const cart = lighthouse('cart', () => [], { owner: true })
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[],
+  owner: 'app1',
+  actions: {
+    add: (items, item: CartItem) => [...items, item],
+    clear: (): CartItem[] => [],
+  },
+})
 
-export const addToCart = (item: CartItem) => {
-  cart.update((items) => [...items, item])
-  emit('cart:add', item)
+declare global {
+  interface MarinerState {
+    cart: typeof cart
+  }
 }
 ```
 
 ```tsx
-// app3 (React): reads it
+// app3 (React): reads it and empties it through its action
+import { lighthouse } from 'mariner-fe/lighthouse'
 import { useLighthouse } from 'mariner-fe/lighthouse/react'
 
-const [count] = useLighthouse('cart', { select: (cart) => cart?.length ?? 0 })
+const count = useLighthouse('cart', (items) => items?.length ?? 0)
+return <button onClick={() => lighthouse('cart').clear()}>Clear {count}</button>
 ```
 
 ```html
@@ -30,32 +42,31 @@ const [count] = useLighthouse('cart', { select: (cart) => cart?.length ?? 0 })
 </script>
 ```
 
-The playground has this cart: app1's "Ship's store" adds to it, app3 shows the count and the total and asks app1 to clear it, and the client pages log each `cart:add` (`playground/app1/src/cart.ts`, `playground/app3/src/CartSummary.tsx`, `playground/client/index/index.html`).
+The playground has this cart: app1's "Ship's store" adds to it, app3 shows the count and the total and clears it, and the client pages log each `cart:add` (`playground/app1/src/cart.ts`, `playground/app3/src/CartSummary.tsx`, `playground/client/index/index.html`).
 
 ## Why
 
 Microfrontends on one page often need a little state in common: the cart, the signed-in user, the selected locale, a filter. The ways to share it differ in who owns it and how far it reaches:
 
-|               | [Props](./navigators#typing-props)              | Lighthouse                                                            | A store app (`navigator:shared`, [example](../examples/shared-state))                   |
-| ------------- | ----------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Who writes it | The host page (or the app that mounts another)  | Any app, the host page; a slice may have one owner                    | The store's app and those importing it                                                  |
-| Who reads it  | The mounted app                                 | Every app and the host page                                           | Apps importing the store                                                                |
-| Frameworks    | Any                                             | Any: Vue, React, plain JavaScript, the page                           | The store's (Pinia: Vue apps on one shared Vue)                                         |
-| Coupling      | The page knows the app's props                  | A key and its type: no app imports another                            | An import of the store app (`navigator:shared`): a deploy of it can break its importers |
-| Reactivity    | `update(props)`                                 | Shallow signals: replace values                                       | The framework's (deep, with Pinia)                                                      |
-| Good for      | Configuring an instance: a title, an id, a mode | State and events every app may need: cart, user, locale, "item added" | Rich state of a group of same-framework apps                                            |
+|               | [Props](./navigators#typing-props)              | Lighthouse                                                                  | A store app (`navigator:shared`, [example](../examples/shared-state))                   |
+| ------------- | ----------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Who writes it | The host page (or the app that mounts another)  | A beacon's owners and the host page; every app through the beacon's actions | The store's app and those importing it                                                  |
+| Who reads it  | The mounted app                                 | Every app and the host page                                                 | Apps importing the store                                                                |
+| Frameworks    | Any                                             | Any: Vue, React, plain JavaScript, the page                                 | The store's (Pinia: Vue apps on one shared Vue)                                         |
+| Coupling      | The page knows the app's props                  | A key, its type and its actions' names: no app imports another              | An import of the store app (`navigator:shared`): a deploy of it can break its importers |
+| Reactivity    | `update(props)`                                 | Shallow signals: replace values                                             | The framework's (deep, with Pinia)                                                      |
+| Good for      | Configuring an instance: a title, an id, a mode | State and events every app may need: cart, user, locale, "item added"       | Rich state of a group of same-framework apps                                            |
 
-Props stay the way to configure one instance. A store app stays fine for apps of one framework that share it anyway. Lighthouse is for what crosses frameworks and apps that should not import each other.
+Props stay the way to configure one instance. A store app stays fine for apps of one framework that share it anyway. Lighthouse is for what crosses frameworks and apps that should not import each other. The URL is the one piece of state the page shares already: [Helm](./helm), the page router, keeps it in Lighthouse's graph (the beacon `mariner:helm`, owned by `mariner`), so every app reads the same route.
 
-## Slices
+## Beacons
 
-A slice is one value under a key, shared by the whole page: `lighthouse(key, init?, options?)` returns it.
+The app that owns a piece of state defines it: `defineBeacon(key, options)` returns the beacon.
 
 ```ts
-import { lighthouse } from 'mariner-fe/lighthouse'
+import { defineBeacon } from 'mariner-fe/lighthouse'
 
-const locale = lighthouse('locale', () => 'en') // created with 'en' unless it has a value already
-const user = lighthouse('user') // read only: undefined until an app or the page sets it
+export const locale = defineBeacon('locale', { initial: 'en', owner: 'shell' })
 
 locale.get() // 'en' (inside an effect or a computed, a dependency)
 locale.peek() // 'en' (never a dependency)
@@ -64,44 +75,100 @@ locale.update((current) => current.toUpperCase())
 const stop = locale.subscribe((value) => (document.documentElement.lang = value)) // now and after each change
 ```
 
-Every call with a key returns that key's one slice, whichever app makes it. `init` gives the first value only: the first app to give one wins, and a slice read before any app gave one is `undefined`, so a reader may load before the app that creates it. `subscribe` is the Svelte store contract (call it, get the value at once and after each change, call the returned function to stop).
+| Option    | What it is                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initial` | The value until something else is written: a value, not a factory. A JSON literal also reaches the page's import map ([below](#before-the-definition)) |
+| `owner`   | The app (`'app1'`) or apps (`['app1', 'checkout']`) that may `set` and `update` it ([Ownership](#ownership)). Omitted: anyone may                      |
+| `actions` | The beacon's actions, `(current, ...args) => next`: methods every app may call ([Actions](#actions))                                                   |
+| `persist` | `'local'` or `'session'` (or `{ storage, key }`): kept in `localStorage`/`sessionStorage` as JSON ([Persistence and Sync](#persistence-and-sync))      |
+| `sync`    | `true` (or `{ channel }`): the page's other tabs see each change, both ways                                                                            |
+
+Any app (or the host page) reads a beacon by its key, without importing the app that defines it: `lighthouse(key)` returns the same beacon, whichever app asks.
+
+```ts
+import { lighthouse } from 'mariner-fe/lighthouse'
+
+const cart = lighthouse('cart')
+cart.get() // the page's cart
+cart.subscribe((items) => render(items))
+```
+
+`subscribe` is the Svelte store contract (call it, get the value at once and after each change, call the returned function to stop). The first definition on the page wins: its `initial`, its actions, its `persist` and `sync`. The app's module defines the beacon once, at its top level, however many times the app is mounted.
+
+### Actions
+
+An action takes the current value (and what the caller passes) and returns the next value:
+
+```ts
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[],
+  owner: 'app1',
+  actions: {
+    add: (items, item: CartItem) => [...items, item],
+    remove: (items, id: string) => items.filter((item) => item.id !== id),
+    clear: (): CartItem[] => [],
+  },
+})
+
+cart.add(compass) // in app1
+lighthouse('cart').remove('compass') // in any app, or the host page
+```
+
+Each action is a method of the beacon, wherever it is read: any app may call it, owner or not, and it runs the code of the definition that won. That is how a beacon's owner keeps its rules (the shape of the cart, what clearing means) while the other apps change it: they call the owner's actions, they never write the value. The write is the caller's: the overlay, the log and the errors name the app that called the action, with the action's name (`cart · app3 · clear()`).
+
+An action runs synchronously, untracked (its reads are no dependency of the effect calling it), and must not change the value it gets (return a new one). It returns `true` when it ran; `false` when it did not: no app has defined the beacon on the page yet, the definition has no such action (development warns for both), or the action threw (a [`mariner:error`](#errors) with `info: 'action'`, the value unchanged). An action named like a member of the beacon (`key`, `owners`, `get`, `peek`, `set`, `update`, `subscribe`) is not one: a type error, and development warns.
+
+### Before the Definition
+
+A reader may load before the app that defines the beacon: islands load in any order, an app may never come to the page. Until a definition runs, `lighthouse(key)` is the beacon with the value the page's import map carries for it, else `undefined`:
+
+- **`initial` a JSON literal** (`[]`, `{ open: false }`, `0`, `'light'`, `[] as CartItem[]`, a module-level `const` of one): the build reads it into the app's manifest, and every `importmap.js` (`sail dev`'s from the apps' sources, a build's from its manifests, `sail serve`'s for the releases a request runs) sets it in `window.__MARINER__.lighthouse.initial`. Another app reads `[]` from its first render.
+- **Anything else** (`new Map()`, `Date.now()`, a call): no map can carry it, so the beacon is `undefined` until the defining app loads. `sail build` notes it (`lighthouse-initial`).
+
+The map also notes the actions' names (`window.__MARINER__.lighthouse.actions`), so `lighthouse('cart').clear` is a method before app1 loads: called then, it does nothing and returns `false`. When the definition runs, the value it starts from is the one the beacon has: a write made meanwhile (by the page, say) is kept, else `initial`.
+
+So type what you read as possibly `undefined` when the map may not carry the value (`items?.length ?? 0`): a page without Mariner's map, an `initial` that is no literal.
 
 ### Shallow: Replace, Never Mutate
 
-A slice holds one value and compares values with `Object.is`: `set` notifies the readers when the new value is another one. A change made inside the value is not a change of the slice and notifies no one, so write a new value:
+A beacon holds one value and compares values with `Object.is`: a write notifies the readers when the new value is another one. A change made inside the value is not a change of the beacon and notifies no one, so actions and writes return a new value:
 
 ```ts
-const cart = lighthouse('cart', () => ({ items: [] as CartItem[], coupon: null as string | null }))
-
-// ❌ the same object: no reader hears of it (and in development it throws: see below)
-cart.peek().items.push(item)
-
-// ✅ a new value
-cart.update((current) => ({ ...current, items: [...current.items, item] }))
+const order = defineBeacon('order', {
+  initial: { items: [] as CartItem[], coupon: null as string | null },
+  owner: 'checkout',
+  actions: {
+    // ❌ the same object: no reader hears of it (and in development it throws: see below)
+    // add: (current, item: CartItem) => { current.items.push(item); return current },
+    // ✅ a new value
+    add: (current, item: CartItem) => ({ ...current, items: [...current.items, item] }),
+  },
+})
 ```
 
-For deep updates, [Immer](https://immerjs.github.io/immer/)'s curried `produce` fits `update`: it hands a draft to change and returns a new value that shares what did not change:
+For deep updates, [Immer](https://immerjs.github.io/immer/)'s `produce` fits an action (or `update`): it hands a draft to change and returns a new value that shares what did not change:
 
 ```ts
 import { produce } from 'immer'
 
-cart.update(
-  produce((draft) => {
-    draft.items.push(item)
-    draft.coupon = null
-  }),
-)
+actions: {
+  add: (current, item: CartItem) =>
+    produce(current, (draft) => {
+      draft.items.push(item)
+      draft.coupon = null
+    }),
+}
 ```
 
-This is a deliberate choice: no proxies, no deep tracking. A value read from a slice is the value written, so it crosses frameworks (Vue's reactivity, React's `Object.is` checks) without surprises. In development, every value set is deep-frozen (plain objects and arrays), so a mutation throws where it happens instead of failing silently.
+This is a deliberate choice: no proxies, no deep tracking. A value read from a beacon is the value written, so it crosses frameworks (Vue's reactivity, React's `Object.is` checks) without surprises. In development, every value written is deep-frozen (plain objects and arrays), so a mutation throws where it happens instead of failing silently.
 
 ### Derived Values and Effects
 
 ```ts
 import { batch, computed, effect, lighthouse, untracked } from 'mariner-fe/lighthouse'
 
-const cart = lighthouse('cart', () => [] as CartItem[])
-const total = computed(() => cart.get().reduce((sum, item) => sum + item.price, 0)) // lazy, cached
+const cart = lighthouse('cart')
+const total = computed(() => (cart.get() ?? []).reduce((sum, item) => sum + item.price, 0)) // lazy, cached
 
 const stop = effect(() => {
   document.title = `Cart: €${total.get()}` // runs now, and again when the total changes
@@ -109,19 +176,19 @@ const stop = effect(() => {
 })
 
 batch(() => {
-  cart.set([])
+  cart.clear()
   lighthouse('coupon').set(null)
 }) // effects run once, at the end
 
 effect(() => {
   console.log(
-    cart.get().length,
+    cart.get()?.length,
     untracked(() => total.get()),
   ) // the total is no dependency
 })
 ```
 
-`get()` inside an effect or a computed makes the slice a dependency; `peek()` and `untracked` do not. An effect's error (or a subscriber's, a computed's a subscriber reads) is reported as a [`mariner:error`](#errors), never thrown into the app whose write ran it.
+`get()` inside an effect or a computed makes the beacon a dependency; `peek()` and `untracked` do not. An effect's error (or a subscriber's, a computed's a subscriber reads) is reported as a [`mariner:error`](#errors), never thrown into the app whose write ran it.
 
 ## Events
 
@@ -137,30 +204,32 @@ emit('cart:add', { id: 'compass', name: 'Compass', price: 24 })
 off()
 ```
 
-The listener gets the emitting app's name (`null` for the host page) and the time. A listener added while an event is being emitted hears the next one. A listener's error is a `mariner:error` (`info: 'listener'`): the other listeners still run, and the emitter never sees it.
+The listener gets the emitting app's name (`null` for the host page) and the time. A listener added while an event is being emitted hears the next one. A listener's error is a `mariner:error` (`info: 'listener'`): the other listeners still run, and the emitter never sees it. Use an event for what happened (analytics, a toast, "item added"); use an action to change a beacon.
 
 ## Types
 
-An app declares the slices and events it knows in `MarinerState` and `MarinerEvents`, global interfaces, in any TypeScript module its navigator reaches:
+The app that defines a beacon declares it in `MarinerState`, a global interface, in one line: `typeof` the beacon, its value and its actions. Events go in `MarinerEvents`. Both may be in any TypeScript module the navigator reaches:
 
 ```ts
 // app1/src/cart.ts
 export type CartItem = { id: string; name: string; price: number }
 
+export const cart = defineBeacon('cart', {/* … */})
+
 declare global {
   interface MarinerState {
-    cart: CartItem[]
+    cart: typeof cart
   }
   interface MarinerEvents {
     'cart:add': CartItem
-    'cart:clear': void // no payload: emit('cart:clear')
+    'cart:opened': void // no payload: emit('cart:opened')
   }
 }
 ```
 
-Then the key and event names are checked and typed everywhere: `lighthouse('cart', () => [])` is a `Slice<CartItem[]>`, `lighthouse('cart')` (no `init`) a `Slice<CartItem[] | undefined>`, `emit('cart:add', 'oops')` is an error, and so is `cart.set(42)`. A key nothing declares takes an explicit type (`lighthouse<Theme>('theme')`) or is `unknown`.
+Then the keys and event names are checked and typed everywhere: `lighthouse('cart')` is the beacon with its value and its actions (`.add(item)` takes a `CartItem`), `emit('cart:add', 'oops')` is an error, and so is `cart.set(42)`. A key may also be declared by its value's type alone (`theme: 'light' | 'dark'`): a beacon without actions. A key nothing declares takes explicit types (`lighthouse<Theme>('theme')`, `lighthouse<Cart, CartActions>('cart')`) or is `unknown`. `ValueOf<B>` is a beacon's value type.
 
-[Type generation](./type-generation) carries the `declare global` blocks into `.mariner/mariner.d.ts`, so the other apps see app1's declarations once their `tsconfig.json` includes that file:
+[Type generation](./type-generation) carries the `declare global` blocks, with the beacon's declaration they name, into `.mariner/mariner.d.ts`, so the other apps see app1's declarations once their `tsconfig.json` includes that file:
 
 ```json
 // app3/tsconfig.json
@@ -169,7 +238,9 @@ Then the key and event names are checked and typed everywhere: `lighthouse('cart
 
 ```tsx
 // app3/src/CartSummary.tsx: app1's type, without importing app1
-type Cart = MarinerState['cart'] | undefined
+import type { ValueOf } from 'mariner-fe/lighthouse'
+
+type Cart = ValueOf<MarinerState['cart']> | undefined
 ```
 
 Two apps that declare one key with types that are not assignable to each other are a [`sail check --types`](#sail-check) problem.
@@ -178,15 +249,17 @@ Two apps that declare one key with types that are not assignable to each other a
 
 ```vue
 <script setup lang="ts">
-import { computed } from 'vue'
+import { emit } from 'mariner-fe/lighthouse'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/vue'
+import { cart } from '../cart'
 
-const cart = useLighthouse('cart') // Ref<CartItem[] | undefined>
-const count = computed(() => cart.value?.length ?? 0)
+const count = useLighthouse('cart', (items) => items.length) // a read-only ref
+const add = (item: CartItem) => {
+  cart.add(item)
+  emit('cart:add', item)
+}
 
-useLighthouseEvent('cart:clear', () => {
-  cart.value = [] // sets the slice for the page
-})
+useLighthouseEvent('cart:opened', () => console.log('opened'))
 </script>
 
 <template>
@@ -194,26 +267,27 @@ useLighthouseEvent('cart:clear', () => {
 </template>
 ```
 
-`useLighthouse(key, { init?, owner? })` returns a ref: reading `.value` reads the slice (a dependency of the render, a `computed`, a `watch`), assigning it sets the slice. Both functions stop when the component's scope ends. `vue` is a peer: the binding uses the app's own Vue.
+`useLighthouse(key, select?)` returns a read-only ref of the beacon's value (or of what `select` takes from it, computed again only for another value): reading `.value` makes it a dependency of the render, a `computed`, a `watch`. Change the beacon through its actions (or its `set`, for its owners). Both functions stop when the component's scope ends. `vue` is a peer: the binding uses the app's own Vue.
 
 ## In React: `mariner-fe/lighthouse/react`
 
 ```tsx
+import { lighthouse, type ValueOf } from 'mariner-fe/lighthouse'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/react'
-import { emit } from 'mariner-fe/lighthouse'
 
-const itemCount = (cart: MarinerState['cart'] | undefined) => cart?.length ?? 0
+type Cart = ValueOf<MarinerState['cart']> | undefined
+const itemCount = (cart: Cart) => cart?.length ?? 0
 
 export function CartSummary() {
-  const [count] = useLighthouse('cart', { select: itemCount }) // renders again only when the count changes
-  const [locale, setLocale] = useLighthouse('locale', { init: () => 'en' })
+  const count = useLighthouse('cart', itemCount) // renders again only when the count changes
+  const locale = useLighthouse('locale')
   useLighthouseEvent('cart:add', (item) => console.log('added', item.name))
 
-  return <button onClick={() => emit('cart:clear')}>Clear {count}</button>
+  return <button onClick={() => lighthouse('cart').clear()}>Clear {count}</button>
 }
 ```
 
-`useLighthouse(key, { init?, owner?, select? })` is `useState` for the page: `[value, set]`, where `set` takes a value or an updater function. `select` picks what the component renders; it renders again only when the selection changes (`Object.is`), so keep `select` stable (a module-level function) or cheap. React hears of a change one microtask after the write (once per microtask, however many writes), which keeps a write during another component's render legal; in tests, `await` (or `act`) after a write before reading the DOM. `react` is a peer.
+`useLighthouse(key, select?)` returns the beacon's value, or what `select` picks of it: the component renders again only when that changes (`Object.is`), so keep `select` stable (a module-level function) or cheap. Write through the beacon's actions in event handlers (`lighthouse(key).clear()`). React hears of a change one microtask after the write (once per microtask, however many writes), which keeps a write during another component's render legal; in tests, `await` (or `act`) after a write before reading the DOM. `react` is a peer.
 
 ## In Plain JavaScript
 
@@ -242,94 +316,107 @@ The host page uses the same API by name, through the [import map](./import-maps)
 ```html
 <script src="https://mfe.example.com/importmap.js"></script>
 <script type="module">
-  import { lighthouse, on } from 'mariner-fe/lighthouse'
+  import { defineBeacon, lighthouse, on } from 'mariner-fe/lighthouse'
 
   on('cart:add', (item, { app }) => analytics.track('add_to_cart', { app, id: item.id }))
-  lighthouse('user').set({ id: 42, name: 'Ada' }) // the page knows who signed in
+  defineBeacon('user', { initial: { id: 42, name: 'Ada' } }) // the page knows who signed in
+  lighthouse('cart').clear() // an action, as any app may call it
 </script>
 ```
 
-What the page does is unattributed (`app: null`): it may write any slice, owned or not, as the page owns the apps. A build's map names the core when an app of the dir uses Lighthouse (otherwise the dir has no core to load); `sail dev`'s always does. A page bundled by its own bundler can install `mariner-fe` and import `mariner-fe/lighthouse` from it: that copy joins the page's one runtime ([below](#how-it-loads)). An `--import-map` build's map has root-relative URLs: from a page on another origin, build it with [`--public-url`](./import-maps#serving-from-another-origin).
+What the page does is unattributed (`app: null`): it may set any beacon, owned or not, as the page owns the apps. A build's map names the core when an app of the dir uses Lighthouse (otherwise the dir has no core to load); `sail dev`'s always does. A page bundled by its own bundler can install `mariner-fe` and import `mariner-fe/lighthouse` from it: that copy joins the page's one runtime ([below](#how-it-loads)). An `--import-map` build's map has root-relative URLs: from a page on another origin, build it with [`--public-url`](./import-maps#serving-from-another-origin).
 
 ## Ownership
 
-A slice may have an owner: the one app that writes it. `owner: true` claims it for the app making the call, a string for the app named:
+A beacon's `owner` names the apps that may write it directly: `set` and `update`. Every other app reads it and calls its actions.
 
 ```ts
 // app1
-export const cart = lighthouse('cart', () => [], { owner: true })
+export const cart = defineBeacon('cart', { initial: [] as CartItem[], owner: 'app1', actions: { clear: () => [] } })
 ```
 
 ```ts
-// app3: may read the cart, not write it
+// app3: may read the cart and call its actions, not set it
 const cart = lighthouse('cart')
+cart.clear() // runs app1's clear, written as app3's
 cart.set([]) // refused
 ```
 
-A write of another app to an owned slice is refused in every mode: the value stays and a [`mariner:error`](#errors) is dispatched with `info: 'owner'` and the key (so the overlay and the page's monitoring see it). In development the write also throws at the writer (`mariner lighthouse: "cart" is owned by app1, app3 may not write it`), so the mistake shows where it is made; in production it does not throw. The host page's own writes are never refused. A second, different claim of an owned slice is reported the same way and ignored; the same claim again is fine.
+A direct write of an app that is not an owner is refused in every mode: the value stays and a [`mariner:error`](#errors) is dispatched with `info: 'owner'` and the key (so the overlay and the page's monitoring see it). In development the write also throws at the writer (`mariner lighthouse: "cart" is owned by app1: app3 may not set it (its actions it may call)`), so the mistake shows where it is made; in production it does not throw. The host page's own writes are never refused. A beacon without `owner` may be set by anyone.
 
-The owner pattern for the others is an event: app3 asks, app1 writes.
+### Shared Ownership
+
+Two apps may own one beacon together, each defining it, so that either works on a page without the other (the cart in the shop and in the checkout):
 
 ```ts
-// app1
-on('cart:clear', () => cart.set([]))
-// app3
-emit('cart:clear')
+// shop and checkout, alike
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[],
+  owner: ['shop', 'checkout'],
+  actions: { add, remove, clear },
+})
 ```
+
+The first definition on the page wins: its `initial`, its actions, `persist` and `sync`. Another app's definition joins it only when both list the same owners and the app is one of them; anything else is refused (a `mariner:error` with `info: 'owner'`, the first definition kept): an app defining a beacon it does not own, owner lists that differ, two definitions without `owner`. Definitions whose actions differ are allowed, but development warns: an action runs the code of the definition that won, so a call the other one lacks would do nothing. [`sail check`](#sail-check) catches all of these before a deploy.
 
 Who "the app" is comes from the build: each app's own `import … from 'mariner-fe/lighthouse'` is bound to the app's name ([below](#how-it-loads)). The Vue and React bindings take it from the adapter that mounted the component, which names the app by its `name` option, else the `<mariner-island>` it mounts in, else `navigator`:
 
 ::: tip Give the adapter the app's name
-The bindings attribute a component's calls to the app the adapter names: its `name` option, else the island it mounts in. An app mounted with `navigator.mount()` outside an island and without `name` is the page to them (unattributed): its writes are allowed, also to a slice its app owns, but the overlay and the errors cannot say which app made them. Pass the name to keep them attributed: `createVueNavigator(App, { name: 'app1' })`, `createReactNavigator(App, { name: 'app3' })`. See [The App's Name](./navigators#the-app-s-name).
+The bindings attribute a component's calls to the app the adapter names: its `name` option, else the island it mounts in. An app mounted with `navigator.mount()` outside an island and without `name` is the page to them (unattributed): its writes are allowed, also to a beacon its app owns, but the overlay and the errors cannot say which app made them. Pass the name to keep them attributed: `createVueNavigator(App, { name: 'app1' })`, `createReactNavigator(App, { name: 'app3' })`. See [The App's Name](./navigators#the-app-s-name).
 :::
 
 ## Persistence and Sync
 
 ```ts
-import { lighthouse, persist, sync } from 'mariner-fe/lighthouse'
-
-const cart = lighthouse('cart', () => [], { owner: true })
-persist(cart, { storage: 'session' }) // a reload keeps it ('local': across sessions too)
-sync(cart) // the page's other tabs see each change, both ways
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[],
+  owner: 'app1',
+  persist: 'session', // a reload keeps it ('local': across sessions too)
+  sync: true, // the page's other tabs see each change, both ways
+})
 ```
 
-`persist(slice, { storage, key? })` sets the stored value at once (stored as JSON under `mariner-lighthouse:{key}`), then stores each change (`undefined` removes it). It refuses what JSON would change (a `Map`, a `Date`, a class instance, `NaN`, a function, a cycle): not stored, reported with `info: 'persist'`, as are storage errors and stored text that is not JSON. `sync(slice, { channel? })` posts each change on a `BroadcastChannel` (`mariner-lighthouse:{key}`) and sets what other tabs post: the last write wins, and a value received is not posted back. A value that cannot be cloned is reported with `info: 'sync'`. Both return a function that stops them, and both write through the slice's handle: call them in the owner.
+`persist` sets the stored value when the beacon is defined (stored as JSON under `mariner-lighthouse:{key}`, or `{ storage, key }`), then stores each change (`undefined` removes it). It refuses what JSON would change (a `Map`, a `Date`, a class instance, `NaN`, a function, a cycle): not stored, reported with `info: 'persist'`, as are storage errors and stored text that is not JSON. `sync` posts each change on a `BroadcastChannel` (`mariner-lighthouse:{key}`, or `{ channel }`) and sets what other tabs post: the last write wins, and a value received is not posted back. A value that cannot be cloned is reported with `info: 'sync'`. Both belong to the definition: the first one on the page sets them up, written as the defining app's.
 
 ## Errors
 
-An error in anything Lighthouse runs for an app (an effect or its cleanup, a subscriber, a computed a subscriber reads, an event listener, persistence, sync, an inspector listener), and a refused write or claim, is a `mariner:error` on `document`, the event the [adapters](./navigators#errors-and-fallbacks) use, with `phase: 'lighthouse'`:
+An error in anything Lighthouse runs for an app (an action, an effect or its cleanup, a subscriber, a computed a subscriber reads, an event listener, persistence, sync, an inspector listener), and a refused write or definition, is a `mariner:error` on `document`, the event the [adapters](./navigators#errors-and-fallbacks) use, with `phase: 'lighthouse'`:
 
 ```ts
 document.addEventListener('mariner:error', (event) => {
   const detail = event.detail
   if (detail.phase === 'lighthouse') {
-    // { app, phase: 'lighthouse', error, info, key?, event?, release? }
+    // { app, phase: 'lighthouse', error, info, key?, action?, event?, release? }
     reportToMonitoring(detail)
   }
 })
 ```
 
-| `info`       | What failed                                            |
-| ------------ | ------------------------------------------------------ |
-| `effect`     | An `effect` (or its cleanup)                           |
-| `subscriber` | A `subscribe` callback (a binding's too)               |
-| `computed`   | A `computed` that a subscriber read                    |
-| `listener`   | An event listener (`event` names the event)            |
-| `owner`      | A write to a slice another app owns, or a second claim |
-| `persist`    | Storage, stored JSON, or a value JSON would change     |
-| `sync`       | A value that cannot be cloned                          |
-| `inspect`    | A listener of `inspect().subscribe`                    |
+| `info`       | What failed                                                                   |
+| ------------ | ----------------------------------------------------------------------------- |
+| `action`     | An action (`action` names it): the value unchanged, the call returned `false` |
+| `effect`     | An `effect` (or its cleanup)                                                  |
+| `subscriber` | A `subscribe` callback (a binding's too)                                      |
+| `computed`   | A `computed` that a subscriber read                                           |
+| `listener`   | An event listener (`event` names the event)                                   |
+| `owner`      | A `set`/`update` by an app that is not an owner, or a definition refused      |
+| `persist`    | Storage, stored JSON, or a value JSON would change                            |
+| `sync`       | A value that cannot be cloned                                                 |
+| `inspect`    | A listener of `inspect().subscribe`                                           |
 
-`app` is the app the failing callback (or the refused write) belongs to, `null` for the page; `key` the slice, when there is one; `release` the release the app runs, when the page's import map knows it. In development Lighthouse also logs each error with `console.error`, except a refused write, which throws instead. `NavigatorErrorDetail` (`mariner-fe/navigator`) is the union of the adapters' detail and this one: check `phase`.
+`app` is the app the failing callback (or the refused write, the action's caller) belongs to, `null` for the page; `key` the beacon, when there is one; `release` the release the app runs, when the page's import map knows it. In development Lighthouse also logs each error with `console.error`, except a refused write, which throws instead. `NavigatorErrorDetail` (`mariner-fe/navigator`) is the union of the adapters' detail and this one: check `phase`.
 
 ## Development and Production
 
-|                              | `sail dev` (a development build of the core) | `sail build` (a production build)                                                   |
-| ---------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Values set                   | Deep-frozen: a mutation throws               | As given: a mutation goes unnoticed                                                 |
-| Write to another app's slice | `mariner:error` and a throw at the writer    | `mariner:error`, value unchanged, no throw                                          |
-| Errors                       | `mariner:error` and `console.error`          | `mariner:error`                                                                     |
-| The overlay's log            | From the page's start                        | From when the overlay opens (with [`--overlay`](./building#the-overlay-on-a-build)) |
+|                                   | `sail dev` (a development build of the core) | `sail build` (a production build)                                                   |
+| --------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Values written                    | Deep-frozen: a mutation throws               | As given: a mutation goes unnoticed                                                 |
+| `set` by an app that is not owner | `mariner:error` and a throw at the writer    | `mariner:error`, value unchanged, no throw                                          |
+| An action no definition has       | Returns `false`, `console.warn`              | Returns `false`                                                                     |
+| Definitions whose actions differ  | `console.warn`                               | Nothing                                                                             |
+| Errors                            | `mariner:error` and `console.error`          | `mariner:error`                                                                     |
+| The map's `initial`               | Read from the apps' sources                  | Read from the manifests                                                             |
+| The overlay's log                 | From the page's start                        | From when the overlay opens (with [`--overlay`](./building#the-overlay-on-a-build)) |
 
 The mode is the core's build, not the app's: Mariner builds the shared core for development in `sail dev` and for production in `sail build`.
 
@@ -337,15 +424,15 @@ The mode is the core's build, not the app's: Mariner builds the shared core for 
 
 - **One core per page.** Lighthouse's core is shared without being listed in `shared`: an app whose code imports `mariner-fe/lighthouse` loads it from `/{rootBase}/_shared/mariner-fe@{major}/lighthouse.js`, built once for the dir like any [shared dependency](./shared-dependencies#lighthouse) (pinned in a linked build, a pointer and a map entry with `--import-map`, recorded in the manifest's `shared` as `mariner-fe@3`). An app that never imports it loads nothing: the adapters never import it.
 - **One runtime per page, whatever loaded it.** The first copy of the core that runs installs its runtime on `globalThis[Symbol.for('mariner.lighthouse')]`; every later copy (an app bundled elsewhere, a host page's own bundle, a micro-app of an older mariner-fe) finds it and delegates to it, so the page has one store and one reactive graph. A copy that does not speak the installed runtime's protocol warns once and keeps a store of its own. The runtime is installed on first use, not on import.
-- **Each app attributed.** In each app's code, `mariner-fe/lighthouse` is a small facade bound to the app's name (`forApp('app1')`), so what it does carries its name: ownership, errors, the overlay. A shared fleet's apps each get their own. The Vue and React bindings take the name from the adapter, and the host page is unattributed. `forApp(app)` (an export) gives the API attributed to any app: for tests and tools.
+- **Each app attributed.** In each app's code, `mariner-fe/lighthouse` is a small facade bound to the app's name (`forApp('app1')`), so what it does carries its name: ownership, action calls, errors, the overlay. A shared fleet's apps each get their own. A beacon an app imports from its own module (`import { cart } from './cart'`) is its handle: its calls are the app's. The Vue and React bindings take the name from the adapter, and the host page is unattributed. `forApp(app)` (an export) gives the API attributed to any app: for tests and tools.
 
 ## The Overlay
 
 The [dev overlay](./dev-server#the-dev-overlay) (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>) has a Lighthouse section on any page whose apps use it:
 
-- each slice: its owner, its value (one line), who set it last and when, and who reads it (`read by app1 ×2, app3 ×2`: the effects, subscriptions and computeds, by app)
-- the log: the last 20 writes and events, newest first, each with its app (`page` for the host page) and time: `cart · app1 · persist`, `event cart:add · app1`
-- in development, **Edit** on each slice: its value as JSON, set as the page (unattributed) with **Set**: the apps update at once
+- each beacon: its owners (`owned by app1`), its actions (`add() clear()`), its value (one line), who set it last, through which action and when (`set by app3 via clear() at 14:02:11`), and who reads it (`read by app1 ×3, app3 ×2`: the effects, subscriptions and computeds, by app); `not defined` for a beacon read before any app defined it
+- the log: the last 20 writes, action calls and events, newest first, each with its app (`page` for the host page) and time: `cart · app3 · clear()`, `cart · app1 · persist`, `event cart:add · app1`
+- in development, **Edit** on each beacon: its value as JSON, set as the page (unattributed) with **Set**: the apps update at once
 
 It reads the page's runtime through the global and never loads a core itself: a page without Lighthouse says so. `sail dev`'s `importmap.js` records from the page's start; a build's overlay (`sail build --overlay`) starts its log when it opens, and has no editor.
 
@@ -357,38 +444,59 @@ Every build records what each app does with Lighthouse in its `mariner-manifest.
 {
   "name": "app1",
   "lighthouse": {
-    "creates": ["cart"],
+    "defines": [{ "key": "cart", "owners": ["app1"], "actions": ["add", "clear"], "literal": true, "initial": [] }],
     "reads": ["cart"],
-    "owns": ["cart"],
+    "calls": [{ "key": "cart", "action": "add" }],
     "emits": ["cart:add"],
-    "listens": ["cart:clear"]
+    "listens": []
   }
 }
 ```
 
-`lighthouse(key, init)` and `useLighthouse(key, { init })` create, without an `init` they read; `owner: true` (or the app's own name) owns; `emit` emits; `on` and `useLighthouseEvent` listen. A key that is not a string literal (or a module-level string constant) makes the app `dynamic: true`.
+```json
+{
+  "name": "app3",
+  "lighthouse": {
+    "defines": [],
+    "reads": ["cart"],
+    "calls": [{ "key": "cart", "action": "clear" }],
+    "emits": [],
+    "listens": []
+  }
+}
+```
+
+`defineBeacon` defines (its owners, its actions, and its `initial` when it is a JSON literal); `lighthouse(key)` and `useLighthouse(key)` read; a method called on a beacon (`lighthouse('cart').clear()`, `cart.add(item)` on one the module defines, holds or imports from another module of the app) is a call; `emit` emits; `on` and `useLighthouseEvent` listen. A key that is not a string literal (or a module-level string constant) makes the app `dynamic: true`; options, owners or actions the build cannot read make the definition `dynamic`.
 
 [`sail check`](./check#lighthouse) compares the apps a page may run together (live, canaries, `--all-releases`, `--against`):
 
-- **A problem (exit 1)**: two apps own one slice. On a page with both, the second claim is refused and that app's writes with it
-- **A warning**: an app reads a slice no app creates or owns, or listens to an event no app emits: fine when the host page does. A `dynamic` app silences these warnings
+- **A problem (exit 1)**: two apps define one beacon with different owner lists, or both without owners (the second definition is refused on a page with both); an app defines a beacon its own owner list leaves out; a beacon owned by apps none of which defines it; an app calls an action that an app defining the beacon does not have (the call does nothing on a page with both)
+- **A warning**: an app reads (or calls an action of) a beacon no app defines, or listens to an event no app emits: fine when the host page does; two definitions with different actions. A `dynamic` app silences the first two
 
 ```text
-✓ Every import is exported: 6 pairs of 8 apps checked; Lighthouse: 1 slice and 2 events of 2 apps, one owner at most each
+Error: app3 calls empty() of the Lighthouse beacon "cart", which app1 defines without it (its actions: add(), clear()): on a page with both the call does nothing
+1 Lighthouse action call not defined (6 pairs checked). … define each Lighthouse beacon in its owners only, with one owner list, and the actions the apps call; … then run sail check again
 ```
 
-`sail build` warns `lighthouse-owner` on an app it built that owns a slice another app of the dir owns. With [`--types`](./check#types), `sail check` also compares each slice and event two apps both declare in `MarinerState`/`MarinerEvents` (their declarations as built), and `sail build --types` warns `breaking-type` for one typed differently.
+Exit code 1. With the apps in agreement:
+
+```text
+✓ Every import is exported: 6 pairs of 11 apps checked; Lighthouse: 1 beacon and 1 event of 2 apps, their definitions and action calls in agreement
+```
+
+`sail build` warns `lighthouse-owner` on an app it built whose definition another app's would refuse (or the other way around), `lighthouse-action` on an app it built that calls an action a definer lacks (or defines a beacon without an action another app calls), and `lighthouse-initial` on a definition whose `initial` the maps cannot carry. With [`--types`](./check#types), `sail check` also compares each beacon and event two apps both declare in `MarinerState`/`MarinerEvents` (their declarations as built), and `sail build --types` warns `breaking-type` for one typed differently.
 
 ## Size
 
-The core, as a build serves it: 9.3 kB minified, 3.9 kB gzipped (a reactive graph on [alien-signals](https://github.com/stackblitz/alien-signals)' core, bundled in, plus slices, events, ownership, persistence, sync and the inspector), loaded once per page and cached immutably. The Vue binding adds under 1 kB to an app, the React one under 2 kB. Apps that do not use it pay nothing.
+The core, as a build serves it: 10.8 kB minified, 4.5 kB gzipped (a reactive graph on [alien-signals](https://github.com/stackblitz/alien-signals)' core, bundled in, plus beacons and their actions, events, ownership, persistence, sync and the inspector), loaded once per page and cached immutably. The Vue binding adds under 1 kB to an app, the React one under 2 kB. Apps that do not use it pay nothing.
 
 ## Limitations
 
-- **Shallow only.** A slice notices a new value, never a change inside one: replace values (`update`, Immer's `produce`). There is no deep reactivity and no proxy, by design
+- **Shallow only.** A beacon notices a new value, never a change inside one: replace values (actions, `update`, Immer's `produce`). There is no deep reactivity and no proxy, by design
+- **Actions are synchronous.** An action returns the next value; fetch first, then call it (or call it again when the request ends)
 - **Effects do not nest.** An effect created inside another is independent: return its stop function as the outer effect's cleanup to tie them
 - **React updates one microtask later** than the write (Vue and plain subscribers at once): tests await before reading the DOM
 - **`persist` stores JSON**: a value JSON would change (`Map`, `Date`, class instances, `NaN`, cycles) is refused and reported, not silently stored differently. `sync` sends structured clones, so it takes more, but not functions or DOM nodes
 - **Ownership is attribution, not security.** Any script on the page can call `forApp('app1')`: the owner check catches mistakes between cooperating apps, it does not keep out hostile code
 - **One runtime per page, not per request**: there is no server rendering yet (see the roadmap); state lives in the browser tab
-- **Events are fire-and-forget**: no request/response, no replay for a listener that subscribes late (read a slice for state that must outlive the event)
+- **Events are fire-and-forget**: no request/response, no replay for a listener that subscribes late (read a beacon for state that must outlive the event)

@@ -8,6 +8,7 @@ import type { SharedManifest } from '../shared/types'
 import { urlBase } from '../utils/paths'
 import type { CargoMode } from '../../config/cargo'
 import { LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
+import { HELM_SPECIFIER } from '../../helm/exports'
 import {
   appDirsOf,
   cargoModes,
@@ -20,6 +21,7 @@ import {
   type MapWriteOptions,
   releaseEntries,
   type ReleaseEntries,
+  helmEntryOf,
 } from './names-only'
 import { normalizePublicUrl } from './public-url'
 
@@ -109,6 +111,9 @@ export const composeImportMap = (options: ImportMapOptions): ImportMapResult => 
   // maps to (one module, one request; its integrity is the module's)
   const lighthouse = lighthouseEntryOf(shared?.packages ?? [])
   if (lighthouse) imports[LIGHTHOUSE_SPECIFIER] = url(FILES.sharedDir, lighthouse)
+  // Helm's core alike
+  const helm = helmEntryOf(shared?.packages ?? [])
+  if (helm) imports[HELM_SPECIFIER] = url(FILES.sharedDir, helm)
 
   return {
     map: { imports: sortKeys(imports), integrity: sortKeys(integrity) },
@@ -134,7 +139,8 @@ export const createImportMapScript = (
 /**
  * Writes `importmap.json` and `importmap.js` into distRoot. With `overrides` (`sail build --import-map
  * --overrides`) the script carries the releases the dir keeps, for `?mariner=`; without, none. With `overlay`
- * (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record)
+ * (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record) and the live apps'
+ * route tables
  */
 export const writeImportMap = async (
   distRoot: string,

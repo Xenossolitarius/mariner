@@ -226,6 +226,89 @@ describe('createHandler over bundled files', () => {
     })
   })
 
+  it("maps Helm's core and notes the route tables of the releases the request runs", async () => {
+    const routes = (name: string, pattern: string) => ({
+      helm: { tables: [{ kind: 'defineRoutes', file: 'src/routes.ts', routes: { [name]: pattern } }] },
+    })
+    const withHelm = (file: string, extra: object) => {
+      const release = JSON.parse(DIST[file]!) as { manifest: object }
+      return JSON.stringify({ ...release, manifest: { ...release.manifest, ...extra } })
+    }
+    const files = {
+      ...DIST,
+      'app1/mariner-manifest.json': JSON.stringify(
+        manifest('app1', 'runtime', {
+          release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+          ...routes('now', '/app1/now/:id'),
+        }),
+      ),
+      // Each release's record has its manifest's routes, as the build recorded it
+      '_releases/app1/v1/release.json': withHelm('_releases/app1/v1/release.json', routes('old', '/app1/old')),
+      '_releases/app1/v2/release.json': withHelm('_releases/app1/v2/release.json', routes('now', '/app1/now/:id')),
+      '_shared/mariner-shared.json': JSON.stringify({
+        version: 1,
+        packages: [
+          {
+            name: 'mariner-fe',
+            version: '3.0.0',
+            line: '3',
+            entries: {
+              'mariner-fe/lighthouse': 'mariner-fe@3/lighthouse-Lh000000.js',
+              'mariner-fe/helm': 'mariner-fe@3/helm-Rt000000.js',
+            },
+            apps: ['app1'],
+          },
+        ],
+        files: ['mariner-fe@3/lighthouse-Lh000000.js', 'mariner-fe@3/helm-Rt000000.js'],
+        integrity: {},
+      }),
+      'importmap.js': createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], fallback: '/' }),
+    }
+    const { get } = handlerOf({ overrides: true }, bundledFiles(table(files)))
+    const routesOf = (map: string) => JSON.parse(/^\s*var routes = (.*)$/m.exec(map)![1]) as Record<string, unknown>
+    const live = await (await get('/importmap.js')).text()
+    expect(live).toContain(`imports["mariner-fe/helm"] = new URL("_shared/mariner-fe@3/helm-Rt000000.js", dir).href`)
+    expect(routesOf(live)).toEqual({ app1: { now: '/app1/now/:id' } })
+    const overridden = await (await get('/importmap.js', { 'Mariner-Release': 'app1@v1' })).text()
+    expect(routesOf(overridden)).toEqual({ app1: { old: '/app1/old' } })
+  })
+
+  it('notes the beacons the releases the request runs define (their literal initial, their actions)', async () => {
+    const defining = (actions: string[]) => ({
+      lighthouse: {
+        defines: [{ key: 'cart', owners: ['app1'], actions, literal: true, initial: [] }],
+        reads: [],
+        calls: [],
+        emits: [],
+        listens: [],
+      },
+    })
+    const withUsage = (file: string, extra: object) => {
+      const release = JSON.parse(DIST[file]!) as { manifest: object }
+      return JSON.stringify({ ...release, manifest: { ...release.manifest, ...extra } })
+    }
+    const files = {
+      ...DIST,
+      'app1/mariner-manifest.json': JSON.stringify(
+        manifest('app1', 'runtime', {
+          release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+          ...defining(['add', 'clear']),
+        }),
+      ),
+      '_releases/app1/v1/release.json': withUsage('_releases/app1/v1/release.json', defining(['add'])),
+      '_releases/app1/v2/release.json': withUsage('_releases/app1/v2/release.json', defining(['add', 'clear'])),
+      'importmap.js': createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], fallback: '/' }),
+    }
+    const { get } = handlerOf({ overrides: true }, bundledFiles(table(files)))
+    const beaconsOf = (map: string) => JSON.parse(/^\s*var beacons = (.*)$/m.exec(map)![1]) as Record<string, unknown>
+    expect(beaconsOf(await (await get('/importmap.js')).text())).toEqual({
+      initial: { cart: [] },
+      actions: { cart: ['add', 'clear'] },
+    })
+    const overridden = await (await get('/importmap.js', { 'Mariner-Release': 'app1@v1' })).text()
+    expect(beaconsOf(overridden)).toEqual({ initial: { cart: [] }, actions: { cart: ['add'] } })
+  })
+
   it('runs the cargo per request from the cargo modules, a release`s from its own (known by its tag alone)', async () => {
     const { get, runs, loads } = handlerOf({ overrides: true })
     for (let i = 0; i < 3; i++) expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'app1 live' })

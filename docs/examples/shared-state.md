@@ -103,53 +103,55 @@ Both apps see the same `useCounter()` state because the browser deduplicates the
 
 ## Lighthouse: A Cart Across Vue, React and the Page
 
-The playground's cart: app1 (Vue) sells and owns the cart, app3 (React) shows its count and total and asks app1 to clear it, and the client pages log what was added. See the [Lighthouse guide](../guide/lighthouse).
+The playground's cart: app1 (Vue) sells, defines and owns the cart, app3 (React) shows its count and total and clears it through the cart's action, and the client pages log what was added. See the [Lighthouse guide](../guide/lighthouse).
 
 ### The owner: app1
 
 ```ts
 // app1/src/cart.ts
-import { emit, lighthouse, on, persist, sync } from 'mariner-fe/lighthouse'
+import { defineBeacon } from 'mariner-fe/lighthouse'
 
 export type CartItem = { id: string; name: string; price: number }
 
-// Typed for every app: type generation carries this block to .mariner/mariner.d.ts
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[], // a literal: the import maps carry it, so app3 reads [] before app1 loads
+  owner: ['app1'], // only app1 (and the page) may set it
+  persist: 'session', // a reload keeps the cart
+  sync: true, // and the page's other tabs see it
+  actions: {
+    add: (items, item: CartItem) => [...items, item], // a new array: beacons are shallow
+    clear: (): CartItem[] => [],
+  },
+})
+
+// Typed for every app: type generation carries this block, and the cart's declaration, to .mariner/mariner.d.ts
 declare global {
   interface MarinerState {
-    cart: CartItem[]
+    cart: typeof cart
   }
   interface MarinerEvents {
     'cart:add': CartItem
-    'cart:clear': void
   }
-}
-
-export const cart = lighthouse('cart', () => [], { owner: true })
-
-persist(cart, { storage: 'session' }) // a reload keeps the cart
-sync(cart) // and the page's other tabs see it
-
-on('cart:clear', () => cart.set([])) // others ask, app1 writes
-
-export const addToCart = (item: CartItem) => {
-  cart.update((items) => [...items, item]) // a new array: slices are shallow
-  emit('cart:add', item)
 }
 ```
 
 ```vue
 <!-- app1/src/components/CartShop.vue -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { emit } from 'mariner-fe/lighthouse'
 import { useLighthouse } from 'mariner-fe/lighthouse/vue'
-import { addToCart, PRODUCTS } from '../cart'
+import { cart, type CartItem, PRODUCTS } from '../cart'
 
-const cart = useLighthouse('cart')
-const count = computed(() => cart.value?.length ?? 0)
+const count = useLighthouse('cart', (items) => items.length) // a read-only ref
+
+const add = (product: CartItem) => {
+  cart.add(product)
+  emit('cart:add', product)
+}
 </script>
 
 <template>
-  <button v-for="product in PRODUCTS" :key="product.id" @click="addToCart(product)">Add {{ product.name }}</button>
+  <button v-for="product in PRODUCTS" :key="product.id" @click="add(product)">Add {{ product.name }}</button>
   <p>{{ count }} in the cart</p>
 </template>
 ```
@@ -163,22 +165,22 @@ export const navigator = createVueNavigator(App, { name: 'app1', setup: (app) =>
 
 ```tsx
 // app3/src/CartSummary.tsx
-import { emit } from 'mariner-fe/lighthouse'
+import { lighthouse, type ValueOf } from 'mariner-fe/lighthouse'
 import { useLighthouse } from 'mariner-fe/lighthouse/react'
 
-type Cart = MarinerState['cart'] | undefined // app1's type, from .mariner/mariner.d.ts
+type Cart = ValueOf<MarinerState['cart']> | undefined // app1's type, from .mariner/mariner.d.ts
 
 const itemCount = (cart: Cart) => cart?.length ?? 0
 const total = (cart: Cart) => cart?.reduce((sum, item) => sum + item.price, 0) ?? 0
 
 export function CartSummary() {
-  const [count] = useLighthouse('cart', { select: itemCount })
-  const [sum] = useLighthouse('cart', { select: total })
+  const count = useLighthouse('cart', itemCount)
+  const sum = useLighthouse('cart', total)
 
   return (
     <div>
       Cart: {count} items, €{sum}
-      <button onClick={() => emit('cart:clear')} disabled={count === 0}>
+      <button onClick={() => lighthouse('cart').clear()} disabled={count === 0}>
         Clear cart
       </button>
     </div>
@@ -186,7 +188,7 @@ export function CartSummary() {
 }
 ```
 
-app3's `tsconfig.json` includes `../.mariner/mariner.d.ts`, so `MarinerState['cart']` is app1's `CartItem[]`. app3 may not write the cart: `lighthouse('cart').set([])` in app3 is refused in every mode (a `mariner:error`, the cart unchanged), and throws in development.
+app3's `tsconfig.json` includes `../.mariner/mariner.d.ts`, so `MarinerState['cart']` is app1's beacon: `lighthouse('cart').clear()` is typed, and so is the value. `clear` runs app1's code; the write is app3's (the overlay shows `set by app3 via clear()`). app3 may not set the cart directly: `lighthouse('cart').set([])` in app3 is refused in every mode (a `mariner:error`, the cart unchanged), and throws in development.
 
 ### The host page
 
@@ -208,4 +210,5 @@ app3's `tsconfig.json` includes `../.mariner/mariner.d.ts`, so `MarinerState['ca
 
 1. Both apps import `mariner-fe/lighthouse`; the build gives each a facade bound to its name and loads one core for the page from `/_shared/mariner-fe@3/lighthouse-[hash].js`. The host page gets the same file through `importmap.js`
 2. The first copy to run installs the page's store; every other use joins it, so app1, app3 and the page read one `cart`
-3. app1 owns `cart`: its writes go through, app3 asks with `cart:clear`. `sail check` confirms one owner, and with `--types` that both apps' declarations of `cart` agree
+3. app1 defines and owns `cart`: its writes go through, app3 changes it through the actions app1 defined. `sail check` confirms that every action app3 calls is one app1 defines, and with `--types` that both apps' declarations of `cart` agree
+4. The import maps note app1's `initial` (`[]`) and the action names, so app3 renders `0` and has `clear` before app1 has loaded

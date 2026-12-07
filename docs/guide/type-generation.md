@@ -53,19 +53,25 @@ interface MarinerIslands {
 
 ### Global Declarations: Lighthouse
 
-A `declare global` block in a TypeScript module the navigator reaches (not only the navigator file) is kept in the app's `declare module` block, so `.mariner/mariner.d.ts` carries it to every app that includes the file. That is how apps share [Lighthouse](./lighthouse#types)'s types: app1 declares its slices and events, and app3 is checked against them without importing app1:
+A `declare global` block in a TypeScript module the navigator reaches (not only the navigator file) is kept in the app's `declare module` block, so `.mariner/mariner.d.ts` carries it to every app that includes the file. That is how apps share [Lighthouse](./lighthouse#types)'s types: app1 declares its beacons and events, and app3 is checked against them without importing app1. A beacon declared as `typeof cart` brings the beacon's declaration along (its value and its actions), even when the navigator never exports it:
 
 ```ts
 // .mariner/mariner.d.ts (auto-generated)
 declare module 'navigator:app1' {
   type CartItem = { id: string; name: string; price: number }
+  const cart: import('mariner-fe/lighthouse').Beacon<
+    CartItem[],
+    {
+      add: (items: CartItem[], item: CartItem) => CartItem[]
+      clear: () => CartItem[]
+    }
+  >
   global {
     interface MarinerState {
-      cart: CartItem[]
+      cart: typeof cart
     }
     interface MarinerEvents {
       'cart:add': CartItem
-      'cart:clear': void
     }
   }
   export type { CartItem }
@@ -73,6 +79,22 @@ declare module 'navigator:app1' {
 ```
 
 [`sail check --types`](./check#lighthouse-types) compares two apps' declarations of one key.
+
+### Routes: `MarinerRoutes`
+
+The file also declares every app's named routes for [Helm](./helm#typed-names-marinerroutes), from the tables the build reads (vue-router's `name`s, React Router's `id`s, `helm`'s keys; JavaScript apps' too), with their params:
+
+```ts
+// .mariner/mariner.d.ts (auto-generated)
+interface MarinerRoutes {
+  /** /catalog/:id */
+  'catalog:item': { id: string }
+  /** /help/:topic */
+  'help:topic': { topic: string }
+}
+```
+
+So `href('catalog:item', { id })`, `navigate(…)` and `<HelmLink to="catalog:item" :params="…">` check their params in every app. `sail generate` says how many it wrote (`7 routes in MarinerRoutes`), and `sail dev` writes the block again when an app's routes change.
 
 ## Navigator Props
 

@@ -235,29 +235,36 @@ describe('.vue props without a Vue-aware emitter: the compiler-sfc fallback', ()
 
 describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) reaches .mariner/mariner.d.ts", () => {
   // Two apps of their own (playground app1's install linked in): plain TypeScript, and Vue through Golar. Each
-  // declares its slices and events in a module whose types the navigator never names
+  // defines a beacon and declares it, and an event, in a module whose types the navigator never names: global-ts
+  // by its value's type, global-vue as `typeof cart` (the beacon with its actions)
   const root = path.join(monorepoRoot, '.mariner-test-global')
   let combined = ''
 
-  const cart = (app: string) =>
+  const cart = (app: string, declared: string) =>
     [
-      "import { lighthouse } from 'mariner-fe/lighthouse'",
+      "import { defineBeacon } from 'mariner-fe/lighthouse'",
       "import type { Item } from './item'",
+      '',
+      `export const cart = defineBeacon('${app}-cart', {`,
+      '  initial: { items: [] as Item[] },',
+      `  owner: '${app}',`,
+      '  actions: { add: (current, item: Item) => ({ items: [...current.items, item] }) },',
+      '})',
       '',
       'declare global {',
       '  interface MarinerState {',
-      `    '${app}-cart': { items: Item[] }`,
+      `    '${app}-cart': ${declared}`,
       '  }',
       '  interface MarinerEvents {',
       `    '${app}:add': Item`,
       '  }',
       '}',
       '',
-      `export const startCart = () => lighthouse('${app}-cart', () => ({ items: [] }))`,
+      'export const startCart = () => cart.get()',
       '',
     ].join('\n')
 
-  const writeApp = async (app: string, files: Record<string, string>) => {
+  const writeApp = async (app: string, declared: string, files: Record<string, string>) => {
     const dir = path.join(root, app)
     for (const [file, content] of Object.entries({
       'package.json': JSON.stringify({ name: app, private: true, type: 'module' }),
@@ -275,7 +282,7 @@ describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) 
         include: ['navigator.ts', 'src/**/*.ts', 'src/**/*.vue'],
       }),
       'src/item.ts': 'export type Item = { id: number; name: string }\n',
-      'src/cart.ts': cart(app),
+      'src/cart.ts': cart(app, declared),
       ...files,
     })) {
       await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true })
@@ -291,7 +298,7 @@ describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) 
 
   beforeAll(async () => {
     await fs.rm(root, { recursive: true, force: true })
-    const plain = await writeApp('global-ts', {
+    const plain = await writeApp('global-ts', '{ items: Item[] }', {
       'navigator.ts': [
         "import { defineNavigator } from 'mariner-fe/navigator'",
         "import { startCart } from './src/cart'",
@@ -304,7 +311,7 @@ describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) 
         '',
       ].join('\n'),
     })
-    const vue = await writeApp('global-vue', {
+    const vue = await writeApp('global-vue', 'typeof cart', {
       'golar.config.ts':
         "import { defineConfig } from 'golar/unstable'\nimport '@golar/vue'\nexport default defineConfig({})\n",
       'src/App.vue':
@@ -317,6 +324,12 @@ describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) 
         '',
       ].join('\n'),
     })
+    // For the check of the combined file: its `import("mariner-fe/lighthouse")` resolves from the workspace
+    await fs.symlink(
+      path.join(monorepoRoot, 'playground/app1/node_modules'),
+      path.join(root, 'node_modules'),
+      'junction',
+    )
     const cwd = process.cwd()
     process.chdir(root)
     try {
@@ -337,22 +350,32 @@ describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) 
       const start = combined.indexOf(`declare module 'navigator:${app}'`)
       const block = combined.slice(start, combined.indexOf('\n}', start))
       expect(block).toMatch(/\bglobal \{/)
-      expect(block).toContain(`'${app}-cart': {`)
       expect(block).toContain(`'${app}:add': Item;`)
       expect(block).toMatch(/type Item = \{/)
     }
+    const block = (app: string) => combined.slice(combined.indexOf(`declare module 'navigator:${app}'`))
+    expect(block('global-ts')).toContain(`'global-ts-cart': {`)
+    // The beacon's type, which the global names: its value and its actions
+    expect(block('global-vue')).toContain(`'global-vue-cart': typeof cart;`)
+    expect(block('global-vue')).toMatch(/const cart: import\("mariner-fe\/lighthouse"\)\.Beacon<\{/)
   })
 
-  it('TypeScript sees the slices and events in the global interfaces', async () => {
+  it('TypeScript sees the beacons (their values and actions) and events in the global interfaces', async () => {
     const tool = installedTool('typescript', monorepoRoot, 'tsc')!
     await fs.writeFile(
       path.join(root, 'use.ts'),
       [
+        "import { lighthouse, type ValueOf } from 'mariner-fe/lighthouse'",
         "const cart: MarinerState['global-ts-cart'] = { items: [{ id: 1, name: 'a' }] }",
         "const added: MarinerEvents['global-vue:add'] = { id: 2, name: 'b' }",
+        "const items: ValueOf<MarinerState['global-vue-cart']> = { items: [added] }",
+        "const ran: boolean = lighthouse('global-vue-cart').add(added)",
+        "lighthouse('global-ts-cart').set(cart)",
         '// @ts-expect-error: a number is not an item',
-        "const wrong: MarinerState['global-vue-cart'] = { items: [1] }",
-        'export { added, cart, wrong }',
+        "const wrong: ValueOf<MarinerState['global-vue-cart']> = { items: [1] }",
+        '// @ts-expect-error: the beacon declared by its value has no actions',
+        "lighthouse('global-ts-cart').add(added)",
+        'export { added, cart, items, ran, wrong }',
         'declare global {',
         '  interface MarinerState {}',
         '  interface MarinerEvents {}',

@@ -1,6 +1,8 @@
 import { FILES, MARINER_DIR, PREVIEW_DIR } from '../../constants'
 import type { PanelCargo, PanelCargoRun } from '../../preview/shared'
 import { type AppManifest, codeAtNavigator, createPointerSource } from '../build/manifest'
+import { pageRoutesOf } from '../helm/tables'
+import { pageBeaconsOf } from '../lighthouse/page-beacons'
 import {
   cargoModes,
   createFullImportMapScript,
@@ -729,6 +731,24 @@ const chosenCargo = (current: ServeState, chosen: Map<string, ReleaseRecord>) =>
     })),
   )
 
+/** The route tables of each app's chosen release (else its live manifest's), for the page: the apps with routes */
+const chosenRoutes = (current: ServeState, chosen: Map<string, ReleaseRecord>) =>
+  pageRoutesOf(
+    [...current.apps].map(([app, served]) => ({
+      name: app,
+      helm: (chosen.get(app)?.manifest ?? served.manifest)?.helm,
+    })),
+  )
+
+/** The beacons each app's chosen release (else its live manifest) defines, for the page */
+const chosenBeacons = (current: ServeState, chosen: Map<string, ReleaseRecord>) =>
+  pageBeaconsOf(
+    [...current.apps].map(([app, served]) => ({
+      name: app,
+      lighthouse: (chosen.get(app)?.manifest ?? served.manifest)?.lighthouse,
+    })),
+  )
+
 /**
  * The import map for a request: the names-only map of a linked dir (the chosen releases as `chosen`, its URLs
  * built in the page) or the full map (the chosen releases mapped in, with their integrity)
@@ -747,8 +767,15 @@ const importMapBody = (
   const running = Object.fromEntries([...chosen].map(([app, record]) => [app, record.id]))
   // The cargo mode of each app's release (the island preloads a runtime app's cargo-data.js)
   const cargo = chosenCargo(current, chosen)
-  // The island runtime and the overlay (with the releases as the dir has them now), as the dir's map has them
-  const page = { island: current.island, overlay: current.overlay }
+  // The island runtime and the overlay (with the releases as the dir has them now), as the dir's map has them, and
+  // the route tables and the beacons of the releases the request runs
+  const beacons = chosenBeacons(current, chosen)
+  const page = {
+    island: current.island,
+    overlay: current.overlay,
+    routes: chosenRoutes(current, chosen),
+    ...(beacons && { beacons }),
+  }
   if (current.map === 'names-only') {
     if (kind === 'json') return null // a linked dir has no importmap.json
     return createNamesOnlyImportMapScript({
@@ -759,6 +786,7 @@ const importMapBody = (
       running,
       cargo,
       lighthouse: current.lighthouse,
+      helm: current.helm,
       fallback: `${root}/`,
     })
   }

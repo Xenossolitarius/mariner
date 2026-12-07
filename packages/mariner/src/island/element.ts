@@ -355,8 +355,9 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     // An adapter's error (`mariner:error` on its target, this element) is the island's too. Not one from
     // an island inside this one's app: that island reports its own
     this.addEventListener('mariner:error', (event) => {
-      if (event.target !== this || event.detail.phase === 'lighthouse') return
-      const { phase, error } = event.detail
+      const { detail } = event
+      if (event.target !== this || detail.phase === 'lighthouse' || detail.phase === 'helm') return
+      const { phase, error } = detail
       if (phase === 'mount') {
         this.#appFailed = true
         this.#handle = null

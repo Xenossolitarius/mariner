@@ -277,7 +277,7 @@ document.addEventListener('mariner:error', (event) => {
 ```
 
 ```ts
-type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail
+type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail | HelmErrorDetail
 
 type MountErrorDetail = {
   app: string // the adapter's `name`, else the island's `name`, else 'navigator'
@@ -289,14 +289,15 @@ type MountErrorDetail = {
 }
 
 type MountErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
-type NavigatorErrorPhase = MountErrorPhase | 'lighthouse'
+type NavigatorErrorPhase = MountErrorPhase | 'lighthouse' | 'helm'
 ```
 
-[Lighthouse](./lighthouse#errors) dispatches the same event on `document` for its own errors, with `phase: 'lighthouse'` and a detail of its own (`LighthouseErrorDetail`: `{ app, phase, error, info, key?, event?, release? }`, `app` `null` for the page). Check `phase` before reading `instance`:
+[Lighthouse](./lighthouse#errors) dispatches the same event on `document` for its own errors, with `phase: 'lighthouse'` and a detail of its own (`LighthouseErrorDetail`: `{ app, phase, error, info, key?, action?, event?, release? }`, `app` `null` for the page), and so does [Helm](./helm#errors), the page router, with `phase: 'helm'` (`HelmErrorDetail`: `{ app, phase, error, info, route?, url?, release? }`). Check `phase` before reading `instance`:
 
 ```ts
 document.addEventListener('mariner:error', ({ detail }) => {
   if (detail.phase === 'lighthouse') report(detail.app, detail.info, detail.key, detail.error)
+  else if (detail.phase === 'helm') report(detail.app, detail.info, detail.url, detail.error)
   else report(detail.app, detail.phase, detail.instance, detail.error)
 })
 ```
@@ -331,11 +332,19 @@ type MarinerPage = {
   cargo?: Record<string, 'build' | 'runtime' | 'inline'>
   island?: { url: string; integrity?: string; version: string } // MarinerIslandRuntime
   nonce?: string // set by the page
-  lighthouse?: { record?: boolean } // record Lighthouse's log from the page's start (sail dev's importmap.js sets it)
+  lighthouse?: {
+    record?: boolean // record Lighthouse's log from the page's start (sail dev's importmap.js sets it)
+    initial?: Record<string, unknown> // each beacon's literal initial value, by key (every importmap.js)
+    actions?: Record<string, string[]> // each beacon's action names, by key (every importmap.js)
+  }
+  helm?: {
+    base?: string // the page base of the apps' routes, set by the page
+    routes?: Record<string, Record<string, string>> // each app's named routes: app → name → pattern (importmap.js)
+  }
 } // window.__MARINER__
 ```
 
-`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. Every `importmap.js` notes the [island runtime](../guide/islands#the-stable-name-or-the-hashed-one) its dir serves as `island` (a build's content-hashed copy with its integrity; `sail dev`'s readable one). `nonce` is the page's to set, for a page without `<meta property="csp-nonce">` ([CSP](../guide/csp#where-mariner-finds-the-nonce)). `lighthouse.record` makes [Lighthouse](../guide/lighthouse#the-overlay) log writes and events from the page's start, for the overlay (`sail dev`'s `importmap.js` sets it). `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
+`importmap.js` (a build's, either kind, and `sail serve`'s) notes the release each app runs as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): a build's live releases, the ones `sail serve` chose for the request (a canary's side, an override), or a `?mariner=` override. The adapters and `<mariner-island>` read it into `mariner:error`, the island events and the measures, so monitoring can split numbers by release. Without it (no `importmap.js`, `sail dev`) they carry no `release`. A build's `importmap.js` also notes each app's [cargo mode](../guide/cargo#cargo-modes) as `window.__MARINER__.cargo` (the apps with a `cargo.ts`): `<mariner-island>` preloads a `runtime` app's `cargo-data.js` with its `navigator.js`. Every `importmap.js` notes the [island runtime](../guide/islands#the-stable-name-or-the-hashed-one) its dir serves as `island` (a build's content-hashed copy with its integrity; `sail dev`'s readable one). `nonce` is the page's to set, for a page without `<meta property="csp-nonce">` ([CSP](../guide/csp#where-mariner-finds-the-nonce)). `lighthouse.record` makes [Lighthouse](../guide/lighthouse#the-overlay) log writes and events from the page's start, for the overlay (`sail dev`'s `importmap.js` sets it); every `importmap.js` notes the beacons the apps define as `lighthouse.initial` (each literal `initial`) and `lighthouse.actions` (each beacon's action names), so a beacon read before its app has loaded has its value and its actions ([Before the Definition](../guide/lighthouse#before-the-definition)). `helm.base` is the [page base](../guide/helm#the-page-base) of the apps' routes, the page's to set before the first app uses Helm; every `importmap.js` notes the apps' named routes as `helm.routes`, so [`href`](./helm#href) knows the routes of apps that are not on the page. `MarinerPage` comes from `mariner-fe/navigator`. See [The Release](../guide/navigators#the-release).
 
 ## Errors
 

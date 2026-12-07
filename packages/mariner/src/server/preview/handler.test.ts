@@ -99,6 +99,29 @@ describe('createPreviewHandler', () => {
     expect(await (await fetch(`${origin}/_preview/app2`)).text()).toContain('name="app2"')
   })
 
+  it("answers a route below a page with that page, its path the panel's Helm base; @all and a list of apps too", async () => {
+    await start()
+    const helmBase = (html: string) => /&#34;helmBase&#34;:&#34;([^&]*)&#34;/.exec(html)?.[1]
+    const one = await (await fetch(`${origin}/_preview/app1/shop/42?tab=reviews`)).text()
+    expect(one).toContain('name="app1"')
+    expect(one).not.toContain('name="app2"')
+    expect(helmBase(one)).toBe('/_preview/app1')
+    const some = await (await fetch(`${origin}/_preview/app2,app1/cart`)).text()
+    expect([...some.matchAll(/<mariner-island id="[^"]+" name="([^"]+)"/g)].map((match) => match[1])).toEqual([
+      'app2',
+      'app1',
+    ])
+    expect(helmBase(some)).toBe('/_preview/app2,app1')
+    const all = await (await fetch(`${origin}/_preview/@all/x`)).text()
+    expect(all).toContain('name="app1"')
+    expect(all).toContain('name="app2"')
+    expect(helmBase(all)).toBe('/_preview/@all')
+    // The old forms: the page of every app or of some, its base where the panel moves the URL
+    expect(helmBase(await (await fetch(`${origin}/_preview`)).text())).toBe('/_preview/@all')
+    expect(helmBase(await (await fetch(`${origin}/_preview?apps=app2`)).text())).toBe('/_preview/app2')
+    expect((await fetch(`${origin}/_preview/app1,nope/x`)).status).toBe(404)
+  })
+
   it('leaves other URLs and methods to the server', async () => {
     await start()
     expect((await fetch(`${origin}/app1/navigator.js`)).status).toBe(418)

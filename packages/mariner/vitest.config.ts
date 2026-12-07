@@ -3,11 +3,16 @@ import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
   resolve: {
-    // The Lighthouse bindings import the core by its package name (kept external in the build): the source here
+    // The Lighthouse and Helm bindings (and the Helm core) import their cores by package name (kept external
+    // in the build): the source here
     alias: [
       {
         find: /^mariner-fe\/lighthouse$/,
         replacement: fileURLToPath(new URL('./src/lighthouse/index.ts', import.meta.url)),
+      },
+      {
+        find: /^mariner-fe\/helm$/,
+        replacement: fileURLToPath(new URL('./src/helm/index.ts', import.meta.url)),
       },
     ],
   },

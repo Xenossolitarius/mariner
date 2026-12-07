@@ -15,6 +15,9 @@ import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
 import { readOverlay, readPreviewPanel } from '../preview/panel-file'
 import { previewBase } from '../preview/routes'
 import { hostTemplateFile } from '../preview/template'
+import { createDevRoutes, type DevRoutes } from '../helm/dev-routes'
+import { createDevBeacons } from '../lighthouse/dev-beacons'
+import { helmModules } from '../helm/plugin'
 import { createSharedDev, type SharedDev } from '../shared/dev-shared'
 import { compatibilityLine, findInstalledPackage, normalizeShared } from '../shared/packages'
 import { LIGHTHOUSE_PACKAGE } from '../../lighthouse/exports'
@@ -26,6 +29,7 @@ import {
   createDevClientScript,
   devClientPath,
   devLighthousePath,
+  devHelmPath,
   refreshRuntimes,
   usesReactRefresh,
 } from './dev-client'
@@ -78,6 +82,7 @@ export const createNavServer = async (
   project: MarinerProject,
   hmrPort = 0,
   sharedDev?: SharedDev,
+  devRoutes?: DevRoutes,
 ): Promise<AppRoute> => {
   const config = project.configFile!.config
   const { origin, secure } = getServerUrl(options)
@@ -101,7 +106,9 @@ export const createNavServer = async (
     root: project.root,
     plugins: [
       ...(config.plugins ?? []),
-      // Shared dependencies, and Lighthouse's core (shared by every app without listing it)
+      // Helm's per-app history modules, from the app's routes as its source declares them now
+      ...(devRoutes ? [helmModules([project], devRoutes)] : []),
+      // Shared dependencies, and mariner-fe's cores (shared by every app without listing them)
       ...(sharedDev ? [sharedDev.plugin([project], normalizeShared(config.shared))] : []),
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       cargo,
@@ -144,7 +151,7 @@ export type HandlerOptions = {
    * `importmap.js`, the dev import map and client: answered for GET and HEAD at `path`
    * (`/{rootBase}/importmap.js`, a file name no app route takes), `no-cache`
    */
-  devClient?: { path: string; render: () => string }
+  devClient?: { path: string; render: () => string | Promise<string> }
   /**
    * The release choice the island runtime asks for on a page without an import map (`/{rootBase}/_mariner/choice`):
    * dev has no releases, so every app loads its navigator.js. `no-store`
@@ -217,9 +224,15 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
     // The dev import map and client: before the apps too, and no app takes it either
     if (devClient && url.split('?')[0] === devClient.path && (req.method === 'GET' || req.method === 'HEAD')) {
       answeredBy(SERVER_SOURCE)
-      res
-        .writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
-        .end(req.method === 'HEAD' ? undefined : devClient.render())
+      const head = req.method === 'HEAD'
+      Promise.resolve(head ? undefined : devClient.render()).then(
+        (body) =>
+          res
+            .writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+            .end(body),
+        (error: Error) =>
+          res.headersSent || res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error.message),
+      )
       return
     }
 
@@ -304,14 +317,19 @@ const appVersions = (options: DevServerOptions) =>
  * Lighthouse's core as the apps' facades import it, relative to `/{rootBase}/`: the line of the mariner-fe each
  * app installs (the running one's when none does)
  */
-const lighthousePath = (options: DevServerOptions) =>
-  devLighthousePath(
-    options.projects.flatMap((project) => {
-      const installed = findInstalledPackage(LIGHTHOUSE_PACKAGE, project.root)
-      return installed ? [compatibilityLine(installed.version)] : []
-    }),
-    compatibilityLine(marinerPackage().json.version),
-  )
+const lighthousePath = (options: DevServerOptions) => devLighthousePath(marinerLines(options), runningLine())
+
+/** Helm's core as the apps' facades import it, as {@link lighthousePath} */
+const helmPath = (options: DevServerOptions) => devHelmPath(marinerLines(options), runningLine())
+
+/** The lines of the mariner-fe the apps install */
+const marinerLines = (options: DevServerOptions) =>
+  options.projects.flatMap((project) => {
+    const installed = findInstalledPackage(LIGHTHOUSE_PACKAGE, project.root)
+    return installed ? [compatibilityLine(installed.version)] : []
+  })
+
+const runningLine = () => compatibilityLine(marinerPackage().json.version)
 
 /** The apps the routes serve, in order */
 const appsOf = (routes: AppRoute[]): DevApp[] =>
@@ -328,9 +346,10 @@ const typeScriptApps = (options: DevServerOptions, all = false) =>
 
 /**
  * Generates the apps' declarations on a worker (type generation loads only now) into `.mariner/mariner.d.ts`,
- * keeping the blocks of every other TypeScript app in the workspace; the workers' lines are dropped
+ * keeping the blocks of every other TypeScript app in the workspace, with every workspace app's routes as
+ * `MarinerRoutes` (`routes`); the workers' lines are dropped
  */
-const generateKeeping = async (options: DevServerOptions, apps: string[]) => {
+const generateKeeping = async (options: DevServerOptions, apps: string[], routes: DevRoutes) => {
   const { createTypeGeneratorServer } = await import('../generate-types')
   const keep = [...new Set([...typeScriptApps(options, true), ...typeScriptApps(options)].map((p) => p.mariner!))]
   return createTypeGeneratorServer({
@@ -339,12 +358,29 @@ const generateKeeping = async (options: DevServerOptions, apps: string[]) => {
     env: options.env,
     rootBase: options.rootBase,
     keep,
+    routes: () => routes.typeRoutes(workspaceApps(options)),
     onEvent: () => {},
   })
 }
 
-/** The Vite servers of one start (or restart) of the dev server, and the shared dependency builds */
-type Session = { routes: AppRoute[]; sharedDev: SharedDev }
+/** The workspace's apps (the running ones as `sail dev` runs them): whose routes `MarinerRoutes` has */
+const workspaceApps = (options: DevServerOptions) => [
+  ...options.projects,
+  ...options.setup.projects.filter((project) => !options.projects.some((own) => own.mariner === project.mariner)),
+]
+
+/** `MarinerRoutes` written again from the workspace's routes now; the file (relative) when that changed it */
+const writeRoutesKeeping = async (options: DevServerOptions, routes: DevRoutes) => {
+  const { writeRoutesBlock } = await import('../generate-types/combine')
+  const file = await writeRoutesBlock(await routes.typeRoutes(workspaceApps(options)))
+  return file && path.relative(process.cwd(), file).split(path.sep).join('/')
+}
+
+/**
+ * The Vite servers of one start (or restart) of the dev server, the shared dependency builds, and the apps' routes as
+ * their source declares them (`devRoutes`: the history modules' defaults, `importmap.js`'s tables)
+ */
+type Session = { routes: AppRoute[]; sharedDev: SharedDev; devRoutes: DevRoutes }
 
 const closeSession = async (session: Session) => {
   await Promise.all([...new Set(session.routes.map((route) => route.vite))].map((vite) => vite.close()))
@@ -366,18 +402,23 @@ const startSession = async (options: DevServerOptions): Promise<Session> => {
     logger: emit && createDevLogger(SHARED_SOURCE, emit, 'warn'),
   })
 
+  // The apps' routes, read from their source when first asked and again after their files change
+  const devRoutes = createDevRoutes(options.projects)
+
   // Each isolated app and each shared fleet gets its own HMR port
   let hmrPort = getHmrPortBase(port)
   const pending = groupsOf(options).flatMap((group) =>
     group.mode === 'shared'
-      ? [createFleetNavServers(options, group, hmrPort++, sharedDev)]
-      : group.projects.map((project) => createNavServer(options, project, hmrPort++, sharedDev).then((r) => [r])),
+      ? [createFleetNavServers(options, group, hmrPort++, sharedDev, devRoutes)]
+      : group.projects.map((project) =>
+          createNavServer(options, project, hmrPort++, sharedDev, devRoutes).then((r) => [r]),
+        ),
   )
   const settled = await Promise.allSettled(pending)
   const routes = settled.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
   const failure = settled.find((result) => result.status === 'rejected')
   if (failure) {
-    await closeSession({ routes, sharedDev })
+    await closeSession({ routes, sharedDev, devRoutes })
     throw failure.reason
   }
 
@@ -390,7 +431,7 @@ const startSession = async (options: DevServerOptions): Promise<Session> => {
   })
   void sharedDev.warm()
 
-  return { routes, sharedDev }
+  return { routes, sharedDev, devRoutes }
 }
 
 /** The selection with every app's `mariner.config` loaded again; throws, naming the app, when one fails */
@@ -471,15 +512,20 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
   // creates new ones), and one generation runs at a time across restarts
   const types = createTypesWatch({
     projects: () => typeScriptApps(current),
-    generate: (apps) => generateKeeping(current, apps),
+    generate: (apps) => generateKeeping(current, apps, session.devRoutes),
+    writeRoutes: () => writeRoutesKeeping(current, session.devRoutes),
     file: path.join(process.cwd(), FILES.typeDir, FILES.typeFile),
     onEvent: options.onEvent,
   })
-  const watchTypes = ({ routes }: Session) => {
+  const watchTypes = ({ routes, devRoutes }: Session) => {
     if (!options.types) return
     for (const vite of new Set(routes.map((route) => route.vite))) {
       for (const event of ['change', 'add', 'unlink'] as const) vite.watcher?.on(event, types.changed)
     }
+    // A change to a file an app's routes are read from (JavaScript apps too): `MarinerRoutes` follows. Each app is
+    // read now, so its files are known before the first change
+    devRoutes.onChange(types.routesChanged)
+    void devRoutes.pageRoutes()
   }
   watchTypes(session)
 
@@ -505,9 +551,12 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
         : console.warn(`[mariner] ${message}`),
   })
 
-  const handlerOf = ({ routes, sharedDev }: Session) => {
-    // The core every app's facade imports: mapped as mariner-fe/lighthouse for the host page
+  const handlerOf = ({ routes, sharedDev, devRoutes }: Session) => {
+    // The cores every app's facades import: mapped as mariner-fe/lighthouse and mariner-fe/helm for the host page
     const lighthouse = lighthousePath(current)
+    const helm = helmPath(current)
+    // The beacons the running apps' source defines, read again when one of its files changes
+    const devBeacons = createDevBeacons(current.projects)
     return createHandler(routes, {
       sharedDev,
       onEvent: options.onEvent,
@@ -529,7 +578,8 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       choice: { path: `${root}/${MARINER_DIR}/choice` },
       devClient: {
         path: clientPath,
-        render: () =>
+        // The apps' routes and beacons as their source declares them now (read again after a change), per request
+        render: async () =>
           createDevClientScript({
             apps: routes.map((route) => route.name),
             refresh: refreshRuntimes(routes, root),
@@ -537,6 +587,9 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
             overlay: { versions: appVersions(current), preview: PREVIEW_DIR },
             island: { version: marinerPackage().json.version },
             lighthouse,
+            helm,
+            routes: await devRoutes.pageRoutes(),
+            beacons: await devBeacons.pageBeacons(),
           }),
       },
       preview,

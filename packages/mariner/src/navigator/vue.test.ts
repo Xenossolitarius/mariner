@@ -40,7 +40,8 @@ afterEach(() => {
 const errorsOn = (element: HTMLElement) => {
   const details: MountErrorDetail[] = []
   element.addEventListener('mariner:error', (event) => {
-    if (event.detail.phase !== 'lighthouse') details.push(event.detail)
+    const { detail } = event
+    if (detail.phase !== 'lighthouse' && detail.phase !== 'helm') details.push(detail)
   })
   return details
 }

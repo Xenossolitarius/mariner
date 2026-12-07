@@ -62,7 +62,11 @@ export default defineBuildConfig({
     // bundled into every app, imports none. The island (`mariner-fe/island`, also served as
     // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries. So is
     // the Lighthouse core (`mariner-fe/lighthouse`, alien-signals bundled in); its bindings (`/vue`, `/react`)
-    // import it by that name, external, so an app's bindings use the app's copy (or the page's shared one).
+    // import it by that name, external, so an app's bindings use the app's copy (or the page's shared one). Helm,
+    // the page router (`mariner-fe/helm`), imports only the Lighthouse core, by that name (its route is a beacon), and
+    // its bindings import it by its own name, so the adapters, which import neither, never load it. The histories
+    // (`/vue-router`, `/react-router`) import the core by that name too, and their router (vue-router only its types;
+    // React Router its UNSAFE `createRouter`, there alone), external: the app's own.
     // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
@@ -78,6 +82,11 @@ export default defineBuildConfig({
         'src/lighthouse/index.ts',
         'src/lighthouse/vue.ts',
         'src/lighthouse/react.ts',
+        'src/helm/index.ts',
+        'src/helm/vue.ts',
+        'src/helm/react.ts',
+        'src/helm/vue-router.ts',
+        'src/helm/react-router.ts',
         'src/server/plugins/index.ts',
         'src/server/index.ts',
         'src/nitro/index.ts',
@@ -87,7 +96,18 @@ export default defineBuildConfig({
       dts: true,
       license: { gzip: false },
       rolldown: {
-        external: ['vite', 'defu', 'vue', 'react', 'react-dom/client', /^nitro(\/|$)/, 'mariner-fe/lighthouse'],
+        external: [
+          'vite',
+          'defu',
+          'vue',
+          'react',
+          'react-dom/client',
+          'vue-router',
+          'react-router',
+          /^nitro(\/|$)/,
+          'mariner-fe/lighthouse',
+          'mariner-fe/helm',
+        ],
         transform: { define: { __MARINER_VERSION__: JSON.stringify(pkgVersion) } },
       },
     },

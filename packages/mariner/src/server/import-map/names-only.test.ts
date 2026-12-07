@@ -11,6 +11,7 @@ import {
   islandRecordOf,
   lighthouseEntryOf,
   mapRoot,
+  helmEntryOf,
   namesOnlyMapApps,
   OVERRIDES_MARKER,
   takesOverrides,
@@ -36,6 +37,8 @@ const run = (
     shimScript?: boolean
     /** The browser's Trusted Types (`window.trustedTypes`) */
     trustedTypes?: object
+    /** What the page set in `window.__MARINER__` before the script */
+    page?: object
   } = {},
 ) => {
   const href = options.href ?? 'https://www.example.com/page'
@@ -47,11 +50,14 @@ const run = (
     __MARINER__?: {
       releases?: Record<string, string>
       cargo?: Record<string, string>
+      helm?: { base?: string; routes?: Record<string, Record<string, string>> }
+      lighthouse?: { record?: boolean; initial?: Record<string, unknown>; actions?: Record<string, string[]> }
       island?: unknown
       dev?: Record<string, unknown>
     }
     esmsInitOptions?: object
   } = {
+    ...(options.page ? { __MARINER__: options.page } : {}),
     ...(options.esms ? { esmsInitOptions: options.esms } : {}),
     ...(options.trustedTypes ? { trustedTypes: options.trustedTypes } : {}),
   }
@@ -163,6 +169,59 @@ describe('the names-only importmap.js', () => {
     expect(lighthouseEntryOf([vue])).toBeNull()
     // A build of mariner-fe without the core's entry (none is made, but a hand-made dir might have one)
     expect(lighthouseEntryOf([{ name: 'mariner-fe', line: '3', entries: {} }])).toBeNull()
+  })
+
+  it('maps mariner-fe/helm to the core the apps pin, as mariner-fe/lighthouse, when the dir has one', () => {
+    const source = createNamesOnlyImportMapScript({
+      apps: ['app1'],
+      lighthouse: '_shared/mariner-fe@2/lighthouse-Ab12Cd34.js',
+      helm: '_shared/mariner-fe@2/helm-Ef56Gh78.js',
+      fallback: '/cdn/',
+    })
+    expect(run(source, { src: SRC }).map.imports).toEqual({
+      'navigator:app1': 'https://mfe.example.com/cdn/app1/navigator.js',
+      'mariner-fe/lighthouse': 'https://mfe.example.com/cdn/_shared/mariner-fe@2/lighthouse-Ab12Cd34.js',
+      'mariner-fe/helm': 'https://mfe.example.com/cdn/_shared/mariner-fe@2/helm-Ef56Gh78.js',
+    })
+    expect(run(namesOnly(), { src: SRC }).map.imports).not.toHaveProperty('mariner-fe/helm')
+    const core = (line: string, helm: boolean) => ({
+      name: 'mariner-fe',
+      line,
+      entries: {
+        'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse-${line}.js`,
+        ...(helm && { 'mariner-fe/helm': `mariner-fe@${line}/helm-${line}.js` }),
+      },
+    })
+    expect(helmEntryOf([core('2', true), core('10', true)])).toBe('mariner-fe@10/helm-10.js')
+    // The newest line that has Helm: a line whose apps never route has only Lighthouse's core
+    expect(helmEntryOf([core('2', true), core('10', false)])).toBe('mariner-fe@2/helm-2.js')
+    expect(helmEntryOf([core('3', false)])).toBeNull()
+  })
+
+  it("notes the apps' route tables for the page (window.__MARINER__.helm.routes), in both scripts", () => {
+    const routes = { shop: { product: '/shop/p/:id', home: '/shop' }, blog: { post: '/blog/:slug' } }
+    const source = createNamesOnlyImportMapScript({ apps: ['shop', 'blog'], routes, fallback: '/cdn/' })
+    expect(run(source, { src: SRC }).page?.helm?.routes).toEqual(routes)
+    const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, {}, { routes })
+    expect(run(full, { src: SRC }).page?.helm?.routes).toEqual(routes)
+    // No app with routes: nothing written
+    expect(createNamesOnlyImportMapScript({ apps: ['a'], routes: {}, fallback: '/cdn/' })).not.toContain('routes')
+    expect(closed()).not.toContain('page.helm')
+  })
+
+  it("notes the apps' beacons for the page (window.__MARINER__.lighthouse), in both scripts, the page's own kept", () => {
+    const beacons = { initial: { cart: [], theme: 'light' }, actions: { cart: ['add', 'clear'] } }
+    const source = createNamesOnlyImportMapScript({ apps: ['app1'], beacons, fallback: '/cdn/' })
+    const page = { lighthouse: { record: true, initial: { theme: 'dark' } } }
+    expect(run(source, { src: SRC, page }).page?.lighthouse).toEqual({
+      record: true,
+      initial: { cart: [], theme: 'dark' },
+      actions: { cart: ['add', 'clear'] },
+    })
+    const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, {}, { beacons })
+    expect(run(full, { src: SRC }).page?.lighthouse).toEqual(beacons)
+    // No app defines a beacon: nothing written
+    expect(closed()).not.toContain('page.lighthouse')
   })
 
   it('without releases (overrides off) has no release list and never reads ?mariner= or the tab', () => {

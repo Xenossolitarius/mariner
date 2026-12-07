@@ -97,7 +97,7 @@ A page can use names and URLs side by side: with the map, `import('navigator:sha
 </script>
 ```
 
-It also maps `mariner-fe/lighthouse` to the dev server's development build of [Lighthouse](./lighthouse)'s core (`/_shared/mariner-fe@3/lighthouse.js`), so a host page module imports the page's store by name. The dev map has names only: dev URLs have no hashes to map and no integrity. Its URLs are built from the script's own `src`, so it works on a page of any origin. See [The Dev Import Map](./dev-server#the-dev-import-map).
+It also maps `mariner-fe/lighthouse` to the dev server's development build of [Lighthouse](./lighthouse)'s core (`/_shared/mariner-fe@3/lighthouse.js`), so a host page module imports the page's store by name, and notes the beacons the running apps define (their literal `initial` values and action names, read from their sources: `window.__MARINER__.lighthouse`), as every `importmap.js` does from the manifests, so a beacon read [before its app has loaded](./lighthouse#before-the-definition) has its value. The dev map has names only: dev URLs have no hashes to map and no integrity. Its URLs are built from the script's own `src`, so it works on a page of any origin. See [The Dev Import Map](./dev-server#the-dev-import-map).
 
 ## The Names-Only Map of a Linked Build
 

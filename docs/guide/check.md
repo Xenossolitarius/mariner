@@ -110,47 +110,97 @@ It is a warning: the build still succeeds, since the importing app may be rebuil
 
 ## Lighthouse
 
-[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest (from its code: `lighthouse(key, init)` creates, without an `init` reads, `owner: true` owns, `emit` emits, `on`/`useLighthouseEvent` listen):
+[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest, from its code: `defineBeacon` defines (the owners, the actions' names, and the `initial` when it is a JSON literal), `lighthouse(key)`/`useLighthouse(key)` read, a method called on a beacon is an action call, `emit` emits, `on`/`useLighthouseEvent` listen:
 
 ```json
 {
   "name": "app1",
   "lighthouse": {
-    "creates": ["cart"],
+    "defines": [{ "key": "cart", "owners": ["app1"], "actions": ["add", "clear"], "literal": true, "initial": [] }],
     "reads": ["cart"],
-    "owns": ["cart"],
+    "calls": [{ "key": "cart", "action": "add" }],
     "emits": ["cart:add"],
-    "listens": ["cart:clear"]
+    "listens": []
   }
 }
 ```
 
-`sail check` compares the versions a page may run together (the same pairs as the imports):
+`sail check` compares the versions a page may run together (the same pairs as the imports). These fail the check (exit 1):
 
-- **Two owners of one slice** fail the check (exit 1): on a page with both, the second claim is refused, and its app's writes with it
-- **A slice read that no app creates or owns**, and **an event listened to that no app emits**, are warnings: fine when the host page does it. An app whose keys the build could not read (a key computed at run time) is `dynamic` in its manifest and silences these warnings
+- **Owner lists that differ**: two apps define one beacon with other owners (`owners-differ`), or both without owners (`unowned`): on a page with both, the second definition is refused. Apps define a beacon together only as its listed owners, with one list
+- **A definer its owners leave out**: an app defines a beacon whose owner list does not name it (`outside-owners`, its definition refused), or whose listed owners never define it (`owners-absent`: no page ever has it defined)
+- **An action that is not there**: an app calls an action (`lighthouse('cart').empty()`) that an app defining the beacon does not have (`unknown-action`): on a page with both, the call does nothing
+
+These are warnings:
+
+- **A beacon read or called that no app defines** (`not-defined`) and **an event listened to that no app emits** (`not-emitted`): fine when the host page does it. An app whose keys the build could not read (a key computed at run time) is `dynamic` in its manifest and silences these warnings
+- **Definitions with other actions** (`actions-differ`): a call runs the definition loaded first, so one the other lacks may do nothing
 
 ```text
-✓ Every import is exported: 6 pairs of 8 apps checked; Lighthouse: 1 slice and 2 events of 2 apps, one owner at most each
+✓ Every import is exported: 6 pairs of 11 apps checked; Lighthouse: 1 beacon and 1 event of 2 apps, their definitions and action calls in agreement
 ```
 
 ```text
-Error: app2 and app1 both own the Lighthouse slice "cart": on a page with both, the second claim is refused, and its app's writes with it
-Warning: app3 reads the Lighthouse slice "user", which no app creates (fine if the host page creates it)
+Error: app1 defines the Lighthouse beacon "cart" with the owners (app1), app2 with the owners (app2): on a page with both, the second definition is refused (every app defining a beacon lists the same owners)
+Error: app3 calls empty() of the Lighthouse beacon "cart", which app1 defines without it (its actions: add(), clear()): on a page with both the call does nothing
+Warning: app3 reads the Lighthouse beacon "user", which no app defines (fine if the host page defines it)
 ```
 
 `--json` adds `lighthouse` (when a manifest records any):
 
-| Field      | Meaning                                                                                                 |
-| ---------- | ------------------------------------------------------------------------------------------------------- |
-| `apps`     | `{ app, version, origin }` of each version whose manifest records Lighthouse usage                      |
-| `slices`   | Slices they name                                                                                        |
-| `events`   | Events they name                                                                                        |
-| `problems` | `{ key, owners: [version, version] }`: a slice two of them own                                          |
-| `warnings` | `{ app, version, origin, kind, key }`, `kind` being `not-created` (a slice) or `not-emitted` (an event) |
-| `dynamic`  | Versions with keys the build could not read                                                             |
+| Field      | Meaning                                                                                                                                                                                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps`     | `{ app, version, origin }` of each version whose manifest records Lighthouse usage                                                                                                                                                                                  |
+| `beacons`  | How many beacons they name                                                                                                                                                                                                                                          |
+| `events`   | How many events they name                                                                                                                                                                                                                                           |
+| `problems` | `{ kind: 'owners-differ' \| 'unowned', key, definers: [definer, definer] }`, `{ kind: 'outside-owners' \| 'owners-absent', key, ...definer }`, `{ kind: 'unknown-action', key, action, caller, definer }`; a definer is `{ app, version, origin, owners, actions }` |
+| `warnings` | `{ kind: 'not-defined', app, version, origin, key, actions }` (`actions`: the ones it calls), `{ kind: 'not-emitted', app, version, origin, key }`, `{ kind: 'actions-differ', key, definers }`                                                                     |
+| `dynamic`  | Versions with keys the build could not read                                                                                                                                                                                                                         |
 
-`sail build` warns `lighthouse-owner` on an app it built that owns a slice another app of the dir owns (`▲ owns the Lighthouse slice "cart", which app1 owns too: …`). With `--types` (below), the declarations of each slice and event two apps both declare are compared too.
+`sail build` warns `lighthouse-owner` on an app it built whose definition a page with another app of the dir would refuse (`▲ defines the Lighthouse beacon "cart" with other owners than app1: …`), `lighthouse-action` on an app it built that calls an action a definer lacks, or defines a beacon without an action another app calls (`▲ calls empty() of the Lighthouse beacon "cart", which app1 defines without it: …`), and `lighthouse-initial` on a definition whose `initial` is no JSON literal (the maps cannot carry it). With `--types` (below), the declarations of each beacon and event two apps both declare are compared too.
+
+## Helm
+
+The apps on [Helm](./helm), the page router, link to each other by name (`helm('orders:order').href({ id })`), and each claims URLs with its routes: a deploy can drop a route another app links to, or claim another app's URLs, without breaking any import. Every build records, in the manifest's `helm`, the routes each app declares (`tables`, as the build read them from its router or `defineRoutes`, under the router's base) and the links it makes by name (`links`: each target with the params it gives; `null` for a route it follows or names without params, `useHelm('orders:order')`, whose name is checked but not its params):
+
+```json
+{
+  "name": "catalog",
+  "helm": {
+    "tables": [
+      { "kind": "vue-router", "file": "src/router.ts", "routes": { "list": "/catalog", "item": "/catalog/:id" } }
+    ],
+    "links": {
+      "targets": [
+        { "to": "help:topic", "params": ["topic"] },
+        { "to": "orders:order", "params": ["id"] }
+      ]
+    }
+  }
+}
+```
+
+`sail check` compares the versions a page may run together (the same pairs as the imports). A link is checked against each version of its target it may share a page with: a kept release without the route is a rollback that breaks the link.
+
+| Exit 1                                                                                                 | Warnings                                                                                                     |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Two apps' routes match the same URLs (`/shop/:id` and `/shop/:pid`, `/docs/:a/:b*` and `/docs/:path+`) | Two apps' routes both match some URLs (`/shop/:id` and `/shop/new`)                                          |
+| A link to a route the target's version does not have (`href` throws there)                             | A link to a route the target does not declare where the build could read it (it may register it at run time) |
+| A link without a param the route's pattern requires                                                    | A link with a param the pattern does not have (left out of the URL)                                          |
+| A link to an app that is not there (`--against <url>` checks a deployed one)                           |                                                                                                              |
+
+```text
+✓ Every import is exported: 6 pairs of 11 apps checked; …; Helm: 7 routes of 3 apps, no URL two apps claim, 9 links by name to routes there with their params
+```
+
+```text
+Error: catalog's route item (/catalog/:id) and deals's item (/catalog/:slug) match the same URLs: on a page with both, both apps render there
+Error: help links to orders:order without id, which orders's /orders/:id requires
+```
+
+A link whose target the build could not read (a computed name) is counted in `dynamic`, not checked. `--json` adds `helm` (when a manifest records any): `apps`, `routes` and `links` (counts), `problems` (`kind`: `conflict`, `no-app`, `no-route`, `missing-params`), `warnings` (`overlap`, `unread-route`, `extra-params`) and `dynamic`. Routes are compared by their patterns, not with `--types`: params are strings, and the generated [`MarinerRoutes`](./helm#typed-names-marinerroutes) types each link in the editor.
+
+`sail build` warns `helm-conflict` on an app it built that claims another app's URLs, and `helm-link` on an app it built whose link breaks, or that no longer has (or requires a param more for) a route another app links to (`▲ links to vr-app:item without id, which vr-app's /vr/item/:id requires (sail check)`).
 
 ## Types
 
@@ -216,10 +266,10 @@ With `--against` a URL, the declarations are fetched from `{url}/{app}/{file}` a
 
 ### Lighthouse Types
 
-Apps type [Lighthouse](./lighthouse#types) slices and events with `declare global { interface MarinerState { … } interface MarinerEvents { … } }`, which the declarations carry. For each slice or event two apps' versions both declare (the pairs above), `--types` checks that each declaration is assignable to the other: app1's `cart: { items: string[] }` and app2's `cart: { items: number[] }` fail, naming both apps and the key:
+Apps type [Lighthouse](./lighthouse#types) beacons and events with `declare global { interface MarinerState { … } interface MarinerEvents { … } }`, which the declarations carry. For each beacon or event two apps' versions both declare (the pairs above), `--types` checks that each declaration is assignable to the other (a beacon declared as `typeof cart`: its value and its actions): app1's `cart: { items: string[] }` and app2's `cart: { items: number[] }` fail, naming both apps and the key:
 
 ```text
-Error: app2 and app1 declare the Lighthouse slice "cart" (MarinerState) with types not assignable to each other:
+Error: app2 and app1 declare the Lighthouse beacon "cart" (MarinerState) with types not assignable to each other:
   Type '{ items: number[]; }' is not assignable to type '{ items: string[]; }'.
     Types of property 'items' are incompatible.
       Type 'number[]' is not assignable to type 'string[]'.

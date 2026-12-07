@@ -6,6 +6,7 @@ import type { MarinerProject } from '../../setup/setup'
 import type { SharedUsage } from '../shared/types'
 import { CARGO_INLINE_LINE, CARGO_RESOLVED_ID } from '../../constants'
 import {
+  appSharedUsage,
   INLINE_CARGO_OUTSIDE,
   navigatorOutput,
   NO_EXPORTS,
@@ -98,6 +99,29 @@ describe('hashes', () => {
 
   it('subresourceIntegrity is a sha384 SRI string', () => {
     expect(subresourceIntegrity('a')).toMatch(/^sha384-[A-Za-z0-9+/]+=*$/)
+  })
+})
+
+describe('appSharedUsage', () => {
+  it("keeps of mariner-fe's cores only those whose URL the app's modules import; other packages as they are", () => {
+    const usage: Record<string, SharedUsage> = {
+      vue: { name: 'vue', range: '^3', version: '3.5.0', line: '3', specifiers: ['vue'] },
+      'mariner-fe': {
+        name: 'mariner-fe',
+        range: null,
+        version: '3.0.0',
+        line: '3',
+        specifiers: ['mariner-fe/lighthouse', 'mariner-fe/helm'],
+      },
+    }
+    // A shared fleet resolves Helm for every app: this one imports only Lighthouse's core
+    expect(appSharedUsage(usage, ['/mfe/_shared/mariner-fe@3/lighthouse.js'], 'mfe')['mariner-fe'].specifiers).toEqual([
+      'mariner-fe/lighthouse',
+    ])
+    expect(appSharedUsage(usage, ['/_shared/mariner-fe@3/helm.js'], undefined)['mariner-fe'].specifiers).toEqual([
+      'mariner-fe/helm',
+    ])
+    expect(appSharedUsage(usage, [], undefined)).toEqual({ vue: usage.vue })
   })
 })
 
@@ -321,7 +345,13 @@ describe('navigatorOutput (details)', () => {
     write('shared/navigator.js', 'export const pinia = 1')
     const app1 = project('app1')
     const shared = project('shared')
-    const usage = { creates: ['cart'], reads: [], owns: ['cart'], emits: [], listens: [] }
+    const usage = {
+      defines: [{ key: 'cart', owners: ['app1'], actions: ['add'], literal: true, initial: [] }],
+      reads: [],
+      calls: [],
+      emits: [],
+      listens: [],
+    }
     await runWriteBundle(
       {
         projects: [app1, shared],

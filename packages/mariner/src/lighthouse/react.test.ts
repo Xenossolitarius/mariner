@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { act, createElement, StrictMode, useState } from 'react'
+import { act, createElement, StrictMode, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { MountedNavigator } from '../navigator/types'
 import { createReactNavigator } from '../navigator/react'
-import { emit, inspect, lighthouse } from './index'
-import { type SetLighthouse, useLighthouse, useLighthouseEvent } from './react'
+import { defineBeacon, emit, forApp, inspect, lighthouse } from './index'
+import { useLighthouse, useLighthouseEvent } from './react'
 
 const host = () => {
   const element = document.createElement('div')
@@ -18,11 +18,11 @@ const click = (element: Element) =>
     element.querySelector('button')!.click()
   })
 
-/** The slice `key` as `inspect()` sees it */
-const sliceInfo = (key: string) =>
+/** The beacon `key` as `inspect()` sees it */
+const beaconInfo = (key: string) =>
   inspect()
-    .slices()
-    .find((slice) => slice.key === key)
+    .beacons()
+    .find((beacon) => beacon.key === key)
 
 beforeAll(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -33,11 +33,21 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** Shows the slice `key` and adds one on click (an updater) */
-const counter = (key: string, owner?: true) =>
+type Inc = { inc: (n: number) => number }
+
+/** A counter beacon, owned by `owner` (the definer), with an `inc` action */
+const defineCounter = (key: string, owner?: string) =>
+  forApp(owner ?? null).defineBeacon(key, {
+    initial: 0,
+    ...(owner && { owner }),
+    actions: { inc: (n) => n + 1 },
+  })
+
+/** Shows the beacon `key` and calls its `inc` on click (the core's `lighthouse`, as an app's code imports it) */
+const counter = (key: string) =>
   function Counter() {
-    const [count, setCount] = useLighthouse<number>(key, { init: () => 0, owner })
-    return createElement('button', { onClick: () => setCount((value) => value + 1) }, String(count))
+    const count = useLighthouse<number>(key)
+    return createElement('button', { onClick: () => lighthouse<number, Inc>(key).inc() }, String(count))
   }
 
 const mount = async <Props extends object>(navigator: { mount(target: Element): MountedNavigator<Props> }) => {
@@ -50,30 +60,29 @@ const mount = async <Props extends object>(navigator: { mount(target: Element): 
 }
 
 describe('useLighthouse (React)', () => {
-  it('is [value, set]: a change re-renders, set takes a value or an updater', async () => {
+  it("is the beacon's value: a change re-renders; writes go through the beacon", async () => {
+    const beacon = defineCounter('react:count')
     const { element } = await mount(createReactNavigator(counter('react:count')))
-    const slice = lighthouse<number>('react:count')
     expect(element.textContent).toBe('0')
 
-    await act(async () => slice.set(5))
+    await act(async () => beacon.set(5))
     expect(element.textContent).toBe('5')
     await click(element)
-    expect(slice.get()).toBe(6)
+    expect(beacon.get()).toBe(6)
     expect(element.textContent).toBe('6')
 
-    let set!: SetLighthouse<string | undefined>
     function Plain() {
-      const [value, setValue] = useLighthouse<string>('react:plain')
-      set = setValue
+      const value = useLighthouse<string | undefined>('react:plain')
       return createElement('p', null, value ?? 'none')
     }
     const plain = await mount(createReactNavigator(Plain))
     expect(plain.element.textContent).toBe('none')
-    await act(async () => set('value'))
+    await act(async () => lighthouse<string>('react:plain').set('value'))
     expect(plain.element.textContent).toBe('value')
   })
 
-  it('two apps (roots) on the page share the slice', async () => {
+  it('two apps (roots) on the page share the beacon', async () => {
+    defineCounter('react:shared')
     const first = await mount(createReactNavigator(counter('react:shared'), { name: 'one' }))
     const second = await mount(createReactNavigator(counter('react:shared'), { name: 'two' }))
     await click(first.element)
@@ -81,12 +90,10 @@ describe('useLighthouse (React)', () => {
   })
 
   it('select: renders the selected value, again only when it changes (Object.is)', async () => {
-    const cart = lighthouse('react:cart', () => ({ items: ['a'], note: '' }))
+    const cart = defineBeacon('react:cart', { initial: { items: ['a'], note: '' } })
     const renders = vi.fn()
     function Count() {
-      const [count] = useLighthouse<{ items: string[]; note: string }, number>('react:cart', {
-        select: (value) => value?.items.length ?? 0,
-      })
+      const count = useLighthouse('react:cart', (value: { items: string[]; note: string }) => value.items.length)
       renders()
       return createElement('p', null, String(count))
     }
@@ -102,67 +109,55 @@ describe('useLighthouse (React)', () => {
   })
 
   it('a select that builds a new object each time renders once per change, with no loop', async () => {
-    const cart = lighthouse('react:pair', () => ({ a: 1, b: 2 }))
+    const pair = defineBeacon('react:pair', { initial: { a: 1, b: 2 } })
     const renders = vi.fn()
     function Pair() {
-      const [pair] = useLighthouse<{ a: number; b: number }, string[]>('react:pair', {
-        select: (value) => [String(value?.a), String(value?.b)],
-      })
+      const texts = useLighthouse('react:pair', (value: { a: number; b: number }) => [String(value.a), String(value.b)])
       renders()
-      return createElement('p', null, pair.join(','))
+      return createElement('p', null, texts.join(','))
     }
     const { element } = await mount(createReactNavigator(Pair))
-    await act(async () => cart.set({ a: 3, b: 4 }))
+    await act(async () => pair.set({ a: 3, b: 4 }))
     expect(element.textContent).toBe('3,4')
     expect(renders).toHaveBeenCalledTimes(2)
   })
 
   it('ends its subscription when the component unmounts', async () => {
+    defineCounter('react:gone')
     const { mounted } = await mount(createReactNavigator(counter('react:gone'), { name: 'app1' }))
-    expect(sliceInfo('react:gone')?.subscribers).toEqual([{ app: 'app1', count: 1 }])
+    expect(beaconInfo('react:gone')?.subscribers).toEqual([{ app: 'app1', count: 1 }])
     await act(async () => mounted.unmount())
-    expect(sliceInfo('react:gone')?.subscribers).toEqual([])
+    expect(beaconInfo('react:gone')?.subscribers).toEqual([])
   })
 
-  it('attributes to the app createReactNavigator names: its writes, its subscriptions, owner: true', async () => {
-    const inspector = inspect()
-    const { element } = await mount(createReactNavigator(counter('react:owned', true), { name: 'app1' }))
-    await click(element)
-    expect(sliceInfo('react:owned')).toMatchObject({ owner: 'app1', writer: 'app1', value: 1 })
-    expect(inspector.log().filter((entry) => entry.type === 'write' && entry.key === 'react:owned')).toEqual([
-      expect.objectContaining({ app: 'app1', source: 'init' }),
-      expect.objectContaining({ app: 'app1' }),
-    ])
-  })
-
-  it('a mount with no name (no option, no island) is the page: it may write the slice it claims', async () => {
-    function Nameless() {
-      const [count, setCount] = useLighthouse<number>('react:nameless', { init: () => 0, owner: 'app1' })
-      return createElement('button', { onClick: () => setCount((value) => value + 1) }, String(count))
-    }
-    const { element } = await mount(createReactNavigator(Nameless))
-    await click(element)
-    // Not `navigator`, which would be another app than the owner and have its own writes refused
-    expect(sliceInfo('react:nameless')).toMatchObject({ owner: 'app1', writer: null, value: 1 })
+  it('attributes to the app createReactNavigator names: its subscriptions', async () => {
+    const owned = defineCounter('react:owned', 'app1')
+    await mount(createReactNavigator(counter('react:owned'), { name: 'app3' }))
+    expect(beaconInfo('react:owned')?.subscribers).toEqual([{ app: 'app3', count: 1 }])
+    // app3 calls the action (its own write, through it), never sets the beacon
+    forApp('app3').lighthouse<number, Inc>('react:owned').inc()
+    expect(beaconInfo('react:owned')).toMatchObject({ owners: ['app1'], writer: 'app3', action: 'inc', value: 1 })
+    expect(owned.get()).toBe(1)
   })
 
   it('a root not mounted through the adapter is unattributed', async () => {
+    defineCounter('react:plain-root')
     const element = host()
     const root = createRoot(element)
     await act(async () => root.render(createElement(counter('react:plain-root'))))
-    await click(element)
-    expect(sliceInfo('react:plain-root')).toMatchObject({ writer: null, value: 1 })
+    expect(beaconInfo('react:plain-root')?.subscribers).toEqual([{ app: null, count: 1 }])
     await act(async () => root.unmount())
   })
 
-  it('an init during a render updates the readers that subscribed before, after that render (StrictMode too)', async () => {
+  it('a beacon defined during a render updates the readers that subscribed before, after that render (StrictMode too)', async () => {
     function Reader() {
-      const [value] = useLighthouse<number>('react:late')
+      const value = useLighthouse<number | undefined>('react:late')
       return createElement('p', null, String(value))
     }
     function Owner() {
-      const [value] = useLighthouse('react:late', { init: () => 42 })
-      return createElement('b', null, String(value))
+      // A definition that runs while React renders (a lazy module's, say)
+      const beacon = useMemo(() => defineBeacon('react:late', { initial: 42 }), [])
+      return createElement('b', null, String(beacon.get()))
     }
     let show!: (shown: boolean) => void
     function Page() {
@@ -176,7 +171,6 @@ describe('useLighthouse (React)', () => {
     await act(async () => root.render(createElement(StrictMode, null, createElement(Page))))
     expect(element.textContent).toBe('undefined')
 
-    // The owner renders in the tree the reader subscribed in, and creates the slice while React renders it
     await act(async () => show(true))
     expect(element.textContent).toBe('4242')
     // No "Cannot update a component while rendering a different component"
@@ -184,16 +178,14 @@ describe('useLighthouse (React)', () => {
     await act(async () => root.unmount())
   })
 
-  it('types: the declared type, with init or not, a selection, the explicit one', () => {
+  it('types: the declared value (and the selection), or the explicit one', () => {
     const types = () => {
-      expectTypeOf(useLighthouse('react:t', { init: () => 1 })).toEqualTypeOf<[number, SetLighthouse<number>]>()
-      expectTypeOf(useLighthouse<number>('react:t')).toEqualTypeOf<
-        [number | undefined, SetLighthouse<number | undefined>]
-      >()
-      expectTypeOf(useLighthouse('react:t', { init: () => 'x', select: (value) => value.length })).toEqualTypeOf<
-        [number, SetLighthouse<string>]
-      >()
-      expectTypeOf(useLighthouse('react:t')).toEqualTypeOf<[unknown, SetLighthouse<unknown>]>()
+      expectTypeOf(useLighthouse('typed:cart')).toEqualTypeOf<{ items: string[] }>()
+      expectTypeOf(useLighthouse('typed:cart', (cart) => cart.items.length)).toEqualTypeOf<number>()
+      expectTypeOf(useLighthouse('typed:count')).toEqualTypeOf<number>()
+      expectTypeOf(useLighthouse<number>('react:t')).toEqualTypeOf<number>()
+      expectTypeOf(useLighthouse('react:t', (value: string) => value.length)).toEqualTypeOf<number>()
+      expectTypeOf(useLighthouse('react:t')).toEqualTypeOf<unknown>()
     }
     expect(types).toBeTypeOf('function')
   })

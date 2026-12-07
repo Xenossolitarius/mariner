@@ -146,7 +146,7 @@ describe('composeImportMap', () => {
     ])
   })
 
-  it("names Lighthouse's core mariner-fe/lighthouse, for a host page: the hashed module the apps' pointer maps to", () => {
+  it("names Lighthouse's and Helm's cores mariner-fe/lighthouse and /helm: the hashed modules the pointers map to", () => {
     const other = path.join(root, 'dist-lighthouse')
     const writeTo = (file: string, content: unknown) => {
       fs.mkdirSync(path.dirname(path.join(other, file)), { recursive: true })
@@ -156,8 +156,14 @@ describe('composeImportMap', () => {
       name: 'mariner-fe',
       version: `${line}.1.0`,
       line,
-      pointers: { 'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse.js` },
-      entries: { 'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse-${hash}.js` },
+      pointers: {
+        'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse.js`,
+        'mariner-fe/helm': `mariner-fe@${line}/helm.js`,
+      },
+      entries: {
+        'mariner-fe/lighthouse': `mariner-fe@${line}/lighthouse-${hash}.js`,
+        'mariner-fe/helm': `mariner-fe@${line}/helm-${hash}.js`,
+      },
       apps: ['cart'],
     })
     writeTo('cart/mariner-manifest.json', app('cart'))
@@ -173,8 +179,12 @@ describe('composeImportMap', () => {
     expect(map.imports['mariner-fe/lighthouse']).toBe('/cdn/_shared/mariner-fe@10/lighthouse-Ten10101.js')
     expect(map.imports['/cdn/_shared/mariner-fe@10/lighthouse.js']).toBe(map.imports['mariner-fe/lighthouse'])
     expect(map.integrity[map.imports['mariner-fe/lighthouse']]).toBe('sha384-core')
-    // Without the core in the dir, no such name
+    // Helm's core alike
+    expect(map.imports['mariner-fe/helm']).toBe('/cdn/_shared/mariner-fe@10/helm-Ten10101.js')
+    expect(map.imports['/cdn/_shared/mariner-fe@10/helm.js']).toBe(map.imports['mariner-fe/helm'])
+    // Without the cores in the dir, no such names
     expect(composeImportMap({ distRoot, rootBase: 'cdn' }).map.imports).not.toHaveProperty('mariner-fe/lighthouse')
+    expect(composeImportMap({ distRoot, rootBase: 'cdn' }).map.imports).not.toHaveProperty('mariner-fe/helm')
   })
 
   it('is empty for a dist dir that does not exist', () => {

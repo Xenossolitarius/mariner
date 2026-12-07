@@ -4,6 +4,8 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readIslandRecord } from '../island'
 import { readCanary, readRecords } from '../releases/records'
+import { pageRoutesOf } from '../helm/tables'
+import { pageBeaconsOf } from '../lighthouse/page-beacons'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { urlBase } from '../utils/paths'
 import { type AppHistory, hasOverlay, overlayHistory } from './overlay'
@@ -15,6 +17,7 @@ import {
   type MapPageOptions,
   releaseEntriesOf,
   type ReleaseEntries,
+  helmEntryOf,
   takesOverrides,
 } from './scripts'
 
@@ -71,11 +74,20 @@ export const overlayHistoryOf = (distRoot: string) => {
   return overlayHistory(new Map([...apps].sort(([a], [b]) => a.localeCompare(b))))
 }
 
-/** What both maps of a dir add for the page: its island runtime (its record), and the overlay when on */
-export const mapPageOptions = (distRoot: string, overlay: boolean): MapPageOptions => ({
-  island: islandNoteOf(readIslandRecord(distRoot)),
-  ...(overlay && { overlay: overlayHistoryOf(distRoot) }),
-})
+/**
+ * What both maps of a dir add for the page: its island runtime (its record), the live apps' route tables
+ * (`window.__MARINER__.helm.routes`) and beacons (`window.__MARINER__.lighthouse`), and the overlay when on
+ */
+export const mapPageOptions = (distRoot: string, overlay: boolean): MapPageOptions => {
+  const live = readAppManifests(distRoot).filter((manifest) => manifest.entry)
+  const beacons = pageBeaconsOf(live)
+  return {
+    island: islandNoteOf(readIslandRecord(distRoot)),
+    routes: pageRoutesOf(live),
+    ...(beacons && { beacons }),
+    ...(overlay && { overlay: overlayHistoryOf(distRoot) }),
+  }
+}
 
 /** The live release of each app of the dir that has one recorded (its manifest's `release`): app → id */
 export const liveReleaseIds = (distRoot: string) =>
@@ -94,6 +106,12 @@ export const lighthouseMapPath = (distRoot: string) => {
   return entry && `${FILES.sharedDir}/${entry}`
 }
 
+/** Helm's core in the dir, relative to it (`_shared/mariner-fe@2/helm-[hash].js`), as {@link lighthouseMapPath} */
+export const helmMapPath = (distRoot: string) => {
+  const entry = helmEntryOf(readSharedPackageManifests(path.join(distRoot, FILES.sharedDir)))
+  return entry && `${FILES.sharedDir}/${entry}`
+}
+
 /** The apps a linked dir's names-only map names: those with a live release (a manifest) */
 export const namesOnlyImportMapApps = (distRoot: string) =>
   readAppManifests(distRoot)
@@ -103,8 +121,9 @@ export const namesOnlyImportMapApps = (distRoot: string) =>
 /**
  * Writes the names-only `importmap.js` of a linked dir (and removes an `importmap.json` left beside it). With
  * `overrides` (`sail build --overrides`) it carries the releases the dir keeps, for `?mariner=`; without, none.
- * With `overlay` (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record),
- * and maps `mariner-fe/lighthouse` to the core the apps pin when the dir has it
+ * With `overlay` (`sail build --overlay`) it sets up the overlay. It notes the dir's island runtime (its record) and
+ * the live apps' route tables, and maps `mariner-fe/lighthouse` and `mariner-fe/helm` to the cores the apps pin when
+ * the dir has them
  */
 export const writeNamesOnlyImportMap = async (
   distRoot: string,
@@ -118,6 +137,7 @@ export const writeNamesOnlyImportMap = async (
     running: liveReleaseIds(distRoot),
     cargo: cargoModes(readAppManifests(distRoot).filter((manifest) => manifest.entry)),
     lighthouse: lighthouseMapPath(distRoot),
+    helm: helmMapPath(distRoot),
     fallback: `${urlBase(rootBase)}/`,
   })
   const file = path.join(distRoot, `${FILES.importMap}.js`)

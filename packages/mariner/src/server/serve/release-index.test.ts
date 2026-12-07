@@ -19,9 +19,24 @@ const manifest = (extra: Partial<AppManifest> = {}) =>
   }) as AppManifest
 
 describe('releaseIndexOf', () => {
-  it('tells what a check reads of each version (names, declarations, Lighthouse usage), nothing of its files or cargo', () => {
-    const lighthouse = { creates: ['cart'], reads: [], owns: ['cart'], emits: ['cart:add'], listens: [] }
-    const live = manifest({ imports: { shared: ['pinia'] }, types: { file: 'navigator-aaaaaaaa.d.ts' }, lighthouse })
+  it('tells what a check reads of each version (names, declarations, Lighthouse and Helm usage), nothing of its files or cargo', () => {
+    const lighthouse = {
+      defines: [{ key: 'cart', owners: ['app1'], actions: ['add'], literal: true, initial: [] }],
+      reads: [],
+      calls: [],
+      emits: ['cart:add'],
+      listens: [],
+    }
+    const helm = {
+      tables: [{ kind: 'defineRoutes' as const, file: 'src/routes.ts', routes: { home: '/app1' } }],
+      links: { targets: [{ to: 'app2:product', params: ['id'] }], dynamic: 1 },
+    }
+    const live = manifest({
+      imports: { shared: ['pinia'] },
+      types: { file: 'navigator-aaaaaaaa.d.ts' },
+      lighthouse,
+      helm,
+    })
     const record = { app: 'app1', id: 'v1', at: '2026-12-01T00:00:00.000Z', manifest: manifest() } as ReleaseRecord
     const state = {
       apps: new Map([
@@ -40,6 +55,7 @@ describe('releaseIndexOf', () => {
         imports: { shared: ['pinia'] },
         types: { file: 'navigator-aaaaaaaa.d.ts' },
         lighthouse,
+        helm,
       },
       live: 'v2',
       canary: { release: 'v1', share: 5 },

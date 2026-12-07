@@ -214,3 +214,39 @@ describe("createSharedDev: Lighthouse's core, shared without listing it", () => 
     expect(dev.packages()).toEqual(['mariner-fe@3'])
   })
 })
+
+describe("createSharedDev: Helm's core, importing Lighthouse's", () => {
+  // A fake mariner-fe 3.1.0 whose Helm imports its Lighthouse by the bare name, as the real one does
+  const rtRoot = path.join(root, 'rt-app')
+  write(path.join(rtRoot, 'node_modules/mariner-fe/package.json'), {
+    name: 'mariner-fe',
+    version: '3.1.0',
+    type: 'module',
+    exports: { './lighthouse': './lighthouse.js', './helm': './helm.js' },
+  })
+  write(path.join(rtRoot, 'node_modules/mariner-fe/lighthouse.js'), 'export const graph = { one: true }\n')
+  write(
+    path.join(rtRoot, 'node_modules/mariner-fe/helm.js'),
+    "import { graph } from 'mariner-fe/lighthouse'\nexport const helm = { graph }\n",
+  )
+  const app = { ...project, mariner: 'rt-app', root: rtRoot, configFile: null } as MarinerProject
+
+  it("builds Helm with Lighthouse's entry: Helm imports that module, the page's one graph", async () => {
+    dev = createSharedDev({ projects: [app], mode: 'development', cacheDir })
+    const plugin = dev.plugin([app], new Map())
+    expect(callResolveId(plugin, 'mariner-fe/helm', path.join(rtRoot, 'navigator.js'), {})).toEqual({
+      id: '\0mariner-helm:rt-app',
+    })
+    const pointer = await request('/_shared/mariner-fe@3/helm.js')
+    expect(pointer.status).toBe(200)
+    const helm = (await request(`/_shared/mariner-fe@3/${/"\.\/(helm-[\w-]+\.js)"/.exec(pointer.body)![1]}`)).body
+    // Lighthouse is not bundled into Helm: it imports the module Lighthouse's pointer names
+    expect(helm).not.toContain('one: true')
+    // It imports Lighthouse's entry module, which holds Lighthouse's code: one module for a page that loads either,
+    // never a chunk the entry only re-exports (a second request for every page using Lighthouse)
+    const shared = /from\s*"\.\/(lighthouse-[\w-]+\.js)"/.exec(helm)![1]
+    expect((await request(`/_shared/mariner-fe@3/${shared}`)).body).toContain('one: true')
+    const lighthousePointer = (await request('/_shared/mariner-fe@3/lighthouse.js')).body
+    expect(/"\.\/(lighthouse-[\w-]+\.js)"/.exec(lighthousePointer)![1]).toBe(shared)
+  })
+})

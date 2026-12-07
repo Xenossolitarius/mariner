@@ -120,7 +120,7 @@ describe("resolveShared: Lighthouse's core, shared without listing it", () => {
       { optimizeDeps: { exclude: ['other'] } },
       { command: 'serve' },
     )
-    expect(config.optimizeDeps.exclude).toEqual(['other', 'mariner-fe/lighthouse'])
+    expect(config.optimizeDeps.exclude).toEqual(['other', 'mariner-fe/lighthouse', 'mariner-fe/helm'])
     const [deps] = config.optimizeDeps.rolldownOptions.plugins
     resolved(shared, 'serve')
     // A pre-bundled binding imports the core by URL; the deps' code never gets a facade
@@ -178,7 +178,17 @@ describe("resolveShared: Lighthouse's core, shared without listing it", () => {
       self: 'mariner-fe',
       resolveFrom: root,
     })
-    expect(importIn(own, binding)).toBe(filteredOut)
+    // Its modules import each other by their bare names (Helm's Lighthouse): resolved from the install it is built
+    // from, so Helm and Lighthouse's entry are one module graph
+    const resolve = vi.fn((source: string) => ({ id: `/resolved/${source}` }))
+    const helm = path.join(marinerFe, 'dist', 'helm', 'index.mjs')
+    expect(callResolveId(own, 'mariner-fe/lighthouse', helm, {}, { resolve })).toEqual({
+      id: '/resolved/mariner-fe/lighthouse',
+    })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('mariner-fe/lighthouse', path.join(root, '__mariner_shared__.js'), {
+      skipSelf: true,
+    })
+    expect(callResolveId(own, 'vue', helm, {}, { resolve })).toBe(filteredOut)
   })
 
   it('a require() of the core goes through the ESM proxy, unattributed', () => {
@@ -194,5 +204,56 @@ describe("resolveShared: Lighthouse's core, shared without listing it", () => {
     const lone = project('lone', '../elsewhere')
     const shared = resolveShared({ projects: [lone], shared: new Map(), resolveFrom: os.tmpdir() })
     expect(importIn(shared, path.join(lone.root, 'navigator.ts'))).toBeNull()
+  })
+})
+
+describe("resolveShared: Helm's core, shared without listing it", () => {
+  const helmBinding = path.join(marinerFe, 'dist', 'helm', 'vue.mjs')
+  const routeIn = (target: Plugin, importer: string, source = 'mariner-fe/helm') =>
+    callResolveId(target, source, importer, { kind: 'import-statement' })
+
+  it("an app's own import is its facade: the page's Helm with every export but forApp and registerRoutes bound to the app", async () => {
+    const shared = plugin()
+    expect(routeIn(shared, path.join(app1.root, 'src', 'routes.ts'))).toEqual({ id: '\0mariner-helm:app1' })
+    expect(callResolveId(shared, '\0mariner-helm:app1')).toBe('\0mariner-helm:app1')
+    const facade = (await callLoad(shared, '\0mariner-helm:app1')) as string
+    expect(facade).toContain('import { forApp } from "/_shared/mariner-fe@3/helm.js"')
+    expect(facade).toContain('export { forApp, registerRoutes } from "/_shared/mariner-fe@3/helm.js"')
+    expect(facade).toContain('forApp("app1")')
+    expect(facade).toContain('export const href = /* @__PURE__ */ bound("href")')
+    expect(facade).toContain('export const currentRoute = /* @__PURE__ */ bound("route")')
+    expect(facade).toContain('export const setHelmBase = /* @__PURE__ */ bound("setBase")')
+    expect(Object.keys(shared.usage('app1'))).toEqual(['mariner-fe@3'])
+    expect(shared.usage('app1')['mariner-fe@3'].specifiers).toEqual(['mariner-fe/helm'])
+  })
+
+  it('a binding, a history or a library takes the plain URL; the bindings and histories themselves stay bundled', () => {
+    const shared = plugin()
+    expect(routeIn(shared, helmBinding)).toEqual({ id: '/_shared/mariner-fe@3/helm.js', external: true })
+    for (const source of ['mariner-fe/helm/vue', 'mariner-fe/helm/react', 'mariner-fe/helm/vue-router']) {
+      expect(routeIn(shared, path.join(app1.root, 'navigator.ts'), source), source).toBe(filteredOut)
+    }
+  })
+
+  it('dev: a pre-bundled binding or history imports the core by its full URL', () => {
+    const shared = plugin()
+    type DevConfig = { optimizeDeps: { exclude: string[]; rolldownOptions: { plugins: Plugin[] } } }
+    const config = (shared.config as (config: object, env: { command: string }) => DevConfig)({}, { command: 'serve' })
+    const [deps] = config.optimizeDeps.rolldownOptions.plugins
+    resolved(shared, 'serve')
+    expect(callResolveId(deps, 'mariner-fe/helm', helmBinding, { kind: 'import-statement' })).toEqual({
+      id: 'http://localhost:3000/_shared/mariner-fe@3/helm.js',
+      external: true,
+    })
+  })
+
+  it("the facade loads by the app's install before any import resolved; none for an unknown app", async () => {
+    expect(await callLoad(plugin(), '\0mariner-helm:app1')).toContain('/_shared/mariner-fe@3/helm.js')
+    expect(await callLoad(plugin(), '\0mariner-helm:unknown')).toBeNull()
+  })
+
+  it('the warning for a listed mariner-fe names both cores', () => {
+    expect(MARINER_FE_LISTED).toContain('mariner-fe/lighthouse')
+    expect(MARINER_FE_LISTED).toContain('mariner-fe/helm')
   })
 })

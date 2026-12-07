@@ -25,6 +25,7 @@ export type {
   MountErrorPhase,
   NavigatorErrorDetail,
   NavigatorErrorPhase,
+  HelmErrorDetail,
 } from '../navigator/types'
 
 defineIsland()

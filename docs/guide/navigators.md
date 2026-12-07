@@ -273,7 +273,7 @@ When the page's `importmap.js` names the [release](./releases) each app runs (a 
 
 ### The App's Name
 
-`app` is the name the adapter is given, else the `name` of the `<mariner-island>` it mounts in, else `navigator`. The same name attributes what the app's components do with [Lighthouse](./lighthouse#ownership)'s bindings (`useLighthouse`); without one (no `name`, no island) they are the page's, unattributed, never `navigator`, so an app that owns a slice can always write it. Give it when the app is mounted with `mount` directly:
+`app` is the name the adapter is given, else the `name` of the `<mariner-island>` it mounts in, else `navigator`. The same name attributes what the app's components do with [Lighthouse](./lighthouse#ownership)'s bindings (`useLighthouse`); without one (no `name`, no island) they are the page's, unattributed, never `navigator`, so an app that owns a beacon can always write it. Give it when the app is mounted with `mount` directly:
 
 ```ts
 // app1/navigator.ts

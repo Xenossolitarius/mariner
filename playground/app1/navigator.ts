@@ -14,5 +14,5 @@ export const navigator = createVueNavigator(App, { name: 'app1', setup: (app) =>
 /** app1's props: a title in place of "APP 1" (App.vue's) */
 export type App1Props = NavigatorProps<typeof navigator>
 
-/** An item of the page's cart (Lighthouse's slice "cart", which app1 owns) */
+/** An item of the page's cart (Lighthouse's beacon "cart", which app1 defines and owns) */
 export type { CartItem } from './src/cart'

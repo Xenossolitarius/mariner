@@ -22,6 +22,9 @@ import { readAppManifests } from '../shared/shared-dir'
 import { normalizeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
+import { initialWarnings } from '../lighthouse/warnings'
+import { helmModules } from '../helm/plugin'
+import { routeWarnings } from '../helm/warnings'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import type { LinkMode } from '../link/types'
@@ -101,6 +104,9 @@ export const buildNavigator = async (
     rootBase: appsInBuild.rootBase,
   })
   const lighthouse = lighthouseUsage([project])
+  // Helm's per-app history modules, and the app's routes and links for its manifest (read when its code first
+  // imports Helm)
+  const helm = helmModules([project])
 
   await build({
     ...config,
@@ -120,6 +126,7 @@ export const buildNavigator = async (
     plugins: [
       ...(config.plugins ?? []),
       cssInjectedByJs(CSS_INJECTION),
+      helm,
       shared,
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       resolveCargo({ ...appsInBuild, onRun: emit && ((run) => emit({ type: 'cargo', ...run })) }),
@@ -129,6 +136,7 @@ export const buildNavigator = async (
         ...appsInBuild,
         sharedUsage: shared.usage,
         lighthouseUsage: lighthouse.usage,
+        helmUsage: helm.usage,
         links: linkMode(options),
       }),
     ],
@@ -238,6 +246,7 @@ const buildIsolated = async (
     // Runtime and inline cargo: the serve server runs it per request
     if (builtServingCargo(appDir)) await buildCargo(project, appDir, cargoLogger(app, log))
     else await removeStaleCargo(appDir)
+    warnings.push(...builtRouteWarnings(appDir))
     const report: AppBuildReport = {
       name: app,
       status: 'built',
@@ -261,6 +270,15 @@ const buildIsolated = async (
 const builtServingCargo = (appDir: string) => {
   const manifest = readJsonSync<AppManifest>(path.join(appDir, FILES.manifest))
   return !!manifest && servesCargo(manifest)
+}
+
+/**
+ * What the app's manifest says the build could not read of its routes, or could not say as patterns, and the
+ * beacons it defines whose `initial` the import maps cannot carry
+ */
+const builtRouteWarnings = (appDir: string) => {
+  const manifest = readJsonSync<AppManifest>(path.join(appDir, FILES.manifest))
+  return [...routeWarnings(manifest), ...initialWarnings(manifest)]
 }
 
 /** A `cargo.js` left in an app dir a build with `build` cargo writes again (its release keeps a copy) */
@@ -310,6 +328,7 @@ const buildSharedFleet = async (
       const appDir = path.join(context.distRoot, project.mariner!)
       if (builtServingCargo(appDir)) await buildCargo(project, appDir, customLogger)
       else await removeStaleCargo(appDir)
+      appWarnings.get(project.mariner!)!.push(...builtRouteWarnings(appDir))
     }
     const ms = since(started)
     reports = []
@@ -422,18 +441,21 @@ const linkStep = async (context: BuildContext, served: ReadonlySet<string>) => {
 /**
  * What the apps built now change for the others in the dir (`sail check` over the dir): a name another app
  * (or its canary) imports that a built app no longer exports, or one a built app imports that the other does
- * not export; a Lighthouse slice a built app owns that another app owns too. Warnings: the apps build all the same
+ * not export; a Lighthouse beacon definition a page refuses, an action called that a definer lacks; a route whose pattern matches the URLs
+ * of another app's, a link by name that breaks. Warnings: the apps build all the same
  */
 const exportsStep = async (context: BuildContext, built: string[]) => {
   if (built.length === 0) return []
   try {
     const { compareImports, exportWarnings } = await import('../check/compare')
-    const { checkLighthouse, ownerWarnings } = await import('../check/lighthouse')
+    const { checkLighthouse, lighthouseWarnings } = await import('../check/lighthouse')
+    const { checkHelm, routeCheckWarnings } = await import('../check/helm')
     const { distVersions } = await import('../check/sources')
     const versions = distVersions(context.distRoot)
     return [
       ...exportWarnings(compareImports(versions), new Set(built)),
-      ...ownerWarnings(checkLighthouse(versions), new Set(built)),
+      ...lighthouseWarnings(checkLighthouse(versions), new Set(built)),
+      ...routeCheckWarnings(checkHelm(versions), new Set(built)),
     ]
   } catch {
     // A manifest that cannot be read is the link step's to report: no check, no warning

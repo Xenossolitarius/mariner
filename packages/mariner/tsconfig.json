@@ -15,8 +15,12 @@
     "resolveJsonModule": true,
     "lib": ["ESNext", "DOM"],
     "types": ["node", "vite"],
-    // The Lighthouse bindings import the core by its package name (kept external in the build): the source here
-    "paths": { "mariner-fe/lighthouse": ["./src/lighthouse/index.ts"] }
+    // The Lighthouse and Helm bindings (and the Helm core) import their cores by package name (kept external
+    // in the build): the source here
+    "paths": {
+      "mariner-fe/lighthouse": ["./src/lighthouse/index.ts"],
+      "mariner-fe/helm": ["./src/helm/index.ts"]
+    }
   },
   "exclude": ["**/dist/**"]
 }

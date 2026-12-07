@@ -1,21 +1,29 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LIGHTHOUSE_GLOBAL } from '../lighthouse/exports'
 import { createRuntime } from '../lighthouse/runtime'
+import type { MarinerPage } from '../navigator/types'
 import type { DevOverlayPage } from '../preview/shared'
+import { HELM_GLOBAL } from '../helm/exports'
+import { installNavigation, uninstallNavigation } from '../helm/navigation-double'
+import { createRuntime as createHelmRuntime } from '../helm/runtime'
 import {
   logLine,
   marinerMeasures,
   mountedInstances,
+  navigationLine,
   OVERLAY_TAG,
   pageLighthouse,
+  pageHelm,
   readersLine,
   releasesLine,
+  helmApps,
   startOverlay,
   valuePreview,
+  writerLine,
 } from './overlay'
 
-type Page = { __MARINER__?: { releases?: Record<string, string>; dev?: DevOverlayPage } }
+type Page = { __MARINER__?: MarinerPage & { releases?: Record<string, string>; dev?: DevOverlayPage } }
 const page = window as unknown as Page
 
 const devPage = (overrides: Partial<DevOverlayPage> = {}): DevOverlayPage => {
@@ -258,9 +266,13 @@ describe("the overlay's Lighthouse section", () => {
     expect(pageLighthouse()).toBe(holder[Symbol.for(LIGHTHOUSE_GLOBAL)])
   })
 
-  it('lists each slice (owner, value, last writer and time, readers by app) and the log, newest first, live', async () => {
+  it('lists each beacon (owners, actions, value, last writer with its action and time, readers by app) and the log, newest first, live', async () => {
     const runtime = install()
-    const cart = runtime.forApp('app1').lighthouse('cart', () => ({ items: ['a'], total: 1 }), { owner: true })
+    const cart = runtime.forApp('app1').defineBeacon('cart', {
+      initial: { items: ['a'], total: 1 },
+      owner: ['app1', 'app2'],
+      actions: { clear: () => ({ items: [] as string[], total: 0 }), keep: (value) => value },
+    })
     runtime.forApp('app2').lighthouse('user')
     runtime
       .forApp('app2')
@@ -271,36 +283,48 @@ describe("the overlay's Lighthouse section", () => {
     devPage({ open: true })
     startOverlay()
 
-    expect([...shadow().querySelectorAll('[data-slice]')].map((slice) => slice.getAttribute('data-slice'))).toEqual([
-      'cart',
-      'user',
-    ])
-    expect(text('[data-slice="cart"] [data-owner]')).toBe('owner app1')
-    expect(text('[data-slice="cart"] [data-value]')).toBe('{"items":["a"],"total":1}')
-    expect(text('[data-slice="cart"] [data-writer]')).toMatch(/^set by app1 at .+ · read by app2, app3 ×2$/)
-    expect(text('[data-slice="user"] [data-owner]')).toBeNull()
-    expect(text('[data-slice="user"] [data-writer]')).toBe('not set')
+    expect([...shadow().querySelectorAll('[data-beacon]')].map((beacon) => beacon.getAttribute('data-beacon'))).toEqual(
+      ['cart', 'user'],
+    )
+    expect(text('[data-lighthouse] .row .muted')).toMatch(/ · 2 beacons$/)
+    expect(text('[data-beacon="cart"] [data-owners]')).toBe('owned by app1, app2')
+    expect(text('[data-beacon="cart"] [data-actions]')).toBe('clear() keep()')
+    expect(text('[data-beacon="cart"] [data-undefined]')).toBeNull()
+    expect(text('[data-beacon="cart"] [data-value]')).toBe('{"items":["a"],"total":1}')
+    expect(text('[data-beacon="cart"] [data-writer]')).toMatch(/^set by app1 at .+ · read by app2, app3 ×2$/)
+    expect(text('[data-beacon="user"] [data-owners]')).toBeNull()
+    expect(text('[data-beacon="user"] [data-actions]')).toBeNull()
+    expect(text('[data-beacon="user"] [data-undefined]')).toBe('not defined')
+    expect(text('[data-beacon="user"] [data-writer]')).toBe('not set')
 
-    // Opening the overlay started the log: the writes since are in it, and it draws them as they come
-    cart.update((value) => ({ ...value!, total: 2 }))
+    // Opening the overlay started the log: the writes since are in it (an action call by its caller), and it draws
+    // them as they come
+    cart.update((value) => ({ ...value, total: 2 }))
     runtime.forApp('app2').emit('cart:checkout')
+    runtime.forApp('app3').lighthouse<unknown, { keep: (value: unknown) => unknown }>('cart').keep()
+    runtime.forApp('app3').lighthouse<unknown, { clear: () => unknown }>('cart').clear()
     await settle()
-    expect(text('[data-slice="cart"] [data-value]')).toBe('{"items":["a"],"total":2}')
-    expect(text('[data-key="lighthouse-log"] summary')).toBe('Log (2)')
+    expect(text('[data-beacon="cart"] [data-value]')).toBe('{"items":[],"total":0}')
+    expect(text('[data-beacon="cart"] [data-writer]')).toMatch(
+      /^set by app3 via clear\(\) at .+ · read by app2, app3 ×2$/,
+    )
+    expect(text('[data-key="lighthouse-log"] summary')).toBe('Log (4)')
     expect([...shadow().querySelectorAll('[data-entry]')].map((entry) => entry.firstChild!.textContent)).toEqual([
+      'cart · app3 · clear() · items, total',
+      'cart · app3 · keep() · unchanged',
       'event cart:checkout · app2',
       'cart · app1 · total',
     ])
   })
 
-  it('dev: a slice is set from its JSON (the page writing it), bad JSON says why, nothing redrawn while editing', async () => {
+  it('dev: a beacon is set from its JSON (the page writing it, whoever owns it), bad JSON says why, nothing redrawn while editing', async () => {
     const runtime = install()
-    runtime.forApp('app1').lighthouse('cart', () => ({ total: 1 }), { owner: true })
+    runtime.forApp('app1').defineBeacon('cart', { initial: { total: 1 }, owner: 'app1' })
     devPage({ open: true })
     startOverlay()
-    const area = () => shadow().querySelector<HTMLTextAreaElement>('[data-slice="cart"] textarea')!
-    const edit = () => shadow().querySelector<HTMLDetailsElement>('[data-slice="cart"] details')!
-    expect(text('[data-slice="cart"] summary')).toBe('Edit')
+    const area = () => shadow().querySelector<HTMLTextAreaElement>('[data-beacon="cart"] textarea')!
+    const edit = () => shadow().querySelector<HTMLDetailsElement>('[data-beacon="cart"] details')!
+    expect(text('[data-beacon="cart"] summary')).toBe('Edit')
     edit().open = true
     edit().dispatchEvent(new Event('toggle'))
     expect(JSON.parse(area().value)).toEqual({ total: 1 })
@@ -313,33 +337,33 @@ describe("the overlay's Lighthouse section", () => {
     await settle()
     // Still the one being typed in
     expect(area()).toBe(editing)
-    expect(text('[data-slice="cart"] [data-value]')).toBe('{"total":1}')
+    expect(text('[data-beacon="cart"] [data-value]')).toBe('{"total":1}')
 
-    shadow().querySelector<HTMLButtonElement>('[data-slice="cart"] [data-action="set"]')!.click()
+    shadow().querySelector<HTMLButtonElement>('[data-beacon="cart"] [data-action="set"]')!.click()
     expect(runtime.forApp(null).lighthouse('cart').peek()).toEqual({ total: 5 })
-    expect(text('[data-slice="cart"] [data-value]')).toBe('{"total":5}')
-    expect(text('[data-slice="cart"] [data-writer]')).toMatch(/^set by page at /)
+    expect(text('[data-beacon="cart"] [data-value]')).toBe('{"total":5}')
+    expect(text('[data-beacon="cart"] [data-writer]')).toMatch(/^set by page at /)
     // The edit stays open, its text the value now
     expect(edit().open).toBe(true)
     expect(JSON.parse(area().value)).toEqual({ total: 5 })
 
     area().value = '{ nope'
     area().dispatchEvent(new Event('input'))
-    shadow().querySelector<HTMLButtonElement>('[data-slice="cart"] [data-action="set"]')!.click()
-    expect(text('[data-slice="cart"] .error')).toMatch(/JSON/)
+    shadow().querySelector<HTMLButtonElement>('[data-beacon="cart"] [data-action="set"]')!.click()
+    expect(text('[data-beacon="cart"] .error')).toMatch(/JSON/)
     expect(runtime.forApp(null).lighthouse('cart').peek()).toEqual({ total: 5 })
   })
 
-  it("a build's overlay shows the slices without editing them, and starts the log when it opens", async () => {
+  it("a build's overlay shows the beacons without editing them, and starts the log when it opens", async () => {
     const runtime = install()
-    const cart = runtime.forApp('app1').lighthouse('cart', () => 1)
+    const cart = runtime.forApp('app1').defineBeacon('cart', { initial: 1 })
     devPage({ open: false, mode: 'build', history: {} })
     const overlay = startOverlay()!
     cart.set(2)
     overlay.render(true)
     cart.set(3)
     await settle()
-    expect(text('[data-slice="cart"] [data-value]')).toBe('3')
+    expect(text('[data-beacon="cart"] [data-value]')).toBe('3')
     expect(shadow().querySelector('textarea')).toBeNull()
     // Only what was written once it opened
     expect(
@@ -351,20 +375,133 @@ describe("the overlay's Lighthouse section", () => {
     expect(text('[data-key="lighthouse-log"] summary')).toBe('Log (1)')
   })
 
-  it('says a value in one line (cut), who reads a slice, and what a log entry was', () => {
+  it('says a value in one line (cut), who wrote and reads a beacon, and what a log entry was', () => {
     expect(valuePreview({ a: 'x'.repeat(200) }, 20)).toBe('{"a":"xxxxxxxxxxxxx…')
     expect(valuePreview(undefined)).toBe('undefined')
     expect(valuePreview(10n)).toBe('10')
-    expect(
-      readersLine({
-        subscribers: [
-          { app: 'app1', count: 1 },
-          { app: null, count: 1 },
-        ],
-        readers: [{ app: 'app1', count: 2 }],
-      }),
-    ).toBe('app1 ×3, page')
+    const readers = {
+      subscribers: [
+        { app: 'app1', count: 1 },
+        { app: null, count: 1 },
+      ],
+      readers: [{ app: 'app1', count: 2 }],
+    }
+    expect(readersLine(readers)).toBe('app1 ×3, page')
+    expect(writerLine({ ...readers, subscribers: [], readers: [] })).toBe('not set')
+    expect(writerLine({ ...readers, writer: undefined })).toBe('not set · read by app1 ×3, page')
+    expect(writerLine({ subscribers: [], readers: [], writer: 'app3', action: 'clear', at: 0 })).toMatch(
+      /^set by app3 via clear\(\) at \S/,
+    )
     expect(logLine({ type: 'write', key: 'cart', app: null, at: 0, source: 'persist' })).toBe('cart · page · persist')
+    expect(logLine({ type: 'write', key: 'cart', app: 'app3', at: 0, action: 'add', changed: ['items'] })).toBe(
+      'cart · app3 · add() · items',
+    )
     expect(logLine({ type: 'event', name: 'go', app: 'app1', at: 0 })).toBe('event go · app1')
+  })
+})
+
+describe("the overlay's Helm section", () => {
+  const holder = globalThis as unknown as Record<symbol, unknown>
+  let helm: ReturnType<typeof createHelmRuntime> | undefined
+  const install = () => (holder[Symbol.for(HELM_GLOBAL)] = helm = createHelmRuntime())
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 80))
+  const lines = (selector: string) => [...shadow().querySelectorAll(selector)].map((node) => node.textContent)
+  beforeEach(() => {
+    history.replaceState(null, '', '/')
+    installNavigation()
+  })
+  afterEach(() => {
+    helm?.close()
+    helm = undefined
+    delete holder[Symbol.for(HELM_GLOBAL)]
+    delete holder[Symbol.for(LIGHTHOUSE_GLOBAL)]
+    uninstallNavigation()
+    history.replaceState(null, '', '/')
+  })
+
+  it("reads the page's Helm, never loads one: none, or one of another protocol, is no Helm on this page", () => {
+    devPage({ open: true })
+    startOverlay()
+    expect(text('[data-helm="none"]')).toBe('No Helm on this page')
+    holder[Symbol.for(HELM_GLOBAL)] = { protocol: 2, inspect: vi.fn() }
+    expect(pageHelm()).toBeNull()
+    install()
+    expect(pageHelm()).toBe(helm)
+  })
+
+  it("lists the tables by app (live, the map's), each live app's match and the navigations, newest first, live", async () => {
+    devPage({ open: true })
+    page.__MARINER__!.helm = { base: '/app', routes: { app3: { product: '/p/:id' } } }
+    install()
+    const shop = helm!.forApp('shop').defineRoutes({ home: '/shop', product: '/shop/:id' })
+    const stop = shop.subscribe(() => {})
+    helm!.forApp('cart').defineRoutes({ cart: '/cart' })
+    helm!.forApp('shop').addGuard((navigation) => navigation.to.pathname !== '/app/shop/7')
+    startOverlay()
+
+    expect(text('[data-helm] .row .muted')).toBe(`${helm!.version} · base /app`)
+    expect(lines('[data-routes] > .row')).toEqual(['app3map', 'shoplive', 'cartnot live'])
+    expect(lines('[data-routes="shop"] li')).toEqual(['home /shop', 'product /shop/:id'])
+    expect(text('[data-routes="shop"] [data-match]')).toBeNull()
+
+    await helm!.forApp('shop').navigate('/app/shop/42').finished
+    await helm!
+      .forApp(null)
+      .navigate('/app/shop/7')
+      .finished.catch(() => {})
+    await settle()
+    expect(text('[data-routes="shop"] [data-match]')).toBe('matches product {"id":"42"}')
+    expect(text('[data-routes="cart"] [data-match]')).toBeNull()
+    expect(text('[data-key="helm-log"] summary')).toBe('Navigations (2)')
+    expect(lines('[data-navigation]').map((line) => line!.replace(/ · \d+ ms .*$/, ''))).toEqual([
+      '/app/shop/42 → /app/shop/7 · page · refused by shop',
+      '/ → /app/shop/42 · shop · committed',
+    ])
+
+    // Not drawn again while the focus is in it: once it leaves
+    const summary = shadow().querySelector<HTMLElement>('[data-key="helm-log"] summary')!
+    summary.tabIndex = 0
+    summary.focus()
+    stop()
+    await settle()
+    expect(text('[data-routes="shop"] > .row')).toBe('shoplive')
+    summary.blur()
+    await settle()
+    expect(text('[data-routes="shop"] > .row')).toBe('shopnot live')
+  })
+
+  it('says a navigation in one line, and groups the tables by app with its match', () => {
+    const entry = { type: 'push', app: null, ms: 3, at: 0 } as const
+    const origin = 'https://shop.example'
+    expect(
+      navigationLine({ ...entry, from: `${origin}/a`, to: 'https://elsewhere.example/b', status: 'aborted' }, origin),
+    ).toBe('/a → https://elsewhere.example/b · page · aborted · 3 ms')
+    expect(navigationLine({ ...entry, from: '/a', to: '/b', status: 'refused', refusedBy: null })).toBe(
+      '/a → /b · page · refused by page · 3 ms',
+    )
+    expect(
+      helmApps(
+        [
+          { app: 'shop', live: true, routes: { home: '/' } },
+          { app: null, live: false, routes: { '/x': '/x' } },
+          { app: 'shop', live: false, routes: { list: '/list' } },
+        ],
+        [{ app: 'shop', name: 'home', params: {} }],
+      ),
+    ).toEqual(
+      new Map([
+        [
+          'shop',
+          {
+            tables: [
+              { app: 'shop', live: true, routes: { home: '/' } },
+              { app: 'shop', live: false, routes: { list: '/list' } },
+            ],
+            match: { app: 'shop', name: 'home', params: {} },
+          },
+        ],
+        ['page', { tables: [{ app: null, live: false, routes: { '/x': '/x' } }] }],
+      ]),
+    )
   })
 })

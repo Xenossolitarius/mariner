@@ -10,10 +10,12 @@ import type { ReleaseRecord } from '../server/releases/types'
 import type { SharedPackageManifest } from '../server/shared/types'
 
 // Lighthouse through the built CLI (`pnpm build` first), in a workspace of its own in a temp dir (the package and
-// the repo's TypeScript linked in): cart-app creates and owns the slice "cart" and emits "cart:add" with the core;
-// badge-app reads "cart" and "user" and listens to "cart:add" with the Vue binding; a shared fleet whose apps both
-// use the core; plain-app (JavaScript) uses none. A linked build with --types, an --import-map build, then
-// badge-app owning "cart" too, with another type. Removed after
+// the repo's TypeScript linked in): cart-app and shop-app both define the beacon "cart" as its owners (one list, the
+// actions add and clear), cart-app emits "cart:add"; badge-app reads "cart" and "user" and listens to "cart:add" with
+// the Vue binding; a shared fleet whose apps use the core (fleet-a defines "count" and "started", whose initial is no
+// literal; fleet-b calls cart's add); plain-app (JavaScript) uses none. A linked build with --types, an --import-map
+// build, then badge-app calling an action no definer has, then shop-app defining "cart" with other owners and
+// another type. Removed after
 
 const pkgDir = path.resolve(__dirname, '../..')
 const repoRoot = path.resolve(pkgDir, '../..')
@@ -23,6 +25,8 @@ const LINE = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-
 const CORE = `mariner-fe@${LINE}`
 
 let workspace: string
+/** The shared fleet's build */
+let fleet: BuildReport
 // As a user runs it: NODE_ENV unset (Vitest's `test` would be the builds' NODE_ENV), so Vite builds for production
 const ENV = { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, CI: '1', NODE_ENV: undefined }
 
@@ -77,24 +81,64 @@ const TSCONFIG = JSON.stringify({
   include: ['navigator.ts', 'src'],
 })
 
-/** badge-app's state: what it declares of "cart", and whether it claims it */
-const badgeApp = (items: string, owner: boolean) => {
+/**
+ * The cart module of an app defining "cart": its owners, the type of an item, and `MarinerState`'s `cart: typeof
+ * cart` (cart-app declares the event too)
+ */
+const cartModule = (
+  owners: string[],
+  item: string,
+  events: boolean,
+) => `import { defineBeacon } from 'mariner-fe/lighthouse'
+
+export const cart = defineBeacon('cart', {
+  initial: { items: [] as ${item}[] },
+  owner: ${JSON.stringify(owners)},
+  actions: {
+    add: (cart, item: ${item}) => ({ items: [...cart.items, item] }),
+    clear: () => ({ items: [] as ${item}[] }),
+  },
+})
+
+declare global {
+  interface MarinerState {
+    cart: typeof cart
+  }${events ? "\n  interface MarinerEvents {\n    'cart:add': string\n  }" : ''}
+}
+`
+
+/** shop-app: defines "cart" (its owners, the type of an item) and empties it on a click */
+const shopApp = (owners: string[], item: string) => {
+  write('shop-app/src/cart.ts', cartModule(owners, item, false))
   write(
-    'badge-app/src/state.ts',
-    `declare global {\n  interface MarinerState {\n    cart: { items: ${items}[] }\n  }\n}\n\nexport {}\n`,
+    'shop-app/navigator.ts',
+    `import { cart } from './src/cart'
+
+export const navigator = {
+  mount(target: Element) {
+    target.addEventListener('click', () => cart.clear())
+    return { update() {}, unmount() {} }
+  },
+}
+`,
   )
+}
+
+/** badge-app: reads "cart" (a selection) and "user" and hears "cart:add" with the Vue binding; `empty`: calls an action no app defines */
+const badgeApp = (empty: boolean) => {
   write(
     'badge-app/navigator.ts',
     `import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/vue'
-import './src/state'
+${empty ? "import { lighthouse } from 'mariner-fe/lighthouse'\n" : ''}
+type Cart = { items: string[] }
 
 export const setup = () => {
-  const cart = useLighthouse('cart'${owner ? ', { owner: true }' : ''})
+  const count = useLighthouse<Cart, number>('cart', (cart) => cart.items.length)
   const user = useLighthouse<string>('user')
   useLighthouseEvent('cart:add', () => {})
-  return { cart, user }
+  return { count, user }
 }
-
+${empty ? "\nexport const empty = () => lighthouse<Cart, { empty: (cart: Cart) => Cart }>('cart').empty()\n" : ''}
 export const navigator = {
   mount(target: Element) {
     target.textContent = 'badge'
@@ -103,6 +147,12 @@ export const navigator = {
 }
 `,
   )
+}
+
+/** What a map script notes for the page's Lighthouse (`var beacons = …`), null when nothing */
+const beaconsOf = (script: string) => {
+  const line = /^\s*var beacons = (.*)$/m.exec(script)
+  return line ? (JSON.parse(line[1]) as { initial: Record<string, unknown>; actions: Record<string, string[]> }) : null
 }
 
 beforeAll(() => {
@@ -116,27 +166,18 @@ beforeAll(() => {
     'junction',
   )
   write('fleet.config.json', JSON.stringify({ pair: { apps: ['fleet-a', 'fleet-b'], mode: 'shared' } }))
-  for (const app of ['cart-app', 'badge-app', 'fleet-a', 'fleet-b', 'plain-app']) {
+  for (const app of ['cart-app', 'shop-app', 'badge-app', 'fleet-a', 'fleet-b', 'plain-app']) {
     write(`${app}/mariner.config.js`, `export default { mariner: '${app}' }\n`)
     if (app !== 'plain-app') write(`${app}/tsconfig.json`, TSCONFIG)
   }
   write(
     'cart-app/src/cart.ts',
-    `import { emit, lighthouse } from 'mariner-fe/lighthouse'
-
-declare global {
-  interface MarinerState {
-    cart: { items: string[] }
-  }
-  interface MarinerEvents {
-    'cart:add': string
-  }
-}
+    `${cartModule(['cart-app', 'shop-app'], 'string', true)}
+import { emit } from 'mariner-fe/lighthouse'
 
 export const startCart = (target: Element) => {
-  const cart = lighthouse('cart', () => ({ items: [] as string[] }), { owner: true })
   target.addEventListener('click', () => {
-    cart.update((value) => ({ items: [...value.items, 'item'] }))
+    cart.add('item')
     emit('cart:add', 'item')
   })
   return cart.subscribe((value) => {
@@ -157,15 +198,20 @@ export const navigator = {
 }
 `,
   )
-  badgeApp('string', false)
+  shopApp(['cart-app', 'shop-app'], 'string')
+  badgeApp(false)
   write(
     'fleet-a/navigator.ts',
-    `import { lighthouse } from 'mariner-fe/lighthouse'
+    `import { defineBeacon } from 'mariner-fe/lighthouse'
+
+const count = defineBeacon('count', { initial: 0 })
+// Not a literal: the maps cannot carry it (a build note)
+defineBeacon('started', { initial: Date.now() })
 
 export const navigator = {
   mount(target: Element) {
-    const stop = lighthouse<number>('count', () => 0).subscribe((count) => {
-      target.textContent = String(count)
+    const stop = count.subscribe((value) => {
+      target.textContent = String(value)
     })
     return { update() {}, unmount: stop }
   },
@@ -176,11 +222,16 @@ export const navigator = {
     'fleet-b/navigator.ts',
     `import * as lh from 'mariner-fe/lighthouse'
 
+type Cart = { items: string[] }
+
 export const navigator = {
   mount(target: Element) {
     const stop = lh.on('cart:add', (item) => {
       target.textContent = String(item)
     })
+    target.addEventListener('click', () =>
+      lh.lighthouse<Cart, { add: (cart: Cart, item: string) => Cart }>('cart').add('fleet'),
+    )
     return { update() {}, unmount: stop }
   },
 }
@@ -192,7 +243,7 @@ export const navigator = {
   )
   build(['--all', '--types', '--rootBase', ROOT_BASE])
   // The shared fleet: one Vite build for both apps
-  const fleet = build(['-f', 'pair', '--types', '--rootBase', ROOT_BASE])
+  fleet = build(['-f', 'pair', '--types', '--rootBase', ROOT_BASE])
   expect(fleet.apps.map((app) => [app.name, app.fleet]).sort(([a], [b]) => a!.localeCompare(b!))).toEqual([
     ['fleet-a', 'pair'],
     ['fleet-b', 'pair'],
@@ -217,7 +268,7 @@ describe('Lighthouse in a build', () => {
     // Pinned: no pointer, and each app's code imports the hashed module
     expect(fs.existsSync(path.join(dist(), `_shared/${CORE}/lighthouse.js`))).toBe(false)
     const hashed = `/${ROOT_BASE}/_shared/${file}`
-    for (const app of ['cart-app', 'badge-app', 'fleet-a', 'fleet-b']) {
+    for (const app of ['cart-app', 'shop-app', 'badge-app', 'fleet-a', 'fleet-b']) {
       expect(codeOf(app), app).toContain(hashed)
       expect(manifestOf(app).pins).toMatchObject({ [`/${ROOT_BASE}/_shared/${CORE}/lighthouse.js`]: hashed })
     }
@@ -225,19 +276,23 @@ describe('Lighthouse in a build', () => {
     expect(fs.readdirSync(path.join(dist(), '_shared')).filter((dir) => !dir.endsWith('.json'))).toEqual([CORE])
   })
 
-  it('importmap.js (names only) maps mariner-fe/lighthouse to the pinned core, for host pages; sail link keeps it', () => {
+  it("importmap.js (names only) maps mariner-fe/lighthouse to the pinned core and notes the beacons' literal initial values and actions; sail link keeps both", () => {
     const [file] = Object.values(
       (JSON.parse(read(`_shared/${CORE}/mariner-package.json`)) as SharedPackageManifest).entries,
     )
     const entry = `imports["mariner-fe/lighthouse"] = new URL(${JSON.stringify(`_shared/${file}`)}, dir).href`
+    const beacons = { initial: { cart: { items: [] }, count: 0 }, actions: { cart: ['add', 'clear'] } }
     expect(read('importmap.js')).toContain(entry)
+    expect(beaconsOf(read('importmap.js'))).toEqual(beacons)
     const linked = sail(['link', '--rootBase', ROOT_BASE])
     expect(linked.status, `${linked.stdout}\n${linked.stderr}`).toBe(0)
     expect(read('importmap.js')).toContain(entry)
+    expect(beaconsOf(read('importmap.js'))).toEqual(beacons)
   })
 
   it("puts each app's facade in its own code, bound to its name (a shared fleet's apps too); a binding has none", () => {
     expect(boundTo(codeOf('cart-app'))).toEqual(['cart-app'])
+    expect(boundTo(codeOf('shop-app'))).toEqual(['shop-app'])
     expect(boundTo(codeOf('fleet-a'))).toEqual(['fleet-a'])
     expect(boundTo(codeOf('fleet-b'))).toEqual(['fleet-b'])
     // badge-app imports only the Vue binding, which takes the app from the adapter
@@ -247,16 +302,39 @@ describe('Lighthouse in a build', () => {
   })
 
   it('records what each app does with Lighthouse in its manifest and release; an app that does nothing, nothing', () => {
-    const none = { creates: [], reads: [], owns: [], emits: [], listens: [] }
+    const none = { defines: [], reads: [], calls: [], emits: [], listens: [] }
+    const cart = {
+      key: 'cart',
+      owners: ['cart-app', 'shop-app'],
+      actions: ['add', 'clear'],
+      literal: true,
+      initial: { items: [] },
+    }
     expect(manifestOf('cart-app').lighthouse).toEqual({
       ...none,
-      creates: ['cart'],
-      owns: ['cart'],
+      defines: [cart],
+      calls: [{ key: 'cart', action: 'add' }],
       emits: ['cart:add'],
     })
+    // Its own beacon, imported: the action called on it joined to the module that defines it
+    expect(manifestOf('shop-app').lighthouse).toEqual({
+      ...none,
+      defines: [cart],
+      calls: [{ key: 'cart', action: 'clear' }],
+    })
     expect(manifestOf('badge-app').lighthouse).toEqual({ ...none, reads: ['cart', 'user'], listens: ['cart:add'] })
-    expect(manifestOf('fleet-a').lighthouse).toEqual({ ...none, creates: ['count'] })
-    expect(manifestOf('fleet-b').lighthouse).toEqual({ ...none, listens: ['cart:add'] })
+    expect(manifestOf('fleet-a').lighthouse).toEqual({
+      ...none,
+      defines: [
+        { key: 'count', owners: null, actions: [], literal: true, initial: 0 },
+        { key: 'started', owners: null, actions: [], literal: false },
+      ],
+    })
+    expect(manifestOf('fleet-b').lighthouse).toEqual({
+      ...none,
+      calls: [{ key: 'cart', action: 'add' }],
+      listens: ['cart:add'],
+    })
     expect(manifestOf('plain-app')).not.toHaveProperty('lighthouse')
     expect(manifestOf('plain-app').shared).toEqual({})
     expect(Object.keys(manifestOf('cart-app').shared)).toEqual([CORE])
@@ -266,19 +344,31 @@ describe('Lighthouse in a build', () => {
     expect(record.manifest.lighthouse).toEqual(manifestOf('cart-app').lighthouse)
   })
 
-  it('sail check: one owner passes; a slice no app creates is a warning that the host page may', () => {
+  it('sail build notes a beacon whose initial is no literal (lighthouse-initial), on the app defining it', () => {
+    expect(fleet.apps.find((app) => app.name === 'fleet-a')!.warnings).toContainEqual({
+      code: 'lighthouse-initial',
+      message:
+        'defines the Lighthouse beacon "started" with an initial value that is no JSON literal: the import maps cannot carry it, so until the app has loaded, the page reads undefined',
+    })
+  })
+
+  it('sail check: two owners defining a beacon with one list pass; a beacon no app defines is a warning that the host page may', () => {
     const { status, report, stderr } = check()
     expect(status, stderr).toBe(0)
-    expect(report.lighthouse).toMatchObject({ slices: 3, events: 1, problems: [], dynamic: [] })
+    expect(report.lighthouse).toMatchObject({ beacons: 4, events: 1, problems: [], dynamic: [] })
     expect(report.lighthouse!.warnings).toEqual([
-      { kind: 'not-created', key: 'user', app: 'badge-app', version: 'live', origin: 'dist' },
+      { kind: 'not-defined', key: 'user', actions: [], app: 'badge-app', version: 'live', origin: 'dist' },
     ])
     expect(stderr).toContain(
-      'badge-app reads the Lighthouse slice "user", which no app creates (fine if the host page creates it)',
+      'badge-app reads the Lighthouse beacon "user", which no app defines (fine if the host page defines it)',
+    )
+    const run = sail(['check', '--rootBase', ROOT_BASE])
+    expect(`${run.stdout}${run.stderr}`).toContain(
+      'Lighthouse: 4 beacons and 1 event of 5 apps, their definitions and action calls in agreement',
     )
   })
 
-  it("sail check --types: the apps' declarations of the slice compared, alike", () => {
+  it("sail check --types: the owners' declarations of the beacon (typeof the definition) compared, alike", () => {
     expect(read('cart-app/' + manifestOf('cart-app').types!.file)).toMatch(/declare global \{/)
     const { status, report, stderr } = check(['--types'])
     expect(status, stderr).toBe(0)
@@ -287,7 +377,7 @@ describe('Lighthouse in a build', () => {
 })
 
 describe('Lighthouse in an --import-map build', () => {
-  it("the core's pointer, its map entry, the apps importing the stable URL", () => {
+  it("the core's pointer, its map entry, the apps importing the stable URL, the beacons noted", () => {
     build(['-n', 'cart-app', '--import-map', '--rootBase', 'it-map'])
     const pkg = JSON.parse(read(`_shared/${CORE}/mariner-package.json`, 'it-map')) as SharedPackageManifest
     const file = pkg.entries['mariner-fe/lighthouse']
@@ -303,9 +393,13 @@ describe('Lighthouse in an --import-map build', () => {
     expect(boundTo(codeOf('cart-app', 'it-map'))).toEqual(['cart-app'])
     // Host pages import it by name: the hashed module, with its integrity
     expect(map.imports['mariner-fe/lighthouse']).toBe(`/it-map/_shared/${file}`)
+    expect(beaconsOf(read('importmap.js', 'it-map'))).toEqual({
+      initial: { cart: { items: [] } },
+      actions: { cart: ['add', 'clear'] },
+    })
   })
 
-  it('sail map keeps mariner-fe/lighthouse in the map it rewrites', () => {
+  it('sail map keeps mariner-fe/lighthouse and the beacons in the map it rewrites', () => {
     const mapped = sail(['map', '--rootBase', 'it-map'])
     expect(mapped.status, `${mapped.stdout}\n${mapped.stderr}`).toBe(0)
     const map = JSON.parse(read('importmap.json', 'it-map')) as {
@@ -316,21 +410,65 @@ describe('Lighthouse in an --import-map build', () => {
     expect(map.imports['mariner-fe/lighthouse']).toBe(`/it-map/_shared/${pkg.entries['mariner-fe/lighthouse']}`)
     expect(map.integrity[map.imports['mariner-fe/lighthouse']!]).toMatch(/^sha384-/)
     expect(read('importmap.js', 'it-map')).toContain('"mariner-fe/lighthouse"')
+    expect(beaconsOf(read('importmap.js', 'it-map'))?.actions).toEqual({ cart: ['add', 'clear'] })
   })
 })
 
-describe('two owners of a slice, typed differently', () => {
+describe('an action no definer has', () => {
   beforeAll(() => {
-    badgeApp('number', true)
+    badgeApp(true)
+  })
+
+  it('sail build warns lighthouse-action on the app it built that calls it, once per definer', () => {
+    const report = build(['-n', 'badge-app', '--rootBase', ROOT_BASE])
+    const warnings = report.apps.find((app) => app.name === 'badge-app')!.warnings
+    expect(warnings.filter((warning) => warning.code === 'lighthouse-action')).toEqual(
+      ['cart-app', 'shop-app'].map((definer) => ({
+        code: 'lighthouse-action',
+        message: `calls empty() of the Lighthouse beacon "cart", which ${definer} defines without it: on a page with both the call does nothing (sail check)`,
+      })),
+    )
+  })
+
+  it('sail check fails (exit 1) naming the caller, the action and each definer', () => {
+    const { status, report, stderr } = check()
+    expect(status).toBe(1)
+    expect(report.ok).toBe(false)
+    expect(report.lighthouse!.problems).toEqual(
+      ['cart-app', 'shop-app'].map((definer) => ({
+        kind: 'unknown-action',
+        key: 'cart',
+        action: 'empty',
+        caller: { app: 'badge-app', version: 'live', origin: 'dist' },
+        definer: {
+          app: definer,
+          version: 'live',
+          origin: 'dist',
+          owners: ['cart-app', 'shop-app'],
+          actions: ['add', 'clear'],
+        },
+      })),
+    )
+    expect(stderr).toContain(
+      'badge-app calls empty() of the Lighthouse beacon "cart", which cart-app defines without it (its actions: add(), clear()): on a page with both the call does nothing',
+    )
+  })
+})
+
+describe('two owners of a beacon listing other owners, typed differently', () => {
+  beforeAll(() => {
+    badgeApp(false)
+    build(['-n', 'badge-app', '--rootBase', ROOT_BASE])
+    shopApp(['shop-app'], 'number')
   })
 
   it('sail build warns about both (lighthouse-owner, breaking-type) on the app it built', () => {
-    const report = build(['-n', 'badge-app', '--types', '--rootBase', ROOT_BASE])
-    const warnings = report.apps.find((app) => app.name === 'badge-app')!.warnings
+    const report = build(['-n', 'shop-app', '--types', '--rootBase', ROOT_BASE])
+    const warnings = report.apps.find((app) => app.name === 'shop-app')!.warnings
     expect(warnings).toContainEqual({
       code: 'lighthouse-owner',
       message:
-        'owns the Lighthouse slice "cart", which cart-app owns too: on a page with both, the second claim is refused (sail check)',
+        'defines the Lighthouse beacon "cart" with other owners than cart-app: on a page with both, the second definition is refused (sail check)',
     })
     expect(warnings).toContainEqual(
       expect.objectContaining({
@@ -340,20 +478,29 @@ describe('two owners of a slice, typed differently', () => {
     )
   })
 
-  it('sail check fails (exit 1) naming the slice and both owners', () => {
+  it('sail check fails (exit 1) naming the beacon and both lists', () => {
     const { status, report, stderr } = check()
     expect(status).toBe(1)
     expect(report.ok).toBe(false)
     expect(report.lighthouse!.problems).toEqual([
       {
+        kind: 'owners-differ',
         key: 'cart',
-        owners: [
-          { app: 'badge-app', version: 'live', origin: 'dist' },
-          { app: 'cart-app', version: 'live', origin: 'dist' },
+        definers: [
+          {
+            app: 'cart-app',
+            version: 'live',
+            origin: 'dist',
+            owners: ['cart-app', 'shop-app'],
+            actions: ['add', 'clear'],
+          },
+          { app: 'shop-app', version: 'live', origin: 'dist', owners: ['shop-app'], actions: ['add', 'clear'] },
         ],
       },
     ])
-    expect(stderr).toContain('badge-app and cart-app both own the Lighthouse slice "cart"')
+    expect(stderr).toContain(
+      'cart-app defines the Lighthouse beacon "cart" with the owners (cart-app, shop-app), shop-app with the owners (shop-app)',
+    )
   })
 
   it('sail check --types names the key and both apps', () => {
@@ -361,16 +508,16 @@ describe('two owners of a slice, typed differently', () => {
     expect(status).toBe(1)
     expect(report.types!.problems).toEqual([
       expect.objectContaining({
-        consumer: 'badge-app',
-        provider: 'cart-app',
+        consumer: 'cart-app',
+        provider: 'shop-app',
         name: 'cart',
         lighthouse: 'MarinerState',
-        message: expect.stringContaining("Type 'number' is not assignable to type 'string'"),
+        message: expect.stringContaining('is not assignable to type'),
       }),
     ])
     const run = sail(['check', '--rootBase', ROOT_BASE, '--types'])
     expect(`${run.stdout}${run.stderr}`).toContain(
-      'badge-app and cart-app declare the Lighthouse slice "cart" (MarinerState) with types not assignable to each other:',
+      'cart-app and shop-app declare the Lighthouse beacon "cart" (MarinerState) with types not assignable to each other:',
     )
   })
 })

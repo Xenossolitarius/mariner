@@ -49,6 +49,7 @@ The `mariner-fe` package provides:
 - **Navigator adapters**: `createVueNavigator()` (`mariner-fe/navigator/vue`) and `createReactNavigator()` (`mariner-fe/navigator/react`) turn a component into a navigator a page can mount, update and unmount, as many times as it likes. An app that fails shows its fallback and reports a `mariner:error` event instead of breaking the page.
 - **App islands**: `<mariner-island name="app1">` mounts an app from any HTML page, server-rendered or static, with one script tag. See [Islands](../guide/islands).
 - **Lighthouse** (`mariner-fe/lighthouse`): shared state and events for every app on the page and the host page, in Vue, React or plain JavaScript, one small core per page. See [Lighthouse](../guide/lighthouse).
+- **Helm, the page router** (`mariner-fe/helm`): one history for every app on the page, with vue-router, React Router or a plain table of routes; links across apps by name, typed and checked. See [Helm](../guide/helm).
 - **Fleet mode** for orchestrating multiple apps together during development and builds.
 
 ## Next Steps

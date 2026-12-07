@@ -176,24 +176,30 @@ button {
 
 ## <a name="lighthouse">💡 Lighthouse (Shared State)</a>
 
-Lighthouse (`mariner-fe/lighthouse`) is the page's store and event hub: every app on the page, whatever its framework, and the host page share the same slices of state and the same events, without importing each other. Slices are shallow signals (replace values, never mutate them), a slice can have one owner app, and apps type their keys with `declare global { interface MarinerState { … } }`, which type generation shares with the other apps. Mariner loads one small core per page (about 4 kB gzipped) and `sail check` catches two owners of one slice.
+Lighthouse (`mariner-fe/lighthouse`) is the page's store and event hub: every app on the page, whatever its framework, and the host page share the same state and the same events, without importing each other. A piece of state is a beacon: the app that owns it defines it with its actions, any app reads it by key and changes it through those actions, and only its owners write it directly. Beacons are shallow signals (replace values, never mutate them), and apps type them with `declare global { interface MarinerState { cart: typeof cart } }`, which type generation shares with the other apps. Mariner loads one small core per page (about 4.5 kB gzipped) and `sail check` catches definitions that disagree and actions no definition has.
 
 ```ts
-// app1 (Vue): owns the cart
-import { emit, lighthouse } from 'mariner-fe/lighthouse'
+// app1 (Vue): defines the cart and owns it
+import { defineBeacon } from 'mariner-fe/lighthouse'
 
-export const cart = lighthouse('cart', () => [] as CartItem[], { owner: true })
-export const addToCart = (item: CartItem) => {
-  cart.update((items) => [...items, item])
-  emit('cart:add', item)
-}
+export const cart = defineBeacon('cart', {
+  initial: [] as CartItem[],
+  owner: 'app1',
+  persist: 'session',
+  actions: {
+    add: (items, item: CartItem) => [...items, item],
+    clear: (): CartItem[] => [],
+  },
+})
 ```
 
 ```tsx
-// app3 (React): reads it
+// app3 (React): reads it, empties it through its action
+import { lighthouse } from 'mariner-fe/lighthouse'
 import { useLighthouse } from 'mariner-fe/lighthouse/react'
 
-const [count] = useLighthouse('cart', { select: (cart) => cart?.length ?? 0 })
+const count = useLighthouse('cart', (items) => items?.length ?? 0)
+const clear = () => lighthouse('cart').clear()
 ```
 
 ```html
@@ -204,7 +210,7 @@ const [count] = useLighthouse('cart', { select: (cart) => cart?.length ?? 0 })
 </script>
 ```
 
-Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, and a section in the dev overlay. See the [Lighthouse guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/lighthouse.md).
+Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, the initial values carried by the import maps, and a section in the dev overlay. See the [Lighthouse guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/lighthouse.md).
 
 ## <a name="fleets">🚢 Fleets</a>
 

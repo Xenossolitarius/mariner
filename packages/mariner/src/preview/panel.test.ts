@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import type { MarinerIslandElement } from '../island/element'
+import { HELM_GLOBAL } from '../helm/exports'
 import {
   type IslandTimings,
   parsePropsInput,
+  previewHelmBase,
   recordErrors,
   resetPanel,
   startPreviewPanel,
@@ -66,6 +68,60 @@ describe('parsePropsInput', () => {
     expect(parsePropsInput('[1]')).toEqual({ error: 'Props are a JSON object' })
     expect(parsePropsInput('null')).toEqual({ error: 'Props are a JSON object' })
     expect(parsePropsInput('"text"')).toEqual({ error: 'Props are a JSON object' })
+  })
+})
+
+describe('previewHelmBase', () => {
+  type Page = { __MARINER__?: { helm?: { base?: string; routes?: object } } }
+  const holder = globalThis as unknown as Record<symbol, unknown> & Page
+  afterEach(() => {
+    delete holder.__MARINER__
+    delete holder[Symbol.for(HELM_GLOBAL)]
+    history.replaceState(null, '', '/')
+  })
+
+  it("sets the page's Helm base to the page's path before the apps load; a route below it stays", () => {
+    history.replaceState(null, '', '/_preview/app1/shop/42?tab=reviews#top')
+    const routes = { app1: {} }
+    holder.__MARINER__ = { helm: { routes } }
+    previewHelmBase({ ...config, helmBase: '/_preview/app1' })
+    expect(location.pathname + location.search + location.hash).toBe('/_preview/app1/shop/42?tab=reviews#top')
+    // The object importmap.js made, changed
+    expect(holder.__MARINER__).toEqual({ helm: { routes, base: '/_preview/app1' } })
+  })
+
+  it('the old forms move to the base: ?apps= dropped, the rest of the query and the hash kept', () => {
+    history.replaceState({ kept: 1 }, '', '/_preview?apps=app1,app3&debug=1#x')
+    previewHelmBase({ ...config, helmBase: '/_preview/app1,app3' })
+    expect(location.pathname + location.search + location.hash).toBe('/_preview/app1,app3?debug=1#x')
+    expect(history.state).toEqual({ kept: 1 })
+    history.replaceState(null, '', '/_preview/')
+    previewHelmBase({ ...config, helmBase: '/_preview/@all' })
+    expect(location.pathname + location.search).toBe('/_preview/@all')
+    // A page that names none (an older server) is left alone
+    history.replaceState(null, '', '/_preview')
+    previewHelmBase(config)
+    expect(location.pathname).toBe('/_preview')
+    expect(holder.__MARINER__).toEqual({ helm: { base: '/_preview/@all' } })
+  })
+
+  it('a Helm already on the page (protocol 1) takes the base at once; another protocol is left alone', () => {
+    history.replaceState(null, '', '/_preview/app1')
+    const setBase = vi.fn()
+    holder[Symbol.for(HELM_GLOBAL)] = { protocol: 1, forApp: () => ({ setBase }) }
+    previewHelmBase({ ...config, helmBase: '/_preview/app1' })
+    expect(setBase).toHaveBeenCalledWith('/_preview/app1')
+    holder[Symbol.for(HELM_GLOBAL)] = { protocol: 2, forApp: () => ({ setBase }) }
+    previewHelmBase({ ...config, helmBase: '/_preview/app1' })
+    expect(setBase).toHaveBeenCalledTimes(1)
+  })
+
+  it('the panel sets it as it starts', () => {
+    history.replaceState(null, '', '/_preview?apps=app1,app2')
+    document.body.innerHTML = `<${PANEL_TAG} config='${JSON.stringify({ ...config, helmBase: '/_preview/app1,app2' })}'></${PANEL_TAG}>`
+    startPreviewPanel()
+    expect(location.pathname).toBe('/_preview/app1,app2')
+    expect(holder.__MARINER__?.helm).toEqual({ base: '/_preview/app1,app2' })
   })
 })
 

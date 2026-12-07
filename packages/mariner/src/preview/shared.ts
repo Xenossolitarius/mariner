@@ -12,6 +12,11 @@ export type PanelConfig = {
   mode: 'dev' | 'serve'
   /** The preview pages' base: `/{rootBase}/_preview` */
   base: string
+  /**
+   * The page's Helm base, its own path (`/_preview/app1`, `/_preview/app1,app3`, `/_preview/@all`): a path below it
+   * is a route of the apps. The panel sets it (`window.__MARINER__.helm.base`) before they load
+   */
+  helmBase?: string
   /** The apps on this page */
   apps: string[]
   /** Every app there is to preview */

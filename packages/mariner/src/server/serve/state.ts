@@ -12,6 +12,7 @@ import {
   lighthouseEntryOf,
   releaseEntriesOf,
   type ReleaseEntries,
+  helmEntryOf,
 } from '../import-map/scripts'
 import { byTime, canaryOf, isRecordOf, withOwnModules } from '../releases/record-shape'
 import type { CanaryConfig, ReleaseRecord } from '../releases/types'
@@ -63,6 +64,8 @@ export type ServeState = {
    * names it `mariner-fe/lighthouse` (the full map has it in `importmap.json`). Null: no app loads it
    */
   lighthouse: string | null
+  /** Helm's core, relative to the dir (`_shared/mariner-fe@2/helm-[hash].js`), as `lighthouse` */
+  helm: string | null
 }
 
 const NAVIGATOR = `${FILES.navigator}.js`
@@ -204,6 +207,7 @@ export const loadServeState = async (
         )
       : undefined
   const lighthouse = lighthouseEntryOf(shared?.packages ?? [])
+  const helm = helmEntryOf(shared?.packages ?? [])
   return {
     ...(island && { island }),
     ...(overlay && { overlay }),
@@ -220,6 +224,7 @@ export const loadServeState = async (
     entries: map === 'names-only' ? releaseEntriesOf(running) : {},
     fullEntries: map === 'full' ? releaseEntriesOf(running, true) : {},
     lighthouse: lighthouse && `${FILES.sharedDir}/${lighthouse}`,
+    helm: helm && `${FILES.sharedDir}/${helm}`,
   }
 }
 

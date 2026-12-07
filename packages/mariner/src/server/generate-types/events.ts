@@ -35,7 +35,10 @@ export type GenerateEvent =
   /** A line its worker printed (TypeScript's, a plugin's) */
   | { type: 'log'; task: string; level: 'info'; message: string }
   | { type: 'task-end'; task: string; ms: number; tool?: DeclarationTool; note?: string; error?: string }
-  /** The apps' declarations were combined into `file` (null: none were generated) */
-  | { type: 'combined'; file: string | null; apps: string[] }
+  /**
+   * The apps' declarations were combined into `file` (null: none were generated), with `routes` named routes in its
+   * `MarinerRoutes`
+   */
+  | { type: 'combined'; file: string | null; apps: string[]; routes?: number }
 
 export type GenerateEventListener = (event: GenerateEvent) => void

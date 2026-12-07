@@ -32,7 +32,7 @@ const declarations = (state: string, events = '') =>
     'export {};',
   ].join('\n')
 
-const usage: LighthouseUsage = { creates: [], reads: [], owns: [], emits: [], listens: [] }
+const usage: LighthouseUsage = { defines: [], reads: [], calls: [], emits: [], listens: [] }
 
 const version = (app: string, text: string | null, extra: Partial<AppVersion> = {}): AppVersion => ({
   app,

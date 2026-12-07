@@ -145,6 +145,13 @@ export default defineConfig({
       name: 'lighthouse',
       testMatch: 'lighthouse.e2e.ts',
     },
+    {
+      // Helm, the page router: catalog (vue-router), orders (React Router) and help (helm) on one host page that
+      // mounts them by navigator: names through importmap.js, against sail dev (with the History API fallback, the
+      // overlay and a deep preview URL), dist/ (linked) and dist/live (--import-map)
+      name: 'helm',
+      testMatch: 'helm.e2e.ts',
+    },
     ...otherBrowsers,
   ],
   webServer: [

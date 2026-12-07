@@ -413,11 +413,15 @@ describe('createHandler', () => {
   })
 
   describe('dev import map (importmap.js)', () => {
-    const devClient = (render = vi.fn(() => '/* client */')) => ({ path: '/cdn/importmap.js', render })
+    const devClient = (render: () => string | Promise<string> = vi.fn(() => '/* client */')) => ({
+      path: '/cdn/importmap.js',
+      render,
+    })
 
-    it('answers GET and HEAD at its path with the script, revalidated', () => {
+    it('answers GET and HEAD at its path with the script, revalidated', async () => {
       const res = mockRes()
       createHandler([mockRoute('/cdn/app1')], { devClient: devClient() })(mockReq('/cdn/importmap.js?v=2'), res)
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
       expect(res.writeHead).toHaveBeenCalledWith(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-cache',
@@ -425,8 +429,24 @@ describe('createHandler', () => {
       expect(res.end).toHaveBeenCalledWith('/* client */')
 
       const head = mockRes()
-      createHandler([], { devClient: devClient() })(mockReq('/cdn/importmap.js', 'HEAD'), head)
-      expect(head.end).toHaveBeenCalledWith(undefined)
+      const render = vi.fn(() => '/* client */')
+      createHandler([], { devClient: devClient(render) })(mockReq('/cdn/importmap.js', 'HEAD'), head)
+      await vi.waitFor(() => expect(head.end).toHaveBeenCalledWith(undefined))
+      expect(render).not.toHaveBeenCalled()
+    })
+
+    it('waits for an async render (the routes are read from the apps first); a render that fails is a 500', async () => {
+      const res = mockRes()
+      createHandler([], { devClient: devClient(vi.fn(async () => '/* later */')) })(mockReq('/cdn/importmap.js'), res)
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalledWith('/* later */'))
+
+      const failed = mockRes()
+      const render = vi.fn(async (): Promise<string> => {
+        throw new Error('no routes')
+      })
+      createHandler([], { devClient: devClient(render) })(mockReq('/cdn/importmap.js'), failed)
+      await vi.waitFor(() => expect(failed.end).toHaveBeenCalledWith('no routes'))
+      expect(failed.writeHead).toHaveBeenCalledWith(500, { 'Content-Type': 'text/plain; charset=utf-8' })
     })
 
     it('never takes an app route, and other methods fall through', () => {
@@ -748,6 +768,7 @@ describe('createDevServer', () => {
       opts.fleetGroups[0],
       10001,
       expect.objectContaining({ plugin: expect.any(Function), matches: expect.any(Function) }),
+      expect.objectContaining({ scan: expect.any(Function), pageRoutes: expect.any(Function) }),
     )
   })
 
@@ -884,8 +905,13 @@ describe('createDevServer', () => {
 
     const res = mockRes()
     listener(mockReq('/cdn/importmap.js'), res)
+    await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
     const script = res.end.mock.calls[0][0] as string
     expect(script).toContain('var apps = ["app1","app2"]')
+    // Both cores mapped for the host page; no app declares routes: no tables noted
+    expect(script).toContain('imports["mariner-fe/lighthouse"] = new URL("_shared/mariner-fe@')
+    expect(script).toContain('imports["mariner-fe/helm"] = new URL("_shared/mariner-fe@')
+    expect(script).not.toContain('marinerPage.helm')
     expect(script).toContain('// <script src="http://localhost:3000/cdn/importmap.js"></script>')
     // No React app: no Fast Refresh preamble
     expect(script).not.toContain('$RefreshReg$')
@@ -1010,6 +1036,7 @@ describe('createDevServer', () => {
       expect.objectContaining({ projects: [app1, app3] }),
       expect.objectContaining({ name: 'web' }),
       getHmrPortBase(3000),
+      expect.anything(),
       expect.anything(),
     )
     expect(vi.mocked(createViteServer).mock.calls.at(-1)![0]).toMatchObject({ base: '/app3' })
