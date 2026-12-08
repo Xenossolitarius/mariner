@@ -13,7 +13,10 @@ export default defineConfig({
     nav: [
       { text: 'Guide', link: '/getting-started/' },
       { text: 'API Reference', link: '/api/' },
-      { text: 'Examples', link: '/examples/vue-app' },
+      { text: 'Examples', link: '/examples/showcase' },
+      // The Harbor showcase is not a VitePress page (scripts/build-showcase.mjs copies it into the build afterwards): a
+      // target makes VitePress's router leave the link to the browser, a full page load of /mariner/showcase/
+      { text: 'Live Demo', link: '/showcase/', target: '_self' },
       {
         text: 'Links',
         items: [
@@ -142,6 +145,7 @@ export default defineConfig({
         {
           text: 'Examples',
           items: [
+            { text: 'Showcase: Harbor', link: '/examples/showcase' },
             { text: 'Vue App', link: '/examples/vue-app' },
             { text: 'React App', link: '/examples/react-app' },
             { text: 'Shared State', link: '/examples/shared-state' },

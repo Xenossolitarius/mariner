@@ -136,9 +136,17 @@ export const SCREENSHOTS_DIR = path.join(import.meta.dirname, 'screenshots')
  * again where they end up: a layer (the logos' `will-change: filter`) keeps the raster of where it was
  * first drawn, and on a busy machine (the whole suite in parallel) that is a layout on the way, a
  * subpixel off (app3's Vite logo sits on a half pixel), so the same page gave two images.
+ * `style`: CSS applied for the shot only (in place before the layers are drawn again, removed after), to draw what
+ * differs from run to run (a time, a duration) the same every time.
  */
-export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: string) => {
-  await page.evaluate(async () => {
+export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: string, options?: { style?: string }) => {
+  await page.evaluate(async (css) => {
+    if (css) {
+      const shot = document.createElement('style')
+      shot.dataset.screenshot = ''
+      shot.textContent = css
+      document.head.append(shot)
+    }
     await document.fonts.ready
     await Promise.all(
       [...document.images].filter((image) => !image.complete).map((image) => image.decode().catch(() => undefined)),
@@ -151,7 +159,7 @@ export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: strin
     style.remove()
     await new Promise(requestAnimationFrame)
     await new Promise(requestAnimationFrame)
-  })
+  }, options?.style)
   const file = path.join(SCREENSHOTS_DIR, `${name}.jpeg`)
   await page.screenshot({
     path: file,
@@ -161,5 +169,6 @@ export const pageScreenshot = async (page: Page, testInfo: TestInfo, name: strin
     animations: 'disabled',
     caret: 'hide',
   })
+  if (options?.style) await page.evaluate(() => document.querySelector('style[data-screenshot]')?.remove())
   await testInfo.attach(`${name}.jpeg`, { path: file, contentType: 'image/jpeg' })
 }

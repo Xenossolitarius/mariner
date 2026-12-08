@@ -152,6 +152,13 @@ export default defineConfig({
       name: 'helm',
       testMatch: 'helm.e2e.ts',
     },
+    {
+      // Harbor, the playground's showcase fleet (six apps, three frameworks, the Under the hood panel): its host page
+      // routed against sail dev, and the static showcase (e2e/showcase-entry.ts: scripts/build-showcase.mjs into a temp
+      // dir, served as GitHub Pages serves the docs); the page's screenshot
+      name: 'harbor',
+      testMatch: 'harbor.e2e.ts',
+    },
     ...otherBrowsers,
   ],
   webServer: [
@@ -218,6 +225,16 @@ export default defineConfig({
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/nitro-entry.ts')}`,
       cwd: monorepoRoot,
       port: 4601,
+      reuseExistingServer: true,
+      timeout: 120000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds Harbor's showcase (scripts/build-showcase.mjs --site) into the temp dir, serves it under /mariner/ as
+      // GitHub Pages does on 4801; SIGTERM removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/showcase-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4801,
       reuseExistingServer: true,
       timeout: 120000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },

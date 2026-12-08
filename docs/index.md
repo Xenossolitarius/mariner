@@ -9,6 +9,11 @@ hero:
     - theme: brand
       text: Get Started
       link: /getting-started/
+    # The Harbor showcase, copied into the build after VitePress: a target, so the router leaves it to the browser
+    - theme: alt
+      text: Live Demo
+      link: /showcase/
+      target: _self
     - theme: alt
       text: API Reference
       link: /api/

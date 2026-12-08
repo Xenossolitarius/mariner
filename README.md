@@ -10,7 +10,7 @@ It provides a number of ways it can be used while maintaining performance, scale
 - [Shared state and events across apps and frameworks (Lighthouse)](https://xenossolitarius.github.io/mariner/guide/lighthouse)
 - [Navigation across apps and frameworks (Helm)](https://xenossolitarius.github.io/mariner/guide/helm)
 
-📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli) · [Examples](https://xenossolitarius.github.io/mariner/examples/vue-app)
+📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Live demo](https://xenossolitarius.github.io/mariner/showcase/) · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli) · [Examples](https://xenossolitarius.github.io/mariner/examples/showcase)
 
 ### Table of Contents
 
