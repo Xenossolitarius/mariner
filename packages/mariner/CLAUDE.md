@@ -62,7 +62,7 @@ Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` 
 ## Testing
 
 ```bash
-pnpm test                  # Unit tests (1807 tests, 162 files)
+pnpm test                  # Unit tests (1810 tests, 162 files)
 pnpm test:coverage         # With V8 coverage
 pnpm test:integration      # Build integration tests (342 tests, 22 files)
 pnpm test:e2e              # Playwright E2E (248 tests, 19 projects, Chromium; CI builds the playground first and runs them all)

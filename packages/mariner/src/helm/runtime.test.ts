@@ -486,6 +486,31 @@ describe('the commit', () => {
     expect(runtime.forApp(null).route().path).toBe('/shop/2')
   })
 
+  it('a transition a newer one skipped: its rejected `ready` is handled, nothing unhandled on the page', async () => {
+    live('shop', { product: '/shop/:id' })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    // As the browser does for a transition started while another's update is pending (a quick second navigation):
+    // the older one is skipped, its `ready` rejects; its `finished` still follows the update
+    const startViewTransition = vi.fn((update: () => Promise<void> | void) => {
+      const updateCallbackDone = Promise.resolve().then(update)
+      const ready = Promise.reject(new DOMException('Transition was skipped', 'AbortError'))
+      return { updateCallbackDone, ready, finished: updateCallbackDone, skipTransition() {} }
+    })
+    Object.defineProperty(document, 'startViewTransition', { value: startViewTransition, configurable: true })
+    try {
+      await runtime.forApp(null).navigate('/shop/1').finished
+      await tasks()
+    } finally {
+      Reflect.deleteProperty(document, 'startViewTransition')
+      process.off('unhandledRejection', onUnhandled)
+    }
+    expect(startViewTransition).toHaveBeenCalledTimes(1)
+    expect(runtime.forApp(null).route().path).toBe('/shop/1')
+    expect(unhandled).toEqual([])
+  })
+
   it('committed when the apps got the route, finished once the renders they returned are done', async () => {
     const render = Promise.withResolvers<void>()
     const routes = runtime.forApp('shop').defineRoutes({ product: '/shop/:id' })

@@ -43,7 +43,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 1807 tests)
+pnpm test                  # Unit tests (fast, 1810 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (248 tests, 19 projects; auto-starts servers; Chromium only; needs `pnpm build` and both playground builds)

@@ -716,9 +716,15 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
       nav.committed.resolve(next)
       return settle(renders)
     }
-    await (typeof document.startViewTransition === 'function'
-      ? document.startViewTransition(commit).updateCallbackDone
-      : commit())
+    if (typeof document.startViewTransition === 'function') {
+      const transition = document.startViewTransition(commit)
+      // Only the update is waited for. `ready` rejects when a newer transition skips this one (a second navigation
+      // before this one's renders were in: back twice), `finished` when the update failed (`updateCallbackDone`
+      // says so): no one else holds them, so neither may be an unhandled rejection on the page
+      transition.ready.catch(() => {})
+      transition.finished.catch(() => {})
+      await transition.updateCallbackDone
+    } else await commit()
     const committed = nav.route
     if (!committed || signal.aborted) return
     if (!nav.intercepted) view(nav)

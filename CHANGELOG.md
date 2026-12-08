@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Helm: two navigations close together (back twice quickly) no longer leave an unhandled rejection on the page ("Transition was skipped"). Helm waits for its View Transition's update only, and now marks the transition's `ready` and `finished` handled: a newer transition skips the older one, which rejects its `ready`
+
 ### Docs
 
 - The README links the docs site, https://xenossolitarius.github.io/mariner/, in place of the docs' Markdown on GitHub: each feature of the introduction (Helm added), a documentation line (Quick Start, Guide, API Reference, CLI, Examples) and the guides of each section. The package's `homepage`, the link npm shows, is the docs site
