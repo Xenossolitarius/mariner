@@ -3,6 +3,7 @@
   "version": "3.0.0",
   "description": "Open-source microfrontend framework built on Vite. Framework-agnostic, supports Vue, React, and plain JS.",
   "author": "Ivan Pešić",
+  "homepage": "https://xenossolitarius.github.io/mariner/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Xenossolitarius/mariner.git"

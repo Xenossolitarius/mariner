@@ -4,10 +4,13 @@ Mariner is a free and open-source framework offering an intuitive and extendable
 
 It provides a number of ways it can be used while maintaining performance, scale, extendibility by being highly agnostic and only enforcing best practices
 
-- Backend template language integration
-- Standalone app islands
-- Microfrontend federations
-- Shared state and events across apps and frameworks (Lighthouse)
+- [Backend template language integration](https://xenossolitarius.github.io/mariner/guide/islands#from-a-server-template)
+- [Standalone app islands](https://xenossolitarius.github.io/mariner/guide/islands)
+- [Microfrontend federations](https://xenossolitarius.github.io/mariner/guide/virtual-modules)
+- [Shared state and events across apps and frameworks (Lighthouse)](https://xenossolitarius.github.io/mariner/guide/lighthouse)
+- [Navigation across apps and frameworks (Helm)](https://xenossolitarius.github.io/mariner/guide/helm)
+
+📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli) · [Examples](https://xenossolitarius.github.io/mariner/examples/vue-app)
 
 ### Table of Contents
 
@@ -112,7 +115,9 @@ or with an app island, no script of your own: load the island runtime once and p
 <mariner-island name="app1" props='{"title":"Hello"}'>Loading…</mariner-island>
 ```
 
-A backend template can write the props as a `<script type="application/json">` child instead of the attribute (each engine's escaping for both forms: [Islands](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/islands.md#from-a-server-template))
+A backend template can write the props as a `<script type="application/json">` child instead of the attribute (each engine's escaping for both forms: [Islands](https://xenossolitarius.github.io/mariner/guide/islands#from-a-server-template))
+
+Step by step, with `sail create` writing these files for you: see the [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start).
 
 ## <a name="framework-development">💻 Framework Development</a>
 
@@ -146,7 +151,9 @@ export const navigator = createReactNavigator(NavigatorApp)
 
 **Anything else**: write the navigator by hand with `defineNavigator` from `mariner-fe/navigator`; its `mount(target, props)` returns `{ update, unmount }`.
 
-Coming from contract v1 (`createVueNavigator(createApp(App))`, `createReactNavigator(createRoot, App)`, `navigator.unmount()`)? See [Migrating from 1.x/2.x](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/navigators.md#migrating-from-1x2x-contract-v1) in the docs.
+Coming from contract v1 (`createVueNavigator(createApp(App))`, `createReactNavigator(createRoot, App)`, `navigator.unmount()`)? See [Migrating from 1.x/2.x](https://xenossolitarius.github.io/mariner/guide/navigators#migrating-from-1-x-2-x-contract-v1) in the docs.
+
+More in the [Navigators](https://xenossolitarius.github.io/mariner/guide/navigators), [Vue](https://xenossolitarius.github.io/mariner/guide/vue) and [React](https://xenossolitarius.github.io/mariner/guide/react) guides and the [Navigator API](https://xenossolitarius.github.io/mariner/api/navigator).
 
 ## <a name="combine-microfrontends">🧩 Combine microfrontends</a>
 
@@ -173,6 +180,8 @@ button {
 }
 </style>
 ```
+
+See [Virtual Modules](https://xenossolitarius.github.io/mariner/guide/virtual-modules) and [Shared Dependencies](https://xenossolitarius.github.io/mariner/guide/shared-dependencies).
 
 ## <a name="lighthouse">💡 Lighthouse (Shared State)</a>
 
@@ -210,7 +219,7 @@ const clear = () => lighthouse('cart').clear()
 </script>
 ```
 
-Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, the initial values carried by the import maps, and a section in the dev overlay. See the [Lighthouse guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/lighthouse.md).
+Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, the initial values carried by the import maps, and a section in the dev overlay. See the [Lighthouse guide](https://xenossolitarius.github.io/mariner/guide/lighthouse) and its [API](https://xenossolitarius.github.io/mariner/api/lighthouse).
 
 ## <a name="fleets">🚢 Fleets</a>
 
@@ -225,7 +234,7 @@ Also you can predefine a subset of microfrontends to run together via `fleet.con
 }
 ```
 
-Mariner will try to read it in the root of where it was called and has it's own selection journey if the file is detected.
+Mariner will try to read it in the root of where it was called and has it's own selection journey if the file is detected. See [Fleets](https://xenossolitarius.github.io/mariner/guide/fleets).
 
 ## <a name="modes">🌓 Modes</a>
 
@@ -233,7 +242,7 @@ Mariner can build with modes. It leverages the vite modes enabling the `.env` fi
 
 This can be a very powerful feature combined with aliases where you can expose entire configuration in a single microfrontend to the rest of your federation.
 
-Add fleets to the mix and it makes for a really nice CI/CD workflow where you can reduce the amount of builds by just rebuilding the configuration microfrontend and moving it to the rest of the built fleet.
+Add fleets to the mix and it makes for a really nice CI/CD workflow where you can reduce the amount of builds by just rebuilding the configuration microfrontend and moving it to the rest of the built fleet. See [Modes](https://xenossolitarius.github.io/mariner/guide/environment#modes).
 
 ## <a name="local-development">🏠 Local development</a>
 
@@ -260,6 +269,8 @@ This way you can locally host only affected microfrontends and not put such a he
 
 Also you can use this mechanism to override certain microfrontends and redirect to a _different build_ for a specific market you are supporting.
 
+See [Import Maps](https://xenossolitarius.github.io/mariner/guide/import-maps) and [the dev import map](https://xenossolitarius.github.io/mariner/guide/dev-server#the-dev-import-map).
+
 ## <a name="hmr">🔥 HMR </a>
 
 Hot Module Replacement works out of the box for all Vite-supported frameworks (Vue, React, etc.). Each microfrontend gets its own HMR WebSocket connection in isolated mode, or shares one in shared fleet mode.
@@ -267,6 +278,8 @@ Hot Module Replacement works out of the box for all Vite-supported frameworks (V
 **Cross-app HMR**: When a navigator file changes in one app, all other apps automatically reload to pick up the updated exports. This means editing `shared/navigator.ts` will trigger a reload in every app that imports from `navigator:shared`.
 
 **Cargo HMR**: Changes to `cargo.ts` files trigger an automatic full reload, re-executing the cargo function and injecting fresh data — no manual refresh needed.
+
+See [HMR](https://xenossolitarius.github.io/mariner/guide/dev-server#hmr-hot-module-replacement) in the dev server guide.
 
 ## <a name="cargo">📦 Cargo (Server-Side Data)</a>
 
@@ -330,12 +343,12 @@ In `sail dev` the cargo runs on every page reload. A build delivers it by the ap
 | `runtime`         | `sail serve` runs it for each request of `/{app}/cargo-data.js`, a module the navigator imports |
 | `inline`          | `sail serve` runs it for each request of `navigator.js` and puts the data in its first line     |
 
-For most teams, `build` is all you need. `runtime` and `inline` are for live data in production without rebuilding: `runtime` keeps `navigator.js` cacheable and fetches the data beside it, `inline` sends code and data in one uncached request. See [Cargo Modes](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/cargo.md#cargo-modes).
+For most teams, `build` is all you need. `runtime` and `inline` are for live data in production without rebuilding: `runtime` keeps `navigator.js` cacheable and fetches the data beside it, `inline` sends code and data in one uncached request. See [Cargo Modes](https://xenossolitarius.github.io/mariner/guide/cargo#cargo-modes).
 
 ## <a name="build">🔧 Build </a>
 
 Build and type generation are done by node workers meaning they run in parallel. Mariner generally tries to decouple
-dependencies, runtime, build time as much as possible in dev and build. Although the dev server is inefficient to spawn as different processes the build and type generation benefit from parallelization. There is no golden number of threads so the CLI adds the `--threads` flag which enables you to fine tune performance for your fleet and CI/CD.
+dependencies, runtime, build time as much as possible in dev and build. Although the dev server is inefficient to spawn as different processes the build and type generation benefit from parallelization. There is no golden number of threads so the CLI adds the `--threads` flag which enables you to fine tune performance for your fleet and CI/CD. See [Building for Production](https://xenossolitarius.github.io/mariner/guide/building).
 
 ## <a name="serve">🚀 Serve</a>
 
@@ -355,7 +368,7 @@ The navigator code itself never changes between requests, so it stays cacheable,
 
 This means your users get server-fresh data without any client-side loading spinners or waterfall requests. Each microfrontend gets its own data — there's no cross-contamination between apps.
 
-This also enables **independent deployment**: update one microfrontend's bundle without rebuilding the others. The serve server picks up changes automatically.
+This also enables **independent deployment**: update one microfrontend's bundle without rebuilding the others. The serve server picks up changes automatically. See [Serve Mode](https://xenossolitarius.github.io/mariner/guide/serve-mode), and [Nitro](https://xenossolitarius.github.io/mariner/guide/nitro) for other runtimes and the edge.
 
 Every build is kept as a **release**, so you can go back or try one out without building again:
 
@@ -365,16 +378,16 @@ sail promote app1 pr-123 --canary 10               # give it to 10% of users (sa
 sail rollback app1                                 # back to the release live before
 ```
 
-Where you turn overrides on (`sail serve --overrides`, or `sail build --overrides` for static hosts; off by default, signed with `SAIL_OVERRIDE_SECRET`), testers can force a release for themselves with `?mariner=app1@pr-123` on any page that loads `importmap.js`. See the [Releases guide](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/releases.md).
+Where you turn overrides on (`sail serve --overrides`, or `sail build --overrides` for static hosts; off by default, signed with `SAIL_OVERRIDE_SECRET`), testers can force a release for themselves with `?mariner=app1@pr-123` on any page that loads `importmap.js`. See the [Releases guide](https://xenossolitarius.github.io/mariner/guide/releases).
 
-Before deploying some apps, `sail check --against https://mfe.example.com` checks that every name an app imports from another app is still exported, both ways. See [Checking Imports Across Apps](https://github.com/Xenossolitarius/mariner/blob/main/docs/guide/check.md).
+Before deploying some apps, `sail check --against https://mfe.example.com` checks that every name an app imports from another app is still exported, both ways. See [Checking Imports Across Apps](https://xenossolitarius.github.io/mariner/guide/check).
 
 ## <a name="type-generation">🧰 Type generation </a>
 
 Mariner takes **typescript** as a first class citizen and exposes a command `generate` which will ,as long as the navigator is in typescript, generate
 a folder from the microfrontend selection named `.mariner` which will contain all the exposed types.
 
-From there you can opt-in into using those types by importing them to your local `tsconfig` file
+From there you can opt-in into using those types by importing them to your local `tsconfig` file. See [Type Generation](https://xenossolitarius.github.io/mariner/guide/type-generation).
 
 ## <a name="contribute">❤️ Contribute</a>
 

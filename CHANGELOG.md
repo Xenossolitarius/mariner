@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Docs
+
+- The README links the docs site, https://xenossolitarius.github.io/mariner/, in place of the docs' Markdown on GitHub: each feature of the introduction (Helm added), a documentation line (Quick Start, Guide, API Reference, CLI, Examples) and the guides of each section. The package's `homepage`, the link npm shows, is the docs site
+
 ## [3.0.0] - 2026-12-07
 
 ### Breaking
