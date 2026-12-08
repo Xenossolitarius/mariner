@@ -54,7 +54,7 @@ const order = useHelm('orders:order', (match) => match?.params.id)
 
 The API has [Lighthouse](./lighthouse)'s shape: **`defineRoutes(table)` where the routes are owned** (as `defineBeacon`), **`helm('app:name')` for one route from any app** (as `lighthouse(key)`: its URL, a navigation to it, whether the page is there), and **`useHelm('app:name', select?)` in a component** (as `useLighthouse(key, select?)`).
 
-The three apps above are the playground's `catalog`, `orders` and `help` (`playground/catalog`, `playground/orders`, `playground/help`), on a host page that mounts all three (`playground/client/helm/index.html`). Run `pnpm dev`, then `pnpm client:helm`, and open `http://localhost:8081/catalog`. Each app renders its own pages and nothing at the others' URLs.
+The three apps above are the playground's `catalog`, `orders` and `help` (`playground/catalog`, `playground/orders`, `playground/help`), part of Harbor, the playground's demo shop: a host page (`playground/client/harbor/index.html`) with those three in its `<main>` and three more around them (a `header` in plain TypeScript that highlights the current section by following Helm's route, a `promo` banner, and `chaos`, a React card that breaks on purpose). Run `pnpm dev`, then `pnpm client:harbor`, and open `http://localhost:8081/catalog`. Each app renders its own pages and nothing at the others' URLs.
 
 ## Why
 

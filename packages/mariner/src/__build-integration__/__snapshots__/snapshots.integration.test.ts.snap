@@ -178,11 +178,63 @@ declare module 'navigator:app3' {
 }
 declare module 'navigator:catalog' {
 
+  /** A line of the cart: a product and how many of it (whole euros) */
+  type CartLine = {
+    id: string;
+    name: string;
+    price: number;
+    qty: number;
+  };
+  /** What goes into the cart, and what \`harbor:cart:add\` tells the page: the product's id, name and price */
+  type CartProduct = Pick<CartLine, 'id' | 'name' | 'price'>;
+  /**
+   * The cart: empty until something is added, kept for the tab (a reload keeps it) and shared with the page's other
+   * tabs. Its \`initial\` is a literal, so the import maps carry it: another app reads \`[]\` before the catalog loads.
+   * Shallow, as every beacon: each action returns a new array (and new lines), never changes the one it got
+   */
+  const cart: import("mariner-fe/lighthouse").Beacon<CartLine[], {
+    /** One more of the product: a new line, or the line's \`qty\` up by one */
+    add: (lines: CartLine[], product: CartProduct) => CartLine[];
+    /** One less of the product: its line's \`qty\` down by one, the line gone at none */
+    remove: (lines: CartLine[], id: string) => CartLine[];
+    /** Empties the cart (an order was placed) */
+    clear: () => CartLine[];
+  }>;
+  global {
+    interface MarinerState {
+      /** Harbor's cart, line by line: the catalog defines and owns it, any app changes it through its actions */
+      'harbor:cart': typeof cart;
+    }
+    interface MarinerEvents {
+      /** The catalog added a product to the cart */
+      'harbor:cart:add': CartProduct;
+    }
+  }
   export const navigator: import("mariner-fe/navigator").Navigator<{}>;
+  export type { CartLine, CartProduct };
+}
+declare module 'navigator:chaos' {
+
+  /** What a host page gives chaos: the card's title */
+  type ChaosProps = {
+    title?: string;
+  };
+  export const navigator: import("mariner-fe/navigator").Navigator<ChaosProps>;
+  export {};
 }
 declare module 'navigator:envs' {
 
   export const MARINER_GLOBAL_VARIABLE: any;
+}
+declare module 'navigator:header' {
+
+  /** What a host page gives the header (Harbor's: a JSON script in its island) */
+  type HeaderProps = {
+    brand?: string;
+    tagline?: string;
+  };
+  export const navigator: import("mariner-fe/navigator").Navigator<HeaderProps>;
+  export type { HeaderProps };
 }
 declare module 'navigator:help' {
 
@@ -193,6 +245,10 @@ declare module 'navigator:lazy' {
   export const lazy: () => void;
 }
 declare module 'navigator:orders' {
+
+  export const navigator: import("mariner-fe/navigator").Navigator<Record<string, never>>;
+}
+declare module 'navigator:promo' {
 
   export const navigator: import("mariner-fe/navigator").Navigator<Record<string, never>>;
 }
@@ -215,8 +271,11 @@ interface MarinerIslands {
   'app2': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:app2').navigator>
   'app3': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:app3').navigator>
   'catalog': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:catalog').navigator>
+  'chaos': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:chaos').navigator>
+  'header': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:header').navigator>
   'help': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:help').navigator>
   'orders': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:orders').navigator>
+  'promo': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:promo').navigator>
   'tailwind-vue': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:tailwind-vue').navigator>
 }"
 `;

@@ -1,0 +1,88 @@
+/*
+ * chaos's look: Harbor's palette and type from the host page's custom properties (--harbor-*), each with a
+ * fallback, so it looks the same alone (a preview page). Every rule is under .chaos
+ */
+.chaos {
+  --navy: var(--harbor-navy, #0f2a44);
+  --sea: var(--harbor-sea, #17607a);
+  --sea-deep: var(--harbor-sea-deep, #114a5e);
+  --coral: var(--harbor-coral, #b2362b);
+  --ink: var(--harbor-ink, #1b2733);
+  --muted: var(--harbor-muted, #55636f);
+  --surface: var(--harbor-surface, #fffdf9);
+  --line: var(--harbor-line, #e2d8c3);
+  --focus: var(--harbor-focus, #17607a);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--sea);
+  border-radius: var(--harbor-radius, 14px);
+  background: var(--surface);
+  box-shadow: var(--harbor-shadow, 0 1px 2px rgb(10 29 49 / 6%), 0 6px 20px rgb(10 29 49 / 8%));
+  color: var(--ink);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  line-height: 1.5;
+}
+
+.chaos h2 {
+  margin: 0;
+  color: var(--navy);
+  font-family: var(--harbor-font-display, ui-serif, Georgia, serif);
+  font-size: 1.5rem;
+}
+
+.chaos-text {
+  margin: 0;
+  color: var(--muted);
+}
+
+.chaos-count {
+  margin: 0;
+  color: var(--navy);
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.chaos-count output {
+  font-variant-numeric: tabular-nums;
+}
+
+.chaos-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.chaos-button {
+  padding: 0.6em 1.3em;
+  border: 2px solid var(--sea);
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: transparent;
+  color: var(--sea);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.chaos-button:hover {
+  background: var(--sea);
+  color: #fff;
+}
+
+.chaos-danger {
+  border-color: var(--coral);
+  background: var(--coral);
+  color: #fff;
+}
+
+.chaos-danger:hover {
+  border-color: #8e2a21;
+  background: #8e2a21;
+}
+
+.chaos-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}

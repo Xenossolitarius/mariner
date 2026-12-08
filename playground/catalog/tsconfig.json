@@ -13,5 +13,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["./navigator.ts", "src/**/*.ts", "src/**/*.vue", "../.mariner/mariner.d.ts"]
+  "include": ["./navigator.ts", "./cargo.ts", "src/**/*.ts", "src/**/*.vue", "../.mariner/mariner.d.ts"]
 }

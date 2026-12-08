@@ -1,0 +1,259 @@
+/*
+ * The catalog's look: Harbor's palette and type from the host page's custom properties (--harbor-*), each with a
+ * fallback, so the catalog looks the same alone (a preview page) as on Harbor. Every rule is under .catalog: the
+ * app's CSS reaches the whole page once it mounts
+ */
+.catalog {
+  --navy: var(--harbor-navy, #0f2a44);
+  --sea: var(--harbor-sea, #17607a);
+  --sea-deep: var(--harbor-sea-deep, #114a5e);
+  --sea-light: var(--harbor-sea-light, #e3f1f5);
+  --brass-light: var(--harbor-brass-light, #e9c46a);
+  --brass-ink: var(--harbor-brass-ink, #7d5a12);
+  --ink: var(--harbor-ink, #1b2733);
+  --muted: var(--harbor-muted, #55636f);
+  --surface: var(--harbor-surface, #fffdf9);
+  --line: var(--harbor-line, #e2d8c3);
+  --radius: var(--harbor-radius, 14px);
+  --radius-s: var(--harbor-radius-s, 8px);
+  --shadow: var(--harbor-shadow, 0 1px 2px rgb(10 29 49 / 6%), 0 6px 20px rgb(10 29 49 / 8%));
+  --focus: var(--harbor-focus, #17607a);
+  --space: var(--harbor-space, 1rem);
+  color: var(--ink);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  line-height: 1.5;
+}
+
+.catalog h1,
+.catalog h2 {
+  margin: 0;
+  color: var(--navy);
+  font-family: var(--harbor-font-display, ui-serif, Georgia, serif);
+  line-height: 1.2;
+}
+
+.catalog h1 {
+  font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+}
+
+.catalog a {
+  color: var(--sea);
+  text-underline-offset: 0.2em;
+}
+
+.catalog a:hover {
+  color: var(--sea-deep);
+}
+
+.catalog a:focus-visible,
+.catalog button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.catalog-intro p {
+  max-width: 40rem;
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space);
+  margin: calc(var(--space) * 1.5) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalog-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.catalog-card:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    var(--shadow),
+    0 10px 24px rgb(10 29 49 / 8%);
+}
+
+.catalog-card-name {
+  font-size: 1.25rem;
+}
+
+/* The product's name links its page; the link covers the card (the button stays above it) */
+.catalog-card-name a {
+  color: var(--navy);
+  text-decoration: none;
+}
+
+.catalog-card-name a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  content: '';
+}
+
+.catalog-card-name a:focus-visible {
+  outline: none;
+}
+
+.catalog-card-name a:focus-visible::after {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.catalog-card-text {
+  flex: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+.catalog-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.catalog-icon {
+  width: 3.25rem;
+  height: 3.25rem;
+  padding: 0.65rem;
+  border-radius: 50%;
+  background: var(--sea-light);
+  color: var(--sea);
+}
+
+.catalog-icon-large {
+  width: 100%;
+  max-width: 11rem;
+  height: auto;
+  padding: 1.75rem;
+}
+
+.catalog-price {
+  margin: 0;
+  color: var(--navy);
+  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.catalog-price-large {
+  font-size: 1.75rem;
+}
+
+.catalog-add {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.catalog-button {
+  padding: 0.55em 1.1em;
+  border: 0;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: var(--sea);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.catalog-button:hover {
+  background: var(--sea-deep);
+}
+
+.catalog-button:active {
+  transform: translateY(1px);
+}
+
+.catalog-in-cart {
+  padding: 0.15em 0.6em;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: rgb(233 196 106 / 30%);
+  color: var(--brass-ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.catalog-more,
+.catalog-back {
+  margin: 0;
+}
+
+.catalog-back {
+  margin-bottom: var(--space);
+  font-size: 0.9375rem;
+}
+
+.catalog-detail {
+  display: grid;
+  grid-template-columns: minmax(8rem, 13rem) 1fr;
+  gap: calc(var(--space) * 2);
+  align-items: start;
+  padding: calc(var(--space) * 2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.catalog-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.catalog-detail-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 1.125rem;
+}
+
+.catalog-links {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 40rem) {
+  .catalog-detail {
+    grid-template-columns: 1fr;
+    padding: 1.25rem;
+  }
+
+  .catalog-icon-large {
+    max-width: 7rem;
+    padding: 1.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog-card {
+    transition: none;
+  }
+
+  .catalog-card:hover {
+    transform: none;
+  }
+}

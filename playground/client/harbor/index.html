@@ -1,0 +1,822 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harbor · a Mariner demo shop</title>
+    <meta
+      name="description"
+      content="Harbor, a ship's chandlery made of six microfrontends in Vue, React and plain TypeScript on one page, with Mariner."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E⚓%3C/text%3E%3C/svg%3E"
+    />
+
+    <!--
+      ⚓ HARBOR'S ONE SETTING: where Mariner serves the apps, and the page's own base.
+      - src: the dir's importmap.js (sail dev's on :3000 here). Everything else of Mariner comes from that dir: the
+        island runtime (mariner-island.js next to it) and each island's {dir}/{name}/navigator.js.
+      - data-base: the path this page is served under ('' at the root), Helm's page base: the apps' routes are under it.
+      The showcase serves this same page from a static build: it swaps these two values and nothing else.
+      A classic script, before any module: it adds the import map, notes the apps' routes and the cart's initial value
+      for Helm and Lighthouse, and (sail dev) React Fast Refresh's preamble.
+    -->
+    <script id="harbor-mariner" src="http://localhost:3000/importmap.js" data-base=""></script>
+
+    <script>
+      // Before any app loads: Helm's page base (read when Helm starts), Lighthouse's log from the start (for the Under
+      // the hood panel), and the URL the shop starts at. No app has a route at the page's root, so it opens on the
+      // catalog (served for every path: sirv --single; a static host serves a page per route, see the showcase)
+      ;(() => {
+        const base = (document.getElementById('harbor-mariner').dataset.base || '').replace(/\/+$/, '')
+        const page = (window.__MARINER__ = window.__MARINER__ || {})
+        if (base) page.helm = Object.assign(page.helm || {}, { base })
+        page.lighthouse = Object.assign(page.lighthouse || {}, { record: true })
+        // A static host's 404 page sends a path it has no page for here as ?p=/orders/H1001 (the page's own query
+        // after it, which importmap.js has read: ?mariner=…): put it back before Helm reads the URL
+        const back = /^\?p=([^&]*)&?(.*)$/.exec(location.search)
+        const kept = back && decodeURIComponent(back[1])
+        if (kept && kept.startsWith('/') && !kept.startsWith('//')) {
+          history.replaceState(history.state, '', `${base}${kept}${back[2] ? `?${back[2]}` : ''}${location.hash}`)
+        }
+        // One URL per route: a static host serves a route's page at {route}/ (its index.html)
+        const path = location.pathname.replace(/\/index\.html$/, '/').replace(/\/+$/, '')
+        const tail = `${location.search}${location.hash}`
+        if (path === base) history.replaceState(history.state, '', `${base}/catalog${tail}`)
+        else if (path !== location.pathname) history.replaceState(history.state, '', `${path}${tail}`)
+      })()
+    </script>
+
+    <style>
+      /*
+       * Harbor's look, for every app on the page: the apps style themselves with these custom properties
+       * (var(--harbor-…, fallback)), so they share one palette and type here and still look right alone
+       */
+      :root {
+        --harbor-navy: #0f2a44;
+        --harbor-navy-deep: #0a1d31;
+        --harbor-sea: #17607a;
+        --harbor-sea-deep: #114a5e;
+        --harbor-sea-light: #e3f1f5;
+        --harbor-sand: #f6f0e3;
+        --harbor-sand-deep: #ece2cc;
+        --harbor-brass: #c8962e;
+        --harbor-brass-light: #e9c46a;
+        --harbor-brass-ink: #7d5a12;
+        --harbor-coral: #b2362b;
+        --harbor-kelp: #2f6f4f;
+        --harbor-ink: #1b2733;
+        --harbor-muted: #55636f;
+        --harbor-surface: #fffdf9;
+        --harbor-line: #e2d8c3;
+        --harbor-focus: #17607a;
+        --harbor-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        --harbor-font-display: ui-serif, 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+        --harbor-radius: 14px;
+        --harbor-radius-s: 8px;
+        --harbor-radius-pill: 999px;
+        --harbor-space: 1rem;
+        --harbor-gutter: clamp(1rem, 3vw, 2rem);
+        --harbor-width: 72rem;
+        --harbor-shadow: 0 1px 2px rgb(10 29 49 / 6%), 0 6px 20px rgb(10 29 49 / 8%);
+        color-scheme: light;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--harbor-sand);
+        color: var(--harbor-ink);
+        font-family: var(--harbor-font);
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      mariner-island {
+        display: block;
+      }
+
+      a:focus-visible,
+      button:focus-visible {
+        outline: 3px solid var(--harbor-focus);
+        outline-offset: 2px;
+      }
+
+      .harbor-skip {
+        position: absolute;
+        z-index: 100;
+        top: 0.5rem;
+        left: 0.5rem;
+        padding: 0.5rem 1rem;
+        border-radius: var(--harbor-radius-s);
+        background: var(--harbor-surface);
+        color: var(--harbor-navy);
+        font-weight: 600;
+        transform: translateY(-200%);
+      }
+
+      .harbor-skip:focus {
+        transform: none;
+      }
+
+      /* The promo's slot: its height kept while the banner loads */
+      .harbor-promo-slot {
+        min-height: 2.35rem;
+        background: var(--harbor-navy-deep);
+      }
+
+      .harbor-masthead {
+        background: var(--harbor-navy);
+        color: var(--harbor-sand);
+      }
+
+      /* What shows until the header app is in: its brand, in its place */
+      .harbor-masthead-fallback {
+        max-width: var(--harbor-width);
+        margin: 0 auto;
+        padding: 0.85rem var(--harbor-gutter);
+        color: #fff;
+        font-family: var(--harbor-font-display);
+        font-size: 1.5rem;
+        font-weight: 700;
+        line-height: 1.4;
+      }
+
+      .harbor-layout {
+        display: flex;
+        gap: calc(var(--harbor-space) * 2);
+        align-items: flex-start;
+        max-width: var(--harbor-width);
+        margin: 0 auto;
+        padding: calc(var(--harbor-space) * 2) var(--harbor-gutter) calc(var(--harbor-space) * 3);
+      }
+
+      /* The shop: one app renders here at a time (help adds a line under an order); a screen tall, so chaos is below the fold */
+      .harbor-main {
+        flex: 1;
+        min-width: 0;
+        min-height: calc(100vh - 10rem);
+      }
+
+      .harbor-main:focus {
+        outline: none;
+      }
+
+      /*
+       * Under the hood: the panel explaining the page (under-the-hood.js fills it). A column beside the shop on wide
+       * screens, there from the first paint (the shop keeps its width while the panel loads); on narrow ones a drawer
+       * behind a button
+       */
+      .harbor-hood {
+        flex: 0 0 22rem;
+        position: sticky;
+        top: 1rem;
+        max-height: calc(100vh - 2rem);
+        overflow-y: auto;
+        border: 1px solid var(--harbor-line);
+        border-radius: var(--harbor-radius);
+        background: var(--harbor-surface);
+        box-shadow: var(--harbor-shadow);
+        font-size: 0.875rem;
+        line-height: 1.45;
+      }
+
+      .hood-sheet {
+        padding: 1.25rem 1.25rem 1.5rem;
+      }
+
+      .hood-head {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .harbor-hood h2 {
+        margin: 0;
+        color: var(--harbor-navy);
+        font-family: var(--harbor-font-display);
+        font-size: 1.375rem;
+        line-height: 1.2;
+      }
+
+      .harbor-hood h2:focus {
+        outline: none;
+      }
+
+      .hood-intro {
+        margin: 0.35rem 0 0;
+        color: var(--harbor-muted);
+      }
+
+      .hood-section {
+        margin-top: 1.25rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--harbor-line);
+      }
+
+      .hood-section-head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.75rem;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+
+      .harbor-hood h3 {
+        margin: 0;
+        color: var(--harbor-navy);
+        font-size: 1rem;
+      }
+
+      .harbor-hood h4 {
+        margin: 1rem 0 0.35rem;
+        color: var(--harbor-navy);
+        font-size: 0.875rem;
+      }
+
+      .hood-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.75rem;
+        margin: 0;
+        font-size: 0.8125rem;
+      }
+
+      .hood-guide {
+        color: var(--harbor-sea);
+        text-underline-offset: 2px;
+      }
+
+      .hood-guide::after {
+        content: ' ↗' / '';
+      }
+
+      .hood-lede {
+        margin: 0.35rem 0 0.75rem;
+        color: var(--harbor-muted);
+      }
+
+      .harbor-hood code,
+      .harbor-hood kbd {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.8125rem;
+      }
+
+      .harbor-hood code {
+        padding: 0.05em 0.3em;
+        border-radius: 4px;
+        background: var(--harbor-sand);
+        overflow-wrap: anywhere;
+      }
+
+      .harbor-hood kbd {
+        padding: 0 0.3em;
+        border: 1px solid var(--harbor-line);
+        border-bottom-width: 2px;
+        border-radius: 4px;
+        background: #fff;
+      }
+
+      .hood-facts {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.35rem 0.75rem;
+        margin: 0;
+      }
+
+      .hood-facts dt {
+        color: var(--harbor-muted);
+        font-weight: 600;
+      }
+
+      .hood-facts dd {
+        min-width: 0;
+        margin: 0;
+      }
+
+      .hood-list,
+      .hood-lines,
+      .hood-packages,
+      .hood-packages ul,
+      .hood-try {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .hood-list {
+        display: grid;
+        gap: 0.3rem;
+        margin-top: 0.75rem;
+      }
+
+      .hood-list > li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 0.25rem;
+        align-items: baseline;
+        padding: 0.35rem 0.5rem;
+        border-radius: var(--harbor-radius-s);
+        background: var(--harbor-sand);
+      }
+
+      .hood-lines li,
+      .hood-packages ul li {
+        display: flex;
+        gap: 0.5rem;
+        align-items: baseline;
+      }
+
+      .hood-meta {
+        margin-left: auto;
+        color: var(--harbor-muted);
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .hood-facts dd > .hood-meta {
+        margin-left: 0.4rem;
+      }
+
+      .hood-muted {
+        color: var(--harbor-muted);
+      }
+
+      .hood-empty,
+      .hood-note,
+      .hood-hint {
+        margin: 0.6rem 0 0;
+        color: var(--harbor-muted);
+      }
+
+      .hood-note,
+      .hood-hint {
+        font-size: 0.8125rem;
+      }
+
+      .hood-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .hood-table th,
+      .hood-table td {
+        padding: 0.3rem 0.25rem;
+        border-bottom: 1px solid var(--harbor-line);
+        text-align: left;
+        font-weight: normal;
+      }
+
+      .hood-table tbody th {
+        white-space: nowrap;
+      }
+
+      .hood-table thead th {
+        color: var(--harbor-muted);
+        font-size: 0.75rem;
+        font-weight: 600;
+      }
+
+      .hood-table .hood-number {
+        text-align: right;
+        white-space: nowrap;
+      }
+
+      .hood-state {
+        padding: 0.05em 0.5em;
+        border-radius: var(--harbor-radius-pill);
+        background: var(--harbor-sand);
+        color: var(--harbor-muted);
+        font-size: 0.75rem;
+        font-weight: 600;
+      }
+
+      .hood-state[data-tone='mounted'] {
+        background: #e4f0e9;
+        color: var(--harbor-kelp);
+      }
+
+      .hood-state[data-tone='loading'],
+      .hood-state[data-tone='loaded'] {
+        background: #f6ead0;
+        color: var(--harbor-brass-ink);
+      }
+
+      .hood-state[data-tone='failed'] {
+        background: #f7e1de;
+        color: var(--harbor-coral);
+      }
+
+      .hood-release {
+        margin-left: 0.35rem;
+        padding: 0 0.4em;
+        border: 1px solid var(--harbor-brass);
+        border-radius: var(--harbor-radius-pill);
+        color: var(--harbor-brass-ink);
+        font-size: 0.6875rem;
+        font-weight: 600;
+      }
+
+      .hood-summary {
+        margin: 0 0 0.5rem;
+        color: var(--harbor-kelp);
+        font-weight: 600;
+      }
+
+      .hood-summary[data-tone='failed'] {
+        color: var(--harbor-coral);
+      }
+
+      .hood-packages {
+        display: grid;
+        gap: 0.4rem;
+      }
+
+      .hood-packages ul {
+        margin: 0.15rem 0 0 0.75rem;
+      }
+
+      .hood-file {
+        min-width: 0;
+        color: var(--harbor-ink);
+        overflow-wrap: anywhere;
+      }
+
+      .hood-errors .hood-message {
+        flex-basis: 100%;
+        color: var(--harbor-coral);
+        overflow-wrap: anywhere;
+      }
+
+      .hood-try {
+        display: grid;
+        gap: 1rem;
+      }
+
+      .hood-try .hood-links {
+        margin-top: 0.25rem;
+      }
+
+      .hood-button {
+        padding: 0.45em 1.1em;
+        border: 0;
+        border-radius: var(--harbor-radius-pill);
+        background: var(--harbor-sea);
+        color: #fff;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+      }
+
+      .hood-button:hover {
+        background: var(--harbor-sea-deep);
+      }
+
+      .hood-button:disabled {
+        background: var(--harbor-sand-deep);
+        color: var(--harbor-muted);
+        cursor: not-allowed;
+      }
+
+      .hood-status:empty {
+        display: none;
+      }
+
+      .hood-status {
+        margin: 0.75rem 0 0;
+        color: var(--harbor-sea);
+        font-weight: 600;
+      }
+
+      .hood-visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+
+      .hood-toggle,
+      .hood-close {
+        display: none;
+        border: 0;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+      }
+
+      @media (max-width: 64rem) {
+        .harbor-layout {
+          flex-direction: column;
+        }
+
+        .harbor-hood {
+          position: static;
+          flex: none;
+          max-height: none;
+          overflow: visible;
+          border: 0;
+          background: none;
+          box-shadow: none;
+        }
+
+        .harbor-hood:not([data-ready]) {
+          display: none;
+        }
+
+        .hood-toggle {
+          display: block;
+          position: fixed;
+          z-index: 40;
+          right: 1rem;
+          bottom: 1rem;
+          padding: 0.65em 1.2em;
+          border-radius: var(--harbor-radius-pill);
+          background: var(--harbor-navy);
+          box-shadow: var(--harbor-shadow);
+          color: #fff;
+        }
+
+        .hood-sheet {
+          position: fixed;
+          z-index: 50;
+          inset: 0 0 0 auto;
+          width: min(24rem, 100%);
+          overflow-y: auto;
+          border-left: 1px solid var(--harbor-line);
+          background: var(--harbor-surface);
+          box-shadow: var(--harbor-shadow);
+        }
+
+        .harbor-hood:not([data-open]) .hood-sheet {
+          display: none;
+        }
+
+        .hood-close {
+          display: block;
+          width: 2.25rem;
+          height: 2.25rem;
+          border-radius: 50%;
+          background: var(--harbor-sand);
+          color: var(--harbor-navy);
+          font-size: 1.25rem;
+          line-height: 1;
+        }
+      }
+
+      .harbor-deck {
+        border-top: 1px solid var(--harbor-line);
+        background: var(--harbor-sand-deep);
+      }
+
+      .harbor-deck-inner {
+        max-width: var(--harbor-width);
+        margin: 0 auto;
+        padding: calc(var(--harbor-space) * 2.5) var(--harbor-gutter);
+      }
+
+      .harbor-deck h2 {
+        margin: 0;
+        color: var(--harbor-navy);
+        font-family: var(--harbor-font-display);
+        font-size: 1.75rem;
+      }
+
+      .harbor-deck-intro {
+        max-width: 44rem;
+        margin: 0.5rem 0 1.5rem;
+        color: var(--harbor-muted);
+      }
+
+      .harbor-chaos {
+        max-width: 36rem;
+      }
+
+      .harbor-fallback {
+        margin: 0;
+        padding: 1.5rem;
+        border: 2px dashed var(--harbor-line);
+        border-radius: var(--harbor-radius);
+        color: var(--harbor-muted);
+      }
+
+      /* chaos capsized: its island shows the fallback again, which this replaces with the way back */
+      .harbor-chaos[data-capsized] .harbor-fallback {
+        display: none;
+      }
+
+      .harbor-capsized {
+        padding: 1.5rem;
+        border: 1px solid var(--harbor-line);
+        border-left: 4px solid var(--harbor-coral);
+        border-radius: var(--harbor-radius);
+        background: var(--harbor-surface);
+      }
+
+      .harbor-capsized h3 {
+        margin: 0 0 0.5rem;
+        color: var(--harbor-coral);
+        font-size: 1.125rem;
+      }
+
+      .harbor-capsized p {
+        margin: 0 0 1rem;
+      }
+
+      .harbor-capsized code {
+        padding: 0.1em 0.35em;
+        border-radius: 4px;
+        background: var(--harbor-sand);
+        font-size: 0.875em;
+      }
+
+      .harbor-capsized button {
+        padding: 0.6em 1.3em;
+        border: 0;
+        border-radius: var(--harbor-radius-pill);
+        background: var(--harbor-sea);
+        color: #fff;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+      }
+
+      .harbor-capsized button:hover {
+        background: var(--harbor-sea-deep);
+      }
+
+      .harbor-footer {
+        background: var(--harbor-navy-deep);
+        color: var(--harbor-sand);
+        font-size: 0.9375rem;
+      }
+
+      .harbor-footer-inner {
+        max-width: var(--harbor-width);
+        margin: 0 auto;
+        padding: calc(var(--harbor-space) * 2) var(--harbor-gutter);
+      }
+
+      .harbor-footer p {
+        margin: 0 0 1rem;
+      }
+
+      .harbor-footer ul {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .harbor-footer li {
+        padding: 0.25rem 0.75rem;
+        border: 1px solid rgb(246 240 227 / 25%);
+        border-radius: var(--harbor-radius-pill);
+      }
+
+      .harbor-footer code {
+        color: var(--harbor-brass-light);
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="harbor-skip" href="#main">Skip to the shop</a>
+
+    <!-- The promo: its campaign is its build's (.env, .env.v2) -->
+    <mariner-island name="promo" class="harbor-promo-slot"></mariner-island>
+
+    <header class="harbor-masthead">
+      <!-- The header's props: a JSON script child, as a server template writes them; the rest is its fallback -->
+      <mariner-island name="header">
+        <script type="application/json">
+          { "brand": "Harbor", "tagline": "Ship's chandlery · instruments and fittings since 1852" }
+        </script>
+        <div class="harbor-masthead-fallback"><span aria-hidden="true">⚓</span> Harbor</div>
+      </mariner-island>
+    </header>
+
+    <div class="harbor-layout">
+      <!-- The shop: each app mounted once, each rendering only at its own URLs (nothing elsewhere); Helm routes the page -->
+      <main id="main" class="harbor-main" tabindex="-1">
+        <mariner-island name="catalog"></mariner-island>
+        <mariner-island name="orders"></mariner-island>
+        <mariner-island name="help"></mariner-island>
+      </main>
+
+      <!--
+        ⚓ UNDER THE HOOD: what Mariner does on this page, live (navigation, the shared cart, islands and loads, errors,
+        things to try). under-the-hood.js, a module of this page (not an app), fills it in place of this placeholder.
+      -->
+      <aside id="under-the-hood" class="harbor-hood" aria-label="Under the hood">
+        <div class="hood-sheet">
+          <h2>Under the hood</h2>
+          <p class="hood-intro">What Mariner is doing on this page, as it happens.</p>
+        </div>
+      </aside>
+    </div>
+
+    <section class="harbor-deck" aria-labelledby="harbor-deck-title">
+      <div class="harbor-deck-inner">
+        <h2 id="harbor-deck-title">Below deck</h2>
+        <p class="harbor-deck-intro">
+          Not every voyage goes to plan. The card below is its own app, loaded only once it scrolls into view. Break it:
+          the rest of the shop keeps working.
+        </p>
+        <div class="harbor-chaos" id="harbor-chaos">
+          <mariner-island name="chaos" loading="visible">
+            <script type="application/json">
+              { "title": "Rough seas" }
+            </script>
+            <p class="harbor-fallback">Rough seas ahead: this card loads as it scrolls into view.</p>
+          </mariner-island>
+          <div class="harbor-capsized" id="harbor-capsized" role="status" hidden>
+            <h3>chaos capsized</h3>
+            <p>
+              It threw while rendering: <code data-why></code>. Mariner's React adapter caught it in its error boundary,
+              reported <code>mariner:error</code>, and the island relayed it as <code>mariner-island:error</code>. The
+              rest of the page never noticed.
+            </p>
+            <button type="button">Relaunch chaos</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="harbor-footer">
+      <div class="harbor-footer-inner">
+        <p>
+          Harbor is a demo shop made of six microfrontends on one page, routed by Helm and sharing a cart through
+          Lighthouse.
+        </p>
+        <ul aria-label="The apps">
+          <li><code>header</code> TypeScript</li>
+          <li><code>promo</code> TypeScript</li>
+          <li><code>catalog</code> Vue · vue-router</li>
+          <li><code>orders</code> React · React Router</li>
+          <li><code>help</code> Vue · Helm routes</li>
+          <li><code>chaos</code> React</li>
+        </ul>
+      </div>
+    </footer>
+
+    <script>
+      // chaos's way back: when its app fails, the island shows its fallback again and says so (mariner-island:error);
+      // the page offers a relaunch, a fresh island in its place (as the page had it before the app started)
+      ;(() => {
+        const slot = document.getElementById('harbor-chaos')
+        const notice = document.getElementById('harbor-capsized')
+        const why = notice.querySelector('[data-why]')
+        const relaunch = notice.querySelector('button')
+        const island = () => slot.querySelector('mariner-island')
+        // Copied before the island runtime starts it: its props script and its fallback
+        const pristine = island().cloneNode(true)
+
+        slot.addEventListener('mariner-island:error', ({ detail }) => {
+          why.textContent = `${detail.phase}: ${detail.error?.message ?? detail.error}`
+          slot.dataset.capsized = ''
+          notice.hidden = false
+          // The button that broke it is gone with the app: the focus goes to the way back
+          if (!document.activeElement || document.activeElement === document.body) relaunch.focus()
+        })
+
+        relaunch.addEventListener('click', () => {
+          const fresh = pristine.cloneNode(true)
+          fresh.addEventListener('mariner-island:mount', () => fresh.querySelector('button')?.focus(), { once: true })
+          island().replaceWith(fresh)
+          delete slot.dataset.capsized
+          notice.hidden = true
+        })
+      })()
+    </script>
+
+    <!--
+      The Under the hood panel, from this page's own dir ({base}/under-the-hood.js), then the island runtime, from
+      Mariner's (next to importmap.js): it defines <mariner-island>, and the islands start. The runtime downloads while
+      the panel loads (a modulepreload) and runs once the panel listens, so the panel sees every island from its start;
+      the panel's Lighthouse and Helm cores are the ones the apps load next
+    -->
+    <script type="module">
+      const mariner = document.getElementById('harbor-mariner')
+      const base = (mariner.dataset.base || '').replace(/\/+$/, '')
+      const runtime = new URL('mariner-island.js', mariner.src).href
+      document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', href: runtime }))
+      await import(`${base}/under-the-hood.js`).catch((error) =>
+        console.warn('Harbor: the Under the hood panel did not load', error),
+      )
+      await import(runtime)
+    </script>
+  </body>
+</html>

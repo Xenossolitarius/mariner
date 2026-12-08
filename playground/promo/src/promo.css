@@ -1,0 +1,60 @@
+/*
+ * The promo's look: Harbor's palette from the host page's custom properties (--harbor-*), each with a fallback, so it
+ * looks the same alone (a preview page). The campaign picks the colour (`data-tone`, from the build's env)
+ */
+.harbor-promo {
+  --promo-bg: var(--harbor-brass-light, #e9c46a);
+  --promo-fg: var(--harbor-navy, #0f2a44);
+  background: var(--promo-bg);
+  color: var(--promo-fg);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+
+.harbor-promo[data-tone='sea'] {
+  --promo-bg: var(--harbor-sea, #17607a);
+  --promo-fg: #fff;
+}
+
+.harbor-promo[data-tone='navy'] {
+  --promo-bg: var(--harbor-navy-deep, #0a1d31);
+  --promo-fg: var(--harbor-sand, #f6f0e3);
+}
+
+.harbor-promo-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  max-width: var(--harbor-width, 72rem);
+  margin: 0 auto;
+  padding: 0.5rem var(--harbor-gutter, 1.25rem);
+  text-align: center;
+}
+
+.harbor-promo-tag {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: var(--harbor-radius-pill, 999px);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.harbor-promo-text {
+  font-weight: 600;
+}
+
+.harbor-promo-link {
+  color: inherit;
+  font-weight: 700;
+  text-underline-offset: 0.2em;
+}
+
+.harbor-promo-link:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 2px;
+}

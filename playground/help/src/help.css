@@ -1,0 +1,165 @@
+/*
+ * help's look: Harbor's palette and type from the host page's custom properties (--harbor-*), each with a fallback,
+ * so it looks the same alone (a preview page). Every rule is under .help: the app's CSS reaches the whole page once
+ * it mounts
+ */
+.help {
+  --navy: var(--harbor-navy, #0f2a44);
+  --sea: var(--harbor-sea, #17607a);
+  --sea-deep: var(--harbor-sea-deep, #114a5e);
+  --sea-light: var(--harbor-sea-light, #e3f1f5);
+  --ink: var(--harbor-ink, #1b2733);
+  --muted: var(--harbor-muted, #55636f);
+  --surface: var(--harbor-surface, #fffdf9);
+  --line: var(--harbor-line, #e2d8c3);
+  --radius: var(--harbor-radius, 14px);
+  --radius-s: var(--harbor-radius-s, 8px);
+  --shadow: var(--harbor-shadow, 0 1px 2px rgb(10 29 49 / 6%), 0 6px 20px rgb(10 29 49 / 8%));
+  --focus: var(--harbor-focus, #17607a);
+  --space: var(--harbor-space, 1rem);
+  color: var(--ink);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  line-height: 1.5;
+}
+
+.help h1 {
+  margin: 0 0 var(--space);
+  color: var(--navy);
+  font-family: var(--harbor-font-display, ui-serif, Georgia, serif);
+  font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+  line-height: 1.2;
+}
+
+.help a {
+  color: var(--sea);
+  text-underline-offset: 0.2em;
+}
+
+.help a:hover {
+  color: var(--sea-deep);
+}
+
+.help a:focus-visible,
+.help button:focus-visible,
+.help textarea:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.help-card {
+  max-width: 44rem;
+  margin: 0 0 var(--space);
+  padding: calc(var(--space) * 1.5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.help-topics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem;
+  max-width: 44rem;
+  margin: 0 0 calc(var(--space) * 1.5);
+  padding: 0;
+  list-style: none;
+}
+
+.help-topics a {
+  display: block;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--navy);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.help-topics a:hover {
+  border-color: var(--sea);
+  background: var(--sea-light);
+  color: var(--navy);
+}
+
+.help-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0;
+}
+
+.help-article {
+  margin: 0 0 var(--space);
+  font-size: 1.125rem;
+}
+
+.help-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space);
+}
+
+.help-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  color: var(--navy);
+  font-weight: 600;
+}
+
+.help-form textarea {
+  width: 100%;
+  padding: 0.6em 0.75em;
+  border: 1px solid #8a7d62;
+  border-radius: var(--radius-s);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+
+.help-button {
+  padding: 0.6em 1.3em;
+  border: 0;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: var(--sea);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.help-button:hover {
+  background: var(--sea-deep);
+}
+
+.help-button:disabled {
+  background: #9aa7b1;
+  cursor: not-allowed;
+}
+
+/* The line at orders' order: below the order, quiet */
+.help-aside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  max-width: 44rem;
+  margin-top: var(--space);
+  padding: 0.85rem 1.1rem;
+  border-left: 4px solid var(--sea);
+  border-radius: var(--radius-s);
+  background: var(--sea-light);
+  color: var(--navy);
+}
+
+@media (max-width: 40rem) {
+  .help-card {
+    padding: 1.1rem;
+  }
+}

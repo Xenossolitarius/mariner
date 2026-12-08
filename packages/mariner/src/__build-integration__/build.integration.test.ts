@@ -139,11 +139,12 @@ describe('build integration', () => {
         (await sharedManifest()).packages.map((pkg) => [`${pkg.name}@${pkg.line}`, pkg]),
       )
       // and mariner-fe's cores, shared without a `shared` entry: app1 and app3 import Lighthouse's (the playground's
-      // cart), catalog, help and orders Helm's (one build of mariner-fe@{line}, with Lighthouse's entry)
+      // cart), Harbor's catalog, header, help, orders and promo Helm's (one build of mariner-fe@{line}, with
+      // Lighthouse's entry); chaos imports neither
       expect(Object.keys(packages).sort()).toEqual([LIGHTHOUSE_CORE, 'pinia@4', 'react-dom@19', 'react@19', 'vue@3'])
       expect(packages['vue@3'].apps).toEqual(['app1', 'app2', 'catalog', 'help', 'shared', 'tailwind-vue'])
-      expect(packages['react@19'].apps).toEqual(['app3', 'orders'])
-      expect(packages[LIGHTHOUSE_CORE].apps).toEqual(['app1', 'app3', 'catalog', 'help', 'orders'])
+      expect(packages['react@19'].apps).toEqual(['app3', 'chaos', 'orders'])
+      expect(packages[LIGHTHOUSE_CORE].apps).toEqual(['app1', 'app3', 'catalog', 'header', 'help', 'orders', 'promo'])
     })
 
     it('app manifests record what each app loads from the shared dir', async () => {

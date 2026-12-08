@@ -120,8 +120,12 @@ describe('generate-types integration', () => {
 
   it('inlines nothing from node_modules', async () => {
     const content = await fs.readFile(path.join(marinerDir, 'mariner.d.ts'), 'utf-8')
-    // package types stay as imports: bundling them would pull in all of vue/pinia/react
-    expect(content.length).toBeLessThan(5000)
+    // package types stay as imports: bundling them would pull in all of vue/pinia/react (hundreds of KB). The
+    // playground's own declarations are ~6 KB (Harbor's cart beacon and its types, six Harbor apps' blocks)
+    expect(content.length).toBeLessThan(8000)
+    expect(content).not.toContain('node_modules')
+    expect(content).not.toMatch(/declare module '(vue|pinia|react|react-dom|vue-router|react-router)'/)
+    expect(content).toContain('import("mariner-fe/lighthouse").Beacon<')
   })
 })
 

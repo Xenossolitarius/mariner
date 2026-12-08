@@ -240,13 +240,17 @@ test.describe('Helm — sail dev', () => {
     await acrossApps(page, HOST)
 
     // One copy of the core: the Helm the apps' facades import, which the map names mariner-fe/helm (a pointer to
-    // its hashed module), and Lighthouse's module it imports, each asked once
+    // its hashed module), and Lighthouse's module it imports, each asked once. catalog and orders import Lighthouse
+    // too (Harbor's cart): its pointer, which the map names mariner-fe/lighthouse, to that same module
     const url = `${DEV}/_shared/${CORE}/helm.js`
-    expect((await importMap(page)).imports['mariner-fe/helm']).toBe(url)
+    const map = await importMap(page)
+    expect(map.imports['mariner-fe/helm']).toBe(url)
+    expect(map.imports['mariner-fe/lighthouse']).toBe(`${DEV}/_shared/${CORE}/lighthouse.js`)
     expect(cores.map((core) => core.replace(/-[\w-]{8}\.js$/, '-[hash].js')).sort()).toEqual([
       `${DEV}/_shared/${CORE}/helm-[hash].js`,
       url,
       `${DEV}/_shared/${CORE}/lighthouse-[hash].js`,
+      `${DEV}/_shared/${CORE}/lighthouse.js`,
     ])
     expect(await helmErrors(page)).toEqual([])
     expect(errors).toEqual([])
@@ -460,7 +464,12 @@ test.describe('Helm — sail dev', () => {
     await expect(catalog.locator('li')).toHaveText(['list /catalog', 'item /catalog/:id'])
     await expect(catalog.locator('[data-match]')).toHaveCount(0)
     const orders = helm.locator('[data-routes="orders"]')
-    await expect(orders.locator('li')).toHaveText(['list /orders', 'order /orders/:id'])
+    await expect(orders.locator('li')).toHaveText([
+      'list /orders',
+      'cart /orders/cart',
+      'checkout /orders/checkout',
+      'order /orders/:id',
+    ])
     await expect(orders.locator('[data-match]')).toHaveText('matches order {"id":"1"}')
     await expect(helm.locator('[data-routes="help"] li')).toHaveText([
       'index /help',

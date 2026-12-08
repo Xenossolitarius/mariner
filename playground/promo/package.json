@@ -1,0 +1,14 @@
+{
+  "name": "promo",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "mariner-fe": "workspace:*",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.1"
+  }
+}

@@ -1,4 +1,336 @@
-.orders ul {
+/*
+ * The orders app's look: Harbor's palette and type from the host page's custom properties (--harbor-*), each with a
+ * fallback, so it looks the same alone (a preview page). Every rule is under .orders: the app's CSS reaches the
+ * whole page once it mounts
+ */
+.orders {
+  --navy: var(--harbor-navy, #0f2a44);
+  --sea: var(--harbor-sea, #17607a);
+  --sea-deep: var(--harbor-sea-deep, #114a5e);
+  --sea-light: var(--harbor-sea-light, #e3f1f5);
+  --brass-light: var(--harbor-brass-light, #e9c46a);
+  --brass-ink: var(--harbor-brass-ink, #7d5a12);
+  --kelp: var(--harbor-kelp, #2f6f4f);
+  --ink: var(--harbor-ink, #1b2733);
+  --muted: var(--harbor-muted, #55636f);
+  --surface: var(--harbor-surface, #fffdf9);
+  --line: var(--harbor-line, #e2d8c3);
+  --radius: var(--harbor-radius, 14px);
+  --radius-s: var(--harbor-radius-s, 8px);
+  --shadow: var(--harbor-shadow, 0 1px 2px rgb(10 29 49 / 6%), 0 6px 20px rgb(10 29 49 / 8%));
+  --focus: var(--harbor-focus, #17607a);
+  --space: var(--harbor-space, 1rem);
+  color: var(--ink);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  line-height: 1.5;
+}
+
+.orders h1 {
+  margin: 0 0 var(--space);
+  color: var(--navy);
+  font-family: var(--harbor-font-display, ui-serif, Georgia, serif);
+  font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+  line-height: 1.2;
+}
+
+.orders a {
+  color: var(--sea);
+  text-underline-offset: 0.2em;
+}
+
+.orders a:hover {
+  color: var(--sea-deep);
+}
+
+.orders a:focus-visible,
+.orders button:focus-visible,
+.orders input:focus-visible,
+.orders select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.orders-loading {
+  color: var(--muted);
+}
+
+.orders-lede {
+  margin: 0 0 var(--space);
+  color: var(--muted);
+}
+
+.orders-card {
+  margin: 0 0 var(--space);
+  padding: calc(var(--space) * 1.5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.orders-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: var(--space);
+}
+
+.orders-head h1 {
+  margin: 0;
+}
+
+.orders-list,
+.orders-items,
+.orders-lines {
+  margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.orders-list {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 36rem;
+  margin-bottom: var(--space);
+}
+
+.orders-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+
+.orders-row a {
+  font-weight: 600;
+}
+
+.orders-status {
+  padding: 0.15em 0.7em;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: rgb(233 196 106 / 30%);
+  color: var(--brass-ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.orders-status-delivered {
+  background: rgb(47 111 79 / 14%);
+  color: var(--kelp);
+}
+
+.orders-status-at-sea {
+  background: var(--sea-light);
+  color: var(--sea-deep);
+}
+
+.orders-ship {
+  margin: 0 0 var(--space);
+  color: var(--muted);
+}
+
+.orders-items li,
+.orders-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.orders-items li:last-child,
+.orders-line:last-child {
+  border-bottom: 0;
+}
+
+.orders-items li > :first-child,
+.orders-line-name {
+  flex: 1;
+}
+
+.orders-line-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 10rem;
+}
+
+.orders-line-name a {
+  font-weight: 600;
+}
+
+.orders-muted {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.orders-amount {
+  min-width: 4rem;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+
+.orders-qty {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: #fff;
+}
+
+.orders-qty button {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--sea);
+  cursor: pointer;
+  font: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.orders-qty button:hover {
+  background: var(--sea-light);
+}
+
+.orders-qty output {
+  min-width: 1.75rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: center;
+}
+
+.orders-sum {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.35rem 1rem;
+  margin: var(--space) 0 0;
+  padding-top: var(--space);
+  border-top: 1px solid var(--line);
+}
+
+.orders-sum dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.orders-sum dt:last-of-type,
+.orders-sum dd:last-of-type {
+  color: var(--navy);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.orders-note {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.orders-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  margin: 0;
+}
+
+.orders-button {
+  display: inline-block;
+  padding: 0.6em 1.3em;
+  border: 0;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: var(--sea);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.orders a.orders-button {
+  color: #fff;
+}
+
+.orders-button:hover,
+.orders a.orders-button:hover {
+  background: var(--sea-deep);
+  color: #fff;
+}
+
+.orders-button:disabled {
+  background: #9aa7b1;
+  cursor: not-allowed;
+}
+
+.orders-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.orders-empty p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.orders-checkout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space);
+  align-items: start;
+}
+
+.orders-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space);
+}
+
+.orders-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+}
+
+.orders-field label {
+  color: var(--navy);
+  font-weight: 600;
+}
+
+.orders-field input,
+.orders-field select {
+  width: 100%;
+  max-width: 24rem;
+  padding: 0.6em 0.75em;
+  border: 1px solid #8a7d62;
+  border-radius: var(--radius-s);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+@media (max-width: 44rem) {
+  .orders-checkout {
+    grid-template-columns: 1fr;
+  }
+
+  .orders-card {
+    padding: 1.1rem;
+  }
 }

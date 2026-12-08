@@ -1,15 +1,32 @@
 import { Link, useLoaderData } from 'react-router'
 import { HelmLink } from 'mariner-fe/helm/react'
-import { type loadOrder, orderIds } from './data'
+import { useLighthouse } from 'mariner-fe/lighthouse/react'
+import { allOrders, euros, type loadOrder } from './data'
+import { countOf } from './harbor-cart'
+
+/** An order's status as a pill, coloured by where the order is */
+export const Status = ({ status, testId }: { status: string; testId?: string }) => (
+  <span className={`orders-status orders-status-${status.toLowerCase().replace(/\s+/g, '-')}`} data-testid={testId}>
+    {status}
+  </span>
+)
 
 export function OrderList() {
+  // The orders placed in this tab (sessionStorage) and the two every visitor has
+  const orders = allOrders()
+  // How many items the cart holds (the catalog's beacon; orders only reads it here)
+  const count = useLighthouse('harbor:cart', countOf)
   return (
     <section className="orders" data-testid="orders-list">
       <h1>Your orders</h1>
-      <ul>
-        {orderIds.map((id) => (
-          <li key={id}>
-            <Link to={`/orders/${id}`}>Order {id}</Link>
+      <p className="orders-lede">
+        <Link to="/orders/cart">Your cart</Link> holds {count} {count === 1 ? 'item' : 'items'}.
+      </p>
+      <ul className="orders-list">
+        {orders.map((order) => (
+          <li key={order.id} className="orders-row">
+            <Link to={`/orders/${order.id}`}>Order {order.id}</Link>
+            <Status status={order.status} />
           </li>
         ))}
       </ul>
@@ -33,20 +50,40 @@ export function OrderPage() {
     )
   return (
     <section className="orders" data-testid="order">
-      <h1>Order {order.id}</h1>
-      <p data-testid="order-status">{order.status}</p>
-      <ul>
-        {order.items.map((item) => (
-          <li key={item.id}>
-            <HelmLink to="catalog:item" params={{ id: item.id }}>
-              {item.name}
-            </HelmLink>
-          </li>
-        ))}
-      </ul>
-      <p>
+      <div className="orders-card">
+        <div className="orders-head">
+          <h1>Order {order.id}</h1>
+          <Status status={order.status} testId="order-status" />
+        </div>
+        {order.shipTo && (
+          <p className="orders-ship">
+            For {order.shipTo.name}, to {order.shipTo.port}: about {order.shipTo.days} days at sea.
+          </p>
+        )}
+        <ul className="orders-items">
+          {order.items.map((item) => (
+            <li key={item.id}>
+              <HelmLink to="catalog:item" params={{ id: item.id }}>
+                {item.name}
+              </HelmLink>
+              {item.qty !== undefined && <span className="orders-muted"> × {item.qty}</span>}
+              {item.price !== undefined && item.qty !== undefined && (
+                <span className="orders-amount">{euros(item.price * item.qty)}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+        {order.total !== undefined && (
+          <dl className="orders-sum">
+            <dt>Shipping</dt>
+            <dd>{order.shipping ? euros(order.shipping) : 'Free'}</dd>
+            <dt>Total</dt>
+            <dd data-testid="order-total">{euros(order.total)}</dd>
+          </dl>
+        )}
+      </div>
+      <p className="orders-actions">
         <Link to="/orders">All orders</Link>
-        <span> · </span>
         <HelmLink to="help:contact">Something wrong? Write to us</HelmLink>
       </p>
     </section>

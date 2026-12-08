@@ -11,8 +11,8 @@
     "apps": ["app3", "lazy", "js-test", "envs"],
     "mode": "isolated"
   },
-  "routing": {
-    "apps": ["catalog", "orders", "help"],
+  "harbor": {
+    "apps": ["header", "promo", "catalog", "orders", "help", "chaos"],
     "mode": "isolated"
   }
 }

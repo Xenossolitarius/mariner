@@ -9,16 +9,17 @@ defineProps<{ article: Article | null | undefined }>()
 
 <template>
   <section class="help" data-testid="help-topic">
-    <template v-if="article">
-      <h1>{{ article.title }}</h1>
-      <p data-testid="article">{{ article.text }}</p>
-    </template>
-    <h1 v-else-if="article === null">No such topic</h1>
-    <h1 v-else>The article did not load</h1>
-    <p>
-      <HelmLink :routes="routes" to="index">All topics</HelmLink>
-      <span> · </span>
-      <HelmLink :routes="routes" to="contact">Still stuck? Write to us</HelmLink>
-    </p>
+    <div class="help-card">
+      <template v-if="article">
+        <h1>{{ article.title }}</h1>
+        <p class="help-article" data-testid="article">{{ article.text }}</p>
+      </template>
+      <h1 v-else-if="article === null">No such topic</h1>
+      <h1 v-else>The article did not load</h1>
+      <p class="help-links">
+        <HelmLink :routes="routes" to="index">All topics</HelmLink>
+        <HelmLink :routes="routes" to="contact">Still stuck? Write to us</HelmLink>
+      </p>
+    </div>
   </section>
 </template>

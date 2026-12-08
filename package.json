@@ -22,7 +22,7 @@
     "check:full": "pnpm check && pnpm test:integration && pnpm test:e2e",
     "client:index": "sirv ./playground/client/index",
     "client:build": "sirv ./playground/dist --port 3000 --cors",
-    "client:helm": "sirv ./playground/client/helm --single --port 8081",
+    "client:harbor": "sirv ./playground/client/harbor --single --port 8081",
     "docs:dev": "pnpm --filter @mariner/docs dev",
     "docs:build": "pnpm --filter @mariner/docs build",
     "docs:preview": "pnpm --filter @mariner/docs preview"

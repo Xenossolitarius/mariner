@@ -1,0 +1,156 @@
+/*
+ * The header's look: Harbor's palette and type from the host page's custom properties (--harbor-*), each with a
+ * fallback, so it looks the same alone (a preview page). Every rule is under .harbor-header: the app's CSS reaches
+ * the whole page once it mounts
+ */
+.harbor-header {
+  --navy: var(--harbor-navy, #0f2a44);
+  --sand: var(--harbor-sand, #f6f0e3);
+  --brass: var(--harbor-brass, #c8962e);
+  --brass-light: var(--harbor-brass-light, #e9c46a);
+  --sea: var(--harbor-sea, #17607a);
+  background: var(--navy);
+  color: var(--sand);
+  font-family: var(--harbor-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  line-height: 1.4;
+}
+
+.harbor-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  max-width: var(--harbor-width, 72rem);
+  margin: 0 auto;
+  padding: 0.85rem var(--harbor-gutter, 1.25rem);
+}
+
+.harbor-header-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  margin-right: auto;
+}
+
+.harbor-header-brand {
+  color: #fff;
+  font-family: var(--harbor-font-display, ui-serif, Georgia, serif);
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+}
+
+.harbor-header-anchor {
+  color: var(--brass-light);
+}
+
+.harbor-header-tagline {
+  color: rgb(246 240 227 / 78%);
+  font-size: 0.875rem;
+}
+
+.harbor-header-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.harbor-header-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: var(--harbor-radius-pill, 999px);
+  color: var(--sand);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.harbor-header-link:hover {
+  background: rgb(255 255 255 / 10%);
+  color: #fff;
+}
+
+.harbor-header-link[aria-current='page'] {
+  background: rgb(233 196 106 / 18%);
+  box-shadow: inset 0 -2px 0 var(--brass-light);
+  color: #fff;
+}
+
+.harbor-header a:focus-visible {
+  outline: 3px solid var(--brass-light);
+  outline-offset: 2px;
+}
+
+.harbor-header-cart {
+  border: 1px solid rgb(246 240 227 / 35%);
+}
+
+.harbor-header-badge {
+  min-width: 1.5rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: var(--harbor-radius-pill, 999px);
+  background: var(--brass-light);
+  color: var(--navy);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: center;
+}
+
+.harbor-header-badge[data-count='0'] {
+  background: rgb(246 240 227 / 20%);
+  color: var(--sand);
+}
+
+/* The toast: bottom right, above the page, gone after a moment (the live region stays, empty) */
+.harbor-header-toast {
+  position: fixed;
+  z-index: 50;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  max-width: min(22rem, calc(100vw - 2.5rem));
+  padding: 0.8rem 1.1rem;
+  border-left: 4px solid var(--brass-light);
+  border-radius: var(--harbor-radius-s, 8px);
+  background: var(--navy);
+  box-shadow: 0 10px 30px rgb(10 29 49 / 30%);
+  color: #fff;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(0.75rem);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease;
+}
+
+.harbor-header-toast.is-visible {
+  opacity: 1;
+  transform: none;
+}
+
+@media (max-width: 40rem) {
+  .harbor-header-inner {
+    gap: 0.5rem 0.75rem;
+  }
+
+  .harbor-header-tagline {
+    display: none;
+  }
+
+  .harbor-header-link {
+    padding: 0.4rem 0.6rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .harbor-header-toast {
+    transition: none;
+  }
+}

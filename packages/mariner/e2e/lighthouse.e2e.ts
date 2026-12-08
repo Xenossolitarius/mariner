@@ -154,13 +154,22 @@ type LighthouseApi = { lighthouse(key: string): { get(): unknown; set(value: unk
 /** The refusal of app3's `set` (the cart is app1's) */
 const REFUSED = 'mariner lighthouse: "cart" is owned by app1: app3 may not set it (its actions it may call)'
 
-/** What the page's map noted for the beacons (`window.__MARINER__.lighthouse`): app1's literal `initial`, its actions */
+/** What the page's map noted for the beacons (`window.__MARINER__.lighthouse`): each literal `initial`, the actions */
 const mapNotes = (page: Page) =>
   page.evaluate(() => {
     const notes = (window as unknown as { __MARINER__?: { lighthouse?: Record<string, unknown> } }).__MARINER__
       ?.lighthouse
     return { initial: notes?.initial, actions: notes?.actions }
   })
+
+/**
+ * The notes of every map of the playground: the beacons its apps define, app1's `cart` and Harbor's `harbor:cart`
+ * (the catalog's), whether or not those apps are on the page
+ */
+const NOTES = {
+  initial: { cart: [], 'harbor:cart': [] },
+  actions: { cart: ['add', 'clear'], 'harbor:cart': ['add', 'clear', 'remove'] },
+}
 
 /**
  * Adds two items in app1 (`cart.add`), sees app3 and the host page follow, then empties the cart from app3: its
@@ -199,8 +208,9 @@ test.describe('Lighthouse — sail dev', () => {
     expect(cores[1]).toMatch(new RegExp(`^${DEV}/_shared/${CORE}/lighthouse-[\\w-]{8}\\.js$`))
     expect((await importMap(page)).imports['mariner-fe/lighthouse']).toBe(url)
 
-    // The dev map carries app1's definition, read from its sources: the cart's initial value and its actions
-    expect(await mapNotes(page)).toEqual({ initial: { cart: [] }, actions: { cart: ['add', 'clear'] } })
+    // The dev map carries the definitions, read from the sources: app1's cart's initial value and its actions (and
+    // Harbor's cart, the catalog's)
+    expect(await mapNotes(page)).toEqual(NOTES)
 
     // The beacon as the inspector sees it: app1's definition, last written by app3 through clear(); the log has
     // the action calls by the app that called them, and the events
@@ -377,8 +387,9 @@ for (const { label, server, root, host } of [
       const hashed = new RegExp(`^${BUILD}${root}/_shared/${CORE}/lighthouse-[\\w-]{8}\\.js$`)
       expect(cores).toHaveLength(1)
       expect(cores[0]).toMatch(hashed)
-      // The map carries app1's definition from its manifest: the cart's initial value and its actions
-      expect(await mapNotes(page)).toEqual({ initial: { cart: [] }, actions: { cart: ['add', 'clear'] } })
+      // The map carries the definitions from the manifests: app1's cart's initial value and its actions (and
+      // Harbor's cart, the catalog's)
+      expect(await mapNotes(page)).toEqual(NOTES)
       const map = await importMap(page)
       expect(new URL(map.imports['mariner-fe/lighthouse'], host).href).toBe(cores[0])
       if (root) {

@@ -19,22 +19,16 @@ const send = () => {
 
 <template>
   <section class="help" data-testid="help-contact">
-    <h1>Write to us</h1>
-    <form @submit.prevent="send">
-      <label>
-        <span>Your message</span>
-        <textarea v-model="message" name="message" rows="4" autofocus></textarea>
-      </label>
-      <button type="submit" :disabled="!message.trim()">Send</button>
-    </form>
-    <p><HelmLink :routes="routes" to="index">All topics</HelmLink></p>
+    <div class="help-card">
+      <h1>Write to us</h1>
+      <form class="help-form" @submit.prevent="send">
+        <label>
+          <span>Your message</span>
+          <textarea v-model="message" name="message" rows="5" autofocus></textarea>
+        </label>
+        <button type="submit" class="help-button" :disabled="!message.trim()">Send</button>
+      </form>
+    </div>
+    <p class="help-links"><HelmLink :routes="routes" to="index">All topics</HelmLink></p>
   </section>
 </template>
-
-<style scoped>
-.help label {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25em;
-}
-</style>
