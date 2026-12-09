@@ -9,6 +9,8 @@ import {
   proxyOptions,
   renderOptions,
   rootBaseDefaultOption,
+  warmOption,
+  workersOption,
   yesOption,
 } from './options'
 
@@ -34,6 +36,10 @@ export type ServeCommandOptions = {
   proxyMode?: ProxyMode
   /** `--proxy-base <path>`: the pages' Helm base when their `Mariner-Base` header says nothing */
   proxyBase?: string
+  /** `--workers <n|auto>`: processes serving the port (node:cluster); none or 1: this process alone */
+  workers?: number | 'auto'
+  /** `--warm <level>`: what the server imports before `/_mariner/ready` says ready (default `modules`) */
+  warm?: 'none' | 'modules' | 'render'
   yes?: true
 }
 
@@ -61,6 +67,8 @@ command.option(
 )
 renderOptions(command)
 proxyOptions(command)
+workersOption(command)
+warmOption(command)
 yesOption(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
@@ -72,4 +80,6 @@ addExamples(command, [
   ['sail serve --release-index', 'sail check --against <url> sees canaries and releases'],
   [`${ENV.renderSecret}=… sail serve --render`, 'the render service for a backend (server rendering, experimental)'],
   ['sail serve --rootBase mfe --proxy http://localhost:8000', 'in front of the site, its ssr islands rendered here'],
+  ['sail serve --render --workers auto', 'one process per core, sharing the port'],
+  ['sail serve --render --warm render', '/_mariner/ready says ready once each ssr app rendered once'],
 ]).action(serve)

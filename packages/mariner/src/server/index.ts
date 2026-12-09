@@ -11,12 +11,15 @@ export {
   RENDER_MAX_BODY,
   RENDER_MAX_ISLANDS,
   VARY_RELEASE,
+  WARM_LEVELS,
   type MarinerCacheKey,
   type MarinerHandler,
   type MarinerHandlerContext,
   type MarinerHandlerOptions,
   type MarinerPreviewOptions,
   type MarinerRenderOptions,
+  type WarmLevel,
+  type WarmReport,
 } from './serve/handler'
 /** Mariner in front of the page (experimental): `createMarinerHandler({ proxy })`, `sail serve --proxy` */
 export { PROXY_MAX_BODY, PROXY_MODES, type MarinerProxyOptions, type ProxyMode } from './proxy/options'

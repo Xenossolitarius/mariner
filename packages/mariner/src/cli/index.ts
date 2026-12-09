@@ -11,8 +11,14 @@ import { exit } from './steps/exit'
 import { start } from './steps/start'
 import { reserveStdout, ui } from './ui'
 import { QUIET_COMMANDS } from './commands/completion'
+import { isServeWorker } from '../server/serve/cluster-env'
 
 export const run = async (argv: string[] = process.argv.slice(2)) => {
+  // A worker `sail serve --workers` forked: no command, the server its primary sends
+  if (isServeWorker()) {
+    await (await import('../server/serve/cluster')).runServeWorker()
+    return
+  }
   const commands = [...program.commands.flatMap((command) => [command.name(), ...command.aliases()]), 'help']
   const unknown = unknownCommand(argv, commands)
   if (unknown) program.error(unknown, { code: 'commander.unknownCommand' })
@@ -49,7 +55,9 @@ export const beforeCommand = (command: Command) => {
 
 program.hook('preAction', (_program, command) => beforeCommand(command))
 
-// Ctrl+C: stop every server and worker this process started
-process.on('SIGINT', () => {
-  exit()
-})
+// Ctrl+C: stop every server and worker this process started (a worker of `sail serve --workers` leaves it to its
+// primary)
+if (!isServeWorker())
+  process.on('SIGINT', () => {
+    exit()
+  })

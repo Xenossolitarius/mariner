@@ -1,10 +1,11 @@
 import type { Command } from 'commander'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { MARINER_DIR, PREVIEW_DIR } from '../../constants'
 import { urlBase } from '../../server/utils/paths'
 import { CliError } from '../errors'
-import { NO_BUILD, NO_BUILD_HINT, NO_BUILT_NAVIGATORS } from '../messages'
+import { EXITING, NO_BUILD, NO_BUILD_HINT, NO_BUILT_NAVIGATORS } from '../messages'
 import {
   OPTIONS_UNUSED,
   OVERRIDE_SECRET_UNUSED,
@@ -12,12 +13,21 @@ import {
   RENDER_NO_SECRET,
   RENDER_SECRET_UNUSED,
   SERVE_READY,
+  SERVE_STOPPING,
   STARTING_SERVE,
+  type WarmSummary,
+  WORKER_REPLACED,
+  WORKER_RESTART,
+  WORKERS_GAVE_UP,
+  WORKERS_STOPPING,
 } from '../messages/serve'
 import { createSession, handOver } from '../prompt/session'
+import { onInterrupt } from '../steps/exit'
 import { resolvePort } from '../steps/port'
 import { ui } from '../ui'
 import { ENV } from './options'
+import type { ServeOptions } from '../../server/serve'
+import type { WarmReport } from '../../server/serve/handler'
 import type { ServeCommandOptions } from './serve'
 
 // `sail serve`'s action: a chunk the command loads when it runs, with its messages (`../messages/serve`), so the
@@ -53,10 +63,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   if (!options.proxy && proxyOnly.length > 0) ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
 
   handOver(session, command, STARTING_SERVE)
-  // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
-  // runs with import())
-  const { createServeServer } = await import('../../server/serve')
-  const { server, bundles } = createServeServer({
+  const serveOptions: ServeOptions = {
     distDir,
     rootBase: options.rootBase,
     port,
@@ -80,11 +87,66 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
         ...(options.renderTimeout !== undefined && { timeout: options.renderTimeout }),
       },
     }),
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once('listening', resolve)
-    server.once('error', reject)
-  })
+    ...(options.warm && { warm: options.warm }),
+  }
+  const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
+  // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
+  // runs with import())
+  const { createServeServer, loadAppBundles, stopServer } = await import('../../server/serve')
+  let bundles: ReturnType<typeof loadAppBundles>
+  let warm: WarmSummary
+  if (workers > 1) {
+    // node:cluster: the workers each run the whole server on the port; this process watches them
+    const { serveCluster } = await import('../../server/serve/cluster')
+    bundles = loadAppBundles(distDir)
+    const cluster = await serveCluster(serveOptions, {
+      workers,
+      events: {
+        restart: ({ pid, code, signal, delay }) => ui.warn(WORKER_RESTART(pid, signal ?? code, delay)),
+        replaced: (pid, report) => ui.info(WORKER_REPLACED(pid, report.ms)),
+        gaveUp: (deaths) => ui.error(WORKERS_GAVE_UP(deaths)),
+      },
+    }).catch((error: unknown) => {
+      throw new CliError(error instanceof Error ? error.message : String(error))
+    })
+    // Ctrl+C (the first) and SIGTERM stop the workers gracefully, then this process
+    let stopping = false
+    const stop = () => {
+      if (stopping) return
+      stopping = true
+      ui.info(WORKERS_STOPPING(cluster.pids().length))
+      void cluster.stop()
+    }
+    onInterrupt(stop)
+    process.once('SIGTERM', stop)
+    void cluster.done.then((code) => {
+      console.log(EXITING)
+      process.exit(code)
+    })
+    warm = summary(cluster.warm)
+  } else {
+    // It listens at once: /ready answers 503 `warming` until the handler warmed
+    const { server, bundles: served, handler } = createServeServer(serveOptions)
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve)
+      server.once('error', reject)
+    })
+    bundles = served
+    // Ctrl+C (the first) and SIGTERM: /ready says `stopping`, the requests being answered finish, then it exits
+    let stopping = false
+    const stop = () => {
+      if (stopping) return
+      stopping = true
+      ui.info(SERVE_STOPPING)
+      void stopServer(server, handler).then(() => {
+        console.log(EXITING)
+        process.exit(0)
+      })
+    }
+    onInterrupt(stop)
+    process.once('SIGTERM', stop)
+    warm = summary([await handler.warmed])
+  }
 
   if (bundles.length === 0) ui.warn(NO_BUILT_NAVIGATORS(distDir))
   const url = `http://${options.hostname}:${port}`
@@ -100,6 +162,29 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
       options.proxy
         ? { origin: options.proxy, mode: options.proxyMode ?? 'buffered', root: urlBase(options.rootBase) }
         : undefined,
+      workers > 1 ? workers : undefined,
+      {
+        health: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/health`,
+        ready: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/ready`,
+        warm,
+      },
     ),
   )
+}
+
+/** The workers' warming as one: the slowest's time, the most each imported, each failure once */
+const summary = (reports: WarmReport[]): WarmSummary => {
+  const failures = new Map<string, WarmReport['failures'][number]>()
+  for (const report of reports) {
+    for (const failure of report.failures) failures.set(`${failure.app}\0${failure.what}\0${failure.error}`, failure)
+  }
+  const most = (key: 'ms' | 'cargo' | 'modules' | 'rendered') => Math.max(0, ...reports.map((report) => report[key]))
+  return {
+    level: reports[0]?.level ?? 'modules',
+    ms: most('ms'),
+    cargo: most('cargo'),
+    modules: most('modules'),
+    rendered: most('rendered'),
+    failures: [...failures.values()],
+  }
 }

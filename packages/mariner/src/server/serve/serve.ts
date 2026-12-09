@@ -5,7 +5,7 @@ import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/manifest'
 import { builtCargoIn } from '../utils/built-cargo'
-import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions } from './handler'
+import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions, WarmLevel } from './handler'
 import type { MarinerProxyOptions } from '../proxy/options'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
@@ -60,7 +60,15 @@ export type ServeOptions = {
    * `--proxy-mode`, `--proxy-base` and `--render-timeout`
    */
   proxy?: MarinerProxyOptions
+  /**
+   * `--warm` (`SAIL_WARM`): what the server imports before `/{rootBase}/_mariner/ready` says ready: `modules` (default:
+   * every live and canary release's cargo and server modules), `render` (then each `ssr` app rendered once), `none`
+   */
+  warm?: WarmLevel
 }
+
+/** How long a graceful stop lets the requests being answered finish, in ms */
+export const STOP_DEADLINE = 10_000
 
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
 export const loadAppBundles = (distDir: string): AppBundle[] => {
@@ -98,14 +106,42 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
   ...(options.preview && { preview: { ...(options.previewTemplate && { template: options.previewTemplate }) } }),
   ...(options.render && { render: options.render }),
   ...(options.proxy && { proxy: options.proxy }),
+  ...(options.warm && { warm: options.warm }),
 })
 
-/** `sail serve`: the handler of the dist dir behind a node:http server, listening */
-export const createServeServer = (options: ServeOptions) => {
+/**
+ * `sail serve`: the handler of the dist dir behind a node:http server, listening at once (`/ready` says `warming` until
+ * the handler warmed), or with `whenWarm` once it warmed (a worker: node:cluster hands connections only to listening
+ * workers, so none reaches a cold one)
+ */
+export const createServeServer = (options: ServeOptions, { whenWarm = false }: { whenWarm?: boolean } = {}) => {
   const bundles = loadAppBundles(options.distDir)
   const handler: MarinerHandler = createMarinerHandler(serveHandlerOptions(options))
   const server = http.createServer(toNodeListener(handler))
   server.once('close', () => handler.close())
-  server.listen(options.port, options.hostname)
+  if (whenWarm) void handler.warmed.then(() => server.listen(options.port, options.hostname))
+  else server.listen(options.port, options.hostname)
   return { server, bundles, handler }
 }
+
+/**
+ * A graceful stop: `/ready` answers 503 `stopping` at once, the server accepts no more connections, closes its idle
+ * ones as they become idle (a keep-alive connection after its response) and every connection past `deadline` ms.
+ * Resolves once the server closed
+ */
+export const stopServer = (server: http.Server, handler: MarinerHandler, deadline = STOP_DEADLINE) =>
+  new Promise<void>((resolve) => {
+    handler.stopping()
+    if (!server.listening) {
+      resolve()
+      return
+    }
+    const sweep = setInterval(() => server.closeIdleConnections(), 50)
+    const force = setTimeout(() => server.closeAllConnections(), deadline)
+    server.close(() => {
+      clearInterval(sweep)
+      clearTimeout(force)
+      resolve()
+    })
+    server.closeIdleConnections()
+  })

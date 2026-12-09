@@ -14,8 +14,28 @@ export const onExit = (cleanup: () => void) => {
   }
 }
 
+let interrupt: (() => void) | undefined
+
+/**
+ * Makes the next Ctrl+C call `stop` instead of exiting at once: a command whose servers stop gracefully ends the
+ * process itself (`sail serve --workers`: the workers finish the requests they are answering). A second Ctrl+C exits
+ * at once. Returns a function that removes it
+ */
+export const onInterrupt = (stop: () => void) => {
+  interrupt = stop
+  return () => {
+    if (interrupt === stop) interrupt = undefined
+  }
+}
+
 /** Ctrl+C on a running server (or `q`): stops every server and worker this process started */
 export const exit = () => {
+  if (interrupt) {
+    const stop = interrupt
+    interrupt = undefined
+    stop()
+    return
+  }
   for (const cleanup of cleanups) {
     try {
       cleanup()

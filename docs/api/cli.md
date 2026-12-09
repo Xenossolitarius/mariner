@@ -128,6 +128,8 @@ Options with an `Env` entry take their default from a `SAIL_*` environment varia
 | `SAIL_PROXY`          | `--proxy`          | dev, serve                                                                         |
 | `SAIL_PROXY_MODE`     | `--proxy-mode`     | dev, serve                                                                         |
 | `SAIL_PROXY_BASE`     | `--proxy-base`     | dev, serve                                                                         |
+| `SAIL_WORKERS`        | `--workers`        | serve                                                                              |
+| `SAIL_WARM`           | `--warm`           | serve                                                                              |
 
 ```bash
 SAIL_PORT=4000 SAIL_FLEET=shared-vue sail dev --all
@@ -558,22 +560,24 @@ Start a production server for built navigators, with cache headers and per-reque
 sail serve [options]
 ```
 
-| Option                  | Description                                                                                                                                                                 | Env                   | Default     |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------- |
-| `-p, --port <port>`     | Server port (a busy one: as in `sail dev`)                                                                                                                                  | `SAIL_PORT`           | `3000`      |
-| `-h, --hostname <host>` | Server hostname                                                                                                                                                             | `SAIL_HOSTNAME`       | `localhost` |
-| `-b, --rootBase <base>` | Base path for serving                                                                                                                                                       | `SAIL_ROOT_BASE`      | `''`        |
-| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`)                                                                                                                    | `SAIL_DIST`           | `dist`      |
-| `--preview`             | Also serve the apps' preview pages                                                                                                                                          | —                     | `false`     |
-| `--overrides`           | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only                      | —                     | `false`     |
-| `--release-index`       | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`              | —                     | `false`     |
-| `--render`              | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET`           | —                     | `false`     |
-| `--render-origin <url>` | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                            | `SAIL_RENDER_ORIGIN`  | none        |
-| `--render-timeout <ms>` | With `--render` or `--proxy`: how long a call (a proxied page's renders) may take; the islands not rendered by then keep their fallbacks                                    | `SAIL_RENDER_TIMEOUT` | `3000`      |
-| `--proxy <origin>`      | Stand [in front of the site](#proxy) at `<origin>` (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase` | `SAIL_PROXY`          | off         |
-| `--proxy-mode <mode>`   | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                   | `SAIL_PROXY_MODE`     | `buffered`  |
-| `--proxy-base <path>`   | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                               | `SAIL_PROXY_BASE`     | none        |
-| `-y, --yes`             | Never prompt (take the next free port)                                                                                                                                      | —                     | —           |
+| Option                  | Description                                                                                                                                                                             | Env                   | Default     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------- |
+| `-p, --port <port>`     | Server port (a busy one: as in `sail dev`)                                                                                                                                              | `SAIL_PORT`           | `3000`      |
+| `-h, --hostname <host>` | Server hostname                                                                                                                                                                         | `SAIL_HOSTNAME`       | `localhost` |
+| `-b, --rootBase <base>` | Base path for serving                                                                                                                                                                   | `SAIL_ROOT_BASE`      | `''`        |
+| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`)                                                                                                                                | `SAIL_DIST`           | `dist`      |
+| `--preview`             | Also serve the apps' preview pages                                                                                                                                                      | —                     | `false`     |
+| `--overrides`           | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only                                  | —                     | `false`     |
+| `--release-index`       | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`                          | —                     | `false`     |
+| `--render`              | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET`                       | —                     | `false`     |
+| `--render-origin <url>` | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                                        | `SAIL_RENDER_ORIGIN`  | none        |
+| `--render-timeout <ms>` | With `--render` or `--proxy`: how long a call (a proxied page's renders) may take; the islands not rendered by then keep their fallbacks                                                | `SAIL_RENDER_TIMEOUT` | `3000`      |
+| `--proxy <origin>`      | Stand [in front of the site](#proxy) at `<origin>` (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase`             | `SAIL_PROXY`          | off         |
+| `--proxy-mode <mode>`   | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                               | `SAIL_PROXY_MODE`     | `buffered`  |
+| `--proxy-base <path>`   | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                                           | `SAIL_PROXY_BASE`     | none        |
+| `--workers <n>`         | [Processes answering the port](#workers) (`node:cluster`), each the whole server; `auto`: one per core                                                                                  | `SAIL_WORKERS`        | `1`         |
+| `--warm <level>`        | What the server does before [`/_mariner/ready`](#health-and-readiness) says ready: `none`, `modules` (import the server modules and cargo) or `render` (and render each `ssr` app once) | `SAIL_WARM`           | `modules`   |
+| `-y, --yes`             | Never prompt (take the next free port)                                                                                                                                                  | —                     | —           |
 
 ### Preview Pages
 
@@ -602,6 +606,44 @@ sail serve --rootBase mfe --proxy http://localhost:8000 --proxy-mode in-order --
 ```
 
 Without `--rootBase` it exits with code 1: the root would be the whole site. It warns when `--proxy-mode` or `--proxy-base` is given without `--proxy`. `--render` may be on too (one render service for both); `--render-origin` then sets the islands' `src` origin for both.
+
+### Workers
+
+A Node.js process runs JavaScript on one core: a server render (the render endpoint, a proxied page, a preview) holds it for as long as the render takes, and every other request waits meanwhile. `--workers <n>` runs `n` processes on the port with [`node:cluster`](https://nodejs.org/api/cluster.html), each the whole server; `auto` (or `SAIL_WORKERS=auto`) is one per core the process may use (`os.availableParallelism()`). The default, `1`, is the one process as without the option.
+
+```bash
+SAIL_RENDER_SECRET=… sail serve --rootBase mfe --proxy http://localhost:8000 --workers auto
+```
+
+- The process you start checks the options, chooses the port, then starts the workers (the same CLI) and prints the ready output once, when every worker listens, with a line saying how many: `workers: 4 processes answer the port (node:cluster), each the whole server with its own caches`. It accepts each connection and hands it to the next worker (Node's round robin); a keep-alive connection stays with its worker.
+- Each worker reads the dist directory for itself: the manifests and releases at most once a second (a rollback, a promote or a canary reaches every worker within a second), each `cargo.mjs` and server module imported once per worker, the render service, the proxy, the preview pages and their last cargo runs its own. A canary's side comes from the `mariner_seed` cookie and `ETag`s from the files, so every worker answers a request alike. Memory grows with the number of workers.
+- A worker that exits is replaced: `worker 41227 exited (SIGKILL): another starts in 100 ms`, then `worker 41260 answers in its place`. The other workers answer meanwhile; a connection handed to the worker in the instant it died, before the process saw it die, is lost (the client's timeout ends it). The wait doubles for each other exit within 30 s (5 s at most); a sixth within 30 s stops the server with exit code 1: run without `--workers` to see one process fail.
+- Each worker [warms](#health-and-readiness) before it listens, a replacement too: the port refuses connections until the first worker listens, and a replacement takes none before it warmed (`worker 41260 answers in its place (warmed in 40 ms first)`). The ready output's `warm:` line gives the slowest worker's time.
+- <kbd>Ctrl</kbd>+<kbd>C</kbd> or `SIGTERM` stops the workers gracefully: each answers `/_mariner/ready` with `503` `stopping` at once, takes no new connection, finishes the requests it is answering (a keep-alive connection is closed after its response) and exits; after 10 s the connections still open are closed. Then the server exits with code 0. A second <kbd>Ctrl</kbd>+<kbd>C</kbd> exits at once. A worker whose server process is gone exits too.
+- Not in the guided setup: pass the option or set `SAIL_WORKERS`.
+
+Behind a process manager or an orchestrator that runs one process per container, leave it at `1` and scale the containers instead. With [`mariner-fe/server`](./server) in a server of your own, run that server under `node:cluster` (or its framework's cluster mode) the same way; the [Nitro module](../guide/nitro) has Nitro's `node-cluster` preset.
+
+### Health and readiness
+
+Two URLs for a load balancer or an orchestrator (experimental, as server rendering), always on, `GET` or `HEAD`, `Cache-Control: no-store`, no CORS and no secret; any other method is a `405` with `Allow: GET, HEAD`:
+
+| URL                           | Answers                                                                                                                                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/{rootBase}/_mariner/health` | `200` `{"status":"ok"}` whenever the process answers. It checks nothing else: not the dist directory, not the site behind `--proxy`                       |
+| `/{rootBase}/_mariner/ready`  | `200` `{"status":"ready"}` once the server warmed and is not stopping; else `503` `{"status":"warming"}` or `{"status":"stopping"}` with `Retry-After: 1` |
+
+A probe does no work: it reads two flags. The ready output names both: `health: GET http://localhost:3000/_mariner/health (the process answers) · GET http://localhost:3000/_mariner/ready (warm, not stopping; experimental)`.
+
+**Warming** (`--warm <level>`, `SAIL_WARM`) is what the server does as it starts, so the first requests do not pay for it:
+
+- `modules` (default): import every server module and every `cargo.mjs` the live and canary releases name, through the caches the requests use (a module's top-level code runs then, once).
+- `render`: the same, then render each `ssr` app once with empty props, which runs each app's cargo once.
+- `none`: ready at once; each module is imported by the first request that needs it.
+
+A dist directory with no `ssr` app and no per-request cargo is ready at once. A module that fails to import (or an app whose warm render fails) is logged and left cold: `/ready` still says ready once warming finished, and the ready output names the failure (`warm: shop's module failed, left cold: …`). The ready output gives the time: `warm: modules in 34 ms: 3 cargo modules, 6 server modules`.
+
+One process listens at once and answers `warming` meanwhile; with [`--workers`](#workers) no worker listens before it warmed. `SIGINT` or `SIGTERM` turns `/ready` to `stopping` at once, then the requests being answered finish (10 s at most): a load balancer that probes `/ready` takes the server out before it closes. See [Health and readiness](../guide/server-rendering#health-and-readiness) for a Kubernetes example.
 
 ### Prerequisites
 

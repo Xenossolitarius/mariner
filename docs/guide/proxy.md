@@ -137,6 +137,32 @@ http.createServer(toNodeListener(handler)).listen(3000)
 
 `toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
 
+## Every core: `--workers`
+
+A page's renders run on the process's one JavaScript thread, and so does the HTML scanner: one process renders the pages as fast as one core allows, and a page with slow islands holds up the pages behind it. `sail serve --proxy <origin> --workers <n>` (or `auto`, one per core) runs `n` processes on the port with `node:cluster`, each the whole proxy with its own render service ([Workers](/api/cli#workers)); a streamed page stays on the worker its connection went to. In your own server, run the handler in each process of a `node:cluster`; with Nitro, its `node-cluster` preset. `sail dev --proxy` stays one process.
+
+## Health and readiness
+
+The proxy never forwards `/{rootBase}/_mariner/health` and `/{rootBase}/_mariner/ready`: Mariner answers them itself, before anything goes to the site (experimental; `GET` or `HEAD`, `no-store`, no CORS, no secret):
+
+- `/health`: `200` `{"status":"ok"}` whenever the process answers. It never asks the site.
+- `/ready`: `200` `{"status":"ready"}` once the server modules and the cargo are imported (`--warm`, [Health and readiness](./server-rendering#health-and-readiness)) and the process is not stopping; else `503` `warming` or `stopping`, with `Retry-After: 1`.
+
+Point the orchestrator's liveness probe at `/health` and its readiness probe at `/ready`, never at a page of the site. A probe through the proxy would fail whenever the site does. A failing liveness probe restarts every Mariner process at once, cold, and the site is still down when they come back. A failing readiness probe takes every one of them out of the load balancer, so the visitors get no answer at all instead of the site's error page or Mariner's `502`. The site has its own probes.
+
+```yaml
+livenessProbe:
+  httpGet: { path: /mfe/_mariner/health, port: 3000 }
+readinessProbe:
+  httpGet: { path: /mfe/_mariner/ready, port: 3000 }
+  periodSeconds: 2
+lifecycle:
+  preStop:
+    sleep: { seconds: 5 }
+```
+
+On `SIGTERM`, `/ready` turns `stopping` at once, and the pages being sent finish (10 s at most, a streamed page included) before the process exits. The `preStop` pause gives the load balancers time to stop sending new connections first. The [server rendering guide](./server-rendering#health-and-readiness) has the whole Kubernetes example, with a `startupProbe` for `--workers`.
+
 ## Nitro
 
 The [Nitro module](./nitro#mariner-in-front-of-the-page) takes the same as `proxy` (all but `fetch`), and bundles the apps' server modules into the server build, so the proxy runs on any Nitro preset, Cloudflare Workers included (with `nodejs_compat`, which Nitro's presets turn on):

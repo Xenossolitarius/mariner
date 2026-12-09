@@ -11,6 +11,7 @@ import {
   type MarinerHandlerOptions,
   type MarinerPreviewOptions,
   type MarinerRenderOptions,
+  type WarmLevel,
 } from '../server/serve/handler'
 import type { CanaryConfig } from '../server/releases/types'
 import { urlBase } from '../server/utils/url'
@@ -100,6 +101,12 @@ export type MarinerRouteOptions = {
   loadRender?: HandlerParts['render']
   /** The proxy's module (`dist/nitro/proxy.mjs`), with `proxy` */
   loadProxy?: HandlerParts['proxy']
+  /**
+   * Warming (`/{rootBase}/_mariner/ready`): the handler's `warm`. The module gives a Node preset's `modules` (or the
+   * option's) and starts the handler when the server starts (`createMarinerPlugin`); `none` elsewhere, where the
+   * platform owns readiness (`/ready` is `/health` there)
+   */
+  warm?: WarmLevel
 }
 
 /** The environment of the process (Node, Bun, Deno's compat, Workers with `nodejs_compat`); empty where there is none */
@@ -190,6 +197,7 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
       }),
       ...(render && { render: { ...render, ...(renderSecret && { secret: renderSecret }) } }),
       ...(options.proxy !== undefined && { proxy: options.proxy }),
+      warm: options.warm ?? 'none',
       cors: false,
     }
   }
@@ -198,8 +206,10 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
     ...(options.loadRender && { render: options.loadRender }),
     ...(options.loadProxy && { proxy: options.loadProxy }),
   }
-  return (event: NitroEventLike) => {
-    handler ??= createHandler(handlerOptions(), parts)
+  /** The handler, made on the first request, or when the server starts (`createMarinerPlugin`: it warms then) */
+  const start = () => (handler ??= createHandler(handlerOptions(), parts))
+  const route = (event: NitroEventLike) => {
+    handler = start()
     const ours = options.proxy === undefined || underRoot(root, event.req)
     const request = ours ? (event.context.marinerRequest ?? event.req) : event.req
     const rule = event.context.routeRules?.cache
@@ -211,14 +221,53 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
     const address = ours ? undefined : (event.req as Request & { ip?: string }).ip
     return handler(request, cached || address ? { ...(cached && { cached }), ...(address && { address }) } : undefined)
   }
+  return Object.assign(route, { start })
 }
 
-/** Whether a request's decoded path is `path` */
-const atPath = (request: Request, path: string) => {
+/** The signals a Node server stops on (srvx's graceful shutdown, Nitro's node presets) */
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT'] as const
+
+type SignalProcess = {
+  on: (signal: string, listener: () => void) => unknown
+  removeListener: (signal: string, listener: () => void) => unknown
+  listenerCount: (signal: string) => number
+  kill: (pid: number, signal: string) => unknown
+  pid: number
+}
+
+/**
+ * The Nitro plugin of a Node preset (`#mariner/plugin`): the handler made when the server starts, so it warms before
+ * the first request (requests are not held: `/ready` says `warming` meanwhile), and `/ready` says `stopping` from the
+ * stop signal on (srvx's graceful shutdown then closes the server; Nitro's `close` hook comes only once it closed). A
+ * signal nothing else answers ends the process as it would have without the plugin
+ */
+export const createMarinerPlugin =
+  (route: { start: () => MarinerHandler }) =>
+  (nitroApp: { hooks: { hook: (name: 'close', fn: () => void) => unknown } }) => {
+    const handler = route.start()
+    const stopping = () => handler.stopping()
+    nitroApp.hooks.hook('close', stopping)
+    const processLike = (globalThis as { process?: Partial<SignalProcess> }).process
+    if (typeof processLike?.on !== 'function') return
+    const signals = processLike as SignalProcess
+    for (const signal of STOP_SIGNALS) {
+      const listener = () => {
+        stopping()
+        if (signals.listenerCount(signal) === 1) {
+          signals.removeListener(signal, listener)
+          signals.kill(signals.pid, signal)
+        }
+      }
+      signals.on(signal, listener)
+    }
+  }
+
+/** A request's decoded path; null when it cannot be read */
+const pathOf = (request: Request) => {
   try {
-    return decodeURIComponent(new URL(request.url).pathname) === path
+    return decodeURIComponent(new URL(request.url).pathname)
   } catch {
-    return false
+    return null
   }
 }
 
@@ -269,14 +318,15 @@ const keepOwnHeaders = (event: NitroEventLike, headers: Headers) => {
  * The middleware in front of Mariner's routes, before any cache rule: it keeps the request as it came in
  * (for the handler), keeps Mariner's `Cache-Control` and `Vary` over what route rules would put in their
  * place, and answers CORS as `sail serve` does, on every response, cached or not (a cache rule stores no CORS
- * headers): preflights, the origin back with credentials, `Vary: Origin`. Not the render endpoint
- * (`renderPath`: a backend's call, no CORS, its answers its own)
+ * headers): preflights, the origin back with credentials, `Vary: Origin`. Not Mariner's server-to-server paths
+ * (`plainPaths`: the render endpoint, a backend's call, and the health and readiness probes: no CORS, their answers
+ * their own)
  */
 export const createMarinerMiddleware =
-  ({ cors = true, renderPath }: { cors?: boolean; renderPath?: string } = {}) =>
+  ({ cors = true, plainPaths = [] }: { cors?: boolean; plainPaths?: string[] } = {}) =>
   async (event: NitroEventLike, next: () => unknown) => {
     const request = event.req
-    if (renderPath !== undefined && atPath(request, renderPath)) return next()
+    if (plainPaths.length > 0 && plainPaths.includes(pathOf(request) ?? '')) return next()
     event.context.marinerRequest = request
     const origin = request.headers.get('origin')
     if (cors && request.method === 'OPTIONS') {

@@ -448,7 +448,62 @@ In process, `renderIslandsStream(input, { signal? })` on `createMarinerRenderer`
 
 A call takes at most `--render-timeout` (3000 ms by default): the islands not rendered by then come back without `html` and keep their fallbacks, with `src` still pinned and the cargo still embedded, so they mount in the browser with the release and data the page view chose. An app that throws, one without `ssr`, or one the dir does not have fails its own island alone; the call answers `200` with the others. Give your HTTP client a timeout a little above the render timeout, and on any failure of the call itself (the server down, a `4xx`, a `5xx`) send the page with the fallbacks: every island still mounts in the browser, only later.
 
+### Every core: `--workers`
+
+A render runs on the process's one JavaScript thread: while an app renders, that process answers nothing else, so one process renders as fast as one core allows, and a slow render holds up the requests behind it. `sail serve --render --workers <n>` (or `auto`, one per core) runs `n` processes on the port with `node:cluster`, each with its own render service, cargo and server module caches ([Workers](/api/cli#workers)). The calls of one page view may reach different workers: the `context` carries the release choice, the cargo and the state, so they render as one call would. In a server of your own, run `createMarinerRenderer` in each process of a `node:cluster` (or your framework's cluster mode); with Nitro, its `node-cluster` preset ([Presets](./nitro#presets)). The bench (`packages/mariner/bench/`, its README) measures how many pages per second each worker count renders within 100 ms.
+
 For a Laravel backend, the [Laravel](./laravel) package does all of this from Blade. Helpers for the other template engines come next; until then the endpoint is plain JSON over HTTP.
+
+### Health and readiness
+
+`sail serve` answers two URLs for a load balancer or an orchestrator (experimental), `GET` or `HEAD`, with `Cache-Control: no-store`, no CORS and no secret:
+
+- **`/{rootBase}/_mariner/health`**: `200` `{"status":"ok"}` whenever the process answers. Use it for liveness.
+- **`/{rootBase}/_mariner/ready`**: `200` `{"status":"ready"}` once the server has warmed and is not stopping. Before that it answers `503` with `{"status":"warming"}`, and while stopping `503` with `{"status":"stopping"}`, both with `Retry-After: 1`. Use it for readiness.
+
+A probe does no work: it renders nothing, runs no cargo and imports nothing.
+
+**Warming.** A render's first request for an app imports its server module and its `cargo.mjs` (their top-level code runs then), so the first page views after a start are slower. Before `/ready` says ready the server imports every server module and every `cargo.mjs` the live and canary releases name, through the caches the requests use (`--warm modules`, the default). `--warm render` also renders each `ssr` app once with empty props, which runs each app's cargo once: use it when the first render of an app does work of its own (a cache it fills, a large module graph to evaluate lazily), and make sure the app renders with no props. `--warm none` is ready at once. A module that fails to import is logged and left cold: `/ready` still says ready once warming finished, since the other apps render and that app's islands fall back as they would anyway. The ready output names the failure and gives the time (`warm: modules in 34 ms: 3 cargo modules, 6 server modules`). With [`--workers`](/api/cli#workers) no worker listens before it warmed (a replacement neither), so no connection reaches a cold process.
+
+**Stopping.** On `SIGTERM` (or `SIGINT`) `/ready` answers `stopping` at once, then the requests being answered finish (10 s at most) and the process exits with code 0.
+
+**Liveness must not depend on anything else.** `/health` does not check the dist directory, a backend or the site behind [`--proxy`](./proxy). An orchestrator restarts a process whose liveness check fails: if that check followed the site, a site outage would restart every Mariner process at once. Each would come back cold, and nothing would serve the build's files or the fallbacks meanwhile, and the restarts would not fix the site. Liveness answers one question: whether this process is stuck. Readiness answers whether to send it traffic now. Keep a failing dependency out of both: the render service already answers with fallbacks, and the proxy with a `502`.
+
+In Kubernetes:
+
+```yaml
+spec:
+  terminationGracePeriodSeconds: 30
+  containers:
+    - name: mariner
+      image: registry.example.com/mariner:1.4.2
+      command: ['npx', 'sail', 'serve', '--rootBase', 'mfe', '--render', '--workers', 'auto', '--hostname', '0.0.0.0']
+      env:
+        - name: SAIL_RENDER_SECRET
+          valueFrom: { secretKeyRef: { name: mariner, key: render-secret } }
+      ports:
+        - containerPort: 3000
+      # The start: with --workers the port refuses connections until a worker has warmed
+      startupProbe:
+        httpGet: { path: /mfe/_mariner/health, port: 3000 }
+        periodSeconds: 1
+        failureThreshold: 60
+      livenessProbe:
+        httpGet: { path: /mfe/_mariner/health, port: 3000 }
+        periodSeconds: 10
+        failureThreshold: 3
+      readinessProbe:
+        httpGet: { path: /mfe/_mariner/ready, port: 3000 }
+        periodSeconds: 2
+        failureThreshold: 1
+      lifecycle:
+        # Kubernetes removes the pod from the Service as it sends SIGTERM, not before: the pause lets the
+        # load balancers stop sending new connections first (exec: { command: ['sleep', '5'] } before 1.30)
+        preStop:
+          sleep: { seconds: 5 }
+```
+
+The `preStop` pause matters more than the `stopping` state. Kubernetes takes a terminating pod out of the Service's endpoints at the same time as it runs the pod's stop, and the load balancers learn it a moment later. Without the pause a new connection can still reach a process that has stopped accepting them. `terminationGracePeriodSeconds` must cover the pause and the 10 s the requests in flight may take. The [Nitro module](./nitro#health-and-readiness) answers the same URLs.
 
 ## Cargo from the backend
 

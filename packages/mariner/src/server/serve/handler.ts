@@ -166,7 +166,38 @@ export type MarinerHandlerOptions = {
    * its options
    */
   proxy?: string | MarinerProxyOptions
+  /**
+   * Warming (`sail serve --warm`, experimental): what the handler imports as it is created, before
+   * `/{rootBase}/_mariner/ready` answers 200. `modules` (default): every live and canary release's `cargo.mjs`
+   * (imported, not run) and, when it renders (`render`, `proxy`, `preview`), every live and canary release's server
+   * module; `render`: then each `ssr` app rendered once with empty props (its cargo runs once); `none`: ready at once.
+   * A failure leaves that app cold (logged, in `warmed`); warming never keeps the handler from answering
+   */
+  warm?: WarmLevel
 }
+
+/** How much the handler warms before it says ready (`MarinerHandlerOptions.warm`) */
+export type WarmLevel = 'none' | 'modules' | 'render'
+export const WARM_LEVELS: readonly WarmLevel[] = ['none', 'modules', 'render']
+
+/** What warming did (`MarinerHandler.warmed`) */
+export type WarmReport = {
+  level: WarmLevel
+  /** How long it took, in ms */
+  ms: number
+  /** The `cargo.mjs` modules it imported */
+  cargo: number
+  /** The server modules it imported */
+  modules: number
+  /** The `ssr` apps it rendered once (`render`) */
+  rendered: number
+  /** What failed, by app (`state`: the dist dir could not be read; `app` empty) */
+  failures: { app: string; what: 'state' | 'cargo' | 'module' | 'render'; error: string }[]
+}
+
+/** The health and readiness probes' paths, under `/{rootBase}/_mariner/` */
+export const HEALTH_PATH = 'health'
+export const READY_PATH = 'ready'
 
 /**
  * What a cache in front keys a response by (Nitro's `cache` route rule: `varies`, `allowCookies`,
@@ -194,6 +225,13 @@ export type MarinerHandler = {
   (request: Request, context?: MarinerHandlerContext): Promise<Response>
   /** Stops what the handler watches (the preview's host template) */
   close: () => void
+  /** Resolves once warming finished (`warm`; at once with `none`): what it imported and what failed. Never rejects */
+  warmed: Promise<WarmReport>
+  /**
+   * A graceful stop began: `/{rootBase}/_mariner/ready` answers 503 `stopping` from now on, so a load balancer takes
+   * the server out while it finishes what it is answering (`/health` still answers 200)
+   */
+  stopping: () => void
 }
 
 /**
@@ -310,6 +348,12 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const choicePath = `${root}/${MARINER_DIR}/choice`
   const releaseIndexPath = `${root}/${MARINER_DIR}/releases`
   const renderPath = `${root}/${MARINER_DIR}/render`
+  const healthPath = `${root}/${MARINER_DIR}/${HEALTH_PATH}`
+  const readyPath = `${root}/${MARINER_DIR}/${READY_PATH}`
+  const warmLevel = options.warm ?? 'modules'
+  if (!WARM_LEVELS.includes(warmLevel)) {
+    throw new TypeError(`[mariner] warm is one of ${WARM_LEVELS.join(', ')}, not ${String(warmLevel)}`)
+  }
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
   const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${BUILT_CARGO_PATTERN}$`)
@@ -523,29 +567,48 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         overrides,
       }),
     ))
-  /** The request is the site's: outside the root (an unreadable path too: the site answers it) */
-  const forSite = (request: Request) => {
+  /** The request's decoded path; null when it cannot be read */
+  const pathOf = (request: Request) => {
     try {
-      const pathname = decodeURIComponent(new URL(request.url).pathname)
-      return pathname !== root && !pathname.startsWith(`${root}/`)
+      return decodeURIComponent(new URL(request.url).pathname)
     } catch {
-      return true
+      return null
     }
   }
+  /** A path of the site's: outside the root (an unreadable path too: the site answers it) */
+  const forSite = (pathname: string | null) =>
+    pathname === null || (pathname !== root && !pathname.startsWith(`${root}/`))
 
-  /** The request is for the render endpoint's path (any method: it answers them all, without CORS) */
-  const atRenderPath = (request: Request) => {
-    try {
-      return decodeURIComponent(new URL(request.url).pathname) === renderPath
-    } catch {
-      return false
+  // Warming and stopping: what `/ready` says
+  let warm = warmLevel === 'none'
+  let stopped = false
+
+  /**
+   * `GET`/`HEAD {root}/_mariner/health` and `/ready` (experimental), before anything else (releases, overrides, the
+   * proxy): health is 200 whenever the process answers (it checks nothing else: not the site, not the dir); ready is
+   * 200 once warming finished, 503 while it warms and once a graceful stop began. `no-store`, no CORS, no secret
+   */
+  const probe = (request: Request, health: boolean) => {
+    const headers = new Headers({ 'Cache-Control': 'no-store' })
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      headers.set('Allow', 'GET, HEAD')
+      return new Response(null, { status: 405, headers })
     }
+    const status = health ? 'ok' : stopped ? 'stopping' : warm ? 'ready' : 'warming'
+    const up = status === 'ok' || status === 'ready'
+    headers.set('Content-Type', 'application/json; charset=utf-8')
+    if (!up) headers.set('Retry-After', '1')
+    const body = request.method === 'HEAD' ? null : JSON.stringify({ status })
+    return new Response(body, { status: up ? 200 : 503, headers })
   }
 
   const answer = async (request: Request, context: MarinerHandlerContext | undefined): Promise<Response> => {
-    if (atRenderPath(request)) return renderEndpoint(request)
+    const asked = pathOf(request)
+    if (asked === healthPath || asked === readyPath) return probe(request, asked === healthPath)
+    // The render endpoint: any method (it answers them all, without CORS)
+    if (asked === renderPath) return renderEndpoint(request)
     // The site's own paths: its server answers them (any method, no CORS of Mariner's)
-    if (proxy && forSite(request)) return (await proxyHandler())(request, context?.address)
+    if (proxy && forSite(asked)) return (await proxyHandler())(request, context?.address)
     const cached = context?.cached
     const head = request.method === 'HEAD'
     const headers = new Headers()
@@ -875,11 +938,66 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     )
   }
 
+  /**
+   * Warming: the dir read, every live and canary release's `cargo.mjs` imported through the cargo caches (not run),
+   * then, when the handler renders, the server modules through the render service (and with `render` each `ssr` app
+   * rendered once). Each failure is logged and leaves that app cold; it never rejects
+   */
+  const warmUp = async (): Promise<WarmReport> => {
+    const started = performance.now()
+    const report: WarmReport = { level: warmLevel, ms: 0, cargo: 0, modules: 0, rendered: 0, failures: [] }
+    const failed = (app: string, what: WarmReport['failures'][number]['what'], error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      report.failures.push({ app, what, error: message })
+      console.warn(`[mariner] warming ${app ? `${app}'s ${what}` : 'the dist dir'}: ${message} (left cold)`)
+    }
+    try {
+      const current = await state.get()
+      await Promise.all(
+        [...current.apps].flatMap(([app, served]) => {
+          const cargoFiles: { file: string; cache: ReturnType<typeof createCargoCache> }[] = []
+          if (current.cargo.has(app)) cargoFiles.push({ file: liveCargoFile(current, app), cache: liveCargo })
+          const canary = canaryOn(current, app) ? served.canary!.release : undefined
+          if (canary && served.cargo.has(canary)) {
+            cargoFiles.push({ file: releaseCargoFile(served, app, canary), cache: releaseCargo })
+          }
+          return cargoFiles.map(async ({ file, cache }) => {
+            try {
+              const info = await files.stat(file)
+              if (!info) throw new Error(`${file} is not there`)
+              await cache.get(file, info)
+              report.cargo++
+            } catch (error) {
+              failed(app, 'cargo', error)
+            }
+          })
+        }),
+      )
+      if (renderService) {
+        const rendered = await (await renderService()).service.warm({ render: warmLevel === 'render' })
+        report.modules = rendered.modules
+        report.rendered = rendered.rendered
+        for (const failure of rendered.failures) failed(failure.app, failure.what, failure.error)
+      }
+    } catch (error) {
+      failed('', 'state', error)
+    }
+    report.ms = Math.round(performance.now() - started)
+    return report
+  }
+  const warmed: Promise<WarmReport> =
+    warmLevel === 'none'
+      ? Promise.resolve({ level: warmLevel, ms: 0, cargo: 0, modules: 0, rendered: 0, failures: [] })
+      : warmUp().finally(() => {
+          warm = true
+        })
+
   const handler = async (request: Request, context?: MarinerHandlerContext) => {
     try {
       return await answer(request, context)
     } catch (error) {
-      console.error(`[mariner] ${request.method} ${request.url}:`, error)
+      // A request whose client went away (a proxied page's fetch aborted with it) is no error of the server's
+      if (!request.signal.aborted) console.error(`[mariner] ${request.method} ${request.url}:`, error)
       return new Response(null, { status: 500 })
     }
   }
@@ -887,6 +1005,10 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     close: () => {
       void preview?.then((answering) => answering.close())
       void rendering?.then(({ service }) => service.close())
+    },
+    warmed,
+    stopping: () => {
+      stopped = true
     },
   })
 }

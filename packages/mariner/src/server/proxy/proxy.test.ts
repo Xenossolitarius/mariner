@@ -552,6 +552,49 @@ describe('the proxy: pages streamed in any order', () => {
   })
 })
 
+describe('the proxy: a visitor who leaves a streamed page', () => {
+  it.each(['in-order', 'any-order'])(
+    '%s: the calls end, nothing more is written, nothing is thrown (the server goes on)',
+    async (mode) => {
+      // A call ending after the reader went away once wrote into the closed stream: an unhandled rejection, which
+      // ended the process of `sail serve --proxy`
+      const unhandled: unknown[] = []
+      const note = (reason: unknown) => unhandled.push(reason)
+      process.on('unhandledRejection', note)
+      const warn = vi.spyOn(console, 'warn')
+      const error = vi.spyOn(console, 'error')
+      try {
+        let release!: () => void
+        gates.set('g', new Promise<void>((resolve) => (release = resolve)))
+        const origin = controlled()
+        origin.write(`<html><head></head><body><h1>Top</h1>
+<mariner-island ssr name="shop" props='{"name":"A","wait":"g"}'>a</mariner-island>
+<p>after</p>`)
+        const { get } = proxied(
+          () => new Response(origin.stream, { headers: { 'Content-Type': 'text/html', 'Mariner-Stream': mode } }),
+        )
+        const left = new AbortController()
+        const response = await get('/', { signal: left.signal })
+        const reader = response.body!.getReader()
+        expect(new TextDecoder().decode((await reader.read()).value)).toContain('<h1>Top</h1>')
+        // What toNodeListener does when the connection closes: the request's signal, then the body cancelled
+        left.abort()
+        await reader.cancel()
+        // The site's body is cancelled; the render the call waited for ends now, its result going nowhere
+        expect(() => origin.write('</body></html>')).toThrow()
+        release()
+        await pause(30)
+        expect(unhandled).toEqual([])
+        // No island went to the browser: no line about it, no error
+        expect(warn).not.toHaveBeenCalled()
+        expect(error).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', note)
+      }
+    },
+  )
+})
+
 describe('the proxy: its options', () => {
   it('needs a rootBase, an origin without a path, a known mode and the render part', () => {
     const files = bundledFiles(table(DIST))

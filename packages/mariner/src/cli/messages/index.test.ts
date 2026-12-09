@@ -239,6 +239,39 @@ describe('CLI messages', () => {
         "  proxy: http://localhost:8000 answers every path outside /mfe/, its pages' ssr islands rendered here (in-order; experimental)",
       ])
     })
+
+    it('with the probes: their URLs, what warming did (the slowest worker with workers) and what it left cold', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      const probes = {
+        health: 'http://localhost:3000/_mariner/health',
+        ready: 'http://localhost:3000/_mariner/ready',
+        warm: {
+          level: 'render',
+          ms: 412,
+          cargo: 1,
+          modules: 2,
+          rendered: 1,
+          failures: [{ app: 'shop', what: 'module', error: 'boom' }],
+        },
+      }
+      const lines = (workers?: number) =>
+        SERVE_READY('http://localhost:3000', [], undefined, undefined, undefined, undefined, workers, probes).split(
+          '\n',
+        )
+      expect(lines()).toEqual([
+        'Mariner Serve: http://localhost:3000',
+        '  health: GET http://localhost:3000/_mariner/health (the process answers) · GET http://localhost:3000/_mariner/ready (warm, not stopping; experimental)',
+        '  warm: render in 412 ms: 1 cargo module, 2 server modules, 1 app rendered once',
+        "  warm: shop's module failed, left cold: boom",
+      ])
+      expect(lines(4)[3]).toBe(
+        '  warm: render in 412 ms (the slowest worker; each warms before it listens): 1 cargo module, 2 server modules, 1 app rendered once',
+      )
+      const none = { ...probes, warm: { ...probes.warm, level: 'none', failures: [] } }
+      expect(
+        SERVE_READY('http://localhost:3000', [], undefined, undefined, undefined, undefined, undefined, none),
+      ).toContain('warm: none (--warm none)')
+    })
   })
 
   describe('DEV_READY', () => {

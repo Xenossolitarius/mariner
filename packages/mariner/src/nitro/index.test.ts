@@ -10,11 +10,13 @@ import {
   mariner,
   routeOptions,
   routeRuleWarnings,
+  runsAsServer,
   scanDist,
   SERVER_MODULES_WARNING_SIZE,
   serverModulesModule,
   serverModulesSizeWarning,
 } from './index'
+import { marinerPackage } from '../utils/package-root'
 
 // The Nitro module at build time: what it reads of a dist dir, the virtual modules it writes, its options
 
@@ -214,7 +216,10 @@ describe('scanDist', () => {
 
 describe('routeOptions', () => {
   it('maps the module`s options to the route handler`s', () => {
-    expect(routeOptions({}, { rootDir: root, node: true })).toEqual({ overrides: false })
+    // A Node server warms as it starts (modules); elsewhere the platform owns readiness
+    expect(routeOptions({}, { rootDir: root, node: true })).toEqual({ overrides: false, warm: 'modules' })
+    expect(routeOptions({ warm: 'render' }, { rootDir: root, node: true }).warm).toBe('render')
+    expect(routeOptions({ warm: 'render' }, { rootDir: root, node: false }).warm).toBe('none')
     expect(
       routeOptions(
         {
@@ -234,6 +239,7 @@ describe('routeOptions', () => {
       canary: { app1: null },
       releaseIndex: true,
       cacheDefaults: { varies: ['mariner-release'] },
+      warm: 'none',
     })
   })
 
@@ -263,11 +269,13 @@ describe('routeOptions', () => {
       render: { timeout: 900 },
       proxy: { origin: 'http://site.test', mode: 'in-order' },
       serverModulesScope: 'all',
+      warm: 'modules',
     })
     expect(routeOptions({ render: true, serverModules: 'live' }, { rootDir: root, node: false })).toEqual({
       overrides: false,
       render: true,
       serverModulesScope: 'live',
+      warm: 'none',
     })
   })
 })
@@ -341,13 +349,28 @@ describe('mariner (the module)', () => {
   const setup = (module: NitroModule, node = true, preset = node ? 'node-server' : 'cloudflare-module', more = {}) => {
     const warnings: string[] = []
     const nitro = {
-      options: { rootDir: root, node, preset, virtual: {}, handlers: [], cache: {}, ...more },
+      options: {
+        rootDir: root,
+        node,
+        preset,
+        // As Nitro resolves a preset's entry: its runtime's path, no extension
+        entry: path.join('/nitro/dist/presets', preset, 'runtime', preset),
+        virtual: {},
+        handlers: [],
+        plugins: [],
+        cache: {},
+        ...more,
+      },
       logger: { warn: (message: string) => warnings.push(message) },
       hooks: { hook: () => {} },
     } as unknown as Nitro
     ;(module.setup as (nitro: Nitro) => void)(nitro)
     return {
-      options: nitro.options as unknown as { virtual: Record<string, () => string>; handlers: unknown[] },
+      options: nitro.options as unknown as {
+        virtual: Record<string, () => string>
+        handlers: unknown[]
+        plugins: string[]
+      },
       warnings,
     }
   }
@@ -367,7 +390,12 @@ describe('mariner (the module)', () => {
     expect(warnings).toEqual([expect.stringContaining('preview needs a Node preset')])
     // No preview module in a build that has no preview
     expect(options.virtual['#mariner/handler']()).not.toContain('loadPreview')
-    expect(options.virtual['#mariner/middleware']()).toContain('createMarinerMiddleware({"cors":true})')
+    // The probes and the render endpoint get no CORS; no plugin off Node
+    expect(options.virtual['#mariner/middleware']()).toContain(
+      'createMarinerMiddleware({"cors":true,"plainPaths":["/cdn/_mariner/health","/cdn/_mariner/ready"]})',
+    )
+    expect(options.plugins).toEqual([])
+    expect(options.virtual['#mariner/handler']()).toContain('"warm":"none"')
     expect(options.virtual['#mariner/files']()).toContain('"app1/navigator.js"')
   })
 
@@ -380,6 +408,47 @@ describe('mariner (the module)', () => {
       { route: '/**', handler: '#mariner/handler' },
     ])
     expect(() => missing.options.virtual['#mariner/files']()).toThrow(/No build at .*nowhere: run sail build first/)
+  })
+
+  it('on a Node preset: a plugin starts the handler (warming) when the server starts; warm is checked', () => {
+    const { options, warnings } = setup(mariner({ rootBase: 'cdn', warm: 'render' }))
+    expect(options.plugins).toEqual(['#mariner/plugin'])
+    expect(options.virtual['#mariner/plugin']()).toBe(
+      [
+        `import { createMarinerPlugin } from ${JSON.stringify(path.join(marinerPackage().root, 'dist', 'nitro', 'runtime.mjs'))}`,
+        'import route from "#mariner/handler"',
+        'export default createMarinerPlugin(route)',
+        '',
+      ].join('\n'),
+    )
+    expect(options.virtual['#mariner/handler']()).toContain('"warm":"render"')
+    expect(warnings).toEqual([])
+    expect(setup(mariner({ warm: 'render' }), false).warnings).toEqual([
+      expect.stringContaining('warm applies to presets whose server listens itself'),
+    ])
+    expect(() => setup(mariner({ warm: 'all' as never }))).toThrow('[mariner] warm: none, modules, render, got "all"')
+  })
+
+  it('warms nothing on a serverless Node preset: the platform owns readiness (no plugin, /ready as /health)', () => {
+    const lambda = setup(mariner({ rootBase: 'cdn', warm: 'modules' }), true, 'aws-lambda')
+    expect(lambda.options.plugins).toEqual([])
+    expect(lambda.options.virtual['#mariner/handler']()).toContain('"warm":"none"')
+    expect(lambda.warnings).toEqual([expect.stringContaining('warm applies to presets whose server listens itself')])
+    for (const preset of ['node-cluster', 'node-middleware', 'bun', 'deno-server']) {
+      expect(setup(mariner({ rootBase: 'cdn' }), preset !== 'deno-server', preset).options.plugins).toEqual([
+        '#mariner/plugin',
+      ])
+    }
+  })
+
+  it('runsAsServer: the presets whose server listens itself, by their runtime', () => {
+    expect(runsAsServer('/n/dist/presets/node/runtime/node-server')).toBe(true)
+    expect(runsAsServer('/n/dist/presets/node/runtime/node-cluster.mjs')).toBe(true)
+    expect(runsAsServer('/n/dist/presets/deno/runtime/deno-server')).toBe(true)
+    expect(runsAsServer('/n/dist/presets/aws-lambda/runtime/aws-lambda')).toBe(false)
+    expect(runsAsServer('/n/dist/presets/vercel/runtime/vercel.{format}')).toBe(false)
+    expect(runsAsServer('/n/dist/presets/standard/runtime/server')).toBe(false)
+    expect(runsAsServer(undefined)).toBe(false)
   })
 
   it('with an origin: bundles no files, only the cargo of a local build (none, and says so, without one)', () => {
@@ -416,7 +485,7 @@ describe('mariner (the module)', () => {
     expect(handler).toMatch(/files, cargo, serverModules, loadRender: \(\) => import\(".*nitro[\\/]render\.mjs"\) \}\)/)
     expect(handler).not.toContain('loadProxy')
     expect(options.virtual['#mariner/middleware']()).toContain(
-      'createMarinerMiddleware({"cors":true,"renderPath":"/_mariner/render"})',
+      'createMarinerMiddleware({"cors":true,"plainPaths":["/_mariner/render","/_mariner/health","/_mariner/ready"]})',
     )
     // Without render or proxy: no server modules, no render part
     const plain = setup(mariner({ dist: 'dist/rendered' }))
@@ -433,7 +502,7 @@ describe('mariner (the module)', () => {
     const handler = options.virtual['#mariner/handler']()
     expect(handler).toContain('"proxy":"http://site.test","serverModulesScope":"all"')
     expect(handler).toMatch(/loadRender: .*render\.mjs.*loadProxy: \(\) => import\(".*nitro[\\/]proxy\.mjs"\)/)
-    expect(options.virtual['#mariner/middleware']()).toContain('createMarinerMiddleware({"cors":true})')
+    expect(options.virtual['#mariner/middleware']()).toContain('createMarinerMiddleware({"cors":true,"plainPaths":')
 
     expect(() => setup(mariner({ proxy: 'http://site.test' }))).toThrow('[mariner] The proxy needs a rootBase')
     expect(() => setup(mariner({ rootBase: 'cdn', proxy: 'http://site.test/shop' }))).toThrow(

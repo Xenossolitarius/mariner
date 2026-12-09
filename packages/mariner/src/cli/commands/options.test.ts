@@ -15,6 +15,8 @@ import {
   parsePort,
   parseThreads,
   parseTimeout,
+  parseWarm,
+  parseWorkers,
   portOption,
   publicUrlOption,
   proxyOptions,
@@ -22,6 +24,8 @@ import {
   SECRET_ENV,
   selectionOptions,
   threadsOption,
+  warmOption,
+  workersOption,
 } from './options'
 
 afterEach(() => {
@@ -245,6 +249,70 @@ describe('sail serve --proxy (server rendering, experimental)', () => {
     })
     process.env.SAIL_PROXY_MODE = 'streamed'
     await expect(parseProxy([])).rejects.toThrow()
+  })
+})
+
+describe('sail serve --workers', () => {
+  const parseWorkersOption = async (argv: string[]) => {
+    const command = new Command('serve')
+      .action(() => {})
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+    workersOption(command)
+    await command.parseAsync(argv, { from: 'user' })
+    return command.opts()
+  }
+
+  it('parseWorkers takes a whole number from 1, or auto (any case)', () => {
+    expect(parseWorkers('4')).toBe(4)
+    expect(parseWorkers(' 1 ')).toBe(1)
+    expect(parseWorkers('auto')).toBe('auto')
+    expect(parseWorkers(' AUTO ')).toBe('auto')
+    for (const value of ['0', '-2', '2.5', 'two', 'all', '']) {
+      expect(() => parseWorkers(value), value).toThrow('Workers is a whole number from 1, or auto (one per core).')
+    }
+  })
+
+  it('is none by default (one process); --workers and SAIL_WORKERS take a count or auto, the flag winning', async () => {
+    expect(await parseWorkersOption([])).toEqual({})
+    expect(await parseWorkersOption(['--workers', '4'])).toEqual({ workers: 4 })
+    expect(await parseWorkersOption(['--workers', 'auto'])).toEqual({ workers: 'auto' })
+    await expect(parseWorkersOption(['--workers', '0'])).rejects.toThrow()
+    process.env.SAIL_WORKERS = 'auto'
+    expect(await parseWorkersOption([])).toEqual({ workers: 'auto' })
+    expect(await parseWorkersOption(['--workers', '2'])).toEqual({ workers: 2 })
+    process.env.SAIL_WORKERS = 'many'
+    await expect(parseWorkersOption([])).rejects.toThrow()
+  })
+})
+
+describe('sail serve --warm', () => {
+  const parseWarmOption = async (argv: string[]) => {
+    const command = new Command('serve')
+      .action(() => {})
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+    warmOption(command)
+    await command.parseAsync(argv, { from: 'user' })
+    return command.opts()
+  }
+
+  it('parseWarm takes none, modules or render (any case)', () => {
+    expect(parseWarm('none')).toBe('none')
+    expect(parseWarm(' Modules ')).toBe('modules')
+    expect(parseWarm('RENDER')).toBe('render')
+    for (const value of ['', 'all', 'module', 'true', '1']) {
+      expect(() => parseWarm(value), value).toThrow('Warm is none, modules or render.')
+    }
+  })
+
+  it("is none by default (the handler's modules); --warm and SAIL_WARM take a level, the flag winning", async () => {
+    expect(await parseWarmOption([])).toEqual({})
+    expect(await parseWarmOption(['--warm', 'render'])).toEqual({ warm: 'render' })
+    await expect(parseWarmOption(['--warm', 'some'])).rejects.toThrow()
+    process.env.SAIL_WARM = 'none'
+    expect(await parseWarmOption([])).toEqual({ warm: 'none' })
+    expect(await parseWarmOption(['--warm', 'modules'])).toEqual({ warm: 'modules' })
   })
 })
 

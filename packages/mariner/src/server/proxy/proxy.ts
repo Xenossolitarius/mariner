@@ -397,6 +397,8 @@ export const createProxy = (context: ProxyContext) => {
     else request.signal.addEventListener('abort', stop, { once: true })
     const source = response.body!.getReader()
     const encoder = new TextEncoder()
+    /** Nothing more goes out: the body ended, failed, or its reader went away (`cancel`: the visitor left) */
+    let closed = false
 
     /** An `ssr` island of the page, from its start tag until it is written */
     type Held = {
@@ -431,7 +433,6 @@ export const createProxy = (context: ProxyContext) => {
         let broken = false
         let idle: (() => void) | undefined
         let callsDone: (() => void) | undefined
-        let closed = false
         /** Any order: the apps whose first call gave its early head (their islands go out once read) */
         const started = new Set<string>()
         /** Any order: early heads not written yet (before the next island, else before the results) */
@@ -568,11 +569,16 @@ export const createProxy = (context: ProxyContext) => {
           const one = calls.get(app)!
           const batch = one.waiting.splice(0)
           one.running = true
-          void call(app, batch).finally(() => {
-            one.running = false
-            if (one.waiting.length > 0) start(app)
-            else if (![...calls.values()].some((other) => other.running)) callsDone?.()
-          })
+          // A call never rejects but by a bug here: it ends the page, never the server (no unhandled rejection)
+          void call(app, batch)
+            .catch((error: unknown) => {
+              console.error(`[mariner] proxy ${url.pathname}: ${app}'s islands could not be written:`, error)
+            })
+            .finally(() => {
+              one.running = false
+              if (one.waiting.length > 0) start(app)
+              else if (![...calls.values()].some((other) => other.running)) callsDone?.()
+            })
         }
 
         /** An `ssr` island read whole: sent to its app's call, or written as the page has it */
@@ -679,19 +685,26 @@ export const createProxy = (context: ProxyContext) => {
                 text = ''
               } else flush()
             }
-            report(url.pathname, failed)
-            closed = true
-            output.close()
+            // A visitor who left (closed by `cancel`) took no island to the browser: nothing to report
+            if (!closed) report(url.pathname, failed)
+            if (!closed) {
+              closed = true
+              output.close()
+            }
           } catch (error) {
-            closed = true
             controller.abort(error)
-            output.error(error)
+            if (!closed) {
+              closed = true
+              output.error(error)
+            }
           } finally {
             request.signal.removeEventListener('abort', stop)
           }
         })()
       },
       cancel: (reason) => {
+        // The stream is closed now: a call that ends later writes nothing (enqueue would throw)
+        closed = true
         controller.abort(reason)
         void source.cancel(reason).catch(() => {})
       },

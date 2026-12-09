@@ -49,12 +49,74 @@ export const SERVE_READY = (
   overrides?: 'on' | 'signed',
   render?: { endpoint: string; secret: boolean },
   proxy?: { origin: string; mode: string; root: string },
+  workers?: number,
+  probes?: { health: string; ready: string; warm: WarmSummary },
 ) =>
   readyBox('Mariner Serve', 'cyan', url, navigators, preview, [
     ...(overrides ? [OVERRIDES_ON(overrides)] : []),
     ...(render ? [RENDER_ON(render.endpoint, render.secret)] : []),
     ...(proxy ? [PROXY_ON(proxy.origin, proxy.mode, proxy.root)] : []),
+    ...(workers ? [WORKERS_ON(workers)] : []),
+    ...(probes ? [PROBES_ON(probes.health, probes.ready), ...WARMED(probes.warm, workers)] : []),
   ])
+
+/** What warming did, as the ready box says it (a cluster: the slowest worker's time, each failure once) */
+export type WarmSummary = {
+  level: string
+  ms: number
+  cargo: number
+  modules: number
+  rendered: number
+  failures: { app: string; what: string; error: string }[]
+}
+
+/** The health and readiness probes (experimental) */
+export const PROBES_ON = (health: string, ready: string) =>
+  `health: GET ${health} (the process answers) · GET ${ready} (warm, not stopping; experimental)`
+
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+
+/** `--warm`: what was imported (and rendered) before ready, and what was left cold */
+export const WARMED = (warm: WarmSummary, workers?: number) => {
+  if (warm.level === 'none')
+    return ['warm: none (--warm none): each module is imported by the first request that needs it']
+  const done = [
+    counted(warm.cargo, 'cargo module'),
+    counted(warm.modules, 'server module'),
+    ...(warm.level === 'render' ? [`${counted(warm.rendered, 'app')} rendered once`] : []),
+  ].join(', ')
+  return [
+    `warm: ${warm.level} in ${warm.ms} ms${workers ? ' (the slowest worker; each warms before it listens)' : ''}: ${done}`,
+    ...warm.failures.map(
+      (failure) =>
+        `warm: ${failure.app ? `${failure.app}'s ${failure.what}` : 'the dist dir'} failed, left cold: ${failure.error}`,
+    ),
+  ]
+}
+
+/** Ctrl+C or SIGTERM without workers */
+export const SERVE_STOPPING =
+  'stopping: /_mariner/ready answers 503, the requests being answered finish (10 s at most); Ctrl+C again to exit now'
+
+/** `sail serve --workers <n>` (n > 1): the processes sharing the port */
+export const WORKERS_ON = (workers: number) =>
+  `workers: ${workers} processes answer the port (node:cluster), each the whole server with its own caches`
+
+/** A worker died: another starts after `delay` ms */
+export const WORKER_RESTART = (pid: number | undefined, how: string | number | null, delay: number) =>
+  `worker ${pid ?? '?'} exited (${typeof how === 'number' ? `code ${how}` : (how ?? 'unknown')}): another starts in ${delay} ms`
+
+/** The worker started in place of one that died listens (warmed first) */
+export const WORKER_REPLACED = (pid: number | undefined, ms?: number) =>
+  `worker ${pid ?? '?'} answers in its place${ms === undefined ? '' : ` (warmed in ${ms} ms first)`}`
+
+/** Workers kept dying */
+export const WORKERS_GAVE_UP = (deaths: number) =>
+  `workers keep exiting (${deaths} times within 30 s): stopping. The lines above say why; run sail serve without --workers to see one process fail`
+
+/** Ctrl+C or SIGTERM with workers */
+export const WORKERS_STOPPING = (workers: number) =>
+  `stopping ${workers} worker${workers === 1 ? '' : 's'}: each finishes the requests it is answering (10 s at most); Ctrl+C again to exit now`
 
 /** `sail serve --proxy`: Mariner in front of the site (server rendering, experimental) */
 export const PROXY_ON = (origin: string, mode: string, root: string) =>

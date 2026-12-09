@@ -11,7 +11,13 @@ import type { CanaryConfig, ReleaseRecord } from '../server/releases/types'
 import { renderOrigin } from '../server/render/page'
 import { previewPanelFile } from '../server/preview/panel-file'
 import { isBuiltCargoName } from '../server/serve/cargo-file'
-import type { MarinerRenderOptions } from '../server/serve/handler'
+import {
+  HEALTH_PATH,
+  READY_PATH,
+  type MarinerRenderOptions,
+  WARM_LEVELS,
+  type WarmLevel,
+} from '../server/serve/handler'
 import { urlBase } from '../server/utils/url'
 import { marinerPackage } from '../utils/package-root'
 import { type CacheRuleLike, cacheKeyOf, type MarinerRouteOptions } from './runtime'
@@ -90,6 +96,15 @@ export type MarinerNitroOptions = {
    * releases)
    */
   serverModules?: 'all' | 'live'
+  /**
+   * Warming (experimental), on the presets whose server listens itself (`node`, `node-cluster`, `node-middleware`,
+   * `bun`, `deno-server`: `runsAsServer`): what the server imports when it starts, before
+   * `/{rootBase}/_mariner/ready` answers 200 (`sail serve --warm`): `modules` (default: every live and canary
+   * release's cargo and, with `render` or `proxy`, server modules), `render` (then each `ssr` app rendered once) or
+   * `none`. Serverless and edge presets warm nothing (`none`): the platform owns readiness there, and `/ready`
+   * answers as `/health`
+   */
+  warm?: WarmLevel
 }
 
 /**
@@ -264,6 +279,17 @@ export const serverModulesSizeWarning = (scanned: ScannedDist, scope: 'all' | 'l
   return `[mariner] The server build bundles ${modules.length} server modules (${mib} MiB before compression)${fewer}. A Workers bundle is limited (3 MiB compressed on the free plan, 10 MiB on a paid one)`
 }
 
+/** The runtimes of the presets whose server listens itself and runs until stopped (`nitro.options.entry`'s name) */
+const SERVER_RUNTIMES = new Set(['node-server', 'node-cluster', 'node-middleware', 'bun', 'deno-server'])
+
+/**
+ * Whether a preset's server listens itself and runs until it is stopped (Node's, its cluster and middleware, Bun's,
+ * Deno's, and the hosts' presets built on them): where warming as it starts and `/ready`'s states mean something. Not
+ * a serverless or edge preset (AWS Lambda, Netlify, Vercel, Workers, …), Node's or not, whose platform owns both
+ */
+export const runsAsServer = (entry: string | undefined) =>
+  !!entry && SERVER_RUNTIMES.has(path.basename(entry).replace(/\.[cm]?[jt]s$/, ''))
+
 /** Whether the server renders (`render` or `proxy`): the server modules go into the build */
 const renders = (options: MarinerNitroOptions) => !!options.render || options.proxy !== undefined
 
@@ -273,8 +299,9 @@ export const routeOptions = (
   {
     rootDir,
     node,
+    server = node,
     cacheDefaults,
-  }: { rootDir: string; node: boolean; cacheDefaults?: CacheRuleLike & Record<string, unknown> },
+  }: { rootDir: string; node: boolean; server?: boolean; cacheDefaults?: CacheRuleLike & Record<string, unknown> },
 ): Omit<MarinerRouteOptions, 'files' | 'cargo' | 'loadPreview' | 'serverModules' | 'loadRender' | 'loadProxy'> => {
   const preview = options.preview && node ? (options.preview === true ? {} : options.preview) : null
   const defaults = Object.fromEntries(
@@ -303,6 +330,8 @@ export const routeOptions = (
     ...(options.render && { render: options.render }),
     ...(options.proxy !== undefined && { proxy: options.proxy }),
     ...(renders(options) && { serverModulesScope: options.serverModules ?? 'all' }),
+    // A server warms as it starts (the plugin); elsewhere each instance's platform owns readiness
+    warm: server ? (options.warm ?? 'modules') : 'none',
   }
 }
 
@@ -391,6 +420,7 @@ const VIRTUAL = {
   serverModules: '#mariner/server-modules',
   handler: '#mariner/handler',
   middleware: '#mariner/middleware',
+  plugin: '#mariner/plugin',
 }
 
 /**
@@ -440,6 +470,15 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
       throw new TypeError(`[mariner] serverModules: all or live, got "${String(options.serverModules)}"`)
     }
     if (options.render && typeof options.render === 'object') renderOrigin(options.render.origin)
+    if (options.warm !== undefined && !WARM_LEVELS.includes(options.warm)) {
+      throw new TypeError(`[mariner] warm: ${WARM_LEVELS.join(', ')}, got "${String(options.warm)}"`)
+    }
+    const server = runsAsServer(nitro.options.entry)
+    if (options.warm !== undefined && options.warm !== 'none' && !server) {
+      nitro.logger.warn(
+        '[mariner] warm applies to presets whose server listens itself (node, node-cluster, bun, deno-server): this one warms nothing and its /_mariner/ready answers as /health (the platform owns readiness)',
+      )
+    }
     if (options.preview && !nitro.options.node) {
       nitro.logger.warn('[mariner] preview needs a Node preset (it reads the host template from disk): left out')
     }
@@ -497,7 +536,12 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
     nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, dir())
     if (rendering) nitro.options.virtual[VIRTUAL.serverModules] = () => serverModulesModule(distDir, dir())
     nitro.options.virtual[VIRTUAL.handler] = () => {
-      const route = routeOptions(options, { rootDir: nitro.options.rootDir, node: nitro.options.node, cacheDefaults })
+      const route = routeOptions(options, {
+        rootDir: nitro.options.rootDir,
+        node: nitro.options.node,
+        server,
+        cacheDefaults,
+      })
       // The preview pages' module only where they run (a Node preset): no other build has it. The render service's
       // and the proxy's only where they are asked for
       const loads = [
@@ -514,10 +558,14 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         '',
       ].join('\n')
     }
-    // The render endpoint is a backend's call: no CORS, its answers its own
+    // The render endpoint is a backend's call and the probes a load balancer's: no CORS, their answers their own
     const middleware = {
       cors: options.cors !== false,
-      ...(options.render && { renderPath: `${base}/${MARINER_DIR}/render` }),
+      plainPaths: [
+        ...(options.render ? [`${base}/${MARINER_DIR}/render`] : []),
+        `${base}/${MARINER_DIR}/${HEALTH_PATH}`,
+        `${base}/${MARINER_DIR}/${READY_PATH}`,
+      ],
     }
     nitro.options.virtual[VIRTUAL.middleware] = () =>
       [
@@ -525,6 +573,18 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         `export default createMarinerMiddleware(${JSON.stringify(middleware)})`,
         '',
       ].join('\n')
+
+    // A server: the handler made (and warming) when the server starts, `/ready` stopping from the stop signal
+    if (server) {
+      nitro.options.virtual[VIRTUAL.plugin] = () =>
+        [
+          `import { createMarinerPlugin } from ${runtime}`,
+          `import route from ${JSON.stringify(VIRTUAL.handler)}`,
+          `export default createMarinerPlugin(route)`,
+          '',
+        ].join('\n')
+      nitro.options.plugins.push(VIRTUAL.plugin)
+    }
 
     nitro.options.handlers.push(
       { route, handler: VIRTUAL.middleware, middleware: true },

@@ -612,12 +612,76 @@ export const createRenderService = (options: RenderServiceOptions) => {
     )
   }
 
+  /**
+   * Warming (the serve handler's `warm`): imports the server module of every app's live release and of its canary,
+   * so the first page view renders with them loaded; with `render`, then renders each `ssr` app whose module loaded
+   * once with empty props, in one call (its cargo runs once). A failure leaves that app cold and is reported
+   */
+  const warm = async ({ render = false }: { render?: boolean } = {}): Promise<ServiceWarm> => {
+    const current = await options.state()
+    const failures: ServiceWarm['failures'] = []
+    const warmApps: string[] = []
+    let imported = 0
+    await Promise.all(
+      [...current.apps].map(async ([app, served]) => {
+        // The live release's manifest (a dir without records: the live manifest) and the canary's
+        const live = served.records.size === 0 ? served.manifest : served.records.get(served.live ?? '')?.manifest
+        const canary = canaryOn(served) ? served.records.get(served.canary!.release)?.manifest : undefined
+        const servers = new Set([live, canary].flatMap((manifest) => manifest?.ssr?.server ?? []))
+        if (servers.size === 0) return
+        let ok = false
+        for (const server of servers) {
+          try {
+            const file = insideDist(app, server)
+            const info = file ? await options.files.stat(file) : null
+            if (!file || !info) throw new Error(`${server} is not in the dist dir`)
+            const loaded = await loadModule(file, info)
+            if (typeof loaded?.navigator?.render !== 'function') throw new Error(NO_RENDER(app))
+            imported++
+            ok = true
+          } catch (error) {
+            failures.push({ app, what: 'module', error: describeError(error) })
+          }
+        }
+        if (ok) warmApps.push(app)
+      }),
+    )
+    let rendered = 0
+    if (render && warmApps.length > 0) {
+      warmApps.sort()
+      try {
+        const result = await renderIslands(
+          { islands: warmApps.map((app) => ({ app, props: {}, id: `mariner-warm-${app}` })) },
+          { timeout: WARM_RENDER_TIMEOUT },
+        )
+        for (const island of result.islands) {
+          if (island.error === undefined) rendered++
+          else failures.push({ app: island.app, what: 'render', error: island.error })
+        }
+      } catch (error) {
+        for (const app of warmApps) failures.push({ app, what: 'render', error: describeError(error) })
+      }
+    }
+    return { modules: imported, rendered, failures }
+  }
+
   return {
     renderIslands,
     renderIslandsStream,
+    warm,
     /** Forgets the server modules it imported (a new call imports them again) */
     close: () => modules.clear(),
   }
+}
+
+/** How long warming's render of each `ssr` app may take, in ms (a first render compiles the app's code) */
+export const WARM_RENDER_TIMEOUT = 30_000
+
+/** What the service's `warm` did: the server modules it imported, the apps it rendered, what failed */
+export type ServiceWarm = {
+  modules: number
+  rendered: number
+  failures: { app: string; what: 'module' | 'render'; error: string }[]
 }
 
 export type RenderService = ReturnType<typeof createRenderService>

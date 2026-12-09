@@ -403,6 +403,95 @@ describe('mariner-fe/nitro with proxy and render — the node preset, run', () =
     expect(result.islands[1]!.html).toMatch(/plain-release v[12]/)
     expect(serverOutput).not.toContain('SAIL_RENDER_SECRET is not set')
   })
+
+  it('answers /_mariner/health and /_mariner/ready itself: no CORS, no-store, never the site; ready once warmed', async () => {
+    const asked = siteRequests.length
+    const health = await get(`/${ROOT_BASE}/_mariner/health`, { headers: { Origin: 'https://host.test' } })
+    expect(health.status).toBe(200)
+    expect(await health.json()).toEqual({ status: 'ok' })
+    expect(health.headers.get('cache-control')).toBe('no-store')
+    expect(health.headers.get('access-control-allow-origin')).toBeNull()
+    // A Node preset warms the server modules and cargo as it starts (the plugin): ready once that finished
+    let ready = await get(`/${ROOT_BASE}/_mariner/ready`)
+    for (let tries = 0; ready.status === 503 && tries < 100; tries++) {
+      expect(await ready.json()).toEqual({ status: 'warming' })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      ready = await get(`/${ROOT_BASE}/_mariner/ready`)
+    }
+    expect(ready.status).toBe(200)
+    expect(await ready.json()).toEqual({ status: 'ready' })
+    expect(ready.headers.get('access-control-allow-origin')).toBeNull()
+    const head = await get(`/${ROOT_BASE}/_mariner/ready`, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(await head.text()).toBe('')
+    const posted = await get(`/${ROOT_BASE}/_mariner/health`, { method: 'POST' })
+    expect(posted.status).toBe(405)
+    expect(posted.headers.get('allow')).toBe('GET, HEAD')
+    expect(siteRequests.length).toBe(asked)
+  })
+})
+
+describe('mariner-fe/nitro with proxy and render — the node-cluster preset, run with two workers', () => {
+  /** A page on a connection of its own: the cluster hands each new connection to the next worker */
+  const page = () =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const outgoing = http.request(`${origin}/`, { agent: false, timeout: 10_000 }, (response) => {
+        let body = ''
+        response.setEncoding('utf-8')
+        response.on('data', (chunk: string) => (body += chunk))
+        response.once('end', () => resolve({ status: response.statusCode ?? 0, body }))
+      })
+      outgoing.once('timeout', () => outgoing.destroy(new Error('no answer')))
+      outgoing.once('error', reject)
+      outgoing.end()
+    })
+
+  beforeAll(async () => {
+    nitroBuild('node-cluster')
+    serverOutput = ''
+    const port = await freePort()
+    origin = `http://127.0.0.1:${port}`
+    // Nitro's primary (index.mjs) forks NITRO_CLUSTER_WORKERS processes, each importing worker.mjs: the module's
+    // handler, its render service and its proxy, all of each worker's own
+    server = spawn(process.execPath, ['.output/server/index.mjs'], {
+      cwd: workspace,
+      env: { ...ENV, PORT: String(port), HOST: '127.0.0.1', SAIL_RENDER_SECRET: SECRET, NITRO_CLUSTER_WORKERS: '2' },
+    })
+    const read = (chunk: Buffer) => {
+      serverOutput += chunk.toString()
+    }
+    server.stdout!.on('data', read)
+    server.stderr!.on('data', read)
+    for (let tries = 0; !(serverOutput.includes('Worker #1') && serverOutput.includes('Worker #2')); tries++) {
+      if (server.exitCode !== null) throw new Error(`the server exited (${server.exitCode}):\n${serverOutput}`)
+      if (tries > 200) throw new Error(`the workers did not start:\n${serverOutput}`)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  }, 180_000)
+
+  afterAll(stopServer, 30_000)
+
+  it("renders a site's page in each worker, and stops on SIGTERM", async () => {
+    expect(fs.existsSync(path.join(workspace, '.output/server/worker.mjs'))).toBe(true)
+    let answered = false
+    for (let tries = 0; !answered && tries < 100; tries++) {
+      answered = await page().then(
+        (answer) => answer.status === 200,
+        () => false,
+      )
+      if (!answered) await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    // Four connections: two for each worker, each rendering the islands in place
+    for (let i = 0; i < 4; i++) {
+      const answer = await page()
+      expect(answer.status).toBe(200)
+      expect(answer.body).toMatch(/<p class="greeting"[^>]*>runtime cargo Ada<\/p>/)
+      expect(answer.body).toMatch(/<p class="plain">plain-release v[12] &lt;b&gt;<\/p>/)
+    }
+    const exited = new Promise<number | null>((resolve) => server!.once('exit', (code) => resolve(code)))
+    server!.kill('SIGTERM')
+    expect(await exited).toBe(0)
+  }, 60_000)
 })
 
 describe('mariner-fe/nitro with proxy and render — edge presets, built', () => {
@@ -454,8 +543,10 @@ console.log(JSON.stringify(results))
           body: JSON.stringify({ islands: [{ app: 'plain-app', props: { title: 'edge' } }] }),
         },
       ],
+      [`/${ROOT_BASE}/_mariner/health`, {}],
+      [`/${ROOT_BASE}/_mariner/ready`, {}],
     ]
-    const [page, data, map, rendered] = JSON.parse(
+    const [page, data, map, rendered, health, ready] = JSON.parse(
       (await runAsync([path.join(workspace, 'run-worker.mjs'), path.join(dir, 'index.mjs'), JSON.stringify(requests)]))
         .trim()
         .split('\n')
@@ -469,6 +560,9 @@ console.log(JSON.stringify(results))
     expect(map!.status).toBe(200)
     expect(rendered!.status).toBe(200)
     expect(JSON.parse(rendered!.body).islands[0].html).toMatch(/plain-release v[12] edge/)
+    // A serverless preset warms nothing: the platform owns readiness, so /ready says what /health says
+    expect([health!.status, JSON.parse(health!.body)]).toEqual([200, { status: 'ok' }])
+    expect([ready!.status, JSON.parse(ready!.body)]).toEqual([200, { status: 'ready' }])
   })
 
   it('deno-server: builds, with the server modules and the proxy', () => {

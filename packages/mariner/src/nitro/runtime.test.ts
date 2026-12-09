@@ -6,6 +6,7 @@ import {
   bundledServerModules,
   cacheKeyOf,
   createMarinerMiddleware,
+  createMarinerPlugin,
   createMarinerRoute,
   type MarinerRouteOptions,
   type NitroEventLike,
@@ -218,6 +219,44 @@ const renderCall = (body: unknown, headers: Record<string, string> = {}) =>
     body: JSON.stringify(body),
   })
 
+describe('createMarinerPlugin (Node presets)', () => {
+  it('starts the handler when the server starts: warming, then ready; stopping from the stop signal and the close hook', async () => {
+    const route = createMarinerRoute({ files: FILES, cargo: CARGO, warm: 'modules' })
+    const hooks: (() => void)[] = []
+    const before = { SIGTERM: process.listeners('SIGTERM'), SIGINT: process.listeners('SIGINT') }
+    // Another listener answers the signal (srvx's graceful shutdown): the plugin's only says stopping
+    const graceful = () => {}
+    process.on('SIGTERM', graceful)
+    try {
+      createMarinerPlugin(route)({ hooks: { hook: (_name, fn) => hooks.push(fn) } })
+      const handler = route.start()
+      expect(route.start()).toBe(handler)
+      expect((await handler.warmed).cargo).toBe(1)
+      const ready = () => route(eventOf(new Request('http://localhost/_mariner/ready')))
+      expect(await (await ready()).json()).toEqual({ status: 'ready' })
+      process.emit('SIGTERM')
+      const stopping = await ready()
+      expect(stopping.status).toBe(503)
+      expect(await stopping.json()).toEqual({ status: 'stopping' })
+      expect(hooks).toHaveLength(1)
+    } finally {
+      for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+        for (const listener of process.listeners(signal)) {
+          if (!before[signal].includes(listener)) process.removeListener(signal, listener)
+        }
+      }
+    }
+  })
+
+  it('a route without the plugin makes its handler on the first request and warms nothing unless told', async () => {
+    const route = createMarinerRoute({ files: FILES, cargo: CARGO })
+    expect(await (await route(eventOf(new Request('http://localhost/_mariner/ready')))).json()).toEqual({
+      status: 'ready',
+    })
+    expect(await route.start().warmed).toMatchObject({ level: 'none', cargo: 0 })
+  })
+})
+
 describe('bundledServerModules', () => {
   it('imports a bundled server module; one the build left out is an error naming why', async () => {
     const load = bundledServerModules(SERVER_MODULES)
@@ -306,8 +345,12 @@ describe('createMarinerRoute, rendering', () => {
 })
 
 describe('createMarinerMiddleware', () => {
-  it('leaves the render endpoint alone: no preflight, no CORS, nothing kept', async () => {
-    const middleware = createMarinerMiddleware({ renderPath: '/cdn/_mariner/render' })
+  it('leaves the render endpoint and the probes alone: no preflight, no CORS, nothing kept', async () => {
+    const middleware = createMarinerMiddleware({ plainPaths: ['/cdn/_mariner/render', '/cdn/_mariner/ready'] })
+    const probe = eventOf(new Request('http://localhost/cdn/_mariner/ready', { headers: { Origin: 'https://a.test' } }))
+    const ready = (await middleware(probe, () => new Response('{"status":"ready"}'))) as Response
+    expect(ready.headers.get('access-control-allow-origin')).toBeNull()
+    expect(probe.context.marinerRequest).toBeUndefined()
     const preflight = new Request('http://localhost/cdn/_mariner/render', {
       method: 'OPTIONS',
       headers: { Origin: 'https://evil.test', 'Access-Control-Request-Method': 'POST' },

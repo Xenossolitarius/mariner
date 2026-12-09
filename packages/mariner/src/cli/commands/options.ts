@@ -34,6 +34,10 @@ export const ENV = {
   proxyMode: 'SAIL_PROXY_MODE',
   /** `--proxy-base`: the pages' Helm base */
   proxyBase: 'SAIL_PROXY_BASE',
+  /** `sail serve --workers`: how many processes serve the port (`auto`: one per core) */
+  workers: 'SAIL_WORKERS',
+  /** `sail serve --warm`: what the server imports before `/_mariner/ready` says ready (`none`, `modules`, `render`) */
+  warm: 'SAIL_WARM',
   /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
   overrideSecret: 'SAIL_OVERRIDE_SECRET',
   /** Not an option's default: the secret callers of `sail serve --render`'s endpoint send (`Authorization: Bearer`) */
@@ -80,6 +84,20 @@ export const parseThreads = (value: string) => {
   const threads = Number(value.trim())
   if (!/^\d+$/.test(value.trim()) || threads < 1) throw new InvalidArgumentError('Threads is a whole number from 1.')
   return threads
+}
+
+/**
+ * `--workers` (and `SAIL_WORKERS`): a whole number from 1, or `auto` (one per core the process may use:
+ * `os.availableParallelism()`, resolved when the server starts)
+ */
+export const parseWorkers = (value: string): number | 'auto' => {
+  const trimmed = value.trim()
+  if (/^auto$/i.test(trimmed)) return 'auto'
+  const workers = Number(trimmed)
+  if (!/^\d+$/.test(trimmed) || workers < 1) {
+    throw new InvalidArgumentError('Workers is a whole number from 1, or auto (one per core).')
+  }
+  return workers
 }
 
 /** `--navigator app1,app2`, also repeated (`-n app1 -n app2`): the names, each once */
@@ -218,6 +236,41 @@ export const renderOptions = (command: Command) =>
         .env(ENV.renderTimeout)
         .argParser(parseTimeout),
     )
+
+/**
+ * `--warm` (and `SAIL_WARM`): `none`, `modules` or `render`, in any case (the handler's `WarmLevel`; spelled out here so
+ * the CLI's startup code does not load the handler)
+ */
+export const parseWarm = (value: string): 'none' | 'modules' | 'render' => {
+  const level = value.trim().toLowerCase()
+  if (level === 'none' || level === 'modules' || level === 'render') return level
+  throw new InvalidArgumentError('Warm is none, modules or render.')
+}
+
+/** `sail serve --warm <level>`: what each process imports before `/_mariner/ready` says ready */
+export const warmOption = (command: Command) =>
+  command.addOption(
+    new Option(
+      '--warm <level>',
+      "Before /_mariner/ready says ready: modules (default: every live and canary release's cargo and server modules imported), render (each ssr app also rendered once, its cargo run once) or none",
+    )
+      .env(ENV.warm)
+      .argParser(parseWarm),
+  )
+
+/**
+ * `sail serve --workers <n>`: n processes answer the port (node:cluster), each with the whole server; none, or 1, is
+ * one process, as without it
+ */
+export const workersOption = (command: Command) =>
+  command.addOption(
+    new Option(
+      '--workers <n>',
+      'Processes serving the port, each the whole server (node:cluster; auto: one per core; default 1: this process alone)',
+    )
+      .env(ENV.workers)
+      .argParser(parseWorkers),
+  )
 
 /** `--proxy-base` (and `SAIL_PROXY_BASE`): a path from the site's root (`/shop`), its trailing slash dropped */
 export const parsePageBase = (value: string) => {

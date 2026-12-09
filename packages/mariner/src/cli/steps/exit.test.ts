@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { exit, onExit } from './exit'
+import { exit, onExit, onInterrupt } from './exit'
 
 describe('exit', () => {
   it('logs exiting message and calls process.exit', () => {
@@ -33,6 +33,30 @@ describe('exit', () => {
 
     expect(order).toEqual(['restore terminal', 'exiting', 'exiting'])
     expect(removed).not.toHaveBeenCalled()
+    expect(exitSpy).toHaveBeenCalledTimes(2)
+    logSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+
+  it('hands the first Ctrl+C to a graceful stop, and exits at once on the second', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    const stop = vi.fn()
+    onInterrupt(stop)
+
+    exit()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(exitSpy).not.toHaveBeenCalled()
+
+    exit()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(exitSpy).toHaveBeenCalledTimes(1)
+
+    // Removed before it ran: Ctrl+C exits as before
+    const other = vi.fn()
+    onInterrupt(other)()
+    exit()
+    expect(other).not.toHaveBeenCalled()
     expect(exitSpy).toHaveBeenCalledTimes(2)
     logSpy.mockRestore()
     exitSpy.mockRestore()

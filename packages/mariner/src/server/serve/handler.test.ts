@@ -3,7 +3,14 @@ import { CARGO_INLINE_LINE } from '../../constants'
 import { contentTag } from '../utils/sha256'
 import type { CargoModule } from './cargo-cache'
 import { type BundledFile, bundledFiles, type MarinerFiles } from './files'
-import { CACHE_IMMUTABLE, createHandler, type MarinerCacheKey, type MarinerHandlerOptions } from './handler'
+import {
+  CACHE_IMMUTABLE,
+  createHandler,
+  type MarinerCacheKey,
+  type MarinerHandler,
+  type MarinerHandlerOptions,
+} from './handler'
+import type { ServerModule } from '../render/service'
 import { createNamesOnlyImportMapScript } from '../import-map/scripts'
 import { hasOverlay } from '../import-map/overlay'
 import { renderScope } from '../render/scope'
@@ -115,6 +122,8 @@ const handlerOf = (options: Partial<MarinerHandlerOptions> = {}, files: MarinerF
         return modules[file]
       },
       releaseTtl: 0,
+      // What the tests count is loaded on first use: warming (its own tests below) would load it at creation
+      warm: 'none',
       ...options,
     },
     RENDER_PART,
@@ -381,6 +390,7 @@ describe('createHandler over bundled files', () => {
       },
       releaseTtl: 0,
       overrides: true,
+      warm: 'none',
     })
     const get = (url: string, headers: Record<string, string> = {}) =>
       handler(new Request(`http://localhost${url}`, { headers }))
@@ -569,6 +579,7 @@ describe('createHandler over bundled files', () => {
       },
       releaseTtl: 0,
       overrides: true,
+      warm: 'none',
     })
     const get = (url: string, headers: Record<string, string> = {}) =>
       handler(new Request(`http://localhost${url}`, { headers }))
@@ -631,6 +642,11 @@ describe('createHandler over bundled files', () => {
     expect((await get('/app1/chunk-Ab12.js')).status).toBe(500)
     expect(error).toHaveBeenCalledOnce()
     expect((await get('/app1/navigator.js')).status).toBe(200)
+    // A client that went away: the same 500 (to no one), no line
+    const left = new AbortController()
+    left.abort()
+    expect((await get('/app1/chunk-Ab12.js', {}, { signal: left.signal })).status).toBe(500)
+    expect(error).toHaveBeenCalledOnce()
   })
 })
 
@@ -955,6 +971,51 @@ describe('createHandler: the render endpoint (server rendering, experimental)', 
     ])
   })
 
+  it('warms before /ready says ready: the live and canary cargo imported (not run), the server modules; render: each ssr app rendered once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { handler, get, runs, loads } = renderHandler({ warm: 'modules' })
+      const report = await handler.warmed
+      expect(report).toMatchObject({ level: 'modules', cargo: 3, modules: 1, rendered: 0, failures: [] })
+      // app1's live cargo, app2's live one and its canary's (v1): imported, none run; the server module imported
+      expect([...loads].sort()).toEqual(['_releases/app2/v1/cargo.js', 'app1/cargo.js', 'app2/cargo.js'])
+      expect(runs).toEqual([])
+      expect(imported).toEqual(['app1/server-Ss11Ss11.mjs'])
+      expect((await get('/_mariner/ready')).status).toBe(200)
+      // The first request imports nothing more
+      expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'app1 live' })
+      expect(loads).toHaveLength(3)
+
+      imported.length = 0
+      const rendering = renderHandler({ warm: 'render' })
+      expect(await rendering.handler.warmed).toMatchObject({ level: 'render', modules: 1, rendered: 1, failures: [] })
+      // The render ran app1's cargo once
+      expect(rendering.runs).toEqual(['app1 live'])
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a module or cargo that fails is logged and left cold; warming still ends, /ready says ready', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const failing = async (file: string): Promise<ServerModule> => {
+        imported.push(file)
+        throw new Error('no such module')
+      }
+      const { handler, get } = renderHandler({ warm: 'render', serverModules: failing })
+      const report = await handler.warmed
+      expect(report.modules).toBe(0)
+      expect(report.rendered).toBe(0)
+      expect(report.failures).toEqual([{ app: 'app1', what: 'module', error: 'no such module' }])
+      expect(warn).toHaveBeenCalledWith("[mariner] warming app1's module: no such module (left cold)")
+      expect((await get('/_mariner/ready')).status).toBe(200)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('needs the render part (createMarinerHandler gives it, the Nitro module does not), a server module loader and an origin', () => {
     const files = bundledFiles(table(RENDER_DIST))
     expect(() => createHandler({ files, render: true, serverModules })).toThrow(
@@ -968,5 +1029,119 @@ describe('createHandler: the render endpoint (server rendering, experimental)', 
     ).toThrow('origin: an origin has no path')
     // Without the endpoint, neither is needed (the preview pages render nothing on the server then)
     expect(() => createHandler({ files })).not.toThrow()
+  })
+})
+
+describe('createHandler: health and readiness (experimental)', () => {
+  /** A cargo loader that waits for `release()`: warming holds until then */
+  const held = () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { modules } = cargoTable()
+    const cargo = async (file: string) => {
+      await gate
+      if (!Object.hasOwn(modules, file)) throw new Error(`${file} is not bundled`)
+      return modules[file]
+    }
+    return { cargo, release }
+  }
+  const probe = (handler: MarinerHandler, path: string, method = 'GET') =>
+    handler(new Request(`http://localhost${path}`, { method, headers: { Origin: 'https://shop.test' } }))
+
+  it('health: 200 whenever the process answers; ready: 503 warming, then 200, then 503 stopping', async () => {
+    const { cargo, release } = held()
+    const handler = createHandler({ files: bundledFiles(table(DIST)), cargo, rootBase: 'cdn', releaseTtl: 0 })
+    const health = await probe(handler, '/cdn/_mariner/health')
+    expect(health.status).toBe(200)
+    expect(await health.json()).toEqual({ status: 'ok' })
+    expect(health.headers.get('cache-control')).toBe('no-store')
+    expect(health.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    // No CORS: a probe is no browser's
+    expect(health.headers.get('access-control-allow-origin')).toBeNull()
+
+    const warming = await probe(handler, '/cdn/_mariner/ready')
+    expect(warming.status).toBe(503)
+    expect(await warming.json()).toEqual({ status: 'warming' })
+    expect(warming.headers.get('retry-after')).toBe('1')
+    expect(warming.headers.get('cache-control')).toBe('no-store')
+    // Asking does no work: still warming, the cargo still held
+    expect((await probe(handler, '/cdn/_mariner/ready')).status).toBe(503)
+
+    release()
+    expect((await handler.warmed).cargo).toBe(3)
+    const ready = await probe(handler, '/cdn/_mariner/ready')
+    expect(ready.status).toBe(200)
+    expect(await ready.json()).toEqual({ status: 'ready' })
+    expect(ready.headers.get('retry-after')).toBeNull()
+
+    handler.stopping()
+    const stopping = await probe(handler, '/cdn/_mariner/ready')
+    expect(stopping.status).toBe(503)
+    expect(await stopping.json()).toEqual({ status: 'stopping' })
+    expect(stopping.headers.get('retry-after')).toBe('1')
+    expect((await probe(handler, '/cdn/_mariner/health')).status).toBe(200)
+  })
+
+  it('HEAD has no body; another method is 405 with Allow: GET, HEAD; only the exact paths', async () => {
+    const handler = createHandler({ files: bundledFiles(table(DIST)), cargo: held().cargo, warm: 'none' })
+    const head = await probe(handler, '/_mariner/ready', 'HEAD')
+    expect(head.status).toBe(200)
+    expect(await head.text()).toBe('')
+    for (const path of ['/_mariner/health', '/_mariner/ready']) {
+      for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+        const refused = await probe(handler, path, method)
+        expect(refused.status).toBe(405)
+        expect(refused.headers.get('allow')).toBe('GET, HEAD')
+        expect(refused.headers.get('cache-control')).toBe('no-store')
+      }
+    }
+    expect((await probe(handler, '/_mariner/ready/')).status).toBe(404)
+    expect((await probe(handler, '/_mariner/healthz')).status).toBe(404)
+  })
+
+  it('none: ready at once; a dist dir it cannot read: noted, ready anyway', async () => {
+    const none = createHandler({ files: bundledFiles(table(DIST)), cargo: held().cargo, warm: 'none' })
+    expect((await probe(none, '/_mariner/ready')).status).toBe(200)
+    expect(await none.warmed).toEqual({ level: 'none', ms: 0, cargo: 0, modules: 0, rendered: 0, failures: [] })
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const broken: MarinerFiles = {
+        read: () => Promise.reject(new Error('disk gone')),
+        stat: () => Promise.reject(new Error('disk gone')),
+        list: () => Promise.reject(new Error('disk gone')),
+      }
+      const handler = createHandler({ files: broken, cargo: held().cargo })
+      expect((await handler.warmed).failures).toEqual([{ app: '', what: 'state', error: 'disk gone' }])
+      expect((await probe(handler, '/_mariner/ready')).status).toBe(200)
+      expect(warn).toHaveBeenCalledWith('[mariner] warming the dist dir: disk gone (left cold)')
+    } finally {
+      warn.mockRestore()
+    }
+    expect(() => createHandler({ files: bundledFiles(table(DIST)), warm: 'all' as 'none' })).toThrow(
+      'warm is one of none, modules, render, not all',
+    )
+  })
+
+  it('answers before the proxy: the site never sees a probe', async () => {
+    const site = vi.fn(async () => new Response('site'))
+    const handler = createHandler(
+      {
+        files: bundledFiles(table(DIST)),
+        cargo: held().cargo,
+        rootBase: 'mfe',
+        warm: 'none',
+        serverModules: () => Promise.reject(new Error('none')),
+        proxy: { origin: 'http://site.test', fetch: site },
+      },
+      { ...RENDER_PART, proxy: () => import('../proxy/handler-part') },
+    )
+    expect(await (await probe(handler, '/mfe/_mariner/health')).json()).toEqual({ status: 'ok' })
+    expect(await (await probe(handler, '/mfe/_mariner/ready')).json()).toEqual({ status: 'ready' })
+    expect(site).not.toHaveBeenCalled()
+    // The site's own /health is the site's
+    expect(await (await probe(handler, '/health')).text()).toBe('site')
   })
 })
