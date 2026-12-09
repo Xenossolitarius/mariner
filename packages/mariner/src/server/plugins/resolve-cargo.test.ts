@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import type { Plugin } from 'vite'
-import { resolveCargo } from './resolve-cargo'
+import { TOP_LEVEL_CARGO } from '../render/top-level'
+import { type CargoResult, resolveCargo } from './resolve-cargo'
 import fs from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -412,6 +413,206 @@ describe('resolveCargo', () => {
       const result = transform(plugin, 'useCargo()', path.join(dirs.normal, 'nav.ts'))
 
       expect(result.code).toContain(`root=${encodeURIComponent(dirs.normal)}`)
+    })
+  })
+
+  describe('server rendering', () => {
+    /** A cargo module's code as an ES module, its imports given as `{ specifier: data: URL }` */
+    const evaluate = async (code: string) =>
+      (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)) as { default: unknown }
+    const RENDER = Symbol.for('mariner.render')
+    const host = globalThis as unknown as Record<symbol, unknown>
+
+    it('makes useCargo() a call in a server build, so each render reads its own page view', () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', server: true })
+      const result = transform(plugin, 'const a = useCargo()\nconst b = useCargo<T>()', path.join(dirs.runtime, 'a.ts'))
+      expect(result.code).toContain('const a = __mariner_cargo__()\nconst b = __mariner_cargo__()')
+      // The browser build keeps the value
+      const browser = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime' })
+      expect(transform(browser, 'const a = useCargo()', path.join(dirs.runtime, 'a.ts')).code).toMatch(
+        /\nconst a = __mariner_cargo__$/,
+      )
+    })
+
+    it("reads the page view's cargo of the app (runRender's scope), null outside one, never running the cargo", async () => {
+      for (const mode of ['runtime', 'inline'] as const) {
+        const root = mode === 'runtime' ? dirs.runtime : dirs.inline
+        const plugin = resolveCargo({ projects: [makeProject(root)], cargo: mode, server: true })
+        const { code } = await load(plugin, moduleId(root))
+        const read = (await evaluate(code!)).default as () => unknown
+        expect(read()).toBeNull()
+        const app = path.basename(root)
+        host[RENDER] = { protocol: 1, scope: () => ({ cargo: { [app]: { from: 'the page' }, other: 1 } }) }
+        try {
+          expect(read()).toEqual({ from: 'the page' })
+          host[RENDER] = { protocol: 1, scope: () => ({ cargo: { other: 1 } }) }
+          expect(read()).toBeNull()
+        } finally {
+          delete host[RENDER]
+        }
+      }
+    })
+
+    it('shares one run of build cargo between the server and browser builds: the same data in both', async () => {
+      const runs = new Map<string, CargoResult>()
+      const onRun = vi.fn()
+      const server = resolveCargo({ projects: [makeProject(dirs.normal)], server: true, runs, onRun })
+      const read = (await evaluate((await load(server, moduleId(dirs.normal))).code!)).default as () => unknown
+      expect(read()).toEqual({ hello: 'world', num: 42 })
+      expect(runs.get('normal')?.data).toEqual({ hello: 'world', num: 42 })
+      // The browser build takes that run (a changed one shows it is not run again)
+      runs.set('normal', { ...runs.get('normal')!, data: { the: 'same run' } })
+      const browser = resolveCargo({ projects: [makeProject(dirs.normal)], runs, onRun, rendered: ['normal'] })
+      expect((await load(browser, moduleId(dirs.normal))).code).toBe('export default {"the":"same run"}')
+      expect(onRun).toHaveBeenCalledTimes(1)
+    })
+
+    it("reads the page's embedded cargo first in an ssr app's browser build, else the mode's delivery", async () => {
+      const runtime = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', rendered: ['runtime'] })
+      const code = (await load(runtime, moduleId(dirs.runtime))).code!
+      expect(code).toContain('script[type=\\"application/json\\"][data-mariner=\\"cargo\\"][data-app=\\"runtime\\"]')
+      // cargo-data.js only without it: a dynamic import (top-level await), never a static one
+      expect(code).toContain(`(await import("${CARGO_DATA_PREFIX}runtime")).default`)
+      expect(code).not.toMatch(/^import|export \{ default \} from/m)
+      const fetched = `data:text/javascript,export default ${encodeURIComponent('{"from":"cargo-data.js"}')}`
+      const module = code.replace(`${CARGO_DATA_PREFIX}runtime`, fetched)
+      const documentOf = (text: string | null) => ({
+        querySelector: (selector: string) =>
+          text !== null && selector.includes('"runtime"') ? { textContent: text } : null,
+      })
+      const page = globalThis as { document?: unknown }
+      try {
+        page.document = documentOf('{"from":"the page"}')
+        expect((await evaluate(module)).default).toEqual({ from: 'the page' })
+        page.document = documentOf(null)
+        expect((await evaluate(`${module}\n// again`)).default).toEqual({ from: 'cargo-data.js' })
+        // JSON that does not parse: null, as a failed cargo (said on the console)
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        page.document = documentOf('{ not json')
+        expect((await evaluate(`${module}\n// broken`)).default).toBeNull()
+        expect(error).toHaveBeenCalledWith("[mariner] runtime: the page's cargo is not JSON", expect.any(SyntaxError))
+        error.mockRestore()
+      } finally {
+        delete page.document
+      }
+      const inline = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline', rendered: ['inline'] })
+      expect((await load(inline, moduleId(dirs.inline))).code).toContain(`} else data = ${CARGO_INLINE_NAME}\n`)
+      // An app that is not rendered on the server: as before
+      const plain = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline', rendered: ['other'] })
+      expect((await load(plain, moduleId(dirs.inline))).code).toBe(`export default ${CARGO_INLINE_NAME}`)
+    })
+
+    it('has no inline constant in a server build: the navigator is left to Vite', async () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline', server: true })
+      const navigator = fs.realpathSync(path.join(dirs.inline, 'navigator.ts')).replaceAll('\\', '/')
+      expect((await load(plugin, navigator)).code).toBe(filteredOut)
+    })
+
+    it('warns about a top-level useCargo() in a server build with per-request cargo (ssr-cargo), not in a function', async () => {
+      const onWarning = vi.fn()
+      const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', server: true, onWarning })
+      await (plugin.buildStart as () => Promise<void>).call({})
+      const file = path.join(dirs.runtime, 'src/app.ts')
+      transform(plugin, 'const top = useCargo<{ a: 1 }>()\nexport const read = () => useCargo()', file)
+      transform(plugin, 'export function setup() { return useCargo() }\nclass A { m() { return useCargo() } }', file)
+      expect(onWarning.mock.calls).toEqual([[{ app: 'runtime', message: TOP_LEVEL_CARGO('src/app.ts', 1, 'runtime') }]])
+      expect(TOP_LEVEL_CARGO('src/app.ts', 2, 'inline')).toBe(
+        'src/app.ts calls useCargo() 2 times outside a function: the server module runs it once per process, not per page view, so it gets null there (inline cargo). Call it in the component (a setup, a render)',
+      )
+      // Build cargo is the same in every render: no warning; without onWarning, the plugin's own
+      const build = resolveCargo({ projects: [makeProject(dirs.normal)], server: true, onWarning })
+      await (build.buildStart as () => Promise<void>).call({})
+      transform(build, 'const top = useCargo()', path.join(dirs.normal, 'a.ts'))
+      expect(onWarning).toHaveBeenCalledTimes(1)
+      const warn = vi.fn()
+      const quiet = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', server: true })
+      await (quiet.buildStart as () => Promise<void>).call({})
+      callTransform(quiet, 'const top = useCargo()', file, { warn })
+      expect(warn).toHaveBeenCalledWith(TOP_LEVEL_CARGO('src/app.ts', 1, 'runtime'))
+    })
+  })
+
+  describe("sail dev's server rendering (the preview pages)", () => {
+    const evaluate = async (code: string) =>
+      (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)) as { default: unknown }
+    const dev = (plugin: Plugin) => {
+      ;(plugin.configResolved as (config: object) => void)({ mode: 'development', command: 'serve' })
+      return plugin
+    }
+    const ssrEnvironment = { environment: { config: { consumer: 'server' } } }
+
+    it("gives an ssr app's browser the page's embedded cargo, else a module that runs it (imported only then)", async () => {
+      const plugin = dev(resolveCargo({ projects: [makeProject(dirs.normal)], rendered: ['normal'] }))
+      const { code } = await load(plugin, moduleId(dirs.normal))
+      expect(code).toContain('script[type=\\"application/json\\"][data-mariner=\\"cargo\\"][data-app=\\"normal\\"]')
+      expect(code).toContain(
+        `(await import(${JSON.stringify(`${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(dirs.normal)}&run`)})).default`,
+      )
+      // The run module: the cargo's data, run when it loads
+      expect((await load(plugin, `${moduleId(dirs.normal)}&run`)).code).toBe(
+        'export default {"hello":"world","num":42}',
+      )
+      // An app not built with ssr: true, as before
+      const plain = dev(resolveCargo({ projects: [makeProject(dirs.normal)] }))
+      expect((await load(plain, moduleId(dirs.normal))).code).toBe('export default {"hello":"world","num":42}')
+    })
+
+    it("reads the page view's cargo in the SSR environment (the preview ran it), useCargo() a call there", async () => {
+      const onRun = vi.fn()
+      const plugin = dev(resolveCargo({ projects: [makeProject(dirs.normal)], rendered: ['normal'], onRun }))
+      const code = (await callLoad(plugin, moduleId(dirs.normal), ssrEnvironment)) as string
+      const read = (await evaluate(code)).default as () => unknown
+      expect(read()).toBeNull()
+      expect(onRun).not.toHaveBeenCalled()
+      const result = callTransform(plugin, 'const a = useCargo()', path.join(dirs.normal, 'a.ts'), ssrEnvironment)
+      expect((result as { code: string }).code).toContain('const a = __mariner_cargo__()')
+    })
+
+    it("runs an app's cargo on demand (api.run): its last run, reported, its files watched", async () => {
+      const onRun = vi.fn()
+      const plugin = resolveCargo({ projects: [makeProject(dirs.normal), makeProject(dirs.noCargo)], onRun })
+      const add = vi.fn()
+      ;(plugin.configureServer as (server: unknown) => void)({
+        environments: { client: { moduleGraph: {} } },
+        middlewares: { use: vi.fn() },
+        watcher: { add },
+      })
+      const run = await plugin.api!.run('normal')
+      expect(run).toMatchObject({ data: { hello: 'world', num: 42 } })
+      expect(plugin.api!.lastRun('normal')).toBe(run)
+      expect(onRun).toHaveBeenCalledWith({ app: 'normal', ms: expect.any(Number) })
+      expect(add).toHaveBeenCalledWith([expect.stringContaining('cargo.js')])
+      expect(await plugin.api!.run('no-cargo')).toBeUndefined()
+      expect(await plugin.api!.run('nope')).toBeUndefined()
+    })
+
+    it('runs the run module again on every page load that requests it', () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.normal)], rendered: ['normal'] })
+      const runModule = { transformResult: { code: 'run 1' } as object | null }
+      const moduleGraph = {
+        getModuleById: vi.fn((id: string) => (id === `${moduleId(dirs.normal)}&run` ? runModule : undefined)),
+        invalidateModule: vi.fn(),
+      }
+      const use = vi.fn()
+      ;(plugin.configureServer as (server: unknown) => void)({
+        environments: { client: { moduleGraph } },
+        middlewares: { use },
+        watcher: { add: vi.fn() },
+      })
+      const middleware = use.mock.calls[0][0] as (req: object, res: object, next: () => void) => void
+      const request = () => {
+        const finished: (() => void)[] = []
+        middleware(
+          { url: `${cargoUrl(dirs.normal)}&run&import` },
+          { on: (_: string, done: () => void) => finished.push(done) },
+          vi.fn(),
+        )
+        for (const done of finished) done()
+      }
+      request()
+      expect(moduleGraph.invalidateModule).not.toHaveBeenCalled()
+      request()
+      expect(moduleGraph.invalidateModule).toHaveBeenCalledWith(runModule)
     })
   })
 

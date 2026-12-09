@@ -1,0 +1,91 @@
+<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Render service
+    |--------------------------------------------------------------------------
+    |
+    | The URL of Mariner's render service: `sail serve --render` answers
+    | POST /{rootBase}/_mariner/render. Empty: nothing is rendered on the
+    | server, and the islands mount in the browser.
+    |
+    */
+
+    'url' => env('MARINER_RENDER_URL'),
+
+    /*
+    | The server's SAIL_RENDER_SECRET, sent as `Authorization: Bearer …`.
+    */
+
+    'secret' => env('MARINER_RENDER_SECRET'),
+
+    /*
+    | Seconds one call may take, connecting included. Past it the page goes
+    | out with its islands rendering in the browser. Keep `sail serve
+    | --render-timeout` (milliseconds) below it, so one slow app fails alone.
+    */
+
+    'timeout' => (float) env('MARINER_RENDER_TIMEOUT', 1.5),
+
+    /*
+    | How a page's ssr islands are sent: `page`, one call for the page; `app`,
+    | one call per microfrontend, in parallel (any instance of the service
+    | may answer each). Both give the same page.
+    */
+
+    'calls' => env('MARINER_CALLS', 'page'),
+
+    /*
+    | Streamed mode: the page goes out as its islands render, never waiting
+    | for all of them. `true` (or `any-order`): the page at once with each
+    | ssr island showing its fallback, then each microfrontend's server HTML
+    | as its render finishes, which the island runtime swaps in and hydrates.
+    | `in-order`: the page top to bottom, each island written in its place
+    | once its microfrontend's HTML came (what follows a slow island waits for
+    | it), visible without JavaScript. Both send each app's stylesheet and
+    | module in <head> before any HTML (see stream_head_wait). The page goes
+    | out `no-store, private`, and the canary seed cookie is set for every
+    | visitor without one. A route picks with `mariner:stream`,
+    | `mariner:in-order` or `mariner:buffered`. Needs zlib.output_compression
+    | off and no buffering proxy (the response says `X-Accel-Buffering: no`).
+    */
+
+    'stream' => env('MARINER_STREAM', false),
+
+    /*
+    | Seconds a streamed page, the top of its <head> sent, waits for the
+    | calls' first lines (each app's stylesheet and module, known before any
+    | render: milliseconds) to write them before </head>. Past it the page
+    | goes on, and they are written where the stream is when they come.
+    */
+
+    'stream_head_wait' => (float) env('MARINER_STREAM_HEAD_WAIT', 1),
+
+    /*
+    | The page base of Helm, Mariner's page router (`/shop`; empty: none), as
+    | the page gives it to the browser (`window.__MARINER__.helm.base`): the
+    | apps' routes match the page URL's path under it. The middleware takes
+    | another for its routes (`mariner:/shop`), Mariner::island() a `base`
+    | option.
+    */
+
+    'base' => env('MARINER_BASE'),
+
+    /*
+    | The page request's headers sent along: the release choice reads
+    | `cookie` (mariner_seed, mariner_release) and `mariner-release`, and the
+    | apps' render() gets them all in its request.
+    */
+
+    'forward_headers' => ['cookie', 'mariner-release', 'accept-language', 'user-agent'],
+
+    /*
+    | The cookies of the forwarded Cookie header: null sends them all, a list
+    | only those, such as ['mariner_seed', 'mariner_release'].
+    */
+
+    'forward_cookies' => null,
+
+];

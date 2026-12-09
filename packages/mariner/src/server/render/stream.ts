@@ -1,0 +1,149 @@
+import { checkRenderInput, type RenderedApp, type RenderIslandsInput, type RenderIslandsResult } from './call'
+import { streamedMarkup } from './page'
+
+// Server rendering (experimental): a call's parts as they come, for a streamed page (step 6). The render service's and
+// `sail dev`'s `renderIslandsStream`, and the render endpoint's NDJSON lines (`Accept: application/x-ndjson`): first
+// the start part (what the page's head can load before any island renders), then one part per app of the call in the
+// order they finish, then the end part. No imports of Node
+
+/**
+ * The first part, before any render: each app's stylesheets (its CSS file, linked) and its island's pinned module
+ * (`<link rel="modulepreload">` of exactly the island's `src`), with the call's nonce, per app in first-island order;
+ * nothing for an app that cannot render (unknown, no `ssr`, no server module) or that an earlier call of the page view
+ * gave (the context lists it). A page writes it before `</head>`, or where its stream is when it comes late; the app
+ * parts then leave their stylesheets out
+ */
+export type RenderStreamStart = { type: 'start'; head: string }
+
+/**
+ * An app's result as it finished: its islands, its head part (without its stylesheets: the start part has them), and
+ * both as a page streamed in any order appends them
+ */
+export type RenderStreamApp = RenderedApp & {
+  type: 'app'
+  /** `<template data-mariner-result>` and `<mariner-swap>`: what a page streamed in any order appends (`streamedMarkup`) */
+  markup: string
+}
+
+/** The last part: the next call's `context`, and the response's `Cache-Control` and cookies (for a buffered page) */
+export type RenderStreamEnd = { type: 'end' } & Pick<RenderIslandsResult, 'context' | 'cacheControl' | 'cookies'>
+
+export type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamEnd
+
+/** Where a streamed call's render gives its parts: the start part's head once, then each app's part as it finishes */
+export type PartsHooks = { onStart: (head: string) => void; onApp: (part: RenderedApp) => void }
+
+/** A call rendered with its parts given to `hooks` as they come; `signal`'s abort ends its renders */
+export type PartsRender = (hooks: PartsHooks, signal: AbortSignal) => Promise<RenderIslandsResult>
+
+/**
+ * A streamed call's input: `checkRenderInput`'s, and every island with an `id` of its own (the streamed page's
+ * `<mariner-island id stream>` its result goes into). Throws a `TypeError`
+ */
+export const checkStreamInput = (input: unknown): RenderIslandsInput => {
+  const checked = checkRenderInput(input)
+  const ids = new Set<string>()
+  checked.islands.forEach((island, i) => {
+    if (!island.id) {
+      throw new TypeError(
+        `islands[${i}].id: a streamed call needs each island's id (the page's <mariner-island id stream>)`,
+      )
+    }
+    if (ids.has(island.id)) throw new TypeError(`islands[${i}].id: ${island.id} is given twice`)
+    ids.add(island.id)
+  })
+  return checked
+}
+
+/**
+ * The parts of a call as they come: the start part first (an app part given before it waits for it; a render that
+ * never gave one: an empty head before the end part), each app's (`type: 'app'`, with its `markup`) as it finishes,
+ * then the end part. Leaving early
+ * (`return()`, a `for await` left) or `signal`'s abort cancels the renders still running; a call that fails (never for
+ * what an app does) throws from `next()`
+ */
+export const streamParts = (render: PartsRender, signal?: AbortSignal): AsyncIterableIterator<RenderStreamPart> => {
+  const controller = new AbortController()
+  let closed = false
+  const stop = () => {
+    signal?.removeEventListener('abort', stop)
+    if (!controller.signal.aborted) controller.abort(signal?.reason ?? new Error('the call was cancelled'))
+  }
+  if (signal?.aborted) stop()
+  else signal?.addEventListener('abort', stop, { once: true })
+
+  const queue: RenderStreamPart[] = []
+  let failure: { error: unknown } | undefined
+  let finished = false
+  let wake: (() => void) | undefined
+  const add = (part: RenderStreamPart) => {
+    if (closed) return
+    queue.push(part)
+    wake?.()
+  }
+  // The start part first: the app parts given before it wait for it
+  let early: RenderStreamPart[] | null = []
+  const start = (head: string) => {
+    if (!early) return
+    const held = early
+    early = null
+    add({ type: 'start', head })
+    for (const part of held) add(part)
+  }
+  const hooks: PartsHooks = {
+    onStart: start,
+    onApp: (part) => {
+      const app: RenderStreamApp = { type: 'app', ...part, markup: streamedMarkup(part) }
+      if (early) early.push(app)
+      else add(app)
+    },
+  }
+  render(hooks, controller.signal)
+    .then(
+      ({ context, cacheControl, cookies }) => {
+        start('')
+        add({ type: 'end', context, cacheControl, cookies })
+      },
+      (error: unknown) => {
+        // The parts it gave still go out, after an empty start part
+        if (early?.length) start('')
+        failure = { error }
+      },
+    )
+    .finally(() => {
+      finished = true
+      signal?.removeEventListener('abort', stop)
+      wake?.()
+    })
+    .catch(() => {})
+
+  return {
+    async next(): Promise<IteratorResult<RenderStreamPart>> {
+      for (;;) {
+        if (queue.length > 0) return { done: false, value: queue.shift()! }
+        if (closed) return { done: true, value: undefined }
+        if (failure) {
+          closed = true
+          throw failure.error
+        }
+        if (finished) {
+          closed = true
+          return { done: true, value: undefined }
+        }
+        await new Promise<void>((resolve) => (wake = resolve))
+        wake = undefined
+      }
+    },
+    async return(): Promise<IteratorResult<RenderStreamPart>> {
+      if (!closed) {
+        closed = true
+        queue.length = 0
+        stop()
+      }
+      return { done: true, value: undefined }
+    },
+    [Symbol.asyncIterator]() {
+      return this
+    },
+  }
+}

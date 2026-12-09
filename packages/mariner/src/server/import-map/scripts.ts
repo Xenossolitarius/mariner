@@ -190,7 +190,7 @@ export const noteBeacons = (beacons: PageBeacons | undefined, page = 'page') =>
   !beacons
     ? []
     : [
-        `  var beacons = ${JSON.stringify(beacons)}`,
+        `  var beacons = ${JSON.stringify({ initial: beacons.initial, actions: beacons.actions })}`,
         `  var lighthouse = ${page}.lighthouse = ${page}.lighthouse || {}`,
         "  var parts = ['initial', 'actions']",
         '  parts.forEach(function (part) {',

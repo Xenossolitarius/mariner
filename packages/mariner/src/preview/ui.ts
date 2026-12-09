@@ -38,8 +38,11 @@ export const pageNonce = (doc: Document, own?: string) => {
   )
 }
 
-/** The phases the adapters and the island measure (`mariner:{app}:{phase}`), in the order an app goes through them */
-export const MEASURED_PHASES = ['import', 'mount', 'update', 'unmount'] as const
+/**
+ * The phases the adapters and the island measure (`mariner:{app}:{phase}`), in the order an app goes through them
+ * (`hydrate` in place of `mount` for server HTML)
+ */
+export const MEASURED_PHASES = ['import', 'hydrate', 'mount', 'update', 'unmount'] as const
 
 /** A measure's duration as the panels show it: milliseconds, one decimal */
 export const roundMs = (ms: number) => Math.round(ms * 10) / 10

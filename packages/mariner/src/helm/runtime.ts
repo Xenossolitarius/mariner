@@ -1,7 +1,9 @@
 // One Helm per page: the route a beacon in Lighthouse's graph, the apps' route tables, the page's one navigation
 // listener and a navigation's phases (guards, loaders, one commit, after). `index.ts` installs the first one
 // created on the page and every copy of the module uses it
-import { forApp as lighthouseFor, type Computed } from 'mariner-fe/lighthouse'
+// Named imports, never the namespace: a shared core's Helm imports Lighthouse's entry module, whose namespace object
+// would split Lighthouse's code into a chunk of its own (a second request)
+import { type Computed, forApp as lighthouseFor, type LighthouseRuntime, serverValue } from 'mariner-fe/lighthouse'
 import type { HelmErrorDetail, HelmErrorInfo, MarinerPage } from '../navigator/types'
 import { buildPath, byRank, compile, type Compiled, matchPath, segmentsOf } from './pattern'
 import type {
@@ -11,6 +13,7 @@ import type {
   Helm,
   HelmInspector,
   HelmRuntime,
+  HelmServerData,
   LoaderContext,
   NavigateOptions,
   NavigateTarget,
@@ -43,6 +46,12 @@ export const RENDER_WAIT = 500
 
 /** The Lighthouse beacon holding the page's route: owned by `mariner`, so no app may write it */
 export const ROUTE_BEACON = 'mariner:helm'
+
+/**
+ * Server rendering (experimental): the key of an app's Helm data in its state script's `seen` (`HelmServerData`;
+ * `exports.ts` `HELM_DATA`, which the core does not import)
+ */
+export const SERVER_DATA = 'mariner:helm:data'
 
 /** Helm's own part of a history entry's state: `{ s: { [app]: state }, i: index (History fallback) }` */
 const KEY = 'mariner'
@@ -159,8 +168,10 @@ type Nav = {
   key?: string
   start: number
   controller: AbortController
-  guarded: boolean
-  intercepted: boolean
+  /** Its guards let it go (or an `ask()` did) */
+  guarded?: boolean
+  /** The Navigation API's `intercept` has it */
+  intercepted?: boolean
   committed: PromiseWithResolvers<Route>
   finished: PromiseWithResolvers<Route>
   route?: Route
@@ -170,18 +181,34 @@ type Nav = {
 
 type EntryState = { s?: Record<string, unknown>; i?: number } | undefined
 
-/** `createRuntime`'s options: `passive` (a copy of another protocol: follows the page's navigations, handles none), `load` (tests) */
-export type RuntimeOptions = { passive?: boolean; load?: (url: string, replace: boolean) => void }
+/**
+ * `createRuntime`'s options: `passive` (a copy of another protocol: follows the page's navigations, handles none),
+ * `load` (tests); server rendering (experimental, `mariner-fe/server`'s runtime): `server`, the page view's URL, base,
+ * the map's tables and the app's server data in place of the page's (no history, no listeners: a first load only), and
+ * `lighthouse`, the `forApp` of the graph its route is a beacon of in place of the page's
+ */
+export type RuntimeOptions = {
+  passive?: boolean
+  load?: (url: string, replace: boolean) => void
+  server?: { url?: string; data?: HelmServerData } & NonNullable<MarinerPage['helm']>
+  lighthouse?: LighthouseRuntime['forApp']
+}
 
 /** A new Helm for the page; `close()` (tests) removes its listeners */
-export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptions = {}): HelmRuntime & {
+export const createRuntime = ({
+  passive = false,
+  load = pageLoad,
+  server,
+  lighthouse: lighthouseOf = lighthouseFor,
+}: RuntimeOptions = {}): HelmRuntime & {
   close(): void
 } => {
-  const lighthouse = lighthouseFor('mariner')
+  const lighthouse = lighthouseOf('mariner')
   const browser = typeof location !== 'undefined' && typeof document !== 'undefined'
   const navigation = browser ? (globalThis as { navigation?: Navigation }).navigation : undefined
   const handling = browser && !passive
-  let base = normalize(page()?.helm?.base)
+  const given = server ?? page()?.helm
+  let base = normalize(given?.base)
   const apps = new Map<string | null, AppEntry>()
   const tables = new WeakMap<Routes, Table>()
   const guards = new Set<{ fn: Guard; app: string | null }>()
@@ -243,8 +270,9 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
     (navigation ? navigation.currentEntry?.getState() : browser && history.state)?.[KEY] as EntryState
 
   const locate = (type: Route['type']): Route => {
-    if (!browser) return { href: '', path: null, search: '', index: 0, type }
-    const url = new URL(location.href)
+    const at = browser ? location.href : server?.url
+    if (!at) return { href: '', path: null, search: '', index: 0, type }
+    const url = new URL(at)
     const index = (navigation ? navigation.currentEntry?.index : ours()?.i) ?? 0
     return { href: url.href, path: under(url.pathname), search: url.search, index, type }
   }
@@ -343,7 +371,7 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
     holder.live++
     if (handling) announcer()
     tell()
-    const stop = lighthouseFor(app).effect(() => {
+    const stop = lighthouseOf(app).effect(() => {
       const value = read()
       lighthouse.untracked(() => call(fn, value, app))
     })
@@ -419,6 +447,19 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
     const entry = entryOf(app)
     entry.tables.unshift(table)
     trimMapTable(entry, table)
+    // What the server rendered the app's islands with (its state script's `seen`; a server's page view's): the first
+    // app's gives the page its base when it has none of its own, and while the page is where it rendered (the same
+    // path under the base, the same search), its loaders' data is the table's: rendered as on the server, no loader run
+    const data = server ? server.data : (serverValue(app, SERVER_DATA)?.value as HelmServerData | undefined)
+    if (data) {
+      if (!base) setBase(data.base)
+      const at = route.peek()
+      const segments = data.path === at.path && data.search === at.search && segmentsOf(at.path)
+      const found = segments && find(table, segments)
+      const own = data.loaded
+      if (found && own && Object.hasOwn(own, found[1]))
+        loaded.set(at, new Map(loaded.get(at)).set(table, own[found[1]]))
+    }
     tell()
   }
 
@@ -446,7 +487,7 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
       entryOf(app).tables.push(record)
     }
   }
-  seed(page()?.helm?.routes)
+  seed(given?.routes)
 
   const define = (table: RouteTable, options: { load?: object } = {}, app: string | null): Routes => {
     const routes = Object.entries(table)
@@ -529,8 +570,6 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
       fromKey: navigation?.currentEntry?.key,
       start: now(),
       controller: new AbortController(),
-      guarded: false,
-      intercepted: false,
       committed: deferred(),
       finished: deferred(),
     }
@@ -857,7 +896,7 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
           }
           const again = () => deliver(matchAt(route.peek()))
           watchers.add(again)
-          const stop = lighthouseFor(app).effect(() => {
+          const stop = lighthouseOf(app).effect(() => {
             const match = matchAt(route.get())
             lighthouse.untracked(() => deliver(match))
           })
@@ -1069,11 +1108,12 @@ export const createRuntime = ({ passive = false, load = pageLoad }: RuntimeOptio
   const inspector: HelmInspector = {
     tables: () =>
       [...apps].flatMap(([app, entry]) =>
-        entry.tables.map((table) =>
-          table.fromMap
-            ? { app, live: false, routes: table.handle.table, fromMap: true as const }
-            : { app, live: isLive(entry), routes: table.handle.table },
-        ),
+        entry.tables.map((table) => ({
+          app,
+          live: !table.fromMap && isLive(entry),
+          routes: table.handle.table,
+          ...(table.fromMap && { fromMap: true as const }),
+        })),
       ),
     matches() {
       const seen = new Set<string | null>()

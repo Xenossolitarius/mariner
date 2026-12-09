@@ -1,0 +1,148 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mariner\Laravel\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Mariner\Laravel\PageRenderer;
+use Mariner\Laravel\PageStreamer;
+use Mariner\Laravel\PageView;
+use Mariner\Laravel\RenderClient;
+use Mariner\Laravel\StreamOutput;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+
+/**
+ * The `mariner` middleware: renders the response's `<mariner-island … ssr>` islands with one call to the render
+ * service, or one per microfrontend (a 200 HTML response that is not streamed or binary), then puts the page view's
+ * cookies and `no-store` on any response; on a streamed HTML page, the seed cookie for a visitor without one. In
+ * streamed mode (`mariner.stream`, or the parameters `stream` and `in-order`) the page goes out as its islands render
+ * (`PageStreamer`): in any order, the page at once and each microfrontend's result as it renders; in order, the page
+ * top to bottom, each island in its place once its result came. Its parameters: `stream`, `in-order` or `buffered`,
+ * and the page base of its routes (`mariner:/shop`, `mariner:/shop,in-order`), in place of `mariner.base`.
+ */
+final class RenderIslands
+{
+    public function __construct(
+        private readonly PageRenderer $renderer,
+        private readonly PageView $view,
+        private readonly RenderClient $client,
+        private readonly PageStreamer $streamer,
+        private readonly StreamOutput $output,
+    ) {
+    }
+
+    public function handle(Request $request, Closure $next, string ...$options): mixed
+    {
+        $base = null;
+        $stream = $this->client->streamOrder();
+        foreach ($options as $option) {
+            match (strtolower(trim($option))) {
+                'stream', PageStreamer::ANY_ORDER => $stream = PageStreamer::ANY_ORDER,
+                PageStreamer::IN_ORDER => $stream = PageStreamer::IN_ORDER,
+                'buffered' => $stream = null,
+                default => $base ??= $option,
+            };
+        }
+        $response = $next($request);
+        if (!$response instanceof Response) {
+            return $response;
+        }
+        if ($this->renders($request, $response)) {
+            if ($stream !== null && $this->client->enabled()) {
+                $streamed = $this->stream($response, $request, $base, $stream);
+                if ($streamed !== null) {
+                    $this->view->applyTo($streamed);
+
+                    return $streamed;
+                }
+            }
+            $html = $this->renderer->render((string) $response->getContent(), $request, $base);
+            if ($html !== null) {
+                $this->replaceContent($response, $html);
+            }
+        } elseif ($response instanceof StreamedResponse && $this->client->enabled() && $this->isPage($response)) {
+            // `Mariner::island()` renders while the stream is sent, after the headers: the seed its calls send (drawn
+            // now for a visitor without one) gets its cookie here, as the service would set it
+            $cookie = $this->view->seedCookie($request);
+            if ($cookie !== null) {
+                $response->headers->setCookie($cookie);
+            }
+        }
+        $this->view->applyTo($response);
+
+        return $response;
+    }
+
+    /**
+     * The page streamed: its headers kept, `no-store, private`, `X-Accel-Buffering: no` and the seed cookie for a
+     * visitor without one (sent before any island renders); null when it has no island to render, or when PHP
+     * compresses its output (then it renders buffered)
+     */
+    private function stream(Response $response, Request $request, ?string $base, string $order): ?StreamedResponse
+    {
+        if ($this->output->compressed()) {
+            Log::warning('Mariner: PHP compresses the output (zlib.output_compression or ob_gzhandler), so the page '
+                . 'renders buffered: streamed mode needs it off');
+
+            return null;
+        }
+        $send = $this->streamer->prepare((string) $response->getContent(), $request, $base, $this->output, $order);
+        if ($send === null) {
+            return null;
+        }
+        $streamed = new StreamedResponse($send, $response->getStatusCode());
+        $streamed->headers = clone $response->headers;
+        $streamed->setProtocolVersion($response->getProtocolVersion());
+        $streamed->headers->remove('Content-Length');
+        $streamed->headers->set('Cache-Control', 'no-store, private');
+        $streamed->headers->set('X-Accel-Buffering', 'no');
+        $cookie = $this->view->seedCookie($request);
+        if ($cookie !== null) {
+            $streamed->headers->setCookie($cookie);
+        }
+
+        return $streamed;
+    }
+
+    private function renders(Request $request, Response $response): bool
+    {
+        if ($request->isMethod('HEAD') || $response->getStatusCode() !== 200) {
+            return false;
+        }
+        if ($response instanceof StreamedResponse || $response instanceof BinaryFileResponse) {
+            return false;
+        }
+        if ($response->headers->has('Content-Encoding') || !$this->isPage($response)) {
+            return false;
+        }
+
+        return is_string($response->getContent());
+    }
+
+    /** An HTML page (or a response of no type), not a download */
+    private function isPage(Response $response): bool
+    {
+        if (str_starts_with(strtolower((string) $response->headers->get('Content-Disposition')), 'attachment')) {
+            return false;
+        }
+        $type = $response->headers->get('Content-Type');
+
+        return $type === null || str_starts_with(strtolower(trim($type)), 'text/html');
+    }
+
+    /** The new content, keeping a Laravel response's original (the view, for tests' assertions) */
+    private function replaceContent(Response $response, string $html): void
+    {
+        $original = property_exists($response, 'original') ? $response->original : null;
+        $response->setContent($html);
+        if (property_exists($response, 'original')) {
+            $response->original = $original;
+        }
+        $response->headers->remove('Content-Length');
+    }
+}

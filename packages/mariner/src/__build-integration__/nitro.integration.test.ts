@@ -248,7 +248,12 @@ describe('mariner-fe/nitro — the node preset, run', () => {
     expect(shared.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
     expect(await shared.text()).toContain('tiny')
 
-    for (const url of ['/_releases/runtime-app/v1/release.json', '/_releases/runtime-app/v1/cargo.js', '/nope.js']) {
+    for (const url of [
+      '/_releases/runtime-app/v1/release.json',
+      '/_releases/runtime-app/v1/cargo.mjs',
+      '/runtime-app/cargo.mjs',
+      '/nope.js',
+    ]) {
       expect((await get(url)).status, url).toBe(404)
     }
     const moved = await get('/legacy/navigator.js')

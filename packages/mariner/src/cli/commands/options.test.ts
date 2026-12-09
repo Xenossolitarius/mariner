@@ -4,6 +4,7 @@ import {
   commandEnv,
   distOption,
   ENV,
+  envTurnsOff,
   hostnameOption,
   normalizeRootBase,
   openOption,
@@ -13,8 +14,11 @@ import {
   parseOrigin,
   parsePort,
   parseThreads,
+  parseTimeout,
   portOption,
   publicUrlOption,
+  renderOptions,
+  SECRET_ENV,
   selectionOptions,
   threadsOption,
 } from './options'
@@ -40,6 +44,14 @@ describe('parsers', () => {
     expect(parsePort(' 80 ')).toBe(80)
     for (const value of ['0', '65536', 'abc', '30.5', '-1', '']) {
       expect(() => parsePort(value), value).toThrow('A port is a whole number from 1 to 65535.')
+    }
+  })
+
+  it('parseTimeout takes a whole number of milliseconds from 1', () => {
+    expect(parseTimeout('1500')).toBe(1500)
+    expect(parseTimeout(' 1 ')).toBe(1)
+    for (const value of ['0', '-1', '1.5', '3s', '']) {
+      expect(() => parseTimeout(value), value).toThrow('A timeout is a whole number of milliseconds from 1.')
     }
   })
 
@@ -158,5 +170,54 @@ describe('options', () => {
 
   it('names the environment variable in the help', async () => {
     expect((await parse([])).helpInformation()).toContain('env: SAIL_PORT')
+  })
+})
+
+describe('sail serve --render (server rendering, experimental)', () => {
+  const parseRender = async (argv: string[]) => {
+    const command = new Command('serve')
+      .action(() => {})
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+    renderOptions(command)
+    await command.parseAsync(argv, { from: 'user' })
+    return command.opts()
+  }
+
+  it('is off by default; --render-origin takes an origin, --render-timeout milliseconds', async () => {
+    expect(await parseRender([])).toEqual({})
+    expect(
+      await parseRender(['--render', '--render-origin', 'https://cdn.example.com/', '--render-timeout', '1500']),
+    ).toEqual({ render: true, renderOrigin: 'https://cdn.example.com', renderTimeout: 1500 })
+    await expect(parseRender(['--render-origin', 'https://cdn.example.com/mfe'])).rejects.toThrow()
+  })
+
+  it('takes the origin and the timeout from SAIL_RENDER_ORIGIN and SAIL_RENDER_TIMEOUT, never the flag or the secret', async () => {
+    Object.assign(process.env, {
+      SAIL_RENDER_ORIGIN: 'https://static.example.com',
+      SAIL_RENDER_TIMEOUT: '800',
+      SAIL_RENDER_SECRET: 's3cret',
+    })
+    expect(await parseRender([])).toEqual({ renderOrigin: 'https://static.example.com', renderTimeout: 800 })
+  })
+
+  it('keeps the secrets apart: read by the commands, never an option default', () => {
+    expect(ENV.renderSecret).toBe('SAIL_RENDER_SECRET')
+    expect(SECRET_ENV).toEqual(['SAIL_OVERRIDE_SECRET', 'SAIL_RENDER_SECRET'])
+  })
+})
+
+describe('envTurnsOff (SAIL_SSR)', () => {
+  it('turns a default off with 0, false, off or no (any case, spaces around); anything else leaves it on', () => {
+    expect(['0', 'false', 'OFF', ' no '].map(envTurnsOff)).toEqual([true, true, true, true])
+    expect([undefined, '', '1', 'true', 'on', 'yes'].map(envTurnsOff)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(ENV.ssr).toBe('SAIL_SSR')
   })
 })

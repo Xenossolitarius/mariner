@@ -23,6 +23,16 @@ describe('pageBeaconsOf: what the maps note for the page', () => {
     ).toEqual({ initial: { cart: [] }, actions: { cart: ['add', 'clear', 'empty'] } })
   })
 
+  it('the keys a definition persists, for a server (none: no list)', () => {
+    expect(
+      pageBeaconsOf([
+        app('b', { key: 'prefs', owners: ['b'], actions: [], literal: true, initial: 'light', persist: true }),
+        app('a', { key: 'cart', owners: ['a'], actions: [], literal: true, initial: [], persist: true }),
+        app('c', { key: 'cart', owners: ['a'], actions: [], literal: true, initial: [] }),
+      ]),
+    ).toEqual({ initial: { cart: [], prefs: 'light' }, actions: {}, persisted: ['cart', 'prefs'] })
+  })
+
   it('a literal initial after a non-literal one; none at all when no app defines a beacon', () => {
     expect(
       pageBeaconsOf([

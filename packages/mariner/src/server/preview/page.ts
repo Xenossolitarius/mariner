@@ -1,6 +1,6 @@
 import { FILES } from '../../constants'
 import type { AnyProps } from '../../navigator/types'
-import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelConfig } from '../../preview/shared'
+import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelConfig, type PanelSsr } from '../../preview/shared'
 import { escapeHtml } from '../utils/html'
 import { hostBase, previewBase, previewPagePath } from './routes'
 import { injectIntoTemplate, PLACEHOLDER, rewriteTemplateUrls } from './template'
@@ -14,7 +14,7 @@ export type PreviewIsland = {
   /** Its first props (the panel edits them) */
   props: AnyProps
   /**
-   * More attributes of the island. Server rendering (next) marks an island holding the app's server HTML
+   * More attributes of the island. Server rendering (`sail dev`) marks an island holding the app's server HTML
    * here (`ssr`), so it hydrates instead of mounting
    */
   attributes?: Record<string, string>
@@ -40,21 +40,35 @@ export type PreviewPageOptions = {
   template?: string | null
   /** The template's version (`templateVersion`): the panel's event stream names it, so a save it has reloads nothing */
   templateVersion?: string
+  /** The page's islands (default: `previewIslands(apps)`) */
+  islands?: PreviewIsland[]
   /**
-   * What each island holds until its app mounts: a fallback line by default. The hook server rendering
-   * (next) fills with the app's server HTML, which the island then hydrates (with `attributes.ssr`)
+   * What each island holds until its app mounts: a fallback line by default. Server rendering (`sail dev`) fills it
+   * with the app's server HTML, which the island then hydrates (with `attributes.ssr`)
    */
   content?: (island: PreviewIsland) => string
+  /** More of `<head>`, after the preview's scripts: server rendering's CSS links and embedded cargo */
+  head?: string
+  /** Server rendering on the page, for the panel (`sail dev`, a page with an app built with `ssr: true`) */
+  ssr?: PanelSsr
 }
 
-/** The islands of a page: one per app, `{}` props */
-export const previewIslands = (apps: string[]): PreviewIsland[] =>
-  apps.map((name) => ({ id: `mariner-preview-${name}-1`, name, props: {} }))
+/** Islands of each app a page may have (`?instances=`) */
+export const MAX_INSTANCES = 8
 
-const fallback = (island: PreviewIsland) => `<p>Loading ${escapeHtml(island.name)}…</p>`
+/** The islands of a page: `instances` per app (1 to {@link MAX_INSTANCES}), `{}` props */
+export const previewIslands = (apps: string[], instances = 1): PreviewIsland[] => {
+  const count = Math.min(Math.max(Math.trunc(instances) || 1, 1), MAX_INSTANCES)
+  return apps.flatMap((name) =>
+    Array.from({ length: count }, (_, i) => ({ id: `mariner-preview-${name}-${i + 1}`, name, props: {} })),
+  )
+}
+
+/** What an island holds until its app mounts, by default */
+export const islandFallback = (island: PreviewIsland) => `<p>Loading ${escapeHtml(island.name)}…</p>`
 
 /** An island's tag: what a backend template writes, plus the id and the attribute the panel finds it by */
-export const renderIsland = (island: PreviewIsland, content: (island: PreviewIsland) => string = fallback) => {
+export const renderIsland = (island: PreviewIsland, content: (island: PreviewIsland) => string = islandFallback) => {
   const props = Object.keys(island.props).length > 0 ? ` props="${escapeHtml(JSON.stringify(island.props))}"` : ''
   const attributes = Object.entries(island.attributes ?? {})
     .map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${escapeHtml(value)}"`))
@@ -127,7 +141,7 @@ export const builtInShell = (apps: string[]) => `<!doctype html>
  * `</body>`. `placeholder` is false for a template without one (its islands went before `</body>`)
  */
 export const renderPreviewPage = (options: PreviewPageOptions) => {
-  const islands = previewIslands(options.apps)
+  const islands = options.islands ?? previewIslands(options.apps)
   const shell = options.template
     ? rewriteTemplateUrls(options.template, hostBase(options.root))
     : builtInShell(options.apps)
@@ -138,9 +152,10 @@ export const renderPreviewPage = (options: PreviewPageOptions) => {
     apps: options.apps,
     available: options.available,
     ...(options.templateVersion !== undefined && { template: options.templateVersion }),
+    ...(options.ssr && { ssr: options.ssr }),
   }
   return injectIntoTemplate(shell, {
-    head: previewHead(options.root, options.importMap, templateNonce(options.template)),
+    head: previewHead(options.root, options.importMap, templateNonce(options.template)) + (options.head ?? ''),
     islands: `\n${islands.map((island) => renderIsland(island, options.content)).join('\n')}\n`,
     body: previewPanel(config),
   })

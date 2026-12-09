@@ -12,18 +12,20 @@ import type { MarinerProject } from '../setup'
 import type { BuildReport } from '../server/build/events'
 import type { AppManifest } from '../server/build/navigator-output'
 import type { ReleaseRecord } from '../server/releases/types'
+import type { MarinerHandler, MarinerHandlerOptions } from '../server/serve/handler'
 import { CARGO_INLINE_LINE } from '../constants'
 import { readNavigatorCode } from './navigator-code'
 import fs from 'node:fs/promises'
 import realFs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 // Integration tests for the cargo modes:
-// 1. build (the default): useCargo() replaced with the data, no cargo.js
-// 2. runtime: useCargo() imports /<rootBase>/<app>/cargo-data.js, cargo.js built separately; the serve handler
-//    answers cargo-data.js per request by running cargo.js
-// 3. inline: navigator.js starts with the inline cargo line, cargo.js built separately; the serve handler puts
+// 1. build (the default): useCargo() replaced with the data, no built cargo
+// 2. runtime: useCargo() imports /<rootBase>/<app>/cargo-data.js, cargo.mjs built separately; the serve handler
+//    answers cargo-data.js per request by running cargo.mjs
+// 3. inline: navigator.js starts with the inline cargo line, cargo.mjs built separately; the serve handler puts
 //    the request's data in navigator.js
 // 4. Mixed modes through the built CLI (`pnpm build` first), in a workspace of its own in a temp dir: each app's
 //    `cargo.mode`, else --cargo; an invalid mode fails its app; --import-map with an inline app
@@ -98,7 +100,8 @@ describe('cargo — build mode (the default)', () => {
     expect(code.startsWith(CARGO_INLINE_LINE)).toBe(false)
   })
 
-  it('does not produce cargo.js (only runtime and inline do), and the manifest says build', () => {
+  it('does not produce a built cargo (only runtime and inline do), and the manifest says build', () => {
+    expect(realFs.existsSync(path.join(distDir, 'app1', 'cargo.mjs'))).toBe(false)
     expect(realFs.existsSync(path.join(distDir, 'app1', 'cargo.js'))).toBe(false)
     expect(manifestOf(path.join(distDir, 'app1')).cargo).toBe('build')
   })
@@ -113,21 +116,22 @@ describe('cargo — runtime build', () => {
     await buildCargo(app1, path.join(runtimeDistDir, 'app1'))
   }, 60000)
 
-  it('produces cargo.js alongside navigator.js', async () => {
+  it('produces cargo.mjs alongside navigator.js, one module', async () => {
     const navStat = await fs.stat(path.join(runtimeDistDir, 'app1', 'navigator.js'))
-    const cargoStat = await fs.stat(path.join(runtimeDistDir, 'app1', 'cargo.js'))
+    const cargoStat = await fs.stat(path.join(runtimeDistDir, 'app1', 'cargo.mjs'))
+    expect(realFs.existsSync(path.join(runtimeDistDir, 'app1', 'cargo.js'))).toBe(false)
     expect(navStat.isFile()).toBe(true)
     expect(cargoStat.isFile()).toBe(true)
   })
 
-  it('cargo.js contains the cargo function', async () => {
-    const code = await fs.readFile(path.join(runtimeDistDir, 'app1', 'cargo.js'), 'utf-8')
+  it('cargo.mjs contains the cargo function', async () => {
+    const code = await fs.readFile(path.join(runtimeDistDir, 'app1', 'cargo.mjs'), 'utf-8')
     expect(code).toContain('cargo')
     expect(code).toContain('export')
   })
 
-  it('cargo.js is executable and returns data', async () => {
-    const cargoPath = path.join(runtimeDistDir, 'app1', 'cargo.js')
+  it('cargo.mjs is executable and returns data', async () => {
+    const cargoPath = path.join(runtimeDistDir, 'app1', 'cargo.mjs')
     const mod = await import(`${cargoPath}?t=${Date.now()}`)
     const cargoFn = mod.cargo ?? mod.default
     expect(typeof cargoFn).toBe('function')
@@ -159,7 +163,7 @@ describe('cargo — serve handler (runtime)', () => {
     const app1Bundle = bundles.find((b) => b.name === 'app1')
 
     expect(app1Bundle).toBeDefined()
-    expect(app1Bundle!.cargoPath).toContain('cargo.js')
+    expect(app1Bundle!.cargoPath).toBe(path.join(serveDistDir, 'app1', 'cargo.mjs'))
     expect(app1Bundle!.manifest?.cargo).toBe('runtime')
   })
 
@@ -200,7 +204,7 @@ describe('cargo — serve handler (runtime)', () => {
   })
 
   it('apps without cargo have no cargo-data route', async () => {
-    const cargo = path.join(serveDistDir, 'app1', 'cargo.js')
+    const cargo = path.join(serveDistDir, 'app1', 'cargo.mjs')
     realFs.renameSync(cargo, `${cargo}.off`)
     try {
       expect((await request(serveOptions, '/it-cargo-serve/app1/cargo-data.js')).status).toBe(404)
@@ -228,7 +232,7 @@ describe('cargo — inline build and serve', () => {
     expect(code).not.toContain('cargo-data.js')
     // The cargo module reads the constant
     expect(code).toContain('__MARINER_CARGO__')
-    expect(realFs.existsSync(path.join(appDir, 'cargo.js'))).toBe(true)
+    expect(realFs.existsSync(path.join(appDir, 'cargo.mjs'))).toBe(true)
   })
 
   it('the manifest says inline, its entry is navigator.js, with no integrity for it', () => {
@@ -260,9 +264,9 @@ describe('cargo — inline build and serve', () => {
     expect((await request(serveOptions, '/it-cargo-inline/app1/cargo-data.js')).status).toBe(404)
   })
 
-  it('without its cargo.js (a deploy that lost it) navigator.js still loads, its data null', async () => {
-    // (A cargo that throws gives null too: serve.test.ts; here Vitest's module runner would keep the first cargo.js)
-    const cargoFile = path.join(appDir, 'cargo.js')
+  it('without its cargo.mjs (a deploy that lost it) navigator.js still loads, its data null', async () => {
+    // (A cargo that throws gives null too: serve.test.ts; here Vitest's module runner would keep the first cargo.mjs)
+    const cargoFile = path.join(appDir, 'cargo.mjs')
     realFs.renameSync(cargoFile, `${cargoFile}.kept`)
     try {
       const res = await request(serveOptions, '/it-cargo-inline/app1/navigator.js')
@@ -339,7 +343,7 @@ describe('cargo — mixed modes (sail build)', () => {
     }
   })
 
-  it('the output of each mode: data in the code, cargo-data.js, the inline line; cargo.js only where serve runs it', () => {
+  it('the output of each mode: data in the code, cargo-data.js, the inline line; cargo.mjs only where serve runs it', () => {
     const dir = outOf('it-cargo-mixed')
     const code = (name: string) => realFs.readFileSync(path.join(dir, name, 'navigator.js'), 'utf-8')
     expect(code('build-app')).toContain('cargo of build-app')
@@ -350,9 +354,15 @@ describe('cargo — mixed modes (sail build)', () => {
     expect(code('inline-app')).not.toContain('cargo-data.js')
 
     const cargoFiles = ['build-app', 'inline-app', 'plain-app', 'runtime-app'].filter((name) =>
-      realFs.existsSync(path.join(dir, name, 'cargo.js')),
+      realFs.existsSync(path.join(dir, name, 'cargo.mjs')),
     )
     expect(cargoFiles).toEqual(['inline-app', 'runtime-app'])
+    // Built as cargo.mjs alone (an ES module whatever package.json says), never cargo.js
+    expect(
+      ['build-app', 'inline-app', 'plain-app', 'runtime-app'].some((name) =>
+        realFs.existsSync(path.join(dir, name, 'cargo.js')),
+      ),
+    ).toBe(false)
   })
 
   it('the releases keep the cargo of the apps sail serve runs it for', () => {
@@ -366,7 +376,7 @@ describe('cargo — mixed modes (sail build)', () => {
       const recordDir = path.join(dir, '_releases', name, id)
       const record = JSON.parse(realFs.readFileSync(path.join(recordDir, 'release.json'), 'utf-8')) as ReleaseRecord
       expect(!!record.cargo).toBe(kept)
-      expect(realFs.existsSync(path.join(recordDir, 'cargo.js'))).toBe(kept)
+      expect(realFs.existsSync(path.join(recordDir, 'cargo.mjs'))).toBe(kept)
     }
     // An inline release's copy of navigator.js has no integrity: pages load navigator.js with the data
     const inline = linked.report.releases!.apps.find((one) => one.name === 'inline-app')!.id
@@ -375,6 +385,56 @@ describe('cargo — mixed modes (sail build)', () => {
     ) as ReleaseRecord
     expect(record.manifest.integrity[record.manifest.entry]).toBeUndefined()
   })
+
+  it('a dir an earlier mariner-fe built (cargo.js, live and released) runs as before: the built handler, a build, a rollback', async () => {
+    const server = (await import(pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href)) as {
+      createMarinerHandler: (options: MarinerHandlerOptions) => MarinerHandler
+    }
+    // it-cargo-mixed as 3.0 wrote it: each built cargo named cargo.js (its data told apart), live and in its release
+    const old = outOf('it-cargo-old')
+    realFs.cpSync(outOf('it-cargo-mixed'), old, { recursive: true })
+    const legacy = (dir: string) => {
+      realFs.rmSync(path.join(dir, 'cargo.mjs'))
+      realFs.writeFileSync(path.join(dir, 'cargo.js'), "export const cargo = async () => ({ from: 'a 3.0 build' })\n")
+    }
+    const first: Record<string, string> = {}
+    for (const name of ['inline-app', 'runtime-app']) {
+      first[name] = linked.report.releases!.apps.find((one) => one.name === name)!.id
+      legacy(path.join(old, name))
+      legacy(path.join(old, '_releases', name, first[name]))
+    }
+    const ask = async (url: string) => {
+      const handler = server.createMarinerHandler({ dist: path.join(workspace, 'dist'), rootBase: 'it-cargo-old' })
+      try {
+        const response = await handler(new Request(`http://localhost/it-cargo-old${url}`))
+        return { status: response.status, text: await response.text() }
+      } finally {
+        handler.close()
+      }
+    }
+    expect((await ask('/runtime-app/cargo-data.js')).text).toBe('export default {"from":"a 3.0 build"};\n')
+    expect((await ask('/inline-app/navigator.js')).text).toMatch(/^const __MARINER_CARGO__=\{"from":"a 3.0 build"\};\n/)
+    expect((await ask('/runtime-app/cargo.js')).status).toBe(404)
+
+    // A build into it: cargo.mjs alone in the app's dir, recorded so; the earlier release keeps its cargo.js
+    const next = build(['-n', 'runtime-app', '--cargo', 'runtime', '--rootBase', 'it-cargo-old', '--release', 'next'])
+    expect(next.status, next.stderr).toBe(0)
+    expect(realFs.readdirSync(path.join(old, 'runtime-app')).filter((file) => file.startsWith('cargo'))).toEqual([
+      'cargo.mjs',
+    ])
+    expect(realFs.existsSync(path.join(old, '_releases', 'runtime-app', 'next', 'cargo.mjs'))).toBe(true)
+    expect(realFs.existsSync(path.join(old, '_releases', 'runtime-app', first['runtime-app'], 'cargo.js'))).toBe(true)
+    expect((await ask('/runtime-app/cargo-data.js')).text).toBe('export default {"from":"cargo of runtime-app"};\n')
+    expect((await ask('/runtime-app/cargo.mjs')).status).toBe(404)
+
+    // Rolled back to the release 3.0 recorded: its cargo.js alone, run again
+    const rollback = sail(['rollback', 'runtime-app', first['runtime-app'], '--rootBase', 'it-cargo-old'])
+    expect(rollback.status, rollback.stderr).toBe(0)
+    expect(realFs.readdirSync(path.join(old, 'runtime-app')).filter((file) => file.startsWith('cargo'))).toEqual([
+      'cargo.js',
+    ])
+    expect((await ask('/runtime-app/cargo-data.js')).text).toBe('export default {"from":"a 3.0 build"};\n')
+  }, 120_000)
 
   it('--import-map: an inline app keeps its code at navigator.js, no pointer, named without integrity', () => {
     expect(mapped.status, mapped.stderr).toBe(0)

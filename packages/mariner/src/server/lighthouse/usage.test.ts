@@ -37,14 +37,21 @@ describe('moduleUsage: what a module does with Lighthouse, from its source', () 
           },
         })
         defineBeacon("theme", { initial: { mode: 'light', sizes: [1, -2, 3.5], on: true, none: null }, owner: 'app1' })
-        defineBeacon(\`locale\`, { initial: undefined })
+        defineBeacon(\`locale\`, { initial: undefined, persist: false })
         const user = lighthouse('user')
         emit('cart:add', { id: 1 })
         on('user:login', () => {})
       `),
     ).toEqual({
       defines: [
-        { key: 'cart', owners: ['app1', 'app2'], actions: ['add', 'clear', 'remove-all'], literal: true, initial: [] },
+        {
+          key: 'cart',
+          owners: ['app1', 'app2'],
+          actions: ['add', 'clear', 'remove-all'],
+          literal: true,
+          initial: [],
+          persist: true,
+        },
         { key: 'locale', owners: null, actions: [], literal: true },
         {
           key: 'theme',

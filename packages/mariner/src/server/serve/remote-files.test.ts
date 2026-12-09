@@ -181,4 +181,21 @@ describe('originFiles', () => {
     expect(await files.stat('app1/lib/cargo.js')).toBeNull()
     expect(origin.requests.map((request) => request.path)).toEqual(['/cdn/app1/lib/cargo.js'])
   })
+
+  it("never reads a build's cargo.mjs from the origin either: there when the loader has it", async () => {
+    const origin = originOf({
+      'app1/cargo.mjs': 'export const cargo = () => "from the origin"',
+      '_releases/app1/v1/cargo.mjs': 'export const cargo = () => "from the origin"',
+    })
+    const load = vi.fn(async (file: string) => {
+      if (file !== '_releases/app1/v1/cargo.mjs') throw new Error(`${file} is not bundled`)
+      return { cargo: () => 'bundled' }
+    })
+    const files = originFiles({ url: 'https://origin.test/cdn/', fetch: origin.fetch }, load)
+    expect(await files.read('app1/cargo.mjs')).toBeNull()
+    expect(await files.read('_releases/app1/v1/cargo.mjs')).toBeNull()
+    expect(await files.stat('app1/cargo.mjs')).toBeNull()
+    expect(await files.stat('_releases/app1/v1/cargo.mjs')).toEqual({ size: 0, etag: 'server' })
+    expect(origin.requests).toEqual([])
+  })
 })

@@ -466,6 +466,54 @@ describe('navigatorOutput (details)', () => {
   })
 })
 
+describe('navigatorOutput (server rendering)', () => {
+  it("records an ssr app's server module and CSS file (both in files), and leaves another app's CSS file out", async () => {
+    write('shop/navigator.js', 'export const navigator = 1')
+    write('cart/navigator.js', 'export const navigator = 2')
+    write('plain/navigator.js', 'export const navigator = 3')
+    write('shop/style-Ss.css', '.a{}')
+    write('cart/style-Ss.css', '.a{}')
+    const [shop, cart, plain] = [project('shop'), project('cart'), project('plain')]
+    const cssFiles = {
+      files: (app: string) => (app === 'plain' ? [] : [`${app}/style-Ss.css`]),
+      all: () => ['shop/style-Ss.css', 'cart/style-Ss.css'],
+    }
+    await runWriteBundle(
+      { projects: [shop, cart, plain], serverModules: { shop: 'server-Aa1.mjs', cart: 'server-Bb2.mjs' }, cssFiles },
+      {
+        'shop/navigator.js': entry('shop/navigator.js', shop, { exports: ['navigator'] }),
+        'cart/navigator.js': entry('cart/navigator.js', cart, { exports: ['navigator'] }),
+        'plain/navigator.js': entry('plain/navigator.js', plain, { exports: ['navigator'] }),
+        'shop/style-Ss.css': asset('shop/style-Ss.css'),
+        'cart/style-Ss.css': asset('cart/style-Ss.css'),
+        'chunks/logo-Ll.svg': asset('chunks/logo-Ll.svg'),
+      },
+    )
+
+    expect(manifestOf('shop').ssr).toEqual({ server: 'server-Aa1.mjs', css: ['style-Ss.css'] })
+    expect(manifestOf('shop').files).toEqual(['style-Ss.css', '../chunks/logo-Ll.svg', 'server-Aa1.mjs'])
+    expect(manifestOf('cart').ssr).toEqual({ server: 'server-Bb2.mjs', css: ['style-Ss.css'] })
+    expect(manifestOf('cart').files).toEqual(['style-Ss.css', '../chunks/logo-Ll.svg', 'server-Bb2.mjs'])
+    // An app without ssr: no ssr, no server module, none of the ssr apps' CSS files (the CSS is in its code)
+    expect(manifestOf('plain')).not.toHaveProperty('ssr')
+    expect(manifestOf('plain').files).toEqual(['../chunks/logo-Ll.svg'])
+    // The server module is never a module of the browser's: no integrity, not read for imports
+    expect(Object.keys(manifestOf('shop').integrity)).toEqual(['navigator.js'])
+  })
+
+  it('records an ssr app without CSS with an empty css list', async () => {
+    write('navigator.js', 'export const navigator = 1')
+    const shop = project('shop')
+    await runWriteBundle(
+      { projects: [shop], serverModules: { shop: 'server-Aa1.mjs' }, cssFiles: { files: () => [], all: () => [] } },
+      { 'navigator.js': entry('navigator.js', shop, { exports: ['navigator'] }) },
+    )
+
+    expect(manifestOf('.').ssr).toEqual({ server: 'server-Aa1.mjs', css: [] })
+    expect(manifestOf('.').files).toEqual(['server-Aa1.mjs'])
+  })
+})
+
 describe('navigatorOutput (inline cargo)', () => {
   const code = 'import "./chunk-Aa.js"; export const navigator = { cargo: __MARINER_CARGO__ }\n'
   const cargoModule = (of: MarinerProject) => `${CARGO_RESOLVED_ID}?root=${encodeURIComponent(of.root)}`

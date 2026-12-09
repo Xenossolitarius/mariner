@@ -14,6 +14,7 @@ import {
   on,
   inspect,
   forApp,
+  serverValue,
 } from 'mariner-fe/lighthouse'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/vue'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/react'
@@ -173,7 +174,7 @@ type LogEntry =
       app: string | null // the writer, or the action's caller
       at: number
       changed?: string[]
-      source?: 'init' | 'persist' | 'sync'
+      source?: 'init' | 'persist' | 'sync' | 'server' // server: the page's server state, restored at the start
       action?: string
       same?: true // an action call that left the value as it was
     }
@@ -185,7 +186,7 @@ What the [overlay](../guide/lighthouse#the-overlay) shows, for tools and tests. 
 ## forApp
 
 ```ts
-function forApp(app: string | null): Lighthouse
+function forApp(app: string | null, options?: { source?: string }): Lighthouse
 
 type Lighthouse = {
   readonly app: string | null
@@ -201,7 +202,17 @@ type Lighthouse = {
 }
 ```
 
-The same API attributed to `app` (`null`: the page): its definitions, writes, action calls, emits, effects and listeners carry the name. Mariner's builds do this for each app; use it in tests, or in code Mariner does not build that acts for an app.
+The same API attributed to `app` (`null`: the page): its definitions, writes, action calls, emits, effects and listeners carry the name. Mariner's builds do this for each app; use it in tests, or in code Mariner does not build that acts for an app. `source` is for the server (an app's server module passes its URL, so two releases of the app in one process keep their definitions apart); the browser ignores it.
+
+## serverValue
+
+```ts
+function serverValue(app: string | null, key: string): { value: unknown } | undefined
+```
+
+[Server rendering](../guide/server-rendering#lighthouse-on-the-server) (experimental): what the server rendered `app`'s islands with for `key`, from the app's state script in the page's head (`{ value }`; `value` is `undefined` for a persisted beacon, or another app's without a literal `initial`). `undefined` when the server noted nothing: the page's value is what it rendered. The Vue and React bindings (Lighthouse's `useLighthouse`) hydrate an island with it: exactly what its server render read, then the page's value.
+
+The page's state itself needs no call: when the core creates the page's runtime, every beacon starts at the value the server's scripts give it (`source: 'server'` in the log), and a definition keeps it. A [streamed result](../guide/islands#streamed-results-stream)'s state arrives later: the island runtime hands it to the runtime's `restore(app, state, seen)`, which does the same then.
 
 ## MarinerState and MarinerEvents
 
@@ -284,4 +295,4 @@ type LighthouseErrorDetail = {
 
 ## Types
 
-Exported by `mariner-fe/lighthouse` (type-only): `Beacon`, `BeaconOptions`, `BeaconActions`, `DefinedActions`, `ActionMethods`, `ActionArgs`, `BeaconMember`, `NoActions`, `StateBeacon`, `ValueOf`, `Readable`, `Computed`, `EventMeta`, `PayloadArgs`, `PersistOptions`, `SyncOptions`, `Stop`, `Inspector`, `BeaconInfo`, `LogEntry`, `AppCount`, `UndeclaredKey`, `UndeclaredEvent`, `Lighthouse`, `LighthouseRuntime` (what is installed at `globalThis[Symbol.for('mariner.lighthouse')]`: `{ protocol, version, forApp, inspect }`), `LighthouseErrorDetail`, `LighthouseErrorInfo`.
+Exported by `mariner-fe/lighthouse` (type-only): `Beacon`, `BeaconOptions`, `BeaconActions`, `DefinedActions`, `ActionMethods`, `ActionArgs`, `BeaconMember`, `NoActions`, `StateBeacon`, `ValueOf`, `Readable`, `Computed`, `EventMeta`, `PayloadArgs`, `PersistOptions`, `SyncOptions`, `Stop`, `Inspector`, `BeaconInfo`, `LogEntry`, `AppCount`, `UndeclaredKey`, `UndeclaredEvent`, `Lighthouse`, `LighthouseRuntime` (what is installed at `globalThis[Symbol.for('mariner.lighthouse')]`: `{ protocol, version, forApp, inspect, serverValue?, restore?, scoped? }`; `scoped`: the server's, `installServerRuntimes()`), `AppOptions` (`forApp`'s `{ source? }`), `LighthouseErrorDetail`, `LighthouseErrorInfo`.

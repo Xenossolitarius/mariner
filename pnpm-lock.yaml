@@ -282,6 +282,9 @@ importers:
       nitro:
         specifier: 3.0.261103-rc
         version: 3.0.261103-rc
+      pinia:
+        specifier: 4.1.0
+        version: 4.1.0(@vue/devtools-api@8.2.1)(typescript@7.0.2)(vue@3.5.47(typescript@7.0.2))
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -558,6 +561,34 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)
 
+  playground/logbook:
+    dependencies:
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: ^19.3.3
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+      mariner-fe:
+        specifier: workspace:*
+        version: link:../../packages/mariner
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: ^8.4.1
+        version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)
+
   playground/orders:
     dependencies:
       react:
@@ -647,6 +678,31 @@ importers:
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: ^8.4.1
+        version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)
+
+  playground/tides:
+    dependencies:
+      vue:
+        specifier: ^3.5.47
+        version: 3.5.47(typescript@7.0.2)
+    devDependencies:
+      '@golar/vue':
+        specifier: ^0.1.11
+        version: 0.1.11
+      '@vitejs/plugin-vue':
+        specifier: ^6.1.1
+        version: 6.1.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))(vue@3.5.47(typescript@7.0.2))
+      golar:
+        specifier: ^0.1.11
+        version: 0.1.11
+      mariner-fe:
+        specifier: workspace:*
+        version: link:../../packages/mariner
       typescript:
         specifier: ~7.0.2
         version: 7.0.2

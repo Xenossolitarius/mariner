@@ -35,11 +35,11 @@ Both are equivalent. If both are present, the named `cargo` export takes precede
 
 ### Code at the Top of the File
 
-The server that runs `runtime` and `inline` cargo (`sail serve`, [`mariner-fe/server`](../api/server), the [Nitro module](./nitro)) imports `cargo.js` once per version of the file and calls its function per request. Code at the top level of the module runs once, and what it makes there (a client, a connection pool, a small cache) is shared by the requests; anything that must be fresh per request belongs inside the function. A deployed `cargo.js` is a new version: imported again on its next request. In dev and in a `build`, each run starts from a fresh module.
+The server that runs `runtime` and `inline` cargo (`sail serve`, [`mariner-fe/server`](../api/server), the [Nitro module](./nitro)) imports `cargo.mjs` once per version of the file and calls its function per request. Code at the top level of the module runs once, and what it makes there (a client, a connection pool, a small cache) is shared by the requests; anything that must be fresh per request belongs inside the function. A deployed `cargo.mjs` is a new version: imported again on its next request. In dev and in a `build`, each run starts from a fresh module. A dist dir built by an earlier mariner-fe (3.0.x) keeps its `cargo.js`, and the server runs it as before.
 
 ```ts
 // cargo.ts
-const prices = new PriceClient(process.env.PRICES_URL) // once per version of cargo.js
+const prices = new PriceClient(process.env.PRICES_URL) // once per version of cargo.mjs
 
 export const cargo = async () => ({ prices: await prices.current() }) // per request
 ```
@@ -109,6 +109,10 @@ const cargo1 = useCargo() // same data
 const cargo2 = useCargo() // same data — same reference
 ```
 
+### Server-Rendered Apps
+
+An app built with [`ssr: true`](./server-rendering#cargo-one-page-view-one-value) (experimental) renders on a server with one page view's cargo, which the page embeds once in its head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`). In the browser its `useCargo()` reads that script first, and takes its mode's delivery only on a page without it (`runtime` then loads `cargo-data.js` with a dynamic import). On the server, `runtime` and `inline` cargo are read when `useCargo()` is called, so call it in a component, not at a module's top level: the build warns (`ssr-cargo`) about a top-level call.
+
 ## Cargo Modes
 
 In `sail dev` the cargo runs on every page load. A build delivers it one of three ways, the app's **cargo mode**:
@@ -176,7 +180,7 @@ Only `build` cargo works without Mariner's handler (`sail serve`, [`mariner-fe/s
 
 `sail build` says so after a build with `runtime` or `inline` apps, and so does [`sail doctor`](../api/cli#sail-doctor) for a built dir. An inline release's copy of `navigator.js` (`navigator-[hash].js`, kept for [rollback](./releases)) is the same: `null` on a static host, the release's data from the handler.
 
-The handler can sit in front of the static host instead of replacing it ([at the edge](./releases#at-the-edge): `createMarinerHandler({ origin })`, or the Nitro module's `origin`). It reads the files from the host, but never a `cargo.js`: `runtime` and `inline` cargo run only from the cargo modules the server was given (bundled with it), and are `null` without them. Don't upload `cargo.js` files to a public host: they are server code, and a static host serves whatever it has.
+The handler can sit in front of the static host instead of replacing it ([at the edge](./releases#at-the-edge): `createMarinerHandler({ origin })`, or the Nitro module's `origin`). It reads the files from the host, but never a `cargo.mjs`: `runtime` and `inline` cargo run only from the cargo modules the server was given (bundled with it), and are `null` without them. Don't upload `cargo.mjs` files (or the `cargo.js` of a dir an earlier mariner-fe built) to a public host: they are server code, and a static host serves whatever it has.
 
 ### `build`
 
@@ -185,14 +189,14 @@ The handler can sit in front of the static host instead of replacing it ([at the
 3. The virtual module becomes `export default {"greeting":"Hello",...}`
 4. It is bundled into the app's code
 
-The data is **frozen at build time**. Changing the cargo function, or the data it reads, requires a rebuild. No `cargo.js` is written.
+The data is **frozen at build time**. Changing the cargo function, or the data it reads, requires a rebuild. No `cargo.mjs` is written.
 
 ### `runtime`
 
 1. The cargo virtual module becomes an import of `/{rootBase}/{app}/cargo-data.js`
 2. The cargo function is **not** executed during the build
-3. Instead, `cargo.ts` is built separately to `dist/{rootBase}/{app}/cargo.js`
-4. `sail serve` answers `/{app}/cargo-data.js` by running `cargo.js` for that request:
+3. Instead, `cargo.ts` is built separately to `dist/{rootBase}/{app}/cargo.mjs`
+4. `sail serve` answers `/{app}/cargo-data.js` by running `cargo.mjs` for that request:
 
 ```js
 // What the browser receives for /app1/cargo-data.js
@@ -206,8 +210,8 @@ To run the cargo less often than once per request, put a cache in front of `carg
 ### `inline`
 
 1. The build puts one line before the app's code in `navigator.js`: `const __MARINER_CARGO__=/*mariner:cargo*/null;` (the app's sourcemap moves a line down with it), and the cargo module reads that constant
-2. The cargo function is **not** executed during the build; `cargo.ts` is built to `dist/{rootBase}/{app}/cargo.js`
-3. For each request of `navigator.js`, `sail serve` runs `cargo.js` and puts the data, as a JavaScript literal, in place of `/*mariner:cargo*/null` on that first line, and only there: the rest of the module is sent byte for byte as built
+2. The cargo function is **not** executed during the build; `cargo.ts` is built to `dist/{rootBase}/{app}/cargo.mjs`
+3. For each request of `navigator.js`, `sail serve` runs `cargo.mjs` and puts the data, as a JavaScript literal, in place of `/*mariner:cargo*/null` on that first line, and only there: the rest of the module is sent byte for byte as built
 
 ```js
 // What the browser receives for /app1/navigator.js (first line)

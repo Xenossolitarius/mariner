@@ -5,6 +5,7 @@ import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import { type AppManifest, contentHash, servesCargo, subresourceIntegrity } from '../build/navigator-output'
 import { inlineSourceMap, SOURCEMAP_COMMENT } from '../link/sourcemap'
+import { builtCargoIn, removeBuiltCargo } from '../utils/built-cargo'
 import { removeLiveFiles, writeLiveFiles } from './restore'
 import {
   defaultReleaseId,
@@ -156,7 +157,7 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
         id: current ?? defaultReleaseId(at, kept.code),
         at: at.toISOString(),
         live: at.toISOString(),
-        ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+        ...(servesCargo(manifest) && builtCargoIn(path.join(distRoot, app)) !== null && { cargo: true }),
         ...withOwnPins(distRoot, kept.manifest),
         manifest: kept.manifest,
       }
@@ -174,14 +175,17 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
   return live
 }
 
-/** Writes a record and, for a release whose cargo `sail serve` runs (runtime, inline), its cargo next to it */
+/**
+ * Writes a record and, for a release whose cargo `sail serve` runs (runtime, inline), its cargo next to it, under
+ * the name the app's dir has it (`cargo.mjs`; `cargo.js` when adopting a dir an earlier mariner-fe built)
+ */
 const saveRecord = async (distRoot: string, record: ReleaseRecord) => {
   await writeRecord(distRoot, record)
-  if (record.cargo) {
-    await fsp.copyFile(
-      path.join(distRoot, record.app, `${FILES.cargo}.js`),
-      path.join(releaseDir(distRoot, record.app, record.id), `${FILES.cargo}.js`),
-    )
+  const cargo = record.cargo ? builtCargoIn(path.join(distRoot, record.app)) : null
+  if (cargo) {
+    const dir = releaseDir(distRoot, record.app, record.id)
+    await removeBuiltCargo(dir)
+    await fsp.copyFile(cargo, path.join(dir, path.basename(cargo)))
   }
 }
 
@@ -227,7 +231,7 @@ export const recordReleases = async (
       at,
       // Built again under the live release's id, it stays live
       ...((options.promote || before === id) && { live: options.promote ? at : (beforeRecord?.live ?? at) }),
-      ...(servesCargo(manifest) && fs.existsSync(path.join(distRoot, app, `${FILES.cargo}.js`)) && { cargo: true }),
+      ...(servesCargo(manifest) && builtCargoIn(path.join(distRoot, app)) !== null && { cargo: true }),
       ...withOwnPins(distRoot, kept.manifest),
       manifest: kept.manifest,
     }

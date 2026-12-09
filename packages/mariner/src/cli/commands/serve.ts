@@ -1,7 +1,7 @@
 import { program, type Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
-import { PREVIEW_DIR } from '../../constants'
+import { MARINER_DIR, PREVIEW_DIR } from '../../constants'
 import { urlBase } from '../../server/utils/paths'
 import { CliError } from '../errors'
 import {
@@ -9,6 +9,9 @@ import {
   NO_BUILD_HINT,
   NO_BUILT_NAVIGATORS,
   OVERRIDE_SECRET_UNUSED,
+  RENDER_NO_SECRET,
+  RENDER_OPTIONS_UNUSED,
+  RENDER_SECRET_UNUSED,
   SERVE_READY,
   STARTING_SERVE,
 } from '../messages'
@@ -16,7 +19,7 @@ import { createSession, handOver } from '../prompt/session'
 import { resolvePort } from '../steps/port'
 import { ui } from '../ui'
 import { addExamples } from './help'
-import { distOption, ENV, hostnameOption, portOption, rootBaseDefaultOption, yesOption } from './options'
+import { distOption, ENV, hostnameOption, portOption, renderOptions, rootBaseDefaultOption, yesOption } from './options'
 
 export type ServeCommandOptions = {
   port: number
@@ -28,6 +31,12 @@ export type ServeCommandOptions = {
   overrides?: true
   /** `--release-index`: `/_mariner/releases` for `sail check --against <url>` (off by default) */
   releaseIndex?: true
+  /** `--render`: the render service's endpoint, `POST /_mariner/render` (server rendering, experimental; off by default) */
+  render?: true
+  /** `--render-origin <url>`: the origin the rendered islands load from (their `src`, the head's URLs) */
+  renderOrigin?: string
+  /** `--render-timeout <ms>`: how long a call may take (default 3000) */
+  renderTimeout?: number
   yes?: true
 }
 
@@ -42,9 +51,18 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   // A secret signs overrides: from the environment only (a flag would show in the process list)
   const secret = process.env[ENV.overrideSecret] || undefined
   if (secret && !options.overrides) ui.warn(OVERRIDE_SECRET_UNUSED)
+  // The render endpoint's secret alike: from the environment only
+  const renderSecret = process.env[ENV.renderSecret] || undefined
+  if (options.render && !renderSecret) ui.warn(RENDER_NO_SECRET)
+  if (renderSecret && !options.render) ui.warn(RENDER_SECRET_UNUSED)
+  const renderOnly = [
+    ...(options.renderOrigin !== undefined ? ['--render-origin'] : []),
+    ...(options.renderTimeout !== undefined ? ['--render-timeout'] : []),
+  ]
+  if (!options.render && renderOnly.length > 0) ui.warn(RENDER_OPTIONS_UNUSED(renderOnly))
 
   handOver(session, command, STARTING_SERVE)
-  // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.js
+  // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
   // runs with import())
   const { createServeServer } = await import('../../server/serve')
   const { server, bundles } = createServeServer({
@@ -56,6 +74,13 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     overrides: options.overrides === true,
     overrideSecret: secret,
     releaseIndex: options.releaseIndex === true,
+    ...(options.render && {
+      render: {
+        ...(options.renderOrigin !== undefined && { origin: options.renderOrigin }),
+        ...(options.renderTimeout !== undefined && { timeout: options.renderTimeout }),
+        ...(renderSecret && { secret: renderSecret }),
+      },
+    }),
   })
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve)
@@ -70,6 +95,9 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
       bundles.map((bundle) => `${urlBase(options.rootBase)}/${bundle.name}/navigator.js`),
       options.preview ? `${url}${urlBase(options.rootBase)}/${PREVIEW_DIR}` : undefined,
       options.overrides ? (secret ? 'signed' : 'on') : undefined,
+      options.render
+        ? { endpoint: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/render`, secret: !!renderSecret }
+        : undefined,
     ),
   )
 }
@@ -92,6 +120,7 @@ command.option(
   '--release-index',
   "Answer /_mariner/releases: each app's live release, canary and kept releases (names and declarations, no cargo), for sail check --against <url> (off by default)",
 )
+renderOptions(command)
 yesOption(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
@@ -101,4 +130,5 @@ addExamples(command, [
   ['sail serve --overrides', 'testers pick releases (a staging server)'],
   [`${ENV.overrideSecret}=… sail serve --overrides`, 'only signed overrides (sail releases sign)'],
   ['sail serve --release-index', 'sail check --against <url> sees canaries and releases'],
+  [`${ENV.renderSecret}=… sail serve --render`, 'the render service for a backend (server rendering, experimental)'],
 ]).action(serve)

@@ -77,6 +77,8 @@ export type AppChanges = {
   removed: DevApp[]
   /** Apps whose Vite server changed: isolated, or a shared fleet's (`undefined`: isolated) */
   moved: { name: string; from?: string; to?: string }[]
+  /** Apps whose config gained or lost `ssr: true` (server rendering): `ssr` is what they do now */
+  rendered?: { name: string; ssr: boolean }[]
 }
 
 export const appChanges = (before: DevApp[], after: DevApp[]): AppChanges => {
@@ -87,6 +89,10 @@ export const appChanges = (before: DevApp[], after: DevApp[]): AppChanges => {
     moved: after.flatMap((app) => {
       const old = find(before, app.name)
       return old && old.fleet !== app.fleet ? [{ name: app.name, from: old.fleet, to: app.fleet }] : []
+    }),
+    rendered: after.flatMap((app) => {
+      const old = find(before, app.name)
+      return old && !old.ssr !== !app.ssr ? [{ name: app.name, ssr: !!app.ssr }] : []
     }),
   }
 }

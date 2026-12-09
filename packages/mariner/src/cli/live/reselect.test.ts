@@ -164,7 +164,21 @@ describe('appChanges', () => {
         { name: 'app1', from: undefined, to: 'shared-vue' },
         { name: 'app2', from: 'shared-vue', to: undefined },
       ],
+      rendered: [],
     })
-    expect(appChanges([app('app1')], [app('app1')])).toEqual({ added: [], removed: [], moved: [] })
+    expect(appChanges([app('app1')], [app('app1')])).toEqual({ added: [], removed: [], moved: [], rendered: [] })
+  })
+
+  it('lists the apps whose config gained or lost ssr: true (server rendering)', () => {
+    const ssr = (name: string) => ({ ...app(name), ssr: true as const })
+    expect(appChanges([app('app1'), ssr('app2'), ssr('app3')], [ssr('app1'), app('app2'), ssr('app3')])).toEqual({
+      added: [],
+      removed: [],
+      moved: [],
+      rendered: [
+        { name: 'app1', ssr: true },
+        { name: 'app2', ssr: false },
+      ],
+    })
   })
 })

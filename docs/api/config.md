@@ -46,7 +46,9 @@ type MarinerUserConfig = {
   shared?: SharedConfig
   /** How sail build delivers the app's cargo; wins over sail build --cargo */
   cargo?: CargoConfig
-} & UserConfig
+  /** Server rendering (experimental): sail build also writes the app's server module and CSS file */
+  ssr?: boolean
+} & Omit<UserConfig, 'ssr'>
 
 type SharedConfig = string[] | Record<string, string>
 type CargoConfig = { mode?: CargoMode }
@@ -59,6 +61,7 @@ type CargoMode = 'build' | 'runtime' | 'inline'
 | `mountId` | `string`       | No       | Reserved for the mount element ID; not read by Mariner yet.                                    |
 | `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none.                      |
 | `cargo`   | `CargoConfig`  | No       | `{ mode }`: how a build delivers the app's cargo. Default: `sail build --cargo`, else `build`. |
+| `ssr`     | `boolean`      | No       | Server rendering (experimental): also build the app's server module and CSS file.              |
 
 ### shared
 
@@ -89,7 +92,15 @@ How `sail build` delivers the app's [cargo](../guide/cargo) (`cargo.ts`, read wi
 
 Set, it wins over `sail build --cargo` (`SAIL_CARGO`), which is the mode of the apps that set none (default `build`): an app whose data must be fresh stays so in any build. `sail dev` runs the cargo on every page load whatever the mode. Any other value fails the app's build (`cargo.mode must be one of build, runtime, inline, got "…"`), and `sail doctor` reports it. `CargoConfig` and `CargoMode` are exported from `mariner-fe` as types, `CARGO_MODES` as the list. See [Cargo Modes](../guide/cargo#cargo-modes).
 
-All standard Vite config fields (`plugins`, `build`, `css`, `resolve`, etc.) are also accepted.
+### ssr
+
+```ts
+ssr: true // experimental
+```
+
+[Server rendering](../guide/server-rendering) (experimental): `sail build` builds the app's server module first, `{app}/server-[hash].mjs` (one self-contained ES module whose navigator has `render`), then its browser build, which also writes its CSS as `{app}/style-[hash].css`; the manifest names both in `ssr` (`{ server, css }`, the type `AppSsr` from `mariner-fe`). An `ssr` app may not import another app (`navigator:*`) yet: its build fails, naming the import. A boolean only: any other value fails the app's build. Vite's own `ssr` options are not taken here (the key is Mariner's): put them in `environments.ssr`. In `sail dev` its [preview pages](../guide/server-rendering#in-the-dev-preview-pages) render the app's islands on the server (`--no-ssr` turns that off).
+
+All standard Vite config fields (`plugins`, `build`, `css`, `resolve`, etc.) are also accepted, except `ssr` (above).
 
 ## MarinerProject
 

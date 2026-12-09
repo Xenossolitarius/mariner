@@ -17,7 +17,7 @@ import {
   SHORTCUTS_HELP,
   SHORTCUTS_HINT,
   TYPES_FAILED,
-} from '../messages'
+} from '../messages/dev'
 import { exit, onExit } from '../steps/exit'
 import { isInteractive } from '../ui'
 import type { LivePrinter } from './log'
@@ -89,7 +89,7 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
     },
 
     urls: () => {
-      print(DEV_READY(server.url, server.apps, server.sharedPackages(), server.previewUrl))
+      print(DEV_READY(server.url, server.apps, server.sharedPackages(), server.previewUrl, server.renderUrl))
       if (interactive) print(SHORTCUTS_HINT)
     },
 

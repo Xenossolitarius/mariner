@@ -33,6 +33,21 @@ const SKIP = unicodeOr('–', '-')
 const TITLE_COLORS = { warn: 'yellow', fail: 'red', skip: 'dim' } as const
 
 /**
+ * The checks of a group as printed: a skipped check saying what one before it in the group said already
+ * (both shared checks with no app sharing a package, the build's checks without a build) is left out. The
+ * report (`--json`) keeps every check
+ */
+export const printedChecks = (checks: DoctorCheck[]): DoctorCheck[] => {
+  const skipped = new Set<string>()
+  return checks.filter((check) => {
+    if (check.status !== 'skip' || check.fix) return true
+    if (skipped.has(check.title)) return false
+    skipped.add(check.title)
+    return true
+  })
+}
+
+/**
  * In a terminal: `◇  Environment` per group, then a line per check (✔ ▲ ✖ –), a problem's details and its
  * fix under it, the running group with a spinner, and `└  No problems · 1 warning`.
  */
@@ -65,7 +80,7 @@ const liveDoctorPrinter = (options: DoctorPrinterOptions): DoctorPrinter => {
       const failed = checks.some((check) => check.status === 'fail')
       const warned = checks.some((check) => check.status === 'warn')
       const mark = s(failed ? 'red' : warned ? 'yellow' : 'green', S_STEP_SUBMIT)
-      list.end(group, [`${bar}`, `${mark}  ${GROUP_TITLES[group]}`, ...checks.flatMap(lines)].join('\n'))
+      list.end(group, [`${bar}`, `${mark}  ${GROUP_TITLES[group]}`, ...printedChecks(checks).flatMap(lines)].join('\n'))
     },
     finish: (report) => {
       list.stop()
@@ -84,7 +99,7 @@ const plainDoctorPrinter = (options: DoctorPrinterOptions): DoctorPrinter => {
     start: () => {},
     end: (group, checks) => {
       const lines = [GROUP_TITLES[group]]
-      for (const check of checks) {
+      for (const check of printedChecks(checks)) {
         lines.push(`  ${STATUS_WORDS[check.status].padEnd(4)}  ${check.title}`)
         if (check.status === 'warn' || check.status === 'fail') {
           lines.push(...check.details.map((detail) => `        ${detail}`))

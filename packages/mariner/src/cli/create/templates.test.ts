@@ -7,6 +7,7 @@ const plan = (overrides: Partial<AppPlan> = {}): AppPlan => ({
   language: 'ts',
   shared: [],
   cargo: false,
+  ssr: false,
   typesPath: '../.mariner/mariner.d.ts',
   versions: { vue: '^3.5.47', vite: 'catalog:', 'mariner-fe': 'workspace:*' },
   golar: true,
@@ -123,6 +124,42 @@ describe('appFiles', () => {
     // No cargo: no useCargo
     for (const framework of ['vue', 'react', 'vanilla'] as const) {
       expect(Object.values(files({ framework })).join('\n')).not.toContain('useCargo')
+    }
+  })
+
+  it('ssr: true in the config (server rendering); the rest as an app rendered in the browser, ready to hydrate', () => {
+    const vue = files({ ssr: true, cargo: true })
+    expect(vue['mariner.config.ts']).toContain(
+      [
+        "  mariner: 'my-app',",
+        "  // Server rendering (experimental): sail build also writes its server module, sail dev's preview pages render",
+        '  // it on the server and hydrate it, and a backend asks for its HTML (POST /_mariner/render)',
+        '  ssr: true,',
+        '  plugins: [vue()],',
+      ].join('\n'),
+    )
+    expect(files()['mariner.config.ts']).not.toContain('ssr')
+    // Vue reads its cargo in setup already: the same component
+    expect(vue['src/App.vue']).toBe(files({ cargo: true })['src/App.vue'])
+    expect(vue['navigator.ts']).toBe(files()['navigator.ts'])
+
+    // React reads it while it renders (its server module runs module scope once per process, not per page view)
+    const react = files({ framework: 'react', ssr: true, cargo: true })['src/App.tsx']
+    expect(react).toContain(
+      [
+        "export function App({ title = 'my-app' }: { title?: string }) {",
+        '  // The data cargo returns (null when it fails): in the navigator, or per request with sail serve',
+        '  const cargo = useCargo<{ greeting: string; time: string } | null>()',
+        '',
+        '  const [count, setCount] = useState(0)',
+      ].join('\n'),
+    )
+    expect(react.indexOf('useCargo<')).toBeGreaterThan(react.indexOf('export function App'))
+    expect(files({ framework: 'react', ssr: true })['src/App.tsx']).toBe(files({ framework: 'react' })['src/App.tsx'])
+    // Nothing touches window or document while it renders
+    for (const framework of ['vue', 'react'] as const) {
+      const code = Object.values(files({ framework, ssr: true, cargo: true })).join('\n')
+      expect(code, framework).not.toMatch(/\b(?:window|document)\b/)
     }
   })
 

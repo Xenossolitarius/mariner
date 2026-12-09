@@ -59,6 +59,59 @@ describe('scanDist', () => {
     expect(byPath['_releases/app1/v1/cargo.js'].content).toBeNull()
   })
 
+  it("takes a build's cargo.mjs and an earlier build's cargo.js alike, each by the name it has", () => {
+    write('dist/mixed/app1/navigator.js', 'export const navigator = {}\n')
+    write('dist/mixed/app1/cargo.mjs', 'export const cargo = () => 2\n')
+    write('dist/mixed/app1/lib/cargo.mjs', 'not a cargo: deeper than an app dir\n')
+    write('dist/mixed/_releases/app1/v1/release.json', '{}')
+    write('dist/mixed/_releases/app1/v1/cargo.js', 'export const cargo = () => 1\n')
+    write('dist/mixed/_releases/app1/v2/release.json', '{}')
+    write('dist/mixed/_releases/app1/v2/cargo.mjs', 'export const cargo = () => 2\n')
+    const dir = path.join(root, 'dist/mixed')
+    const scanned = scanDist(dir)
+    expect(scanned.cargo).toEqual(['_releases/app1/v1/cargo.js', '_releases/app1/v2/cargo.mjs', 'app1/cargo.mjs'])
+    const byPath = Object.fromEntries(scanned.files.map((file) => [file.path, file]))
+    expect(byPath['_releases/app1/v2/cargo.mjs'].content).toBeNull()
+    expect(byPath['app1/cargo.mjs'].content).toBe('text')
+    expect(byPath['app1/lib/cargo.mjs'].content).toBe('text')
+    expect(cargoModule(dir, scanned)).toContain('"app1/cargo.mjs": cargo2,')
+  })
+
+  it("leaves out an ssr app's server modules and their maps (the handler answers 404), live and released", () => {
+    const manifest = (files: string[], server?: string) =>
+      JSON.stringify({ files, ...(server && { ssr: { server, css: ['style-Cc00Cc00.css'] } }) })
+    write('dist/ssr/shop/navigator.js', 'export const navigator = {}\n')
+    write(
+      'dist/ssr/shop/mariner-manifest.json',
+      manifest(['style-Cc00Cc00.css', 'server-Ss00Ss00.mjs'], 'server-Ss00Ss00.mjs'),
+    )
+    write('dist/ssr/shop/style-Cc00Cc00.css', '.a{}')
+    write('dist/ssr/shop/server-Ss00Ss00.mjs', 'export {}\n')
+    write('dist/ssr/shop/server-Ss00Ss00.mjs.map', '{}')
+    write('dist/ssr/shop/server-Old0Old0.mjs', 'export {}\n')
+    write(
+      'dist/ssr/_releases/shop/v0/release.json',
+      JSON.stringify({ manifest: JSON.parse(manifest([], 'server-Rel0Rel0.mjs')) }),
+    )
+    write('dist/ssr/shop/server-Rel0Rel0.mjs', 'export {}\n')
+    // A chunk named server-[hash].mjs that an app's manifest lists is the browser's
+    write('dist/ssr/plain/navigator.js', 'export const navigator = {}\n')
+    write('dist/ssr/plain/mariner-manifest.json', manifest(['server-Chunk000.mjs']))
+    write('dist/ssr/plain/server-Chunk000.mjs', 'export {}\n')
+
+    const files = scanDist(path.join(root, 'dist/ssr')).files.map((file) => file.path)
+
+    expect(files).toEqual([
+      '_releases/shop/v0/release.json',
+      'plain/mariner-manifest.json',
+      'plain/navigator.js',
+      'plain/server-Chunk000.mjs',
+      'shop/mariner-manifest.json',
+      'shop/navigator.js',
+      'shop/style-Cc00Cc00.css',
+    ])
+  })
+
   it('writes the virtual modules: lazy imports of the files, static imports of the cargo', () => {
     const dir = path.join(root, 'dist/cdn')
     const scanned = scanDist(dir)

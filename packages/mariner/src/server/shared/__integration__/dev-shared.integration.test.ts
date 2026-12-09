@@ -172,6 +172,41 @@ describe('createSharedDev', () => {
   })
 })
 
+describe('createSharedDev: two dev servers in one directory', () => {
+  // A package importing another shared one: its build names the importer's root base in that import's URL
+  write(path.join(appRoot, 'node_modules/uses-lib/package.json'), {
+    name: 'uses-lib',
+    version: '2.0.0',
+    type: 'module',
+    exports: { '.': './index.js' },
+  })
+  write(path.join(appRoot, 'node_modules/uses-lib/index.js'), "import { lib } from 'lib'\nexport const usesLib = lib\n")
+  const both = {
+    ...project,
+    configFile: { ...project.configFile!, config: { mariner: 'app', shared: ['lib', 'uses-lib'] } },
+  } as MarinerProject
+
+  const served = async (base: string) => {
+    const pointer = await request(`${base}/_shared/uses-lib@2/index.js`)
+    const module = await request(`${base}/_shared/uses-lib@2/${/"\.\/(index-[\w-]+\.js)"/.exec(pointer.body)![1]}`)
+    return { status: module.status, imports: /["'](\/[^"']*_shared\/lib@1\/index\.js)["']/.exec(module.body)?.[1] }
+  }
+
+  it("keeps each server's builds apart: one for another root base never replaces what a server serves", async () => {
+    const one = createSharedDev({ projects: [both], mode: 'development', cacheDir, buildKey: '3100' })
+    const other = createSharedDev({ projects: [both], rootBase: 'it', mode: 'development', cacheDir, buildKey: '4951' })
+
+    dev = one
+    expect(await served('')).toEqual({ status: 200, imports: '/_shared/lib@1/index.js' })
+    dev = other
+    expect(await served('/it')).toEqual({ status: 200, imports: '/it/_shared/lib@1/index.js' })
+    // The first server still serves its own build
+    dev = one
+    expect(await served('')).toEqual({ status: 200, imports: '/_shared/lib@1/index.js' })
+    expect(fs.readdirSync(path.join(cacheDir, 'build')).sort()).toEqual(['3100', '4951'])
+  })
+})
+
 describe("createSharedDev: Lighthouse's core, shared without listing it", () => {
   // A fake mariner-fe 3.1.0: the core reads NODE_ENV (as the real one does: development's checks)
   const lhRoot = path.join(root, 'lh-app')

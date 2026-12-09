@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<ruleset name="mariner-fe/laravel">
+    <description>PSR-12</description>
+    <file>config</file>
+    <file>src</file>
+    <file>tests</file>
+    <exclude-pattern>tests/fixtures/*</exclude-pattern>
+    <arg name="extensions" value="php"/>
+    <rule ref="PSR12"/>
+</ruleset>

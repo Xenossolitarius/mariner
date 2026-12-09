@@ -38,6 +38,7 @@ import {
   SHARED_BUILT_VERSIONS,
   SHARED_SKIPPED,
   SHARED_SKIPPED_LINKED,
+  SSR_NOTE,
   WAITING,
 } from '../messages'
 import { RELEASES_FAILED, RELEASES_RECORDED, RELEASES_RECORDED_IN, RELEASES_SKIPPED } from '../messages/releases'
@@ -77,14 +78,19 @@ export const sizeColumns = (app: AppBuildReport) =>
 
 const TIME_WIDTH = 7
 
+/** `ssr server-[hash].mjs 41.2 kB`: an `ssr` app's server module (server rendering), last on its row; '' without one */
+export const serverColumn = (app: AppBuildReport) =>
+  app.server ? `${SSR_NOTE} ${app.server.file} ${formatBytes(app.server.bytes)}` : ''
+
 /**
- * An app's row after its name: sizes, time, the shared fleet it was built with. Without `time` (the apps
- * of a shared fleet's one build: `fleetLine` says the fleet's time once) the time column is blank
+ * An app's row after its name: sizes, time, the shared fleet it was built with, an `ssr` app's server module.
+ * Without `time` (the apps of a shared fleet's one build: `fleetLine` says the fleet's time once) the time column is
+ * blank
  */
 export const appColumns = (app: AppBuildReport, { time = true } = {}) =>
   app.status === 'failed'
     ? FAILED_IN(app.ms)
-    : `${sizeColumns(app)}  ${(time ? formatDuration(app.ms) : '').padStart(TIME_WIDTH)}${app.fleet ? `  ${app.fleet}` : ''}`
+    : `${sizeColumns(app)}  ${(time ? formatDuration(app.ms) : '').padStart(TIME_WIDTH)}${app.fleet ? `  ${app.fleet}` : ''}${app.server ? `  ${serverColumn(app)}` : ''}`
 
 /** The apps of a task that built, waiting for the link step to print their rows */
 type BuiltTask = { apps: AppBuildReport[]; warnings: SourcedWarning[] }
@@ -108,7 +114,12 @@ const createHeldRows = () => {
     names: () => held.flatMap((task) => task.apps.map((app) => app.name)),
     take: (linked: AppBuildReport[]) => {
       const byName = new Map(linked.map((app) => [app.name, app]))
-      const sizes = ({ entry, files, bytes }: AppBuildReport) => ({ entry, files, bytes })
+      const sizes = ({ entry, files, bytes, server }: AppBuildReport) => ({
+        entry,
+        files,
+        bytes,
+        ...(server && { server }),
+      })
       const tasks = held.map((task) => ({
         ...task,
         apps: task.apps.map((app) => {
@@ -192,8 +203,11 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       return `${bar}  ${s('red', SYMBOLS.fail)} ${s('bold', name)}  ${s('red', appColumns(app))}`
     const symbol = app.warnings.length > 0 ? s('yellow', SYMBOLS.warn) : s('green', SYMBOLS.ok)
     const fleet = app.fleet ? `  ${s('dim', app.fleet)}` : ''
+    const server = app.server
+      ? `  ${s('cyan', SSR_NOTE)} ${s('dim', app.server.file)} ${formatBytes(app.server.bytes)}`
+      : ''
     const ms = (time ? formatDuration(app.ms) : '').padStart(TIME_WIDTH)
-    return `${bar}  ${symbol} ${s('bold', name)}  ${sizeColumns(app)}  ${s('dim', ms)}${fleet}`
+    return `${bar}  ${symbol} ${s('bold', name)}  ${sizeColumns(app)}  ${s('dim', ms)}${fleet}${server}`
   }
   /** A task's rows: its apps, each with its warnings, the fleet's time, then the task's own warnings */
   const taskLines = (task: BuiltTask) => {

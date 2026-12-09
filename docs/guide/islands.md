@@ -14,7 +14,7 @@ The island imports `https://mfe.example.com/app1/navigator.js`, calls its [navig
 
 ## The Runtime
 
-`mariner-island.js` defines the element. It is one module script with no imports (about 8 kB minified, 3.3 kB gzipped), served next to the apps:
+`mariner-island.js` defines the element. It is one module script with no imports (about 10 kB minified, 3.9 kB gzipped), served next to the apps:
 
 | Command                 | Where                                                                                                                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -92,6 +92,7 @@ dist/mariner-island.js is mariner-fe 3.0.0, older than what built cart (3.1.0): 
 | `props-from` | The `id` of a `<script type="application/json">` elsewhere on the page holding the props: see [From a Script Elsewhere](#from-a-script-elsewhere-props-from) |
 | `loading`    | When the app loads: `eager` (the default), `visible` or `idle`. See [Loading](#loading)                                                                      |
 | `timeout`    | Gives up on a navigator module that has not loaded after so many milliseconds (`timeout="8000"`): an `import` error, the fallback stays                      |
+| `ssr`        | The children are the app's HTML from the server: the island hydrates them (experimental). See [Server-Rendered HTML](#server-rendered-html-ssr)              |
 
 How `name` resolves:
 
@@ -276,13 +277,87 @@ Props or cargo? Props are what the host page knows for this mount (the product o
 
 `loading` is read when the island starts loading. With `visible`, the island needs a box of its own for the observer to see: do not style it `display: contents`.
 
-When the runtime is defined while the page is still being parsed, an island waits for `DOMContentLoaded` before it starts, so its fallback children are all there.
+When the runtime is defined while the page is still being parsed, an island waits for `DOMContentLoaded` before it starts, so its fallback children are all there. On a [streamed page](#streamed-results-stream), a result arriving after an island starts it at once: its children are complete.
 
 ## Fallback
 
 The island's children are its fallback: server-rendered content, a skeleton, a "Loading…" line. They show until the app mounts into the island and replaces them. When anything fails, they stay (after a failed `mount`, they are put back), so a page without the app still shows something useful. An island with no children is fine too.
 
 That holds for the app's own failures too. An app made with the [adapters](./navigators#errors-and-fallbacks) whose first render (or `setup`) throws is unmounted and the island's children are put back, and so is a React app whose render throws later: the rest of the page goes on.
+
+With [`ssr`](#server-rendered-html-ssr), the children are the app's own HTML, which the island hydrates instead of replacing; a copy of it is the fallback.
+
+## Server-Rendered HTML: `ssr`
+
+::: warning Experimental
+Server rendering is experimental: what is here may change in a minor release.
+:::
+
+With the `ssr` attribute, the island's children are the app's HTML as its navigator's [`render`](./navigators#server-rendering-experimental) gave it for the island's props. The island hydrates that HTML instead of mounting over it: the app starts on the nodes the page already shows.
+
+```html
+<mariner-island name="catalog" ssr>
+  <script type="application/json">
+    { "id": "compass" }
+  </script>
+  <article class="product">…what render gave for { "id": "compass" }…</article>
+</mariner-island>
+```
+
+It hydrates when all of these hold, and mounts otherwise, as an island without `ssr` does:
+
+- The `ssr` attribute is there
+- The navigator has `hydrate` (the [adapters](./navigators#framework-adapters) do)
+- No app has started on the island's content yet: its first start (a move, or a removal before the app loaded, does not count)
+- The island holds HTML: something besides blank text and JSON scripts
+
+Before it hydrates, the island removes its `<script type="application/json">` children (it read the props from one already), so the app finds the HTML it rendered and nothing else. It keeps a copy of the HTML as it came, as its fallback.
+
+| What happens                                                        | The island                                                                                                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The app hydrated                                                    | `mariner-island:mount` with `hydrated: true`                                                                                                                  |
+| The HTML did not match                                              | `mariner-island:error` with `phase: 'hydrate'` and `info: 'mismatch'`, and `mariner-island:mount`: the framework rendered over what differs, and the app runs |
+| Hydrating failed                                                    | Shows the server's HTML again as it came, `mariner-island:error` with `phase: 'hydrate'`                                                                      |
+| It starts again (put back in a later task, another `name` or `src`) | Mounts, with the copy of the server's HTML as its fallback                                                                                                    |
+| The navigator has no `hydrate`                                      | Mounts over the HTML, as without `ssr`                                                                                                                        |
+
+The props are the island's only input: it reads no cargo for the app. From a script, [`mountIsland`](#from-javascript-mountisland) takes `ssr: true`. The HTML is what the [render service](./server-rendering#the-render-service-over-http) gives for the island (or what you render with the app's server module yourself): an app built with `ssr: true` reads the cargo the page embeds.
+
+## Streamed Results: `stream`
+
+::: warning Experimental
+Streamed pages are part of server rendering, which is experimental: what is here may change in a minor release. The render endpoint streams its results ([NDJSON](./server-rendering#one-call-streamed-ndjson)), and the Laravel package has a [streamed mode](./laravel#streamed-mode).
+:::
+
+A backend may send the page at once, each island with its fallback, and append each microfrontend's server-rendered result as its render finishes ([Server Rendering](./server-rendering#streamed-pages)). The island waits with `stream` and an `id`:
+
+```html
+<mariner-island id="catalog-1" name="catalog" stream props='{"id":"compass"}'>
+  <p>Loading…</p>
+</mariner-island>
+<!-- …the rest of the page, sent at once… -->
+<template data-mariner-result="catalog">
+  <link rel="stylesheet" href="…/catalog/style-1a2b3c.css" data-mariner-css="catalog" nonce="…" />
+  <script type="application/json" data-mariner="lighthouse" data-app="catalog">
+    …
+  </script>
+  <template data-mariner-island="catalog-1" src="…/catalog/navigator-4d5e6f.js" ssr>…the server's HTML…</template>
+</template>
+<mariner-swap></mariner-swap>
+```
+
+`streamedMarkup` from `mariner-fe/server` writes the result; you never write its bytes by hand. As the parser inserts `<mariner-swap>`, the runtime moves the result's head part (CSS file, cargo, Lighthouse and Pinia state) into `<head>`, hands its Lighthouse state to the page's Lighthouse if it runs already, waits for its stylesheets, then gives each island its attributes and HTML and removes `stream`. The island starts at once and hydrates that HTML as an [`ssr`](#server-rendered-html-ssr) island does. A fast microfrontend is interactive while a slow one still renders.
+
+| What arrives                                 | The island                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------------- |
+| Its result with HTML                         | Hydrates it (`hydrated: true`), with the result's pinned `src`               |
+| Its result without HTML (its render failed)  | Mounts over its fallback with the result's `src`                             |
+| Nothing by the end of the document           | Mounts over its fallback (`DOMContentLoaded`, which is when the stream ends) |
+| A result for an island no longer in the page | Nothing: the result goes                                                     |
+
+Load the runtime with `async`: `<script type="module" async src="…/mariner-island.js">`. A module script without it runs only once the whole document has arrived, so nothing would swap before the last result. A runtime that loads late swaps every result already in the page first. There is no inline script: under a CSP the result's tags carry the page's nonce, and moving them is no Trusted Types sink. An older runtime ignores `stream` and mounts every island over its fallback once the document ends.
+
+A `<mariner-swap>` also starts the islands before it that wait for the end of the document (islands without `stream`): their children are complete. That is how a page streamed [in order](./server-rendering#in-order) works: each island is written in place with its server HTML and `ssr`, followed by a bare `<mariner-swap></mariner-swap>` (`inOrderMarkup` writes both), and hydrates there, before the rest of the page has arrived. An island the parser has already passed when the runtime loads (it has a next sibling) starts at once.
 
 ## Instances
 
@@ -311,23 +386,24 @@ island.remove() // unmounts app1
 
 Both events bubble, so a listener on `document` sees every island:
 
-| Event                  | `detail`                                | When                                                            |
-| ---------------------- | --------------------------------------- | --------------------------------------------------------------- |
-| `mariner-island:mount` | `{ name, src, release? }`               | The app's first render is on the page (each time it mounts one) |
-| `mariner-island:error` | `{ name, src, phase, error, release? }` | Anything failed                                                 |
+| Event                  | `detail`                                       | When                                                            |
+| ---------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
+| `mariner-island:mount` | `{ name, src, release?, hydrated? }`           | The app's first render is on the page (each time it mounts one) |
+| `mariner-island:error` | `{ name, src, phase, error, info?, release? }` | Anything failed                                                 |
 
-`name` is the island's `name` attribute and `src` the navigator URL it loads. `release` is the [release](./releases) the page's `importmap.js` says the app runs, when it says one (a build's map does; `sail dev`'s has none).
+`name` is the island's `name` attribute and `src` the navigator URL it loads. `release` is the [release](./releases) the page's `importmap.js` says the app runs, when it says one (a build's map does; `sail dev`'s has none). `hydrated: true` says the app started on the server's HTML ([`ssr`](#server-rendered-html-ssr)); `info` is what the adapter said of an error, such as `'mismatch'`.
 
-| `phase`     | What failed                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------ |
-| `props`     | The `props` attribute (or the props script) is not a JSON object, or `props-from` names no JSON script |
-| `src`       | The island has neither `name` nor `src`                                                                |
-| `import`    | The navigator module did not load (a 404, a network error, a syntax error)                             |
-| `navigator` | The module exports no `navigator` with a `mount` function                                              |
-| `mount`     | The navigator's `mount` threw, or the app's first render failed                                        |
-| `render`    | The app failed later: a render, a lifecycle hook, a Vue watcher or handler                             |
-| `update`    | The app's `update` threw                                                                               |
-| `unmount`   | The app's `unmount` threw                                                                              |
+| `phase`     | What failed                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `props`     | The `props` attribute (or the props script) is not a JSON object, or `props-from` names no JSON script                                                       |
+| `src`       | The island has neither `name` nor `src`                                                                                                                      |
+| `import`    | The navigator module did not load (a 404, a network error, a syntax error)                                                                                   |
+| `navigator` | The module exports no `navigator` with a `mount` function                                                                                                    |
+| `mount`     | The navigator's `mount` threw, or the app's first render failed                                                                                              |
+| `hydrate`   | Hydrating the server's HTML failed, which shows again ([`ssr`](#server-rendered-html-ssr)); with `info: 'mismatch'`, the HTML did not match and the app runs |
+| `render`    | The app failed later: a render, a lifecycle hook, a Vue watcher or handler                                                                                   |
+| `update`    | The app's `update` threw                                                                                                                                     |
+| `unmount`   | The app's `unmount` threw                                                                                                                                    |
 
 On an error the fallback stays, the event is dispatched, and the console says what failed: `[mariner-island] app1: import failed` with the error. An `import` error after a `timeout` is a `TimeoutError` (`https://mfe.example.com/app1/navigator.js did not load within 8000 ms`).
 
@@ -387,14 +463,15 @@ cart.update({ currency: 'USD' })
 cart.unmount() // removes the island, puts back what #cart held
 ```
 
-| Option     | Meaning                                                                                        |
-| ---------- | ---------------------------------------------------------------------------------------------- |
-| `name`     | The app, as the attribute                                                                      |
-| `src`      | A navigator URL, as the attribute                                                              |
-| `props`    | The props (any object: they go to the `props` property)                                        |
-| `fallback` | Text or a node, shown until the app mounts and after it fails. Without it, what `target` holds |
-| `loading`  | `eager`, `visible` or `idle`, as the attribute                                                 |
-| `timeout`  | Milliseconds, as the attribute                                                                 |
+| Option     | Meaning                                                                                                                                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`     | The app, as the attribute                                                                                                                                                                                            |
+| `src`      | A navigator URL, as the attribute                                                                                                                                                                                    |
+| `props`    | The props (any object: they go to the `props` property)                                                                                                                                                              |
+| `fallback` | Text or a node, shown until the app mounts and after it fails. Without it, what `target` holds                                                                                                                       |
+| `loading`  | `eager`, `visible` or `idle`, as the attribute                                                                                                                                                                       |
+| `timeout`  | Milliseconds, as the attribute                                                                                                                                                                                       |
+| `ssr`      | `true`: `target` holds the app's server HTML for these props, which the island hydrates ([`ssr`](#server-rendered-html-ssr), experimental). Leave `fallback` out: `unmount` puts back a copy of that HTML as it came |
 
 It returns `{ element, ready, update, unmount }`. `ready` settles with the island's first `mariner-island:mount` (`{ mounted: true }`) or `mariner-island:error` (`{ mounted: false, phase, error }`) and never rejects; a target that matches nothing gives `phase: 'target'` and `element: null`. For a React app too, `ready` waits for the first render: `{ mounted: true }` means it is on the page, and a first render that fails gives `{ mounted: false, phase: 'mount' }`. The events bubble from the island as for any other.
 

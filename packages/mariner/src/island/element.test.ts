@@ -1,5 +1,16 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, it, expect, expectTypeOf, vi, type Mock } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  expectTypeOf,
+  onTestFinished,
+  vi,
+  type Mock,
+} from 'vitest'
 import type { AnyProps } from '../navigator/types'
 import {
   defineIsland,
@@ -982,6 +993,21 @@ describe('runtime cargo preload', () => {
     expect(preloads().map(({ nonce }) => nonce)).toEqual(['page-n0nce', 'script-n0nce'])
   })
 
+  it("preloads no cargo-data.js for an app whose cargo the page embeds (a server-rendered page's)", async () => {
+    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime', app2: 'runtime' } } })
+    const embedded = document.createElement('script')
+    embedded.type = 'application/json'
+    embedded.dataset.mariner = 'cargo'
+    embedded.dataset.app = 'app1'
+    embedded.textContent = '{"from":"the page"}'
+    document.head.append(embedded)
+    imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
+    island(`<mariner-island name="app1"></mariner-island>`)
+    island(`<mariner-island name="app2"></mariner-island>`)
+    await settle()
+    expect(preloads().map(({ href }) => href)).toEqual(['https://mfe.test/app2/cargo-data.js'])
+  })
+
   it('preloads nothing without the import map (no cargo modes noted), nor before a lazy island loads', async () => {
     imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
     island(`<mariner-island name="app1"></mariner-island>`)
@@ -1088,6 +1114,220 @@ describe('mountIsland', () => {
       .parameter(1)
       .toHaveProperty('props')
       .toEqualTypeOf<{ title?: string } | undefined>()
+  })
+})
+
+describe('server rendering: an ssr island hydrates the HTML it holds (experimental)', () => {
+  /**
+   * A navigator that also hydrates, as the adapters do: `hydrate` keeps the nodes the element holds (recording
+   * them) and renders nothing; its handle's `unmount` empties the element
+   */
+  const hydratingNavigator = () => {
+    const { navigator, mounts } = fakeNavigator()
+    const hydrations: { element: Element; props: Record<string, unknown>; nodes: Node[]; unmount: Mock }[] = []
+    const hydrate = vi.fn((element: Element, props: Record<string, unknown> = {}) => {
+      const hydration = {
+        element,
+        props,
+        nodes: [...element.childNodes],
+        unmount: vi.fn(() => element.replaceChildren()),
+      }
+      hydrations.push(hydration)
+      return { update: vi.fn(), unmount: hydration.unmount }
+    })
+    return { navigator: { ...navigator, hydrate }, mounts, hydrations }
+  }
+
+  const SERVER_HTML = '<article><h2>Compass</h2><button>Add</button></article>'
+
+  const events = () => {
+    const seen: string[] = []
+    const details: (IslandEventDetail | IslandErrorDetail)[] = []
+    const record = (type: string) => (event: Event) => {
+      const { detail } = event as CustomEvent<IslandEventDetail | IslandErrorDetail>
+      details.push(detail)
+      seen.push('phase' in detail ? `${type}:${detail.phase}${detail.info ? `:${detail.info}` : ''}` : type)
+    }
+    const mount = record('mount')
+    const error = record('error')
+    document.addEventListener('mariner-island:mount', mount)
+    document.addEventListener('mariner-island:error', error)
+    onTestFinished(() => {
+      document.removeEventListener('mariner-island:mount', mount)
+      document.removeEventListener('mariner-island:error', error)
+    })
+    return { seen, details }
+  }
+
+  it("hydrates the server's nodes with the props, its JSON scripts out first, and says hydrated on mariner-island:mount", async () => {
+    const { navigator, hydrations } = hydratingNavigator()
+    imports.mockResolvedValue({ navigator })
+    const { seen, details } = events()
+    const element = island(
+      `<mariner-island name="app1" ssr><script type="application/json">{"title":"Compass"}</script>${SERVER_HTML}` +
+        `<script type="application/json" data-mariner="cargo">{"ports":3}</script></mariner-island>`,
+    )
+    const article = element.querySelector('article')
+    await settle()
+
+    expect(navigator.hydrate).toHaveBeenCalledWith(element, { title: 'Compass' })
+    expect(navigator.mount).not.toHaveBeenCalled()
+    // The very nodes the server sent, and nothing else: no script for the app to trip over
+    expect(hydrations[0].nodes).toEqual([article])
+    expect(element.innerHTML).toBe(SERVER_HTML)
+    expect(seen).toEqual(['mount'])
+    expect(details[0]).toEqual({ name: 'app1', src: 'https://mfe.test/app1/navigator.js', hydrated: true })
+  })
+
+  it('mounts as before without ssr, with a navigator that has no hydrate, or with nothing to hydrate', async () => {
+    const hydrating = hydratingNavigator()
+    const plain = fakeNavigator()
+    imports.mockImplementation(async (url) => ({
+      navigator: url.includes('/plain/') ? plain.navigator : hydrating.navigator,
+    }))
+    const { details } = events()
+
+    const unmarked = island(`<mariner-island name="app1">${SERVER_HTML}</mariner-island>`)
+    const noHydrate = island(`<mariner-island name="plain" ssr>${SERVER_HTML}</mariner-island>`)
+    const empty = island(
+      `<mariner-island name="app2" ssr>\n  <script type="application/json">{"title":"Lantern"}</script>\n</mariner-island>`,
+    )
+    await settle()
+
+    expect(hydrating.navigator.hydrate).not.toHaveBeenCalled()
+    expect(hydrating.navigator.mount).toHaveBeenCalledWith(unmarked, {})
+    expect(plain.navigator.mount).toHaveBeenCalledWith(noHydrate, {})
+    expect(hydrating.navigator.mount).toHaveBeenCalledWith(empty, { title: 'Lantern' })
+    expect(details.map((detail) => 'hydrated' in detail)).toEqual([false, false, false])
+  })
+
+  it("every later start mounts over the server's HTML: put back in a later task, another name", async () => {
+    const { navigator, mounts, hydrations } = hydratingNavigator()
+    imports.mockResolvedValue({ navigator })
+    const element = island(`<mariner-island name="app1" ssr>${SERVER_HTML}</mariner-island>`)
+    const article = element.querySelector('article')
+    await settle()
+    expect(navigator.hydrate).toHaveBeenCalledOnce()
+
+    element.remove()
+    await settle()
+    expect(hydrations[0].unmount).toHaveBeenCalledOnce()
+    // The fallback meanwhile: the server's HTML as it came, a copy (hydrating adopted the nodes themselves)
+    document.body.append(element)
+    expect(element.innerHTML).toBe(SERVER_HTML)
+    expect(element.querySelector('article')).not.toBe(article)
+    await settle()
+    expect(navigator.hydrate).toHaveBeenCalledOnce()
+    expect(mounts).toHaveLength(1)
+
+    element.setAttribute('name', 'app2')
+    await settle()
+    expect(navigator.hydrate).toHaveBeenCalledOnce()
+    expect(mounts).toHaveLength(2)
+  })
+
+  it('no app started on it yet (removed while its module loaded): the HTML is still the server’s, so it hydrates', async () => {
+    const { navigator } = hydratingNavigator()
+    let resolve!: (module: { navigator: unknown }) => void
+    imports.mockReturnValue(new Promise((done) => (resolve = done)))
+    const element = island(`<mariner-island name="app1" ssr>${SERVER_HTML}</mariner-island>`)
+    const article = element.querySelector('article')
+    await settle()
+    element.remove()
+    await settle()
+
+    document.body.append(element)
+    resolve({ navigator })
+    await settle()
+    expect(navigator.mount).not.toHaveBeenCalled()
+    expect(navigator.hydrate).toHaveBeenCalledOnce()
+    expect(element.querySelector('article')).toBe(article)
+  })
+
+  it("a failed hydration puts the server's HTML back as it was, phase hydrate: hydrate throws, or ready rejects", async () => {
+    const unmount = vi.fn()
+    imports.mockImplementation(async (url) => ({
+      navigator: {
+        mount: vi.fn(),
+        hydrate: url.includes('/thrown/')
+          ? (element: Element) => {
+              element.replaceChildren('half hydrated')
+              throw new Error('capsized')
+            }
+          : (element: Element) => {
+              element.querySelector('h2')!.textContent = 'changed'
+              return { ready: Promise.reject(new Error('no data')), update() {}, unmount }
+            },
+      },
+    }))
+    const { seen } = events()
+    const html = `<script type="application/json">{"title":"Compass"}</script>${SERVER_HTML}`
+    const thrown = island(`<mariner-island name="thrown" ssr>${html}</mariner-island>`)
+    const rejected = island(`<mariner-island name="rejected" ssr>${html}</mariner-island>`)
+    await settle()
+
+    expect(seen).toEqual(['error:hydrate', 'error:hydrate'])
+    expect(thrown.innerHTML).toBe(html)
+    expect(rejected.innerHTML).toBe(html)
+    expect(unmount).toHaveBeenCalledOnce()
+    expect(errors).toHaveBeenCalledWith('[mariner-island] thrown: hydrate failed', new Error('capsized'))
+    expect(errors).toHaveBeenCalledWith('[mariner-island] rejected: hydrate failed', new Error('no data'))
+  })
+
+  it("an adapter's mariner:error: a failed hydration is the island's failure, a mismatch (info relayed) is not", async () => {
+    const update = vi.fn()
+    imports.mockImplementation(async (url) => ({
+      navigator: {
+        mount: vi.fn(),
+        hydrate: (element: Element) => {
+          const mismatch = url.includes('/mismatch/')
+          element.dispatchEvent(
+            new CustomEvent('mariner:error', {
+              bubbles: true,
+              detail: {
+                app: mismatch ? 'mismatch' : 'broken',
+                instance: 1,
+                phase: 'hydrate',
+                error: new Error(mismatch ? 'Hydration text content mismatch' : 'capsized'),
+                ...(mismatch && { info: 'mismatch' }),
+              },
+            }),
+          )
+          return { update, unmount() {} }
+        },
+      },
+    }))
+    const { seen } = events()
+    const mismatch = island(`<mariner-island name="mismatch" ssr>${SERVER_HTML}</mariner-island>`)
+    await settle()
+    island(`<mariner-island name="broken" ssr>${SERVER_HTML}</mariner-island>`)
+    await settle()
+
+    expect(seen).toEqual(['error:hydrate:mismatch', 'mount', 'error:hydrate'])
+    // The adapters logged them
+    expect(errors).not.toHaveBeenCalled()
+    // The app with a mismatch runs on: the island keeps its handle
+    mismatch.setAttribute('props', '{"title":"still running"}')
+    expect(update).toHaveBeenCalledExactlyOnceWith({ title: 'still running' })
+  })
+
+  it("mountIsland's ssr: the target's HTML is hydrated in the island; unmount puts a copy of it back", async () => {
+    const { navigator, hydrations } = hydratingNavigator()
+    imports.mockResolvedValue({ navigator })
+    document.body.insertAdjacentHTML('beforeend', `<div id="product">${SERVER_HTML}</div>`)
+    const article = document.querySelector('#product article')
+
+    const mounted = mountIsland('#product', { name: 'app1', props: { title: 'Compass' }, ssr: true })
+    expect(mounted.element?.hasAttribute('ssr')).toBe(true)
+    await expect(mounted.ready).resolves.toEqual({ mounted: true })
+    expect(navigator.hydrate).toHaveBeenCalledWith(mounted.element, { title: 'Compass' })
+    expect(hydrations[0].nodes).toEqual([article])
+
+    mounted.unmount()
+    await settle()
+    expect(hydrations[0].unmount).toHaveBeenCalledOnce()
+    expect(document.querySelector('#product')!.innerHTML).toBe(SERVER_HTML)
+    expect(document.querySelector('#product article')).not.toBe(article)
   })
 })
 

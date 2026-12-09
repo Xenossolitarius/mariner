@@ -9,18 +9,19 @@ import type { LinkResult } from '../link/link'
 import { outsideBaseText } from '../link/outside-base'
 import { rangeMismatchMessage } from '../shared/ranges'
 import type { AppBuildReport, BuildReport, BuildWarning } from './events'
-import type { AppManifest } from './navigator-output'
+import { type AppManifest, serverOnlyFiles } from './manifest'
 
 const gzipAsync = promisify(gzip)
 
 /** Size of a file's content gzipped at level 9, as Vite reports it */
 export const gzipSize = async (content: Buffer | string) => (await gzipAsync(content, { level: 9 })).length
 
-export type AppOutputStats = Pick<AppBuildReport, 'entry' | 'files' | 'bytes' | 'cargo'>
+export type AppOutputStats = Pick<AppBuildReport, 'entry' | 'files' | 'bytes' | 'cargo' | 'server'>
 
 /**
- * A built app's entry module (size, gzip size), its files (entry, chunks, assets) and its cargo mode, from
- * its `mariner-manifest.json`. No manifest (an app whose build wrote none): no entry, no files.
+ * A built app's entry module (size, gzip size), its files (entry, chunks, assets), its cargo mode and its server
+ * module (`ssr`: file and size), from its `mariner-manifest.json`. No manifest (an app whose build wrote none): no
+ * entry, no files.
  */
 export const appOutputStats = async (appDir: string): Promise<AppOutputStats> => {
   const manifest = await getJSON<AppManifest>(path.join(appDir, FILES.manifest))
@@ -28,8 +29,11 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
 
   const content = await fsp.readFile(path.join(appDir, manifest.entry))
   // The entry is in `files` when it is content-hashed (--import-map); by default it is navigator.js. Not the
-  // declarations (`--types`): no page loads them
-  const files = [...new Set([manifest.entry, ...manifest.files])].filter((file) => !file.endsWith('.d.ts'))
+  // declarations (`--types`) nor the server module (`ssr`): no page loads them
+  const serverOnly = serverOnlyFiles(manifest)
+  const files = [...new Set([manifest.entry, ...manifest.files])].filter(
+    (file) => !file.endsWith('.d.ts') && !serverOnly.includes(file),
+  )
   let bytes = 0
   for (const file of files) {
     bytes += await fsp.stat(path.join(appDir, file)).then(
@@ -37,11 +41,20 @@ export const appOutputStats = async (appDir: string): Promise<AppOutputStats> =>
       () => 0,
     )
   }
+  const server = manifest.ssr?.server
+  const serverBytes =
+    server === undefined
+      ? undefined
+      : await fsp.stat(path.join(appDir, server)).then(
+          (stat) => stat.size,
+          () => undefined,
+        )
   return {
     entry: { file: manifest.entry, bytes: content.length, gzip: await gzipSize(content) },
     files: files.length,
     bytes,
     cargo: manifest.cargo ?? null,
+    ...(server !== undefined && serverBytes !== undefined && { server: { file: server, bytes: serverBytes } }),
   }
 }
 

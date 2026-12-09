@@ -119,6 +119,21 @@ describe('injectCssCode', () => {
     expect(errors).toHaveBeenCalledWith('[mariner] the CSS was not added', expect.any(Error))
   })
 
+  it("adds nothing on a page that links an ssr app's CSS file (data-mariner-css), any of the apps given", () => {
+    const linked = (apps: string[]) => run(injectCssCode(JSON.stringify('p{}'), {}, apps))
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.setAttribute('data-mariner-css', 'app3')
+    document.head.append(link)
+    linked(['app1'])
+    expect(document.head.querySelectorAll('style')).toHaveLength(1)
+    linked(['app1', 'app3'])
+    expect(document.head.querySelectorAll('style')).toHaveLength(1)
+    // Without the apps, the code is as every other app's
+    expect(injectCssCode('"p{}"', {}, [])).toBe(injectCssCode('"p{}"', {}))
+    expect(injectCssCode('"p{}"', {})).not.toContain('data-mariner-css')
+  })
+
   it('is what the builds give vite-plugin-css-injected-by-js', () => {
     expect(CSS_INJECTION).toEqual({ injectCode: injectCssCode })
   })

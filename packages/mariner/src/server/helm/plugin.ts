@@ -39,7 +39,8 @@ const isAppModule = (id: string) => !id.startsWith('\0') && !/[\\/]node_modules[
 /**
  * Helm's per-app history modules, and what each app declares of routes (`sail build`, `sail dev`). An app's own
  * import of `mariner-fe/helm/vue-router` or `/react-router` resolves to its module (`facade-code.ts` `historyModule`):
- * the history with the app's name and the table its source declares as defaults. The build reads an app (`scan.ts`)
+ * the history with the app's name and the table its source declares as defaults (on the server, React Router's server
+ * entry: `historyModule`'s `server`). The build reads an app (`scan.ts`)
  * when its code first imports anything of Helm, so an app that never does loads none of it; `sail dev` reads
  * through `dev` (kept current as files change). The core's own per-app module, the facade, is `resolveShared`'s. In
  * the build, a module of the app that names Helm but that relative imports from the navigator do not reach (an
@@ -97,7 +98,10 @@ export const helmModules = (projects: MarinerProject[], dev?: RoutesSource): Hel
         const project = module && projects.find((candidate) => candidate.mariner === module.app)
         if (!module || !project) return null
         const [scan, { historyModule }] = await Promise.all([scanOf(project), import('./facade-code')])
-        return historyModule(module.kind, module.app, scan.defaults[module.kind])
+        // A server module or `sail dev`'s SSR environment (server rendering): React Router's server entry; a built
+        // server module also names itself as its routers' source
+        const server = this.environment?.config.consumer === 'server'
+        return historyModule(module.kind, module.app, scan.defaults[module.kind], { server, source: server && !dev })
       },
     },
 
@@ -129,13 +133,15 @@ export const helmModules = (projects: MarinerProject[], dev?: RoutesSource): Hel
 
     configureServer(server) {
       if (!dev) return
-      // A changed file of an app: its history modules are made again from its routes as they are now
-      const graph = server.environments?.client?.moduleGraph
+      // A changed file of an app: its history modules are made again from its routes as they are now (the browser's
+      // and, for an `ssr` app, its server renders')
       const invalidate = (file: string) => {
         for (const app of dev.changed(file)) {
-          for (const kind of ['vue-router', 'react-router'] as HistoryKind[]) {
-            const module = graph?.getModuleById(historyModuleId(kind, app))
-            if (module) graph!.invalidateModule(module)
+          for (const { moduleGraph: graph } of Object.values(server.environments ?? {})) {
+            for (const kind of ['vue-router', 'react-router'] as HistoryKind[]) {
+              const module = graph?.getModuleById(historyModuleId(kind, app))
+              if (module) graph.invalidateModule(module)
+            }
           }
         }
       }

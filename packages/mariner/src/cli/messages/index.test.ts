@@ -24,10 +24,7 @@ import {
   SELECT_FLEET,
   RUN_SINGLE_NAVIGATOR,
   WORKING_IN,
-  DEV_READY,
   SERVE_READY,
-  SHORTCUTS_HINT,
-  SHORTCUTS_HELP,
   SHARED_BUILT,
   REQUEST_LINE,
   CARGO_FAILED,
@@ -42,6 +39,7 @@ import {
   LINKED_DIST,
   ALREADY_LINKED,
 } from './index'
+import { DEV_READY, SHORTCUTS_HELP, SHORTCUTS_HINT } from './dev'
 import { isInteractive } from '../ui/terminal'
 import { stripVTControlCharacters } from 'node:util'
 import type { MarinerProject } from '../../setup'
@@ -210,6 +208,28 @@ describe('CLI messages', () => {
       expect(box).toContain('Preview pages:')
       expect(box).toContain('http://localhost:3000/_preview')
     })
+
+    it('with --render: the endpoint, and whether callers need the secret, after the overrides', () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      const endpoint = 'http://localhost:3000/_mariner/render'
+      expect(
+        SERVE_READY('http://localhost:3000', ['/app1/navigator.js'], undefined, 'on', { endpoint, secret: true }).split(
+          '\n',
+        ),
+      ).toEqual([
+        'Mariner Serve: http://localhost:3000',
+        '  /app1/navigator.js',
+        expect.stringMatching(/^ {2}overrides: on/),
+        `  render: POST ${endpoint} (experimental; Authorization: Bearer SAIL_RENDER_SECRET)`,
+      ])
+      expect(SERVE_READY('http://localhost:3000', [], undefined, undefined, { endpoint, secret: false })).toContain(
+        'no secret: anyone who reaches this server can call it',
+      )
+      vi.mocked(isInteractive).mockReturnValue(true)
+      expect(SERVE_READY('http://localhost:3000', [], undefined, undefined, { endpoint, secret: true })).toContain(
+        `render: POST ${endpoint}`,
+      )
+    })
   })
 
   describe('DEV_READY', () => {
@@ -269,6 +289,35 @@ describe('CLI messages', () => {
       ).toContain('_preview   /_preview/{app}')
       // No apps: nothing to preview
       expect(DEV_READY('http://localhost:3000', [], [], 'http://localhost:3000/_preview')).not.toContain('_preview')
+    })
+
+    it('an ssr app: an ssr column, and the render endpoint last (none without an ssr app)', () => {
+      const render = 'http://localhost:3000/cdn/_mariner/render'
+      const ssr = [apps[0], { ...apps[1], ssr: true as const }]
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(DEV_READY('http://localhost:3000', ssr, ['vue@3'], 'http://localhost:3000/cdn/_preview', render)).toBe(
+        [
+          'Mariner Dev: http://localhost:3000',
+          '  app1      fleet shared-vue       /app1/navigator.js',
+          '  app3      isolated          ssr  /app3/navigator.js',
+          '  _shared   vue@3',
+          '  _preview  /cdn/_preview',
+          '  _render   POST /cdn/_mariner/render',
+        ].join('\n'),
+      )
+      expect(DEV_READY('http://localhost:3000', apps, [], undefined, render)).not.toContain('_render')
+
+      vi.mocked(isInteractive).mockReturnValue(true)
+      const lines = stripVTControlCharacters(DEV_READY('http://localhost:3000', ssr, ['vue@3'], undefined, render))
+        .split('\n')
+        .slice(1, -1)
+        .map((line) => line.replace(/^│\s+|\s+│$/g, ''))
+      expect(lines).toEqual([
+        'app1      fleet shared-vue         /app1/navigator.js',
+        'app3      isolated           ssr   /app3/navigator.js',
+        '_shared   vue@3',
+        '_render   POST /cdn/_mariner/render',
+      ])
     })
   })
 

@@ -4,6 +4,8 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import type { AppManifest } from '../build/navigator-output'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
+import { BUILT_CARGO } from '../../constants/built-cargo'
+import { builtCargoIn } from '../utils/built-cargo'
 import { urlBase } from '../utils/paths'
 import { readRecords, recordFile } from './records'
 import { readSharedRecords } from './shared-releases'
@@ -82,9 +84,11 @@ export const releaseMissingFiles = (distRoot: string, record: ReleaseRecord, roo
     needed.add(`${FILES.sharedDir}/${usage.name}@${usage.line}/${FILES.sharedPackageManifest}`)
   }
   const missing = [...needed].filter((file) => !fs.existsSync(path.join(distRoot, file)))
-  if (record.cargo) {
-    const cargo = path.join(path.dirname(recordFile(distRoot, record.app, record.id)), `${FILES.cargo}.js`)
-    if (!fs.existsSync(cargo)) missing.push(path.relative(distRoot, cargo).split(path.sep).join('/'))
+  // Its built cargo, by either name (`cargo.js` in a release an earlier mariner-fe recorded); missing: the name a
+  // build writes
+  const dir = path.dirname(recordFile(distRoot, record.app, record.id))
+  if (record.cargo && !builtCargoIn(dir)) {
+    missing.push(path.relative(distRoot, path.join(dir, BUILT_CARGO)).split(path.sep).join('/'))
   }
   return missing.sort()
 }

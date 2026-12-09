@@ -13,6 +13,7 @@ import {
 } from '../import-map/names-only'
 import { fullImportMapFiles, linkDist, linkModes } from '../link/link'
 import { indexSharedDir } from '../shared/shared-dir'
+import { builtCargoIn, removeBuiltCargo } from '../utils/built-cargo'
 import { listedFiles, releaseMissingFiles, touchUnlisted } from './files'
 import {
   currentRelease,
@@ -73,7 +74,8 @@ const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
 /**
  * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json` and (runtime and inline
- * cargo) `cargo.js`. `withShared`: its own modules, pinned to its build's shared packages (`own`).
+ * cargo) its built cargo (`cargo.mjs`, or `cargo.js` of a release an earlier mariner-fe recorded). `withShared`: its
+ * own modules, pinned to its build's shared packages (`own`).
  * Nothing else changes: every module the release loads is in the dir already (check with
  * `releaseMissingFiles` first)
  */
@@ -82,10 +84,11 @@ export const writeLiveFiles = async (distRoot: string, record: ReleaseRecord, wi
   await fsp.mkdir(appDir, { recursive: true })
   await fsp.writeFile(path.join(appDir, NAVIGATOR), await liveNavigatorSource(distRoot, record, withShared))
   await fsp.writeFile(path.join(appDir, FILES.manifest), json(liveManifest(record, withShared)))
-  const cargo = path.join(appDir, `${FILES.cargo}.js`)
-  if (record.cargo)
-    await fsp.copyFile(path.join(releaseDir(distRoot, record.app, record.id), `${FILES.cargo}.js`), cargo)
-  else await fsp.rm(cargo, { force: true })
+  // One built cargo in the dir, the release's, under the name its record dir has it (`cargo.js` in a release an
+  // earlier mariner-fe recorded): never a newer build's next to an older one's
+  await removeBuiltCargo(appDir)
+  const cargo = record.cargo ? builtCargoIn(releaseDir(distRoot, record.app, record.id)) : null
+  if (cargo) await fsp.copyFile(cargo, path.join(appDir, path.basename(cargo)))
 }
 
 /**
@@ -93,9 +96,10 @@ export const writeLiveFiles = async (distRoot: string, record: ReleaseRecord, wi
  * modules stay for the releases
  */
 export const removeLiveFiles = async (distRoot: string, app: string) => {
-  for (const file of [NAVIGATOR, `${NAVIGATOR}.map`, FILES.manifest, `${FILES.cargo}.js`]) {
+  for (const file of [NAVIGATOR, `${NAVIGATOR}.map`, FILES.manifest]) {
     await fsp.rm(path.join(distRoot, app, file), { force: true })
   }
+  await removeBuiltCargo(path.join(distRoot, app))
 }
 
 /**

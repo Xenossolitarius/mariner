@@ -69,6 +69,34 @@ describe('appOutputStats', () => {
     expect(await appOutputStats(dir)).toMatchObject({ files: 1, bytes: 28 })
   })
 
+  it("leaves an ssr app's server module and its map out (no page loads them), not its CSS file", async () => {
+    fs.writeFileSync(path.join(dir, 'navigator.js'), 'export const navigator = {}\n')
+    fs.writeFileSync(path.join(dir, 'server-aaaaaaaa.mjs'), 'x'.repeat(5000))
+    fs.writeFileSync(path.join(dir, 'style-bbbbbbbb.css'), 'x'.repeat(10))
+    fs.writeFileSync(
+      path.join(dir, 'mariner-manifest.json'),
+      JSON.stringify({
+        entry: 'navigator.js',
+        files: ['style-bbbbbbbb.css', 'server-aaaaaaaa.mjs'],
+        ssr: { server: 'server-aaaaaaaa.mjs', css: ['style-bbbbbbbb.css'] },
+      }),
+    )
+    expect(await appOutputStats(dir)).toMatchObject({ files: 2, bytes: 38 })
+    // Its own field: the build line names it
+    expect((await appOutputStats(dir)).server).toEqual({ file: 'server-aaaaaaaa.mjs', bytes: 5000 })
+  })
+
+  it('has no server module when the manifest names one the dir lacks, or none', async () => {
+    fs.writeFileSync(path.join(dir, 'navigator.js'), 'export const navigator = {}\n')
+    fs.writeFileSync(
+      path.join(dir, 'mariner-manifest.json'),
+      JSON.stringify({ entry: 'navigator.js', files: [], ssr: { server: 'server-gone.mjs', css: [] } }),
+    )
+    expect(await appOutputStats(dir)).not.toHaveProperty('server')
+    fs.writeFileSync(path.join(dir, 'mariner-manifest.json'), JSON.stringify({ entry: 'navigator.js', files: [] }))
+    expect(await appOutputStats(dir)).not.toHaveProperty('server')
+  })
+
   it('has no entry and no files without a manifest', async () => {
     expect(await appOutputStats(path.join(dir, 'missing'))).toEqual({ entry: null, files: 0, bytes: 0, cargo: null })
   })

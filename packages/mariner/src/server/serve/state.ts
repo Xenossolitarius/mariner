@@ -1,6 +1,6 @@
 import { FILES, HASHED_ISLAND } from '../../constants'
 import type { OverlayReleases } from '../../preview/shared'
-import type { AppManifest } from '../build/manifest'
+import { type AppManifest, serverOnlyFiles } from '../build/manifest'
 import type { ImportMap } from '../import-map/import-map'
 import { hasOverlay, overlayHistory } from '../import-map/overlay'
 import {
@@ -17,6 +17,7 @@ import {
 import { byTime, canaryOf, isRecordOf, withOwnModules } from '../releases/record-shape'
 import type { CanaryConfig, ReleaseRecord } from '../releases/types'
 import type { SharedManifest } from '../shared/types'
+import { builtCargoPath, findBuiltCargo } from './cargo-file'
 import { insideDist, type MarinerFiles, readJson } from './files'
 
 /** One app as the handler gives it out: its live manifest and release, the releases it has, a canary */
@@ -26,6 +27,11 @@ export type ServedApp = {
   live: string | null
   records: Map<string, ReleaseRecord>
   canary: CanaryConfig | null
+  /**
+   * Its releases' built cargo (those whose record says `cargo`), by id: its path in the dist dir
+   * (`_releases/{app}/{id}/cargo.mjs`, or `cargo.js` in a release an earlier mariner-fe recorded)
+   */
+  cargo: Map<string, string>
 }
 
 /** What the handler knows of the dist dir: read again when it may have changed (rollback, a canary, a deploy) */
@@ -33,10 +39,18 @@ export type ServeState = {
   apps: Map<string, ServedApp>
   /** The dirs with a `navigator.js` (the apps the preview pages list) */
   navigators: string[]
-  /** The apps whose dir has a `cargo.js` */
-  cargo: Set<string>
+  /**
+   * The apps whose dir has a built cargo: its path in the dist dir (`{app}/cargo.mjs`, or `cargo.js` in a dir an
+   * earlier mariner-fe built)
+   */
+  cargo: Map<string, string>
   /** Paths (in the dist dir) of the content-hashed files: the live apps', every release's, the shared packages' */
   immutable: Set<string>
+  /**
+   * Paths of the server modules (`ssr`: `{app}/server-[hash].mjs`) and their maps the live apps and the releases list:
+   * no browser gets them (404), and they are not among `immutable`
+   */
+  serverOnly: Set<string>
   /**
    * An inline cargo release's copy of its `navigator.js` (`{app}/navigator-[hash].js`), by path: the releases
    * that have it (the same code may be released more than once). Never immutable: the handler fills its data in
@@ -130,29 +144,36 @@ export const loadServeState = async (
       app,
       manifest: await readJson<AppManifest>(files, `${app}/${FILES.manifest}`),
       navigator: (await files.stat(`${app}/${NAVIGATOR}`)) !== null,
-      cargo: (await files.stat(`${app}/${FILES.cargo}.js`)) !== null,
+      cargo: await findBuiltCargo(files, app),
     })),
   )
   const manifests = found.filter((one): one is typeof one & { manifest: AppManifest } => !!one.manifest)
   const records = await readRecords(files)
   const apps = new Map<string, ServedApp>()
   const immutable = new Set<string>()
-  const addFiles = (app: string, manifest: Partial<Pick<AppManifest, 'entry' | 'files'>>) => {
+  const serverOnly = new Set<string>()
+  const addFiles = (app: string, manifest: Partial<Pick<AppManifest, 'entry' | 'files' | 'ssr'>>) => {
     for (const file of [manifest.entry ?? '', ...(manifest.files ?? [])]) {
       const inside = file ? insideDist(app, file) : null
       if (inside) immutable.add(inside)
     }
+    for (const file of serverOnlyFiles(manifest)) {
+      const inside = insideDist(app, file)
+      if (inside) serverOnly.add(inside)
+    }
   }
   for (const { app, manifest } of manifests) {
     addFiles(app, manifest)
-    apps.set(app, { manifest, live: manifest.release?.id ?? null, records: new Map(), canary: null })
+    apps.set(app, { manifest, live: manifest.release?.id ?? null, records: new Map(), canary: null, cargo: new Map() })
   }
   for (const [app, list] of records) {
-    const served = apps.get(app) ?? { manifest: null, live: null, records: new Map(), canary: null }
+    const served = apps.get(app) ?? { manifest: null, live: null, records: new Map(), canary: null, cargo: new Map() }
     for (const record of list) {
       // Live with the shared packages of its build (`--with-shared`): its own modules are what it runs
       const runs = record.id === served.live && served.manifest?.ownPins ? withOwnModules(record) : record
       served.records.set(record.id, runs)
+      const cargo = record.cargo ? await findBuiltCargo(files, `${FILES.releasesDir}/${app}/${record.id}`) : null
+      if (cargo) served.cargo.set(record.id, cargo)
       addFiles(app, record.manifest)
       if (record.own) addFiles(app, record.own)
     }
@@ -163,6 +184,8 @@ export const loadServeState = async (
   }
   // navigator.js is never immutable: its URL stays the same from release to release
   for (const app of apps.keys()) immutable.delete(`${app}/${NAVIGATOR}`)
+  // Nor a server module: it is never served
+  for (const file of serverOnly) immutable.delete(file)
   // Nor an inline cargo release's copy of it: a request for it gets that release's data
   const inlineCopies = new Map<string, ReleaseRecord[]>()
   for (const [app, served] of apps) {
@@ -213,8 +236,9 @@ export const loadServeState = async (
     ...(overlay && { overlay }),
     apps,
     navigators: found.filter((one) => one.navigator).map((one) => one.app),
-    cargo: new Set(found.filter((one) => one.cargo).map((one) => one.app)),
+    cargo: new Map(found.flatMap((one) => (one.cargo ? [[one.app, one.cargo] as const] : []))),
     immutable,
+    serverOnly,
     inlineCopies,
     importMapScript: script !== null,
     map,
@@ -227,6 +251,26 @@ export const loadServeState = async (
     helm: helm && `${FILES.sharedDir}/${helm}`,
   }
 }
+
+/**
+ * The cargo modules the dir has: the live apps' (`{app}/cargo.mjs`) and the releases' (what the cargo caches keep),
+ * by the name each has
+ */
+export const servedCargoFiles = (read: ServeState) => ({
+  live: new Set(read.cargo.values()),
+  releases: new Set([...read.apps.values()].flatMap((served) => [...served.cargo.values()])),
+})
+
+/**
+ * The built cargo the live app runs: the one its dir has, else where a build writes it (a run of a file that is not
+ * there fails, and the data is `null`)
+ */
+export const liveCargoFile = (read: Pick<ServeState, 'cargo'>, app: string) =>
+  read.cargo.get(app) ?? builtCargoPath(app)
+
+/** A release's built cargo, as {@link liveCargoFile} */
+export const releaseCargoFile = (served: Pick<ServedApp, 'cargo'> | undefined, app: string, id: string) =>
+  served?.cargo.get(id) ?? builtCargoPath(`${FILES.releasesDir}/${app}/${id}`)
 
 /**
  * The state, read again at most once per `ttl` ms (a rollback or a canary change shows within it). Requests

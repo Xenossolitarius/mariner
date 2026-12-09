@@ -23,6 +23,7 @@
     "client:index": "sirv ./playground/client/index",
     "client:build": "sirv ./playground/dist --port 3000 --cors",
     "client:harbor": "sirv ./playground/client/harbor --single --port 8081",
+    "client:ssr": "node playground/client/ssr/server.mjs",
     "docs:dev": "pnpm --filter @mariner/docs dev",
     "docs:build": "pnpm --filter @mariner/docs build",
     "docs:preview": "pnpm --filter @mariner/docs preview",

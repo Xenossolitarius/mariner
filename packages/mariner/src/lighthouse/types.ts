@@ -180,9 +180,9 @@ export type BeaconInfo = {
 
 /**
  * An entry of `inspect()`'s log: a write of a beacon (`changed`: the top-level keys whose value changed, when the
- * old and the new value are plain objects; `source`: a write the definition's `initial`, `persist` or `sync`
- * made; `action`: the action that wrote it, called by `app`; `same`: an action call that left the value as it was)
- * or an event
+ * old and the new value are plain objects; `source`: a write the definition's `initial`, `persist` or `sync` made,
+ * or `server`: the value the page's server rendered with, restored from its state script; `action`: the action that
+ * wrote it, called by `app`; `same`: an action call that left the value as it was) or an event
  */
 export type LogEntry =
   | {
@@ -191,7 +191,7 @@ export type LogEntry =
       app: string | null
       at: number
       changed?: string[]
-      source?: 'init' | 'persist' | 'sync'
+      source?: 'init' | 'persist' | 'sync' | 'server'
       action?: string
       same?: true
     }
@@ -271,7 +271,32 @@ export type LighthouseRuntime = {
   readonly protocol: number
   readonly version: string
   /** The functions attributed to `app` (null: the page), one object per app */
-  forApp(app: string | null): Lighthouse
+  forApp(app: string | null, options?: AppOptions): Lighthouse
   /** The page's inspector; the first call starts recording */
   inspect(): Inspector
+  /**
+   * What the page's server rendered `app`'s islands with for the beacon `key` (`serverValue`): `{ value }`, undefined
+   * when it noted none. Optional: a runtime installed by an older copy has none
+   */
+  serverValue?(app: string | null, key: string): { value: unknown } | undefined
+  /**
+   * Takes what the page's server rendered `app`'s islands with, as its state script holds it: `state` (what its renders
+   * wrote) written as the server's values (`source: 'server'`), and with `seen` (`[key]` for `undefined`, `[key,
+   * value]`) kept for `serverValue`. The runtime does it for every script in the page when it is installed; the island
+   * runtime for a script a streamed result brings later (server rendering, experimental). Optional: a runtime installed
+   * by an older copy has none
+   */
+  restore?(app: string | null, state?: Record<string, unknown>, seen?: readonly (readonly [string, unknown])[]): void
+  /**
+   * A server's runtime (`mariner-fe/server`'s `installServerRuntimes()`): one graph per page view it renders, not
+   * one per process
+   */
+  readonly scoped?: boolean
 }
+
+/**
+ * What `forApp(app, options)` may be told besides the app. `source`: the module the calls come from (a server
+ * module's URL: the build's facade passes it), which a server's runtime keeps definitions by, so a page view uses the
+ * definitions of the release it renders; the browser's runtime ignores it
+ */
+export type AppOptions = { source?: string }

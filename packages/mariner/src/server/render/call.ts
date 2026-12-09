@@ -1,0 +1,252 @@
+import { base64url } from '../utils/sha256'
+
+// Server rendering (experimental): one call of the render service, as the service in process (`createMarinerRenderer`),
+// the serve handler's endpoint and `sail dev`'s answer it: what it takes and gives, the check of what a backend sent,
+// the context token a page view's calls carry, and the page's request as the renders see it. No imports of Node (the
+// serve handler imports it, bundled for Workers too)
+
+/** An island of the page: its app, its props, and its `id` (the app's ids include it: give the island's) */
+export type RenderIslandInput = { app: string; props?: Record<string, unknown>; id?: string }
+
+/** The request the page answers, as the backend got it */
+export type RenderRequestInfo = {
+  /**
+   * Its URL (absolute): `context.request` of the renders, Helm's route on the server (its path under `base`, its
+   * search: the `defineRoutes` loaders that run), the `Secure` of a cookie the service sets
+   */
+  url?: string
+  /**
+   * The headers the backend forwards: `cookie` (the canary seed, the override cookie), `mariner-release` (an
+   * override), and what the apps may read (`accept-language`, `user-agent`)
+   */
+  headers?: Record<string, string | string[] | undefined>
+}
+
+export type RenderIslandsInput = {
+  islands: RenderIslandInput[]
+  request?: RenderRequestInfo
+  /**
+   * The token a previous call for the same page view returned: its releases and cargo are reused, and its Lighthouse
+   * state is where this call's starts. Several (an array): the tokens of the page view's earlier calls, made in
+   * parallel (one per microfrontend), merged: their apps are disjoint, so their releases, cargo, apps and state are a
+   * union (a later token winning); a token that is not one is left out
+   */
+  context?: string | string[]
+  /**
+   * A canary seed the backend drew for the page view (`newSeed`'s shape: up to 64 of `A-Z a-z 0-9 _ -`), for a visitor
+   * without a `mariner_seed` cookie: a canary that needs a seed takes it in place of drawing one, and the call returns
+   * the cookie as it does for a seed it drew. Give the same seed to every call of the page view (calls per
+   * microfrontend): each app's side comes from the one seed, and the backend sets one cookie
+   */
+  seed?: string
+  /** The page's CSP nonce: on the head part's tags */
+  nonce?: string
+  /**
+   * The page's Helm base (`/shop`; `''`: none), as the page gives it (`window.__MARINER__.helm.base`): the routes match
+   * the URL's path under it. The browser's Helm takes it from the state when the page gives none
+   */
+  base?: string
+}
+
+export type RenderedIsland = {
+  app: string
+  id?: string
+  /** The app's server HTML, for inside the island (absent: the island keeps its fallback; `error` says why) */
+  html?: string
+  /**
+   * Attributes for the island's tag: `src`, the module of the release it rendered (pinned, so the browser runs the
+   * code the HTML came from), and with `html`, `ssr` (empty). None: leave the island as it is
+   */
+  attributes: Record<string, string>
+  /** The release it rendered (absent: the dir has no release records) */
+  release?: string
+  /** How long its render took (or what failed before it), in ms */
+  ms: number
+  error?: string
+  /**
+   * Where its render navigated (a URL): the island has no HTML (`error` says `redirected`) and keeps its fallback, so
+   * the browser renders it. The backend may answer the page with a redirect there
+   */
+  redirect?: string
+}
+
+/**
+ * One microfrontend's part of a page view (server rendering, experimental): its islands as rendered (a streamed island
+ * needs its `id`) and its head part, what a streamed page appends as its result (`streamedMarkup`)
+ */
+export type RenderedApp = { app: string; islands: RenderedIsland[]; head: string }
+
+export type RenderIslandsResult = {
+  islands: RenderedIsland[]
+  /**
+   * For the page's `<head>` (before `</head>`): each app's CSS file, its cargo, its Lighthouse state
+   * (`<script type="application/json" data-mariner="lighthouse" data-app="{app}">`: the beacons its renders wrote,
+   * what its islands read of other apps' and persisted ones), and what the renders gave for the head; once per app per
+   * page view (a call with `context` leaves out the apps an earlier call gave, and embeds only the beacons it changed)
+   */
+  head: string
+  /** Give it to the next call for the same page view */
+  context: string
+  /**
+   * For the page's response: `no-store` when an app has per-request cargo (`runtime`, `inline`) or a canary or an
+   * override chose a release, else `no-cache`
+   */
+  cacheControl: string
+  /**
+   * `Set-Cookie` values for the page's response: the canary seed a canary drew for this visitor, or took from the
+   * call's `seed` (`Path=/`; calls of one page view with the same `seed` give the same cookie: set it once)
+   */
+  cookies: string[]
+}
+
+/** What a call's `context` carries from one call of a page view to the next (`sail dev`'s: no releases) */
+export type PageViewContext = {
+  v: 1
+  /** App → its release (null: the dir has no release records) */
+  releases: Record<string, string | null>
+  /** App → its cargo's value (`runtime`, `inline`), as the head embedded it */
+  cargo: Record<string, unknown>
+  /** The apps whose head part was given */
+  apps: string[]
+  /** The canary seed drawn for the page view */
+  seed?: string
+  /** A canary or an override chose a release */
+  varies?: boolean
+  /**
+   * App → its Lighthouse state so far (beacon key → value: its own beacons it wrote, JSON-safe, never a persisted one):
+   * the app's graph in the next call starts from it, and that call's head part embeds only what it changes
+   */
+  state?: Record<string, Record<string, unknown>>
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+/** A canary seed as a call or a context gives it (`newSeed`'s: 16 base64url characters) */
+export const SEED_PATTERN = /^[\w-]{1,64}$/
+
+/** A page view's context as the token a call returns (base64url JSON) */
+export const encodeContext = (context: PageViewContext) => base64url(encoder.encode(JSON.stringify(context)))
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** A context token as a page view's context; null when it is not one (ignored: the call chooses afresh) */
+export const decodeContext = (token: string | undefined): PageViewContext | null => {
+  if (!token) return null
+  try {
+    const binary = atob(token.replace(/-/g, '+').replace(/_/g, '/'))
+    const value = JSON.parse(decoder.decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))) as unknown
+    if (!isRecord(value) || value.v !== 1 || !isRecord(value.releases) || !isRecord(value.cargo)) return null
+    if (!Array.isArray(value.apps) || !value.apps.every((app) => typeof app === 'string')) return null
+    if (!Object.values(value.releases).every((id) => id === null || typeof id === 'string')) return null
+    if (value.state !== undefined && !(isRecord(value.state) && Object.values(value.state).every(isRecord))) return null
+    return {
+      v: 1,
+      releases: value.releases as Record<string, string | null>,
+      cargo: value.cargo,
+      apps: value.apps as string[],
+      ...(typeof value.seed === 'string' && SEED_PATTERN.test(value.seed) && { seed: value.seed }),
+      ...(value.varies === true && { varies: true }),
+      ...(isRecord(value.state) && { state: value.state as Record<string, Record<string, unknown>> }),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The page view's context from a call's `context`: one token, or the tokens of the page view's earlier calls merged in
+ * their order (releases, cargo and state a union, a later token's app winning; the apps in order of first mention; the
+ * first token's seed; `varies` when any says so). Null when no token is one (the call chooses afresh)
+ */
+export const decodeContexts = (given: string | readonly string[] | undefined): PageViewContext | null => {
+  const tokens = given === undefined ? [] : typeof given === 'string' ? [given] : given
+  const contexts = tokens.map(decodeContext).filter((one): one is PageViewContext => one !== null)
+  if (contexts.length <= 1) return contexts[0] ?? null
+  const merged: PageViewContext = { v: 1, releases: {}, cargo: {}, apps: [] }
+  const state: Record<string, Record<string, unknown>> = {}
+  for (const one of contexts) {
+    Object.assign(merged.releases, one.releases)
+    Object.assign(merged.cargo, one.cargo)
+    merged.apps = [...new Set([...merged.apps, ...one.apps])]
+    if (one.seed !== undefined) merged.seed ??= one.seed
+    if (one.varies) merged.varies = true
+    Object.assign(state, one.state)
+  }
+  if (Object.keys(state).length) merged.state = state
+  return merged
+}
+
+const isStringMap = (value: unknown) =>
+  isRecord(value) &&
+  Object.values(value).every(
+    (one) =>
+      one === undefined || typeof one === 'string' || (Array.isArray(one) && one.every((v) => typeof v === 'string')),
+  )
+
+/**
+ * Checks what a call was given (a backend's JSON): the islands (each an `app`, an object of `props`, a string `id`),
+ * the request, the context, the nonce. Throws a `TypeError` naming what is wrong
+ */
+export const checkRenderInput = (input: unknown): RenderIslandsInput => {
+  if (!isRecord(input))
+    throw new TypeError('the render input is an object: { islands, request?, context?, seed?, nonce?, base? }')
+  if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
+  input.islands.forEach((island: unknown, i) => {
+    if (!isRecord(island) || typeof island.app !== 'string' || island.app === '') {
+      throw new TypeError(`islands[${i}]: { app, props?, id? } with the app's name`)
+    }
+    if (island.props !== undefined && island.props !== null && !isRecord(island.props)) {
+      throw new TypeError(`islands[${i}].props: an object`)
+    }
+    if (island.id !== undefined && typeof island.id !== 'string') throw new TypeError(`islands[${i}].id: a string`)
+  })
+  const request = input.request
+  if (request !== undefined) {
+    if (!isRecord(request)) throw new TypeError('request: { url?, headers? }')
+    if (request.url !== undefined && typeof request.url !== 'string') throw new TypeError('request.url: a string')
+    if (request.headers !== undefined && !isStringMap(request.headers)) {
+      throw new TypeError('request.headers: header names to strings')
+    }
+  }
+  const context = input.context
+  if (
+    context !== undefined &&
+    typeof context !== 'string' &&
+    !(Array.isArray(context) && context.every((token) => typeof token === 'string'))
+  ) {
+    throw new TypeError("context: a string, or an array of strings (the tokens of the page view's earlier calls)")
+  }
+  if (input.seed !== undefined && (typeof input.seed !== 'string' || !SEED_PATTERN.test(input.seed))) {
+    throw new TypeError('seed: up to 64 of A-Z a-z 0-9 _ - (a canary seed, as the mariner_seed cookie holds one)')
+  }
+  if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
+  const base = input.base
+  if (base !== undefined && (typeof base !== 'string' || (base !== '' && !/^\/[^?#]*$/.test(base)))) {
+    throw new TypeError("base: a path starting with / (no query or hash), or ''")
+  }
+  return input as RenderIslandsInput
+}
+
+/** The forwarded headers, by lower-case name (a list joined: `; ` for cookies, else `, `) */
+export const headersOf = (request: RenderRequestInfo | undefined) => {
+  const headers = new Map<string, string>()
+  for (const [name, value] of Object.entries(request?.headers ?? {})) {
+    if (value === undefined) continue
+    const key = name.toLowerCase()
+    const text = Array.isArray(value) ? value.join(key === 'cookie' ? '; ' : ', ') : value
+    headers.set(key, headers.has(key) ? `${headers.get(key)}${key === 'cookie' ? '; ' : ', '}${text}` : text)
+  }
+  return headers
+}
+
+/** The page's request as a `Request` for the renders' `context.request` (none without an absolute URL) */
+export const requestOf = (url: string | undefined, headers: Map<string, string>) => {
+  if (!url) return undefined
+  try {
+    return new Request(url, { headers: [...headers] })
+  } catch {
+    return undefined
+  }
+}

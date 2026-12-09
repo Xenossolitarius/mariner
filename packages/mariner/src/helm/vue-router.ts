@@ -72,7 +72,11 @@ export const createHelmHistory = (options: HelmHistoryOptions = {}): RouterHisto
     createHref: (location) => core.base() + location,
     destroy: () => core.destroy(),
   }
-  Object.defineProperty(history, HISTORY, { value: core.link })
+  Object.defineProperties(history, {
+    [HISTORY]: { value: core.link },
+    // The same history again: a server's router per page view (`mariner-fe/navigator/vue/server` `pageViewRouter`)
+    [Symbol.for('mariner.helm.history.again')]: { value: () => createHelmHistory(options) },
+  })
   return history
 }
 

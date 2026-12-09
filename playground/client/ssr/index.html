@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Server rendering · Mariner playground</title>
+    <style>
+      :root {
+        --ink: #0b2a3c;
+        --sea: #1f6f8b;
+        --muted: #5b7280;
+        --line: rgb(11 42 60 / 12%);
+        --sand: #f6efe3;
+        color: var(--ink);
+        background: #f4f7f8;
+        font:
+          15px/1.5 system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+      }
+      body {
+        max-width: 84rem;
+        margin: 0 auto;
+        padding: 2rem 1.5rem 3rem;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: end;
+        justify-content: space-between;
+      }
+      .kicker {
+        margin: 0;
+        color: var(--sea);
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2rem;
+        line-height: 1.15;
+      }
+      .modes {
+        display: inline-flex;
+        padding: 0.1875rem;
+        border-radius: 0.75rem;
+        background: #e3ecef;
+      }
+      .modes a {
+        padding: 0.375rem 0.875rem;
+        border-radius: 0.5625rem;
+        color: var(--ink);
+        font-size: 0.875rem;
+        text-decoration: none;
+      }
+      body[data-mode='ssr'] .modes a[data-for='ssr'],
+      body[data-mode='stream'] .modes a[data-for='stream'],
+      body[data-mode='in-order'] .modes a[data-for='in-order'],
+      body[data-mode='client'] .modes a[data-for='client'] {
+        background: #fff;
+        box-shadow: 0 1px 3px rgb(11 42 60 / 20%);
+        font-weight: 600;
+      }
+      .lede {
+        max-width: 52rem;
+        margin: 0.75rem 0 1.75rem;
+        color: var(--muted);
+      }
+      code {
+        font:
+          0.8125rem/1.4 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+      }
+      .islands {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
+        gap: 1.5rem;
+        align-items: start;
+      }
+      .island-waiting {
+        display: grid;
+        min-height: 12rem;
+        margin: 0;
+        place-items: center;
+        border: 1px dashed rgb(11 42 60 / 25%);
+        border-radius: 1rem;
+        color: var(--muted);
+      }
+      .inspector {
+        margin-top: 2rem;
+        padding: 1.25rem 1.5rem;
+        border: 1px solid var(--line);
+        border-radius: 1rem;
+        background: #fff;
+      }
+      .inspector h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.125rem;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.875rem;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        padding: 0.5rem 0.75rem 0.5rem 0;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-size: 0.6875rem;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      td.errors {
+        white-space: normal;
+      }
+      .pill {
+        padding: 0.0625rem 0.5rem;
+        border-radius: 999px;
+        background: #eef1f3;
+        color: var(--muted);
+        font-size: 0.75rem;
+        font-weight: 600;
+      }
+      .pill.good {
+        background: #dff3e8;
+        color: #1d6b45;
+      }
+      .pill.bad {
+        background: #fde4df;
+        color: #a3321d;
+      }
+      .note {
+        margin: 0.75rem 0 0;
+        color: var(--muted);
+        font-size: 0.8125rem;
+      }
+    </style>
+    <!-- mariner:head -->
+    <script src="/ssr/importmap.js"></script>
+    <!-- Before the island runtime: it reads the islands as the server sent them -->
+    <script type="module" src="/inspector.js"></script>
+    <script type="module" src="/ssr/mariner-island.js"></script>
+  </head>
+  <body data-mode="ssr">
+    <header class="bar">
+      <div>
+        <p class="kicker">Mariner playground · production build</p>
+        <h1>Server rendering</h1>
+      </div>
+      <nav class="modes" aria-label="Rendering">
+        <a href="/" data-for="ssr">Server-rendered</a>
+        <a href="/?stream=1&amp;slow=logbook:1500" data-for="stream">Streamed</a>
+        <a href="/?stream=1&amp;order=in&amp;slow=logbook:1500" data-for="in-order">In order</a>
+        <a href="/?ssr=0" data-for="client">Browser only</a>
+      </nav>
+    </header>
+    <p class="lede">
+      The <code>ssr</code> fleet built by <code>sail build</code>, rendered by Mariner's render service: each island's
+      HTML comes from its app's server module, with the page view's cargo run once per app and embedded in the head, the
+      island loads the code of the release that rendered it, and <code>&lt;mariner-island ssr&gt;</code> hydrates it.
+      <em>Streamed</em> sends the page first, each island showing its fallback, then each app's HTML as its render
+      finishes (here logbook's is held back 1.5 s with <code>slow=logbook:1500</code>), and the island hydrates it as it
+      arrives. <em>In order</em> writes the page top to bottom, each island's HTML in its place as it comes: tides
+      hydrates while logbook still holds the rest of the page. Both put each app's stylesheet and module in the head
+      before any island renders. <em>Browser only</em> is the same page with client-only islands, to compare.
+    </p>
+
+    <main class="islands">
+      <mariner-island id="tides" name="tides" props="{}"></mariner-island>
+      <mariner-island id="logbook" name="logbook" props="{}"></mariner-island>
+    </main>
+
+    <section class="inspector" aria-labelledby="inspector-title">
+      <h2 id="inspector-title">What each island did</h2>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Island</th>
+              <th scope="col">Server HTML</th>
+              <th scope="col">Asked before it</th>
+              <th scope="col">Code</th>
+              <th scope="col">Cargo</th>
+              <th scope="col">Started</th>
+              <th scope="col">Server nodes kept</th>
+              <th scope="col">Import</th>
+              <th scope="col">Hydrate / mount</th>
+              <th scope="col">Mismatches</th>
+              <th scope="col">Errors</th>
+            </tr>
+          </thead>
+          <tbody id="inspector-rows"></tbody>
+        </table>
+      </div>
+      <p class="note">
+        Mismatches: React reports each one it recovers from. Vue reports them in development builds only (this page runs
+        its production build; <code>sail dev</code>'s preview pages run the development one). A hydration that adopted
+        the server's nodes keeps the island's first element as it came.
+      </p>
+    </section>
+  </body>
+</html>

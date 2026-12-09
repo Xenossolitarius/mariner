@@ -586,6 +586,39 @@ describe('linkDist (pinned, the default)', () => {
     expect(json<{ manifest: AppManifest }>('_releases/app1/v0/release.json').manifest.entry).toBe(goneEntry)
   })
 
+  it("leaves an ssr app's server module and its CSS file alone, live and in a release: no browser loads them", async () => {
+    sharedPackage('vue', '3', { vue: VUE })
+    // A server module bundles everything; one that names a shared URL anyway is still never linked
+    const server = 'const lazy = () => import("/_shared/vue@3/index.js")\nexport const navigator = { lazy }\n'
+    const serverFile = hashed('server', server)
+    app('app1', 'import { ref } from "/_shared/vue@3/index.js"\nexport const navigator = ref\n', {
+      chunks: { [serverFile]: server },
+      files: ['style-Ss00Ss00.css'],
+    })
+    write('app1/style-Ss00Ss00.css', '.a{}')
+    const live = appManifest('app1')
+    write('app1/mariner-manifest.json', { ...live, ssr: { server: serverFile, css: ['style-Ss00Ss00.css'] } })
+    write('_releases/app1/v1/release.json', {
+      version: 1,
+      app: 'app1',
+      id: 'v1',
+      at: '2026-12-01T00:00:00.000Z',
+      manifest: { ...live, ssr: { server: serverFile, css: ['style-Ss00Ss00.css'] } },
+    })
+    await indexSharedDir(dist)
+
+    const result = await linkDist({ distRoot: dist })
+
+    expect(result.changed).toEqual(['app1/navigator.js'])
+    expect(result.renamed).toEqual({})
+    expect(read(`app1/${serverFile}`)).toBe(server)
+    expect(appManifest('app1')).toMatchObject({
+      files: [serverFile, 'style-Ss00Ss00.css'],
+      ssr: { server: serverFile },
+    })
+    expect(json<{ manifest: AppManifest }>('_releases/app1/v1/release.json').manifest.ssr!.server).toBe(serverFile)
+  })
+
   it('reads URLs under the root base', async () => {
     const vue = sharedPackage('vue', '3', { vue: VUE }).vue
     app('app1', 'import { ref } from "/mfe/_shared/vue@3/index.js"\nexport const navigator = ref\n')

@@ -45,9 +45,17 @@
       "types": "./dist/navigator/vue.d.mts",
       "import": "./dist/navigator/vue.mjs"
     },
+    "./navigator/vue/server": {
+      "types": "./dist/navigator/vue-server.d.mts",
+      "import": "./dist/navigator/vue-server.mjs"
+    },
     "./navigator/react": {
       "types": "./dist/navigator/react.d.mts",
       "import": "./dist/navigator/react.mjs"
+    },
+    "./navigator/react/server": {
+      "types": "./dist/navigator/react-server.d.mts",
+      "import": "./dist/navigator/react-server.mjs"
     },
     "./island": {
       "types": "./dist/island/index.d.mts",
@@ -84,6 +92,10 @@
     "./helm/react-router": {
       "types": "./dist/helm/react-router.d.mts",
       "import": "./dist/helm/react-router.mjs"
+    },
+    "./helm/react-router/server": {
+      "types": "./dist/helm/react-router-server.d.mts",
+      "import": "./dist/helm/react-router-server.mjs"
     },
     "./plugins": {
       "types": "./dist/server/plugins/index.d.mts",
@@ -144,6 +156,7 @@
     "es-module-shims": "2.8.4",
     "jsdom": "^31.0.1",
     "nitro": "3.0.261103-rc",
+    "pinia": "4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "8.5.3",

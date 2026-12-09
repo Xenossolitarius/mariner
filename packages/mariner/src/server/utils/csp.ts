@@ -1,3 +1,5 @@
+import { CSS_LINK_ATTRIBUTE } from '../../constants/render'
+
 /**
  * Content Security Policy: what Mariner's own scripts do on a page with a strict policy (`script-src
  * 'nonce-…' 'strict-dynamic'`, `style-src 'nonce-…'`, `require-trusted-types-for 'script'`). Modules a trusted
@@ -72,15 +74,22 @@ type StyleAttributes = Record<string, string | (() => string)>
 /**
  * The code `vite-plugin-css-injected-by-js` puts in a chunk to add its CSS (its `injectCode`): a `<style>`
  * with the page's nonce, so a policy of `style-src 'nonce-…'` applies it. Its default reads the meta tag's
- * `content` only (`useStrictCSP`), which Vite's convention leaves empty
+ * `content` only (`useStrictCSP`), which Vite's convention leaves empty. `linked` (server rendering, an `ssr` app's
+ * build): the apps whose CSS file a page may link (`<link data-mariner-css="{app}">`, the renderer's): with one of
+ * those links on the page, it adds nothing
  */
-export const injectCssCode = (cssCode: string, { attributes }: { attributes?: StyleAttributes }) => {
+export const injectCssCode = (
+  cssCode: string,
+  { attributes }: { attributes?: StyleAttributes },
+  linked: readonly string[] = [],
+) => {
   const set = Object.entries(attributes ?? {}).map(
     ([name, value]) =>
       `style.setAttribute(${JSON.stringify(name)}, ${JSON.stringify(typeof value === 'function' ? value() : value)});`,
   )
+  const links = linked.map((app) => `link[${CSS_LINK_ATTRIBUTE}=${JSON.stringify(app)}]`).join(',')
   return [
-    "try{if(typeof document!='undefined'){",
+    `try{if(typeof document!='undefined'${links ? `&&!document.querySelector(${JSON.stringify(links)})` : ''}){`,
     "var style=document.createElement('style');",
     `var nonce=${NONCE_EXPRESSION};`,
     "if(nonce)style.setAttribute('nonce',nonce);",

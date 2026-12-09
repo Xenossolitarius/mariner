@@ -21,12 +21,14 @@ vi.mock('../plugins/resolve-virtual-navigators', () => ({
   resolveVirtualNavigatorsFleet: vi.fn(() => ({ name: 'fleet-nav' })),
 }))
 vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
+vi.mock('./server-module', () => ({ buildServerModule: vi.fn(async ({ project }) => `server-${project.mariner}.js`) }))
 
 import { build } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { CSS_INJECTION } from '../utils/csp'
 import { loadMarinerConfigFile } from '../../setup/utils'
+import { buildServerModule } from './server-module'
 
 beforeEach(() => vi.clearAllMocks())
 
@@ -82,6 +84,47 @@ describe('buildFleet', () => {
   it("injects the CSS with the page's CSP nonce", async () => {
     await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
 
+    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+  })
+
+  it("builds each ssr app's server module first (the fleet's base, assets in chunks/), then the fleet with CSS files", async () => {
+    vi.mocked(loadMarinerConfigFile)
+      .mockResolvedValueOnce({
+        path: '/p',
+        config: { mariner: 'app1', ssr: true, cargo: { mode: 'runtime' } } as never,
+        dependencies: [],
+      })
+      .mockResolvedValueOnce({ path: '/p', config: { mariner: 'app2' } as never, dependencies: [] })
+    const order: string[] = []
+    vi.mocked(buildServerModule).mockImplementationOnce(async () => {
+      order.push('server')
+      return 'server-1.mjs'
+    })
+    vi.mocked(build).mockImplementationOnce(async () => {
+      order.push('fleet')
+      return [] as never
+    })
+    const onWarning = vi.fn()
+
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1'), makeProject('app2')]), { onWarning })
+
+    expect(order).toEqual(['server', 'fleet'])
+    expect(buildServerModule).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(buildServerModule).mock.calls[0][0]).toMatchObject({
+      project: makeProject('app1'),
+      cargo: 'runtime',
+      fleet: [makeProject('app1'), makeProject('app2')],
+      onWarning,
+    })
+    const plugins = (vi.mocked(build).mock.calls[0][0] as { plugins: { name?: string }[] }).plugins
+    expect(plugins.map((plugin) => plugin.name)).toContain('mariner-css-file')
+    expect(cssInjectedByJs).not.toHaveBeenCalledWith(CSS_INJECTION)
+  })
+
+  it('builds no server module and injects the CSS as before in a fleet without ssr apps', async () => {
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
+
+    expect(buildServerModule).not.toHaveBeenCalled()
     expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
   })
 

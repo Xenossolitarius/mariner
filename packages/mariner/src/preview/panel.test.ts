@@ -2,17 +2,21 @@
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import type { MarinerIslandElement } from '../island/element'
 import { HELM_GLOBAL } from '../helm/exports'
+import { CSS_DEV_ATTRIBUTE, CSS_LINK_ATTRIBUTE } from '../constants/render'
 import {
   type IslandTimings,
+  mountedState,
   parsePropsInput,
   previewHelmBase,
   recordErrors,
+  renderedState,
   resetPanel,
   startPreviewPanel,
   PANEL_TAG,
   type PanelConfig,
   takeMeasures,
 } from './panel'
+import { CSS_DEV_LINK, CSS_LINK } from './shared'
 
 const config: PanelConfig = {
   mode: 'dev',
@@ -34,9 +38,9 @@ class FakeEventSource {
 }
 
 /** A page as the server writes it: islands, then the panel's element */
-const page = (islands: string) => {
+const page = (islands: string, settings: PanelConfig = config) => {
   document.body.innerHTML =
-    `<main>${islands}</main>` + `<${PANEL_TAG} config='${JSON.stringify(config)}'></${PANEL_TAG}>`
+    `<main>${islands}</main>` + `<${PANEL_TAG} config='${JSON.stringify(settings)}'></${PANEL_TAG}>`
   return startPreviewPanel()
 }
 
@@ -350,5 +354,100 @@ describe('startPreviewPanel', () => {
     expect(toggle.getAttribute('aria-label')).toBe('Expand the panel')
     const again = page(island('app1'))
     expect(again.querySelector('.panel')!.classList.contains('collapsed')).toBe(true)
+  })
+})
+
+describe('startPreviewPanel — server rendering (sail dev)', () => {
+  const ssrConfig: PanelConfig = {
+    ...config,
+    ssr: {
+      on: true,
+      apps: ['app1'],
+      renders: {
+        'mariner-preview-app1-1': { ms: 12 },
+        'mariner-preview-app1-2': { ms: 3, error: 'boom. The island fell back to rendering in the browser' },
+        'mariner-preview-app1-3': { ms: 2, error: 'boom. The island fell back to rendering in the browser' },
+      },
+    },
+  }
+  const states = (root: ShadowRoot) =>
+    [...root.querySelectorAll('[data-app="app1"] .instance .state')].map((s) => s.textContent)
+  const mount = (id: string, hydrated?: true) =>
+    byId(id).dispatchEvent(
+      new CustomEvent('mariner-island:mount', {
+        bubbles: true,
+        detail: { name: 'app1', ...(hydrated && { hydrated }) },
+      }),
+    )
+
+  it("shows each island's server render, then hydrated or mounted; a failure once in the errors", () => {
+    const root = page(island('app1', 1) + island('app1', 2) + island('app1', 3), ssrConfig)
+    expect(states(root)).toEqual(['server-rendered in 12 ms', 'server render failed', 'server render failed'])
+    mount('mariner-preview-app1-1', true)
+    mount('mariner-preview-app1-2')
+    expect(states(root).slice(0, 2)).toEqual([
+      'hydrated · server 12 ms',
+      'mounted in the browser (server render failed)',
+    ])
+    expect([...root.querySelectorAll('.errors li')].map((li) => li.textContent)).toEqual([
+      'app1 · server render boom. The island fell back to rendering in the browser',
+    ])
+    expect(root.querySelector('.ssr')!.textContent).toBe('Server rendering on (app1)Turn off')
+  })
+
+  it('offers turning it on where it is off; nothing of it on a page without such apps', () => {
+    const off = page(island('app1'), { ...config, ssr: { on: false, apps: ['app1'], renders: {} } })
+    expect(off.querySelector('.ssr')!.textContent).toBe('Server rendering off (app1)Turn on')
+    expect(states(off)).toEqual(['loading'])
+    expect(page(island('app1')).querySelector('.ssr')).toBeNull()
+  })
+
+  it('lists a hydration mismatch as one: the app runs on', () => {
+    const root = page(island('app1'), ssrConfig)
+    byId('mariner-preview-app1-1').dispatchEvent(
+      new CustomEvent('mariner-island:error', {
+        bubbles: true,
+        detail: { name: 'app1', phase: 'hydrate', info: 'mismatch', error: new Error('Hydration failed') },
+      }),
+    )
+    expect(states(root)).toEqual(['hydrated with a mismatch'])
+    mount('mariner-preview-app1-1', true)
+    expect(states(root)).toEqual(['hydrated with a mismatch · server 12 ms'])
+    expect(root.querySelector('.instance .state')!.classList.contains('failed')).toBe(true)
+    expect([...root.querySelectorAll('.errors li')].map((li) => li.textContent)).toEqual([
+      'app1 · hydration mismatch Hydration failed',
+    ])
+  })
+
+  it("removes sail dev's CSS links of an app once one of its islands mounted (its own styles are on); a build's stay", () => {
+    page(island('app1') + island('app2'), ssrConfig)
+    document.head.innerHTML = [
+      `<link rel="stylesheet" href="/a.css" ${CSS_LINK}="app1" ${CSS_DEV_LINK}>`,
+      `<link rel="stylesheet" href="/b.css" ${CSS_LINK}="app2" ${CSS_DEV_LINK}>`,
+      // A build's CSS file (sail serve --preview): the app's code skipped its styles for it
+      `<link rel="stylesheet" href="/app1/style-1.css" ${CSS_LINK}="app1">`,
+    ].join('')
+    mount('mariner-preview-app1-1', true)
+    expect([...document.querySelectorAll('link')].map((link) => link.getAttribute('href'))).toEqual([
+      '/b.css',
+      '/app1/style-1.css',
+    ])
+    expect(CSS_LINK).toBe(CSS_LINK_ATTRIBUTE)
+    expect(CSS_DEV_LINK).toBe(CSS_DEV_ATTRIBUTE)
+    document.head.innerHTML = ''
+  })
+
+  it('words the states', () => {
+    expect(renderedState(undefined)).toBe('loading')
+    expect(mountedState(false, undefined, false)).toBe('mounted')
+    expect(mountedState(true, undefined, false)).toBe('hydrated')
+    expect(mountedState(true, { ms: 4 }, true)).toBe('hydrated with a mismatch · server 4 ms')
+  })
+
+  it('keeps the hydrate measure as the other phases', () => {
+    const timings: IslandTimings = new Map()
+    const measure = { name: 'mariner:app1:hydrate', duration: 4.26, detail: { id: 'x' } } as unknown as PerformanceEntry
+    expect([...takeMeasures(timings, [measure])]).toEqual(['x'])
+    expect(timings.get('x')?.get('hydrate')).toBe(4.3)
   })
 })

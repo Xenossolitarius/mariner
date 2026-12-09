@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { PassThrough } from 'node:stream'
 import type { AppBuildReport, BuildEvent, BuildReport } from '../../server/build/events'
 import type { GenerateEvent, GenerateReport } from '../../server/generate-types/events'
-import { appColumns, createBuildPrinter, sizeColumns } from './build'
+import { appColumns, createBuildPrinter, serverColumn, sizeColumns } from './build'
 import { createGeneratePrinter } from './generate'
 import { createTaskList } from './task-list'
 
@@ -293,6 +293,16 @@ describe('sizeColumns and appColumns', () => {
     expect(appColumns(app('app1', { fleet: 'shared-vue' }))).toBe(' 6.54 kB  gz  3.06 kB   181 ms  shared-vue')
     expect(appColumns(app('app1', { status: 'failed', ms: 87 }))).toBe('failed in 87 ms')
   })
+
+  it("end with an ssr app's server module: its file and size (after the fleet)", () => {
+    const server = { file: 'server-DJx4QeMp.mjs', bytes: 41_200 }
+    expect(serverColumn(app('tides', { server }))).toBe('ssr server-DJx4QeMp.mjs 41.2 kB')
+    expect(serverColumn(app('app1'))).toBe('')
+    expect(appColumns(app('tides', { server }))).toBe(' 6.54 kB  gz  3.06 kB   181 ms  ssr server-DJx4QeMp.mjs 41.2 kB')
+    expect(appColumns(app('tides', { server, fleet: 'ssr' }), { time: false })).toBe(
+      ' 6.54 kB  gz  3.06 kB           ssr  ssr server-DJx4QeMp.mjs 41.2 kB',
+    )
+  })
 })
 
 describe('createBuildPrinter, live', () => {
@@ -422,6 +432,18 @@ describe('createBuildPrinter, live', () => {
     expect(screen().split('\n').at(-1)).toBe('│  built: app1')
     printer.finish(report([app('app1', { entry: LINKED_ENTRY })]))
     expect(screen().split('\n').slice(2, 3)).toEqual(['│  ✔ app1   6.61 kB  gz  3.09 kB   181 ms'])
+  })
+
+  it("an ssr app's row names its server module and its size, as linked", () => {
+    const { printer, screen } = live()
+    const server = { file: 'server-DJx4QeMp.mjs', bytes: 41_200 }
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'tides' }] })
+    printer.event({ type: 'task-start', task: 'tides', apps: ['tides'] })
+    printer.event({ type: 'task-end', task: 'tides', apps: [app('tides')], warnings: [] })
+    printer.finish(report([app('tides', { entry: LINKED_ENTRY, server })]))
+    expect(screen().split('\n').slice(2, 3)).toEqual([
+      '│  ✔ tides   6.61 kB  gz  3.09 kB   181 ms  ssr server-DJx4QeMp.mjs 41.2 kB',
+    ])
   })
 
   it('names the apps whose cargo sail serve runs per request before the summary', () => {

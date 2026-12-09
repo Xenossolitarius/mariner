@@ -129,6 +129,32 @@ export default defineConfig({
       testMatch: 'nitro.e2e.ts',
     },
     {
+      // Server rendering (experimental): apps built with ssr: true, hydrated on pages whose islands the render service
+      // renders (e2e/ssr-entry.ts): no error, the server's nodes kept, the linked CSS, the embedded cargo, the pinned
+      // src, a canary's two sides, one cargo run per page view, a page view in two calls; a client-only page of the
+      // same apps; a mismatch. And sail dev's preview pages on the same workspace
+      // (ssr-dev.e2e.ts): server-rendered islands, ?ssr=0 and the panel's toggle, one cargo run per page view, a
+      // mismatch and a failed render in the panel. And Helm on the server (routed-ssr.e2e.ts): vue-router, React
+      // Router and defineRoutes apps rendered at their routes under a page base, hydrated with no mismatch and no
+      // loader run, navigating afterwards, a redirect falling back, a persisted beacon, in the service and sail dev
+      name: 'ssr',
+      testMatch: /(routed-)?ssr(-dev)?\.e2e\.ts/,
+    },
+    {
+      // Streamed pages on the ssr project's pages server (port 4902): each microfrontend's result swapped in and
+      // hydrated as it arrives, a missing one mounted at the end, late state, a strict CSP. After the ssr project:
+      // its tests count the cargo and loader runs of the process these pages render in too
+      name: 'ssr-stream',
+      testMatch: 'ssr-stream.e2e.ts',
+      dependencies: ['ssr'],
+    },
+    {
+      // The playground's ssr fleet (tides, logbook) as a drift guard: sail dev's preview pages (port 3000) and the
+      // production build rendered by playground/client/ssr/server.mjs (port 4904)
+      name: 'ssr-playground',
+      testMatch: 'ssr-playground.e2e.ts',
+    },
+    {
       // The dev overlay (sail dev's importmap.js) on a host page of another origin, and none in a build without
       // --overlay
       name: 'dev-overlay',
@@ -219,6 +245,24 @@ export default defineConfig({
       reuseExistingServer: true,
       timeout: 60000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds a workspace of seven ssr apps in the temp dir (one with a canary, three routed), serves it on 4901,
+      // the test pages rendered by the render service on 4902 and sail dev on 4903; SIGTERM removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/ssr-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4901,
+      reuseExistingServer: true,
+      timeout: 180000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // The playground's ssr fleet built into playground/dist/ssr, its page rendered by the render service
+      command: `node ${path.join(monorepoRoot, 'playground/client/ssr/server.mjs')} --port 4904`,
+      cwd: monorepoRoot,
+      port: 4904,
+      reuseExistingServer: true,
+      timeout: 120000,
     },
     {
       // Builds a workspace and a Nitro server around it in the temp dir, serves it on 4601; SIGTERM removes it

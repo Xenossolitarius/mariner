@@ -36,6 +36,9 @@ const APPS: (Pick<CreateAnswers, 'name' | 'framework' | 'language'> & Partial<Cr
   { name: 'react-js', framework: 'react', language: 'js' },
   { name: 'vanilla-ts', framework: 'vanilla', language: 'ts' },
   { name: 'vanilla-js', framework: 'vanilla', language: 'js', cargo: true },
+  // sail create --ssr (server rendering, experimental): a server module too, rendered below
+  { name: 'vue-ssr', framework: 'vue', language: 'ts', cargo: true, ssr: true },
+  { name: 'react-ssr', framework: 'react', language: 'js', cargo: true, ssr: true },
 ]
 
 const gitStatus = () =>
@@ -66,6 +69,7 @@ beforeAll(async () => {
         fleet: index === 0 ? { kind: 'new', name: 'made', mode: 'isolated' } : { kind: 'join', name: 'made' },
         shared: [],
         cargo: false,
+        ssr: false,
         ...app,
       },
       context,
@@ -142,7 +146,7 @@ describe('sail create, built', () => {
   })
 
   it('bakes the cargo into the apps that have one', () => {
-    for (const name of ['vue-ts', 'react-ts', 'vanilla-js']) {
+    for (const name of ['vue-ts', 'react-ts', 'vanilla-js', 'vue-ssr', 'react-ssr']) {
       const app = report.apps.find((one) => one.name === name)!
       const files = fs.readdirSync(path.join(workspace, 'dist', name), { recursive: true }) as string[]
       const code = files
@@ -151,6 +155,48 @@ describe('sail create, built', () => {
         .join('\n')
       expect(code, name).toContain('Hello from the server')
       expect(app.warnings, name).toEqual([])
+    }
+  })
+
+  it('--ssr: builds a server module, which renders the app with its cargo (the renderer of the built package)', () => {
+    for (const name of ['vue-ssr', 'react-ssr']) {
+      const app = report.apps.find((one) => one.name === name)!
+      expect(app.server?.file, name).toMatch(/^server-[\w-]{8}\.mjs$/)
+      expect(fs.existsSync(path.join(workspace, 'dist', name, app.server!.file)), name).toBe(true)
+    }
+    expect(report.apps.find((one) => one.name === 'vue-ts')).not.toHaveProperty('server')
+
+    const script = path.join(workspace, 'render.mjs')
+    fs.writeFileSync(
+      script,
+      `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const renderer = createMarinerRenderer({ dist })
+const result = await renderer.renderIslands({
+  islands: [{ app: 'vue-ssr', props: { title: 'Vue here' } }, { app: 'react-ssr', props: { title: 'React here' } }],
+})
+await renderer.close()
+process.stdout.write(JSON.stringify(result))
+`,
+    )
+    const result = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [script, path.join(pkgDir, 'dist/server/index.mjs'), path.join(workspace, 'dist')],
+        {
+          encoding: 'utf-8',
+        },
+      ),
+    ) as { islands: { app: string; html?: string; attributes: Record<string, string>; error?: string }[] }
+    for (const [island, title] of [
+      [result.islands[0], 'Vue here'],
+      [result.islands[1], 'React here'],
+    ] as const) {
+      expect(island.error, island.app).toBeUndefined()
+      expect(island.html, island.app).toContain(title)
+      expect(island.html, island.app).toContain('Hello from the server')
+      expect(island.html, island.app).toMatch(/count is (?:<!-- -->)?0/)
+      expect(island.attributes, island.app).toMatchObject({ ssr: '' })
     }
   })
 

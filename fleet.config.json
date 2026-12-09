@@ -14,5 +14,9 @@
   "harbor": {
     "apps": ["header", "promo", "catalog", "orders", "help", "chaos"],
     "mode": "isolated"
+  },
+  "ssr": {
+    "apps": ["tides", "logbook"],
+    "mode": "isolated"
   }
 }

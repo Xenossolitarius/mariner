@@ -323,10 +323,10 @@ describe('a handler over a remote origin (a static server)', () => {
     ok(['promote', 'lib-app', 'v1', '--canary', '0'])
 
     // Server-only files are not served, and never asked of the origin
-    for (const url of ['/runtime-app/cargo.js', '/_releases/runtime-app/v1/release.json']) {
+    for (const url of ['/runtime-app/cargo.mjs', '/runtime-app/cargo.js', '/_releases/runtime-app/v1/release.json']) {
       expect((await ask(handler, url)).response.status, url).toBe(404)
     }
-    expect(asked.filter((one) => one.endsWith('/cargo.js'))).toEqual([])
+    expect(asked.filter((one) => /\/cargo\.m?js$/.test(one))).toEqual([])
     handler.close()
   })
 

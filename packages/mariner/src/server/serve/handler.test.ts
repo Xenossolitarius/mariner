@@ -6,6 +6,7 @@ import { type BundledFile, bundledFiles, type MarinerFiles } from './files'
 import { CACHE_IMMUTABLE, createHandler, type MarinerCacheKey, type MarinerHandlerOptions } from './handler'
 import { createNamesOnlyImportMapScript } from '../import-map/scripts'
 import { hasOverlay } from '../import-map/overlay'
+import { renderScope } from '../render/scope'
 
 // The fetch handler alone, over a bundled table (what the Nitro module gives it): no file system, no Node
 
@@ -99,19 +100,25 @@ const cargoTable = () => {
   return { runs, modules }
 }
 
+/** The render service's part, as `createMarinerHandler` gives it */
+const RENDER_PART = { render: () => import('../render/handler-part') }
+
 const handlerOf = (options: Partial<MarinerHandlerOptions> = {}, files: MarinerFiles = bundledFiles(table(DIST))) => {
   const { runs, modules } = cargoTable()
   const loads: string[] = []
-  const handler = createHandler({
-    files,
-    cargo: async (file) => {
-      loads.push(file)
-      if (!Object.hasOwn(modules, file)) throw new Error(`${file} is not bundled`)
-      return modules[file]
+  const handler = createHandler(
+    {
+      files,
+      cargo: async (file) => {
+        loads.push(file)
+        if (!Object.hasOwn(modules, file)) throw new Error(`${file} is not bundled`)
+        return modules[file]
+      },
+      releaseTtl: 0,
+      ...options,
     },
-    releaseTtl: 0,
-    ...options,
-  })
+    RENDER_PART,
+  )
   const get = (url: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
     handler(new Request(`http://localhost${url}`, { headers, ...init }))
   return { handler, get, runs, loads }
@@ -126,6 +133,54 @@ afterEach(() => {
 })
 
 describe('createHandler over bundled files', () => {
+  it("answers 404 for an ssr app's server module and its map, live or a release's; serves its CSS file", async () => {
+    const ssr = { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] }
+    const files = bundledFiles(
+      table({
+        ...DIST,
+        'app1/mariner-manifest.json': JSON.stringify(
+          manifest('app1', 'runtime', { files: ['chunk-Ab12.js', 'style-Cc22Cc22.css', 'server-Ss11Ss11.mjs'], ssr }),
+        ),
+        'app1/server-Ss11Ss11.mjs': 'export const navigator = { render() {} }\n',
+        'app1/server-Ss11Ss11.mjs.map': '{}',
+        'app1/style-Cc22Cc22.css': '.a{}',
+        // A release's server module, and one no manifest lists any more (an older build's)
+        '_releases/app1/v0/release.json': JSON.stringify({
+          version: 1,
+          app: 'app1',
+          id: 'v0',
+          at: '2026-11-30T00:00:00.000Z',
+          manifest: manifest('app1', 'runtime', {
+            entry: 'navigator-00000000.js',
+            files: ['server-Old0Old0.mjs'],
+            ssr: { server: 'server-Old0Old0.mjs', css: [] },
+          }),
+        }),
+        'app1/server-Old0Old0.mjs': 'export {}\n',
+        'app1/server-Gone0000.mjs': 'export {}\n',
+        // An app's chunk that happens to be named server-[hash].mjs, listed in its files
+        'app2/server-Chunk000.mjs': 'export {}\n',
+        'app2/mariner-manifest.json': JSON.stringify(manifest('app2', 'inline', { files: ['server-Chunk000.mjs'] })),
+      }),
+    )
+    const { get } = handlerOf({}, files)
+
+    for (const url of [
+      '/app1/server-Ss11Ss11.mjs',
+      '/app1/server-Ss11Ss11.mjs.map',
+      '/app1/server-Old0Old0.mjs',
+      '/app1/server-Gone0000.mjs',
+      '/app1/x%2f..%2fserver-Ss11Ss11.mjs',
+    ]) {
+      expect((await get(url)).status, url).toBe(404)
+    }
+    const css = await get('/app1/style-Cc22Cc22.css')
+    expect(css.status).toBe(200)
+    expect(css.headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
+    expect(css.headers.get('content-type')).toContain('text/css')
+    expect((await get('/app2/server-Chunk000.mjs')).status).toBe(200)
+  })
+
   it('serves the files with their headers, and never the release records', async () => {
     const { get } = handlerOf()
     const navigator = await get('/app1/navigator.js', { Origin: 'https://host.test' })
@@ -273,10 +328,10 @@ describe('createHandler over bundled files', () => {
     expect(routesOf(overridden)).toEqual({ app1: { old: '/app1/old' } })
   })
 
-  it('notes the beacons the releases the request runs define (their literal initial, their actions)', async () => {
+  it('notes the beacons the releases the request runs define (their literal initial, their actions; never persist)', async () => {
     const defining = (actions: string[]) => ({
       lighthouse: {
-        defines: [{ key: 'cart', owners: ['app1'], actions, literal: true, initial: [] }],
+        defines: [{ key: 'cart', owners: ['app1'], actions, literal: true, initial: [], persist: true }],
         reads: [],
         calls: [],
         emits: [],
@@ -307,6 +362,43 @@ describe('createHandler over bundled files', () => {
     })
     const overridden = await (await get('/importmap.js', { 'Mariner-Release': 'app1@v1' })).text()
     expect(beaconsOf(overridden)).toEqual({ initial: { cart: [] }, actions: { cart: ['add'] } })
+  })
+
+  it("runs a build's cargo.mjs, and a release an earlier mariner-fe recorded from its cargo.js; 404 for both", async () => {
+    const { 'app1/cargo.js': live, ...earlier } = DIST
+    const files = bundledFiles(table({ ...earlier, 'app1/cargo.mjs': live, '_releases/app1/v2/cargo.mjs': null }))
+    const modules: Record<string, CargoModule> = {
+      'app1/cargo.mjs': { cargo: () => ({ from: 'live, cargo.mjs' }) },
+      '_releases/app1/v1/cargo.js': { cargo: () => ({ from: 'v1, cargo.js' }) },
+    }
+    const loads: string[] = []
+    const handler = createHandler({
+      files,
+      cargo: async (file) => {
+        loads.push(file)
+        if (!Object.hasOwn(modules, file)) throw new Error(`${file} is not bundled`)
+        return modules[file]
+      },
+      releaseTtl: 0,
+      overrides: true,
+    })
+    const get = (url: string, headers: Record<string, string> = {}) =>
+      handler(new Request(`http://localhost${url}`, { headers }))
+
+    expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'live, cargo.mjs' })
+    expect(await data(await get('/app1/cargo-data.js', { 'Mariner-Release': 'app1@v1' }))).toEqual({
+      from: 'v1, cargo.js',
+    })
+    expect(loads).toEqual(['app1/cargo.mjs', '_releases/app1/v1/cargo.js'])
+    for (const url of [
+      '/app1/cargo.mjs',
+      '/app2/cargo.js',
+      '/_releases/app1/v2/cargo.mjs',
+      '/app1/x%2f..%2fcargo.mjs',
+      '/app2/x%2f..%2fcargo.js',
+    ]) {
+      expect((await get(url)).status, url).toBe(404)
+    }
   })
 
   it('runs the cargo per request from the cargo modules, a release`s from its own (known by its tag alone)', async () => {
@@ -391,6 +483,28 @@ describe('createHandler over bundled files', () => {
     expect(await inlineData(other)).toEqual({ from: 'app2 live' })
   })
 
+  it("answers an inline module with the page's cargo (?mariner_cargo=page) with null, running no cargo, never kept", async () => {
+    const files = { ...DIST, 'app2/navigator-2222bbbb.js': DIST['app2/navigator.js'] }
+    const { get, handler, runs } = handlerOf({}, bundledFiles(table(files)))
+    // A release's copy (the render service's pinned src) and navigator.js
+    for (const url of ['/app2/navigator-2222bbbb.js?mariner_cargo=page', '/app2/navigator.js?mariner_cargo=page']) {
+      const response = await get(url, { Cookie: 'mariner_seed=a' })
+      expect(await response.text(), url).toBe('const __MARINER_CARGO__=null;\nexport const navigator = "app2 v2"\n')
+      expect(response.headers.get('cache-control'), url).toBe('no-store')
+    }
+    expect(runs).toEqual([])
+    // Under a cache that keys everything it reads: still no-store, so a page without the cargo never gets null
+    const cached = await handler(new Request('http://localhost/app2/navigator-2222bbbb.js?mariner_cargo=page'), {
+      cached: { cookies: [], headers: [], query: [] },
+    })
+    expect(cached.headers.get('cache-control')).toBe('no-store')
+    // Another value of the query, or none: the cargo runs as before
+    expect(await inlineData(await get('/app2/navigator-2222bbbb.js?mariner_cargo=other'))).toEqual({
+      from: 'app2 live',
+    })
+    expect(runs).toEqual(['app2 live'])
+  })
+
   it('answers the release choice for a page without an import map: the apps another release could run, by entry', async () => {
     const { get } = handlerOf({ overrides: true })
     const choice = async (response: Response) =>
@@ -423,9 +537,10 @@ describe('createHandler over bundled files', () => {
     expect((await choice(drawn)).entries.app2).toBe(`app2/navigator.js?mariner_seed=${seed}`)
   })
 
-  it('with an origin: reads the dir over fetch, never a cargo.js; a cargo the server lacks is null, said once', async () => {
+  it('with an origin: reads the dir over fetch, never a built cargo; a cargo the server lacks is null, said once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const asked: string[] = []
+    const loaded: string[] = []
     const fetch = async (input: URL) => {
       const file = input.pathname.slice(1)
       asked.push(file)
@@ -446,8 +561,9 @@ describe('createHandler over bundled files', () => {
           return typeof text === 'string' ? new Response(text) : fetch(input)
         },
       },
-      // The server has app1's live cargo only
+      // The server has app1's live cargo only, under the name an earlier mariner-fe built it with
       cargo: async (file) => {
+        loaded.push(file)
         if (file !== 'app1/cargo.js') throw new Error(`${file} is not bundled`)
         return { cargo: () => ({ from: 'server' }) }
       },
@@ -457,6 +573,8 @@ describe('createHandler over bundled files', () => {
     const get = (url: string, headers: Record<string, string> = {}) =>
       handler(new Request(`http://localhost${url}`, { headers }))
     expect(await data(await get('/app1/cargo-data.js'))).toEqual({ from: 'server' })
+    // The loader is asked for cargo.mjs (what a build writes) first, then cargo.js
+    expect(loaded.filter((file) => file.startsWith('app1/')).slice(0, 2)).toEqual(['app1/cargo.mjs', 'app1/cargo.js'])
     expect(await data(await get('/app1/cargo-data.js', { 'Mariner-Release': 'app1@v1' }))).toBeNull()
     const inline = await get('/app2/navigator.js', { Cookie: 'mariner_seed=a' })
     expect(await inlineData(inline)).toBeNull()
@@ -464,12 +582,12 @@ describe('createHandler over bundled files', () => {
     await get('/app2/navigator.js', { Cookie: 'mariner_seed=b' })
     expect(warn.mock.calls.map(([message]) => String(message))).toEqual([
       expect.stringMatching(
-        /^\[mariner\] app1 has runtime cargo, but this server has no _releases\/app1\/v1\/cargo\.js/,
+        /^\[mariner\] app1 has runtime cargo, but this server has no _releases\/app1\/v1\/cargo\.mjs/,
       ),
       expect.stringMatching(/^\[mariner\] app2 has inline cargo, but this server has no /),
     ])
     expect((await get('/app1/chunk-Ab12.js')).headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
-    expect(asked.some((file) => file.endsWith('cargo.js'))).toBe(false)
+    expect(asked.some((file) => /cargo\.m?js$/.test(file))).toBe(false)
     expect(() => createHandler({ dist: 'dist', origin: 'https://origin.test/' })).toThrow(
       'Give the handler one of dist, files and origin',
     )
@@ -603,5 +721,252 @@ describe('createHandler under a cache in front (the cached context)', () => {
     expect(warn.mock.calls[0][0]).toBe(
       '[mariner] /app1/navigator.js: a cache rule applies, but every load revalidates it (no-cache): nothing is cached',
     )
+  })
+})
+
+describe('createHandler: the render endpoint (server rendering, experimental)', () => {
+  const ssr = { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] }
+  const v2 = manifest('app1', 'runtime', {
+    entry: 'navigator-1111aaaa.js',
+    files: ['navigator-1111aaaa.js', 'style-Cc22Cc22.css', 'server-Ss11Ss11.mjs'],
+    ssr,
+  })
+  /** app1 v2 built with `ssr: true` (runtime cargo); app2 (inline cargo) without */
+  const RENDER_DIST: Record<string, string | null> = {
+    ...DIST,
+    'app1/mariner-manifest.json': JSON.stringify({
+      ...v2,
+      entry: 'navigator.js',
+      files: ['style-Cc22Cc22.css', 'server-Ss11Ss11.mjs'],
+      release: { id: 'v2', at: '2026-12-02T00:00:00.000Z' },
+    }),
+    'app1/navigator-1111aaaa.js': 'export const navigator = "app1 v2"\n',
+    'app1/server-Ss11Ss11.mjs': 'export const navigator = { render() {} }\n',
+    'app1/style-Cc22Cc22.css': '.a{}',
+    '_releases/app1/v2/release.json': JSON.stringify({
+      version: 1,
+      app: 'app1',
+      id: 'v2',
+      at: '2026-12-02T00:00:00.000Z',
+      cargo: true,
+      manifest: v2,
+    }),
+  }
+  const imported: string[] = []
+  const serverModules = async (file: string) => {
+    imported.push(file)
+    if (file !== 'app1/server-Ss11Ss11.mjs') throw new Error(`${file} is not bundled`)
+    return {
+      navigator: {
+        render: async (props: Record<string, unknown>, context: { id?: string }) => ({
+          html: `<p>${String(props.name)} ${JSON.stringify(renderScope()?.cargo?.app1 ?? null)} #${context.id}</p>`,
+        }),
+      },
+    }
+  }
+  const renderHandler = (options: Partial<MarinerHandlerOptions> = {}) =>
+    handlerOf({ render: true, serverModules, ...options }, bundledFiles(table(RENDER_DIST)))
+  const post = (
+    handler: ReturnType<typeof handlerOf>['handler'],
+    body: unknown,
+    headers: Record<string, string> = {},
+    url = 'http://localhost/_mariner/render',
+  ) =>
+    handler(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }),
+    )
+  const two = {
+    islands: [
+      { app: 'app1', props: { name: 'a' }, id: 'i1' },
+      { app: 'app1', props: { name: 'b' }, id: 'i2' },
+    ],
+  }
+
+  afterEach(() => {
+    imported.length = 0
+  })
+
+  it("renders a page view's islands: JSON in and out, one cargo run from the handler's own caches", async () => {
+    const { handler, get, runs, loads } = renderHandler()
+    const response = await post(handler, { ...two, request: { url: 'https://shop.test/p', headers: {} } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    // Runtime cargo: the page is per request; the endpoint is server to server, no CORS
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
+    const result = await response.json()
+    expect(result.islands).toEqual([
+      {
+        app: 'app1',
+        id: 'i1',
+        html: '<p>a {"from":"app1 live"} #i1</p>',
+        attributes: { src: '/app1/navigator-1111aaaa.js', ssr: '' },
+        release: 'v2',
+        ms: expect.any(Number),
+      },
+      expect.objectContaining({ id: 'i2', html: '<p>b {"from":"app1 live"} #i2</p>' }),
+    ])
+    expect(result.head).toContain('<link rel="stylesheet" href="/app1/style-Cc22Cc22.css" data-mariner-css="app1">')
+    expect(result.head).toContain('data-mariner="cargo" data-app="app1">{"from":"app1 live"}</script>')
+    expect(result.cookies).toEqual([])
+    expect(typeof result.context).toBe('string')
+    expect(runs).toEqual(['app1 live'])
+    expect(imported).toEqual(['app1/server-Ss11Ss11.mjs'])
+
+    // The cargo module the render imported is the one cargo-data.js runs: imported once for both
+    expect((await get('/app1/cargo-data.js')).status).toBe(200)
+    expect(runs).toEqual(['app1 live', 'app1 live'])
+    expect(loads).toEqual(['app1/cargo.js'])
+
+    // The next call of the page view, with its context: no second run, no head part again
+    const again = await (await post(handler, { islands: [two.islands[0]], context: result.context })).json()
+    expect(again.islands[0].html).toBe('<p>a {"from":"app1 live"} #i1</p>')
+    expect(again.head).toBe('')
+    expect(runs).toEqual(['app1 live', 'app1 live'])
+  })
+
+  it('streams the call as NDJSON when asked: the start line, the app line with its markup, then the end line', async () => {
+    const { handler, runs } = renderHandler()
+    const response = await post(handler, two, { Accept: 'application/x-ndjson' })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/x-ndjson; charset=utf-8')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const lines = (await response.text())
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(lines.map((line) => line.type)).toEqual(['start', 'app', 'end'])
+    expect(lines.shift()).toEqual({
+      type: 'start',
+      head: '<link rel="stylesheet" href="/app1/style-Cc22Cc22.css" data-mariner-css="app1">\n<link rel="modulepreload" href="/app1/navigator-1111aaaa.js">',
+    })
+    expect(lines[0].head).not.toContain('stylesheet')
+    expect(lines[0]).toMatchObject({
+      app: 'app1',
+      islands: [{ id: 'i1', html: '<p>a {"from":"app1 live"} #i1</p>' }, { id: 'i2' }],
+    })
+    expect(lines[0].markup).toContain(
+      '<template data-mariner-island="i1" src="/app1/navigator-1111aaaa.js" ssr><p>a {"from":"app1 live"} #i1</p></template>',
+    )
+    expect(lines[0].markup.endsWith('<mariner-swap></mariner-swap>')).toBe(true)
+    expect(lines[1]).toMatchObject({ cacheControl: 'no-store', cookies: [], context: expect.any(String) })
+    expect(runs).toEqual(['app1 live'])
+    // Every island needs its id: 400 before any render
+    const refused = await post(handler, { islands: [{ app: 'app1' }] }, { Accept: 'application/x-ndjson' })
+    expect(refused.status).toBe(400)
+  })
+
+  it('answers under the root base, and 404 when it is off (any method)', async () => {
+    const { handler } = renderHandler({ rootBase: 'mfe' })
+    expect((await post(handler, two, {}, 'http://localhost/mfe/_mariner/render')).status).toBe(200)
+    // Outside the root base it is no endpoint: a POST the handler does not answer
+    expect((await post(handler, two)).status).toBe(405)
+    const off = handlerOf({ serverModules }, bundledFiles(table(RENDER_DIST)))
+    const refused = await post(off.handler, two)
+    expect(refused.status).toBe(404)
+    expect(refused.headers.get('access-control-allow-origin')).toBeNull()
+    expect((await off.get('/_mariner/render')).status).toBe(404)
+  })
+
+  it('answers 405 with Allow: POST for any other method, preflights included (no CORS: no page calls it)', async () => {
+    const { get } = renderHandler()
+    for (const method of ['GET', 'HEAD', 'PUT', 'OPTIONS']) {
+      const response = await get('/_mariner/render', { Origin: 'https://page.test' }, { method })
+      expect(response.status, method).toBe(405)
+      expect(response.headers.get('allow'), method).toBe('POST')
+      expect(response.headers.get('access-control-allow-origin'), method).toBeNull()
+    }
+  })
+
+  it('with a secret: 401 unless the caller sends Authorization: Bearer <secret>', async () => {
+    const { handler, runs } = renderHandler({ render: { secret: 's3cret' } })
+    for (const authorization of [undefined, 'Bearer nope', 'Basic s3cret', 'Bearer s3cret2', 'Bearer ']) {
+      const response = await post(handler, two, authorization ? { Authorization: authorization } : {})
+      expect(response.status, authorization).toBe(401)
+      expect(response.headers.get('www-authenticate')).toBe('Bearer realm="mariner"')
+      expect((await response.json()).error).toMatch(/Authorization: Bearer/)
+    }
+    expect(runs).toEqual([])
+    expect((await post(handler, two, { Authorization: 'Bearer s3cret' })).status).toBe(200)
+    expect((await post(handler, two, { Authorization: 'bearer s3cret' })).status).toBe(200)
+  })
+
+  it('refuses a body over 2 MiB (413), more than 64 islands, JSON that is not, and input it cannot take (400)', async () => {
+    const { handler, runs } = renderHandler()
+    const large = JSON.stringify({ islands: [{ app: 'app1', props: { text: 'x'.repeat(2 * 1024 * 1024) } }] })
+    const tooLarge = await post(handler, large)
+    expect(tooLarge.status).toBe(413)
+    expect((await tooLarge.json()).error).toBe('the body is larger than 2097152 bytes')
+    // A Content-Length over the limit: refused before a byte is read
+    const stream = new ReadableStream<Uint8Array>({
+      pull: () => {
+        throw new Error('read')
+      },
+    })
+    const declared = await handler(
+      new Request('http://localhost/_mariner/render', {
+        method: 'POST',
+        headers: { 'Content-Length': String(3 * 1024 * 1024) },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+    )
+    expect(declared.status).toBe(413)
+
+    const many = await post(handler, { islands: Array.from({ length: 65 }, () => ({ app: 'app1' })) })
+    expect(many.status).toBe(400)
+    expect((await many.json()).error).toBe('islands: at most 64 in one call (65 given)')
+    expect((await post(handler, { islands: Array.from({ length: 64 }, () => ({ app: 'app1' })) })).status).toBe(200)
+
+    const broken = await post(handler, '{"islands": [')
+    expect(broken.status).toBe(400)
+    expect((await broken.json()).error).toMatch(/^the body is not JSON/)
+    const empty = await handler(new Request('http://localhost/_mariner/render', { method: 'POST' }))
+    expect(empty.status).toBe(400)
+    for (const [input, error] of [
+      [{ islands: 'app1' }, 'islands: an array of { app, props?, id? }'],
+      [{ islands: [{ props: {} }] }, "islands[0]: { app, props?, id? } with the app's name"],
+      [{ islands: [{ app: 'app1', props: [] }] }, 'islands[0].props: an object'],
+      [
+        { islands: [], context: 1 },
+        "context: a string, or an array of strings (the tokens of the page view's earlier calls)",
+      ],
+    ] as const) {
+      const response = await post(handler, input)
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toBe(error)
+    }
+    expect(runs).toEqual(['app1 live'])
+  })
+
+  it('an island of an app it cannot render says why (and keeps its fallback); the others render', async () => {
+    const { handler } = renderHandler()
+    const result = await (
+      await post(handler, { islands: [{ app: 'app2' }, { app: 'nope' }, { app: 'app1', props: { name: 'c' } }] })
+    ).json()
+    expect(result.islands.map((one: { app: string; error?: string; html?: string }) => one.error ?? one.html)).toEqual([
+      'app2 has no server module: build it with ssr: true',
+      'nope is not in the dist dir',
+      '<p>c {"from":"app1 live"} #undefined</p>',
+    ])
+  })
+
+  it('needs the render part (createMarinerHandler gives it, the Nitro module does not), a server module loader and an origin', () => {
+    const files = bundledFiles(table(RENDER_DIST))
+    expect(() => createHandler({ files, render: true, serverModules })).toThrow(
+      '[mariner] The render endpoint needs createMarinerHandler (mariner-fe/server)',
+    )
+    expect(() => createHandler({ files, render: true }, RENDER_PART)).toThrow(
+      '[mariner] The render endpoint needs serverModules with files or origin',
+    )
+    expect(() =>
+      createHandler({ files, render: { origin: 'https://cdn.example.com/mfe' }, serverModules }, RENDER_PART),
+    ).toThrow('origin: an origin has no path')
+    // Without the endpoint, neither is needed (the preview pages render nothing on the server then)
+    expect(() => createHandler({ files })).not.toThrow()
   })
 })

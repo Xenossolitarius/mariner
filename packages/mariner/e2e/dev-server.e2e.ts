@@ -122,9 +122,14 @@ test.describe('dev server — importmap.js (the dev import map)', () => {
     for (const app of ['app1', 'app2', 'app3', 'shared', 'lazy', 'envs', 'js-test']) {
       expect(script).toContain(`"${app}"`)
     }
-    // app3, orders and chaos are React apps: each Vite server's refresh runtime (in the apps' order)
+    // app3, orders, chaos and logbook are React apps: each Vite server's refresh runtime (in the apps' order)
     const refresh = JSON.parse(/var refresh = (\[[^\]]*\])/.exec(script)![1]) as string[]
-    expect(refresh.sort()).toEqual(['app3/@react-refresh', 'chaos/@react-refresh', 'orders/@react-refresh'])
+    expect(refresh.sort()).toEqual([
+      'app3/@react-refresh',
+      'chaos/@react-refresh',
+      'logbook/@react-refresh',
+      'orders/@react-refresh',
+    ])
   })
 
   test('a page on another origin imports navigator:app1 by name and mounts it', async ({ page }) => {

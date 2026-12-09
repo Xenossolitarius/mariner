@@ -26,7 +26,36 @@ export type PanelConfig = {
    * so the server reloads the page only for a template it does not have yet
    */
   template?: string
+  /** Server rendering on the page (`sail dev`, apps built with `ssr: true` on it) */
+  ssr?: PanelSsr
 }
+
+/**
+ * The attribute of a server render's CSS links (`<link rel="stylesheet" data-mariner-css="{app}">`), as
+ * `CSS_LINK_ATTRIBUTE` (constants) names it
+ */
+export const CSS_LINK = 'data-mariner-css'
+
+/**
+ * The mark of `sail dev`'s CSS links (`data-mariner-dev`, `CSS_DEV_ATTRIBUTE` in constants): the panel removes an
+ * app's once it ran in the browser (as the dev client does); a build's CSS file link stays, the app's styles skipped for it
+ */
+export const CSS_DEV_LINK = 'data-mariner-dev'
+
+/** A preview page's query parameter turning server rendering on (`?ssr=1`) or off (`?ssr=0`) for that page */
+export const SSR_PARAM = 'ssr'
+
+/**
+ * One island's server render (`sail dev`): how long it took, or why the island renders in the browser instead (the
+ * error, what may explain it, and that the island fell back)
+ */
+export type PanelRender = { ms: number; error?: string }
+
+/**
+ * Server rendering on a preview page: whether it was on for this page view (`sail dev`'s default, `--no-ssr`, the
+ * page's `?ssr=`), the page's apps built with `ssr: true`, and the render of each of their islands, by id
+ */
+export type PanelSsr = { on: boolean; apps: string[]; renders: Record<string, PanelRender> }
 
 /** The last run of an app's cargo, as the panel shows it */
 export type PanelCargoRun = { data: unknown; ms: number; at: number; error?: string }

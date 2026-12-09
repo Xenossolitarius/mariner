@@ -1,4 +1,5 @@
 import { FILES } from '../../constants'
+import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import { namesOnlyMapApps } from '../import-map/scripts'
 import type { ReleaseIndex } from '../releases/types'
 import { contentTag } from '../utils/sha256'
@@ -224,8 +225,11 @@ export const remoteFiles = (origin: string | URL, options: RemoteFilesOptions = 
   }
 }
 
-/** A `cargo.js` of the dir: an app's (`app1/cargo.js`) or a release's (`_releases/app1/v1/cargo.js`) */
-const CARGO_FILE = new RegExp(`^(?:${FILES.releasesDir}/[^/]+/[^/]+|[^/]+)/${FILES.cargo}\\.js$`)
+/**
+ * A built cargo of the dir, either name (`cargo.mjs`, `cargo.js` of an earlier build): an app's (`app1/cargo.mjs`) or
+ * a release's (`_releases/app1/v1/cargo.mjs`)
+ */
+const CARGO_FILE = new RegExp(`^(?:${FILES.releasesDir}/[^/]+/[^/]+|[^/]+)/${BUILT_CARGO_PATTERN}$`)
 
 /** A cargo module of the server's own: it never changes while the server runs */
 const SERVER_CARGO: MarinerFileInfo = { size: 0, etag: 'server' }
@@ -234,7 +238,7 @@ const SERVER_CARGO: MarinerFileInfo = { size: 0, etag: 'server' }
 export type MarinerOrigin = string | ({ url: string } & RemoteFilesOptions)
 
 /**
- * The files of an origin for the handler, the code it runs aside: a `cargo.js` is never read from the origin
+ * The files of an origin for the handler, the code it runs aside: a built cargo is never read from the origin
  * (the handler would import code a static host serves), only from the cargo modules the server has (`cargo`,
  * the Nitro module bundles them), each there for as long as the server runs
  */

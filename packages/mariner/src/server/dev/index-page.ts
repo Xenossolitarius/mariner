@@ -9,6 +9,8 @@ export type DevApp = {
   navigator: string
   /** The shared fleet whose Vite server runs it; an isolated app has none */
   fleet?: string
+  /** Its config says `ssr: true` (server rendering, experimental): the preview pages and the render endpoint render it */
+  ssr?: true
 }
 
 /**

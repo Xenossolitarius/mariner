@@ -116,6 +116,12 @@ declare module 'navigator:lazy' {
 
   export const lazy: () => void;
 }
+declare module 'navigator:logbook' {
+
+  export const navigator: import("mariner-fe/navigator").Navigator<{
+    title?: string;
+  }>;
+}
 declare module 'navigator:orders' {
 
   export const navigator: import("mariner-fe/navigator").Navigator<Record<string, never>>;
@@ -137,6 +143,14 @@ declare module 'navigator:tailwind-vue' {
 
   export const navigator: import("mariner-fe/navigator").Navigator<{}>;
 }
+declare module 'navigator:tides' {
+
+  type PortId = 'brest' | 'saint-malo' | 'plymouth';
+  export const navigator: import("mariner-fe/navigator").Navigator<{
+    readonly port?: PortId;
+  }>;
+  export {};
+}
 /** The props of each app's navigator, for typed <mariner-island> elements (`MarinerIslandElement<'app1'>`) */
 interface MarinerIslands {
   'app1': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:app1').navigator>
@@ -146,9 +160,11 @@ interface MarinerIslands {
   'chaos': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:chaos').navigator>
   'header': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:header').navigator>
   'help': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:help').navigator>
+  'logbook': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:logbook').navigator>
   'orders': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:orders').navigator>
   'promo': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:promo').navigator>
   'tailwind-vue': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:tailwind-vue').navigator>
+  'tides': import('mariner-fe/navigator').NavigatorProps<typeof import('navigator:tides').navigator>
 }
 /** Each app's routes by 'app:name', with their params: mariner-fe/helm's helm(key), useHelm(key), href, navigate and HelmLink check them */
 interface MarinerRoutes {

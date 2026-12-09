@@ -435,7 +435,11 @@ describe('createServeServer', () => {
   })
 
   it("maps each of sail serve's options to the handler's, under the same name", () => {
-    const files = { files: expect.objectContaining({ read: expect.any(Function) }), cargo: expect.any(Function) }
+    const files = {
+      files: expect.objectContaining({ read: expect.any(Function) }),
+      cargo: expect.any(Function),
+      serverModules: expect.any(Function),
+    }
     expect(serveHandlerOptions(options())).toEqual({ ...files, rootBase: '', overrides: false })
     expect(
       serveHandlerOptions(
@@ -447,6 +451,7 @@ describe('createServeServer', () => {
           preview: true,
           previewTemplate: '/site/host.html',
           releaseIndex: true,
+          render: { origin: 'https://cdn.example.com', timeout: 1500, secret: 'r3nder' },
         }),
       ),
     ).toEqual({
@@ -457,6 +462,7 @@ describe('createServeServer', () => {
       releaseTtl: 0,
       releaseIndex: true,
       preview: { template: '/site/host.html' },
+      render: { origin: 'https://cdn.example.com', timeout: 1500, secret: 'r3nder' },
     })
     expect(serveHandlerOptions(options({ preview: true })).preview).toEqual({})
   })

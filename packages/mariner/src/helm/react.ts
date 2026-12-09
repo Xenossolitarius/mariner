@@ -116,21 +116,29 @@ export function useHelm(source: string | Routes, select?: (match: never) => unkn
     [app, source],
   )
 
-  // The selected value, computed again only for another match: the same snapshot while the match is the same one
-  const snapshot = useMemo(() => {
-    let read = false
-    let input: unknown
+  // The selected value, computed again only for another match: the same snapshot while the match is the same one.
+  // Hydrating (React's server snapshot): another app's route as the app's server render saw it, its match without
+  // that app's data (each app renders alone on the server: `mariner-fe/server`); React then renders the page's
+  const selected = (bare?: boolean) => {
+    // Nothing read yet: no match is this function
+    let input: unknown = selected
     let output: unknown
     return () => {
-      const value = readable.peek()
-      if (!read || !Object.is(value, input)) {
-        read = true
+      const value = readable.peek() as HandleMatch | null
+      if (!Object.is(value, input)) {
         input = value
-        output = select ? (select as (match: unknown) => unknown)(value) : value
+        const shown = bare && value?.data !== undefined ? { ...value, data: undefined } : value
+        output = select ? (select as (match: unknown) => unknown)(shown) : shown
       }
       return output
     }
-  }, [readable, select])
+  }
+  const snapshot = useMemo(() => selected(), [readable, select])
+  // (A new snapshot for another app or source: `readable`'s)
+  const serverSnapshot = useMemo(
+    () => (typeof source === 'string' && !source.startsWith(`${app}:`) ? selected(true) : snapshot),
+    [snapshot],
+  )
 
   // What the component rendered last, and the snapshot of its last render: a change it would render the same is
   // nothing for the commit to wait for
@@ -149,17 +157,16 @@ export function useHelm(source: string | Routes, select?: (match: never) => unkn
     },
     [readable],
   )
-  const value = useSyncExternalStore(subscribe, snapshot, snapshot)
+  const value = useSyncExternalStore(subscribe, snapshot, serverSnapshot)
+  /** The commits waiting for this component's render: rendered (or unmounted) */
+  const done = () => {
+    for (const resolve of rendered.current.splice(0)) resolve()
+  }
   useLayoutEffect(() => {
     shown.current = { value, snapshot }
-    for (const done of rendered.current.splice(0)) done()
+    done()
   })
-  useLayoutEffect(
-    () => () => {
-      for (const done of rendered.current.splice(0)) done()
-    },
-    [],
-  )
+  useLayoutEffect(() => done, [])
   return value
 }
 

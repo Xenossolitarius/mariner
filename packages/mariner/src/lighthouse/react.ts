@@ -7,6 +7,7 @@ import {
   type EventMeta,
   forApp,
   type Lighthouse,
+  serverValue,
   type StateBeacon,
   type UndeclaredEvent,
   type UndeclaredKey,
@@ -31,7 +32,8 @@ export function useLighthouse<T = unknown, S = T, K extends string = string>(
   select: (value: T) => S,
 ): S
 export function useLighthouse(key: string, select?: (value: unknown) => unknown): unknown {
-  const lighthouse = useAttributed()
+  const app = useContext(AppContext)
+  const lighthouse = forApp(app)
   // Once per app and key, not each render
   const beacon = useMemo(() => lighthouse.lighthouse<unknown>(key), [lighthouse, key])
 
@@ -75,7 +77,21 @@ export function useLighthouse(key: string, select?: (value: unknown) => unknown)
     }
   }, [beacon, select])
 
-  return useSyncExternalStore(subscribe, snapshot, snapshot)
+  // Hydrating (and on the server): what the app's server render read (`serverValue`: its state script's), else the
+  // page's value. React hydrates with it, then renders the page's value; a mount never asks for it
+  const serverSnapshot = useMemo(() => {
+    let found: { value: unknown } | undefined | null = null
+    let output: unknown
+    return () => {
+      if (found === null) {
+        found = serverValue(app, key)
+        if (found) output = select ? select(found.value) : found.value
+      }
+      return found ? output : snapshot()
+    }
+  }, [app, key, select, snapshot])
+
+  return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
 }
 
 /**

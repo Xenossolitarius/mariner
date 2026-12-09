@@ -37,7 +37,7 @@ export type BundledFile = {
   etag: string
   /**
    * The bytes, or the text (UTF-8), as the bundler inlined them. None: a file known by its size and tag alone,
-   * never read (a release's `cargo.js`, which runs from the bundled cargo modules)
+   * never read (a release's built cargo, which runs from the bundled cargo modules)
    */
   load?: () => Promise<Uint8Array | string | { default: Uint8Array | string }>
 }

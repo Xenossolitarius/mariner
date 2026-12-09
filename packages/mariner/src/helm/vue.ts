@@ -8,11 +8,13 @@ import {
   computed,
   type ComputedRef,
   defineComponent,
+  getCurrentInstance,
   getCurrentScope,
   h,
   hasInjectionContext,
   inject,
   nextTick,
+  onMounted,
   onScopeDispose,
   type SetupContext,
   shallowRef,
@@ -97,17 +99,30 @@ export function useHelm(source: string | Routes, select?: (match: never) => unkn
   const handle = typeof source === 'string' ? forApp(app).helm<RouteParams>(source) : null
   const routes = source as Routes
   if (!handle && routes.app === null && app !== null) registerRoutes(app, routes)
+  const found = (handle ? handle.peek() : routes.current()) as HandleMatch | null
+  // Hydrating (Vue adopted a server node for the component): another app's route as the app's server render saw
+  // it, its match without that app's data (each app renders alone on the server: `mariner-fe/server`), until mounted
+  let held = !!(getCurrentInstance()?.vnode.el && handle && handle.app !== app && found?.data !== undefined)
   // A shallow ref: the match as Helm holds it (never made reactive), set again for each change
-  const match = shallowRef<unknown>(handle ? handle.peek() : routes.current())
+  const match = shallowRef<unknown>(held ? { params: found!.params, data: undefined } : found)
+  if (held)
+    onMounted(() => {
+      held = false
+      match.value = handle!.peek()
+    })
   let first = true
   const changed = (next: unknown) => {
     if (first) return void (first = false)
+    if (held) return
     match.value = next
     // Rendered: Vue re-renders in its next flush
     return nextTick()
   }
-  const stop = handle ? handle.subscribe(changed) : routes.subscribe(changed)
-  if (getCurrentScope()) onScopeDispose(stop)
+  // A server render (no document) renders the match once: no subscription, which nothing would end there
+  if (typeof document !== 'undefined') {
+    const stop = handle ? handle.subscribe(changed) : routes.subscribe(changed)
+    if (getCurrentScope()) onScopeDispose(stop)
+  }
   return computed(() => (select ? (select as (match: unknown) => unknown)(match.value) : match.value))
 }
 

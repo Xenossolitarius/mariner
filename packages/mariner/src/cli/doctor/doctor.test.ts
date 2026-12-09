@@ -101,6 +101,30 @@ describe('createDoctorPrinter', () => {
     expect(err.text()).toBe('1 problem · 1 warning\n')
   })
 
+  it('prints a skipped line once per group: two checks with nothing to check say it once, the report keeps both', () => {
+    const none = (id: string): DoctorCheck => ({
+      id,
+      group: 'shared',
+      status: 'skip',
+      title: 'No app shares a dependency (each bundles its own)',
+      details: [],
+    })
+    const checks = [none('shared-installed'), none('shared-ranges')]
+    const out = recorder()
+    createDoctorPrinter({ live: false, stdout: out.output, stderr: recorder().output }).end('shared', checks)
+    expect(out.text()).toBe('Shared dependencies\n  skip  No app shares a dependency (each bundles its own)\n')
+
+    const live = recorder()
+    const list = createTaskList({ output: live.output, capture: false, interval: 80, now: () => 0 })
+    const printer = createDoctorPrinter({ live: true, stdout: live.output, list })
+    printer.start('shared')
+    printer.end('shared', checks)
+    printer.stop()
+    expect(live.text().match(/No app shares a dependency/g)).toHaveLength(1)
+
+    expect(doctorReport('/w', checks).checks.map((check) => check.id)).toEqual(['shared-installed', 'shared-ranges'])
+  })
+
   it('plain: the summary of a run without problems goes to stdout', () => {
     const out = recorder()
     const printer = createDoctorPrinter({ live: false, stdout: out.output, stderr: recorder().output })

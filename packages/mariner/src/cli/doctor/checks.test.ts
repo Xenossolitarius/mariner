@@ -24,6 +24,7 @@ import {
   releasesCheck,
   cargoCheck,
   exportsCheck,
+  ssrCheck,
   sharedInstalledCheck,
   sharedRangesCheck,
   typescriptCheck,
@@ -528,15 +529,16 @@ describe('build', () => {
       title: 'dist: no app gets its cargo per request (cargo mode build: in its code)',
     })
     built('b', 'inline', `${CARGO_INLINE_LINE}export const navigator = 1\n`)
-    write('dist/b/cargo.js', 'export const cargo = () => 1')
+    write('dist/b/cargo.mjs', 'export const cargo = () => 1')
     built('c', 'runtime')
+    // Built by an earlier mariner-fe: its cargo.js counts as well
     write('dist/c/cargo.js', 'export const cargo = () => 1')
     const served = cargoCheck(context())
     expect(served.status).toBe('ok')
     expect(served.title).toContain('sail serve runs the cargo of b (inline), c (runtime) per request')
     expect(served.title).toContain('on a static host inline cargo is null and there is no cargo-data.js')
 
-    // A config whose cargo is not a mode, an inline app without its line, a runtime one without its cargo.js
+    // A config whose cargo is not a mode, an inline app without its line, a runtime one without its built cargo
     built('b', 'inline')
     fs.rmSync(at('dist/c/cargo.js'))
     const configured: DoctorApp = {
@@ -551,8 +553,97 @@ describe('build', () => {
     expect(failed.details).toEqual([
       'apps/a/mariner.config.ts: cargo.mode must be one of build, runtime, inline, got "ssr"',
       'b: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)',
-      'c: built with runtime cargo, but its cargo.js is missing (sail serve has nothing to run)',
+      'c: built with runtime cargo, but its built cargo (cargo.mjs) is missing (sail serve has nothing to run)',
     ])
+  })
+
+  it("checks server rendering: the ssr apps' configs and imports, and whether the build has their server modules", async () => {
+    // This block's `app` writes a built app: the workspace's apps here
+    const source = (name: string, config: DoctorApp['config']): DoctorApp => ({
+      name,
+      folder: `apps/${name}`,
+      root: at('apps', name),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config,
+    })
+    expect(await ssrCheck(context({ apps: [source('a', { mariner: 'a' })] }))).toMatchObject({
+      status: 'skip',
+      title: 'No app renders on the server (ssr: true in its mariner.config)',
+    })
+
+    const tides = source('tides', { mariner: 'tides', ssr: true })
+    write('apps/tides/navigator.ts', "import App from './src/App.vue'\nexport const navigator = App\n")
+    write(
+      'apps/tides/src/App.vue',
+      [
+        '<script setup lang="ts">',
+        "import type { Cart } from 'navigator:types-only'",
+        "// import { old } from 'navigator:commented'",
+        "import { tideOf } from './tide'",
+        'defineProps<{ cart?: Cart }>()',
+        '</script>',
+        '<template><p>{{ tideOf() }}</p></template>',
+      ].join('\n'),
+    )
+    write('apps/tides/src/tide.ts', "export const tideOf = () => 'high'\n")
+    expect(await ssrCheck(context({ apps: [tides] }))).toMatchObject({
+      status: 'ok',
+      title: 'tides renders on the server (ssr: true, experimental)',
+    })
+
+    // Built before ssr: true: no server module
+    write('dist/tides/navigator.js', 'export const navigator = 1\n')
+    write('dist/tides/mariner-manifest.json', { name: 'tides', entry: 'navigator.js', files: [] })
+    expect(await ssrCheck(context({ apps: [tides] }))).toMatchObject({
+      status: 'warn',
+      title:
+        'dist has tides built without its server module: built before ssr: true (sail serve --render cannot render it)',
+      fix: 'sail build -n tides',
+    })
+    write('dist/tides/mariner-manifest.json', {
+      name: 'tides',
+      entry: 'navigator.js',
+      files: [],
+      ssr: { server: 'server-a.mjs', css: [] },
+    })
+    expect(await ssrCheck(context({ apps: [tides] }))).toMatchObject({
+      status: 'ok',
+      title: 'tides renders on the server (ssr: true, experimental): dist has its server module',
+    })
+
+    // What the server build refuses: an import of another app (reached by relative imports, import() of a string
+    // too), an ssr that is no boolean
+    write('apps/tides/src/tide.ts', "export { cart } from 'navigator:shop'\nexport const tideOf = () => 'high'\n")
+    write('apps/tides/src/lazy.ts', "export const lazy = () => import('navigator:later')\n")
+    write(
+      'apps/tides/navigator.ts',
+      "import App from './src/App.vue'\nimport './src/lazy'\nexport const navigator = App\n",
+    )
+    const vite = source('vite-ssr', { mariner: 'vite-ssr', ssr: { noExternal: true } as never })
+    const failed = await ssrCheck(context({ apps: [tides, vite] }))
+    expect(failed).toMatchObject({
+      status: 'fail',
+      title: 'Apps with ssr: true whose server module cannot be built',
+      fix: "Set ssr to true or false; drop the import of the other app, or the app's ssr: true",
+    })
+    expect(failed.details).toEqual([
+      'apps/vite-ssr/mariner.config.ts: ssr must be true or false (server rendering), got {"noExternal":true}. Vite\'s ssr options go in environments.ssr',
+      'tides: apps/tides/src/lazy.ts imports "navigator:later", which a server module cannot do yet (sail build fails it)',
+      'tides: apps/tides/src/tide.ts imports "navigator:shop", which a server module cannot do yet (sail build fails it)',
+    ])
+
+    // A failure still names an app built before its ssr: true, and only the fixes for what failed
+    write('dist/tides/mariner-manifest.json', { name: 'tides', entry: 'navigator.js', files: [] })
+    const both = await ssrCheck(context({ apps: [tides] }))
+    expect(both).toMatchObject({
+      status: 'fail',
+      fix: "Drop the import of the other app, or the app's ssr: true; sail build -n tides",
+    })
+    expect(both.details.at(-1)).toBe(
+      'dist has tides built without its server module: built before ssr: true (sail serve --render cannot render it)',
+    )
+    expect(await ssrCheck(context({ apps: [vite] }))).toMatchObject({ status: 'fail', fix: 'Set ssr to true or false' })
   })
 
   it('checks the releases: each can go live, the live ones are recorded, the index and canaries match', async () => {
@@ -859,6 +950,7 @@ describe('DOCTOR_GROUPS', () => {
       'import-map',
       'island',
       'cargo',
+      'ssr',
       'releases',
       'exports',
     ])

@@ -15,8 +15,11 @@ import type { ReleaseRecord, SharedReleaseRecord } from './types'
 
 export { DEFAULT_GRACE, DEFAULT_KEEP, parseDuration } from './prune-options'
 
-/** A Mariner content-hashed module (`name-[hash].js`, as Rolldown and the link step name them), or its map */
-const HASHED_MODULE = /-[\w-]{8}\.js(\.map)?$/
+/**
+ * A Mariner content-hashed module (`name-[hash].js`, as Rolldown and the link step name them; an `ssr` app's server
+ * module `server-[hash].mjs`), or its map
+ */
+const HASHED_MODULE = /-[\w-]{8}\.m?js(\.map)?$/
 
 export type PruneOptions = {
   /** `dist/{rootBase}`, linked (`sail link --prune` links it first) */

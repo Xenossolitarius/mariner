@@ -7,8 +7,10 @@ import { loadParser } from '../link/specifiers'
  * A beacon an app defines (`defineBeacon(key, { initial, owner, actions })`), as its manifest records it: who may
  * `set` it (`owner` as a sorted list; null: no `owner`, anyone), its actions' names (sorted), whether `initial` is a
  * JSON literal the build read (`[]`, `{ items: [] }`, `[] as Item[]`, a module-level `const` of one) and then its
- * value (`initial`, absent for `undefined`): what the import maps carry for the page. `dynamic`: the options, the
- * owners or the actions are not something the build can read (a variable, a spread, a call)
+ * value (`initial`, absent for `undefined`): what the import maps carry for the page. `persist`: it has a `persist`
+ * option (anything but `false`, `null` or `undefined`): the visitor's state, `undefined` in a server render whether
+ * its definer's module loaded or not. `dynamic`: the options, the owners or the actions are not something the build
+ * can read (a variable, a spread, a call)
  */
 export type LighthouseDefinition = {
   key: string
@@ -16,6 +18,7 @@ export type LighthouseDefinition = {
   actions: string[]
   literal: boolean
   initial?: unknown
+  persist?: true
   dynamic?: true
 }
 

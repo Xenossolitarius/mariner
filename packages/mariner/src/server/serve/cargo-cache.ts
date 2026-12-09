@@ -1,10 +1,10 @@
 import type { MarinerFileInfo } from './files'
 
-/** A built `cargo.js`: its `cargo` or default export is the function each request runs */
+/** A built cargo (`cargo.mjs`): its `cargo` or default export is the function each request runs */
 export type CargoModule = { cargo?: unknown; default?: unknown }
 
 /**
- * Imports a `cargo.js` of the dist dir (its path in the dir, and its size and tag). Node's: `import()` of the
+ * Imports a built cargo of the dist dir (its path in the dir, and its size and tag). Node's: `import()` of the
  * file with the tag in its URL, so a changed file is a new module. A bundled server's: the module it bundled
  */
 export type CargoLoader = (file: string, info: MarinerFileInfo) => Promise<CargoModule>
@@ -42,6 +42,9 @@ export const createCargoCache = (load: CargoLoader, max: number) => {
     },
   }
 }
+
+/** A cache of cargo modules (`createCargoCache`): the handler's, which the render service shares */
+export type CargoCache = ReturnType<typeof createCargoCache>
 
 /** Calls the module's `cargo` or default export; null when it exports no function */
 export const callCargo = async (mod: CargoModule): Promise<unknown> => {

@@ -16,6 +16,7 @@ export type {
   HelmErrorInfo,
   HelmInspector,
   HelmRuntime,
+  HelmServerData,
   Href,
   LinkParams,
   LoaderContext,
@@ -37,6 +38,7 @@ export type {
   RouteMatch,
   RouteMatchInfo,
   RouteParams,
+  RouterPreparer,
   RouteTable,
   RouteTableInfo,
   RoutedRouter,
@@ -144,6 +146,13 @@ export const inspect = () => installed().inspect()
  * Helm attributed to `app`: the same functions, with what it does named after the app (its tables, its
  * guards and subscriptions: their errors and `inspect()`; the navigations it starts: `mariner-helm:navigate`'s `app`).
  * One object per app. null: the page's, unattributed (what the plain exports use). The bindings
- * (`mariner-fe/helm/vue`, `/react`) attribute through the mount's app on their own
+ * (`mariner-fe/helm/vue`, `/react`) attribute through the mount's app on their own. `options.source`: the module the
+ * calls come from (an app's server module passes its URL, which a server's runtime keeps its route tables by)
  */
-export const forApp = (app: string | null): Helm => installed().forApp(app)
+export const forApp = (app: string | null, options?: { source?: string }): Helm => installed().forApp(app, options)
+
+/**
+ * @internal A Helm of its own, not installed (Mariner's server renderer: one per app of a page view it renders, in
+ * server mode: `server` gives the URL, base and the map's routes; `lighthouse` its own graph)
+ */
+export { createRuntime }

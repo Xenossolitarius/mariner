@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 vi.mock('@clack/prompts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@clack/prompts')>()),
@@ -192,6 +194,34 @@ describe('guidedFlow', () => {
       message: 'Also serve preview pages of the apps (/_preview)?',
       initialValue: true,
     })
+  })
+
+  it('serve asks about the render endpoint only when the build has an app built with ssr: true', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-guided-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'tides'))
+      fs.writeFileSync(path.join(dir, 'tides', 'mariner-manifest.json'), JSON.stringify({ name: 'tides' }))
+      // No ssr app: not asked, no flag
+      answers({ select: ['serve'], text: [dir, '3000'], confirm: [false] })
+      expect(await guidedFlow(program)).toEqual(['serve', '--dist', dir])
+      expect(clack.confirm).toHaveBeenCalledTimes(1)
+
+      vi.mocked(clack.confirm).mockClear()
+      fs.writeFileSync(
+        path.join(dir, 'tides', 'mariner-manifest.json'),
+        JSON.stringify({ name: 'tides', ssr: { server: 'server-a.mjs', css: [] } }),
+      )
+      remember({ commands: { serve: { render: true } } })
+      answers({ select: ['serve'], text: [dir, '3000'], confirm: [false, true] })
+      expect(await guidedFlow(program)).toEqual(['serve', '--dist', dir, '--render'])
+      expect(vi.mocked(clack.confirm).mock.calls[1][0]).toMatchObject({
+        message: expect.stringContaining('POST /_mariner/render'),
+        initialValue: true,
+      })
+      expect(saveChoices).toHaveBeenLastCalledWith('serve', expect.objectContaining({ render: true }), { last: true })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('serve, link and map need an existing build directory', async () => {

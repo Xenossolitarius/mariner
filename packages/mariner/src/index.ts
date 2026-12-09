@@ -12,6 +12,7 @@ export type {
   ImportMapReport,
   LinkReport,
   ReleasesReport,
+  ServerModuleReport,
   SharedBuildReport,
   SharedPackageReport,
   SourcedWarning,
@@ -50,7 +51,7 @@ export type {
   HelmWarning,
 } from './server/check/helm'
 export type { NavigatorImports } from './server/check/imports'
-export type { AppTypes } from './server/build/manifest'
+export type { AppSsr, AppTypes } from './server/build/manifest'
 export type { LighthouseCall, LighthouseDefinition, LighthouseUsage } from './server/lighthouse/usage'
 /** The `helm` a `mariner-manifest.json` records: what the build read of the app's routes and links */
 export type {

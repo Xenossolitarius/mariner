@@ -1,10 +1,8 @@
 import path from 'node:path'
 import type { SharedPackageReport, TypesReport } from '../../server/build/events'
-import type { DevApp } from '../../server/dev/index-page'
-import type { AppChanges } from '../live/reselect'
 import type { MarinerProject } from '../../setup'
 import { formatDuration, joinParts, plural } from '../progress/format'
-import { isInteractive, labelColor, renderBox, style } from '../ui'
+import { isInteractive, renderBox, style } from '../ui'
 
 export const MARINER_DESCRIPTION = 'Sail - Mariner CLI tool for building Micro Frontends'
 
@@ -58,6 +56,10 @@ export const SSR_RENAMED_HINT =
   "--cargo runtime: sail serve runs the cargo per request for cargo-data.js (--cargo inline puts the data in navigator.js). An app's mariner.config can set cargo: { mode: 'runtime' }. The name --ssr is kept for server rendering."
 
 export const PREVIEW_QUESTION = 'Also serve preview pages of the apps (/_preview)?'
+
+/** `sail serve --render`, asked when the build has an `ssr` app */
+export const RENDER_QUESTION =
+  'Also answer POST /_mariner/render, the render service a backend calls for its ssr islands (experimental)?'
 
 export const IMPORT_MAP_QUESTION = 'Write an import map (stable pointers instead of linked code)?'
 
@@ -162,21 +164,21 @@ const readyBox = (
   url: string,
   navigators: string[],
   preview?: string,
-  note?: string,
+  notes: string[] = [],
 ) => {
   if (!isInteractive()) {
     return [
       `${title}: ${url}`,
       ...navigators.map((navigator) => `  ${navigator}`),
       ...(preview ? [`  preview: ${preview}`] : []),
-      ...(note ? [`  ${note}`] : []),
+      ...notes.map((note) => `  ${note}`),
     ].join('\n')
   }
   const apps = navigators.map((navigator) => `  ${style('green', '➜')} ${style('bold', navigator)}`).join('\n')
   const previews = preview ? `\n\n${style('dim', 'Preview pages:')}\n  ${style('green', '➜')} ${preview}` : ''
-  const notes = note ? `\n\n${style('yellow', note)}` : ''
+  const noted = notes.length > 0 ? `\n\n${notes.map((note) => style('yellow', note)).join('\n')}` : ''
   return renderBox(
-    `${style(['green', 'bold'], url)}\n\n${style('dim', 'Navigators:')}\n${apps}${previews}${notes}`,
+    `${style(['green', 'bold'], url)}\n\n${style('dim', 'Navigators:')}\n${apps}${previews}${noted}`,
     ` ${title} `,
     {
       titleAlign: 'center',
@@ -187,9 +189,37 @@ const readyBox = (
   )
 }
 
-/** `preview`: the preview pages' URL (`sail serve --preview`); `overrides`: `--overrides`, signed with a secret or not */
-export const SERVE_READY = (url: string, navigators: string[], preview?: string, overrides?: 'on' | 'signed') =>
-  readyBox('Mariner Serve', 'cyan', url, navigators, preview, overrides && OVERRIDES_ON(overrides))
+/**
+ * `preview`: the preview pages' URL (`sail serve --preview`); `overrides`: `--overrides`, signed with a secret or not;
+ * `render`: `--render`'s endpoint, and whether callers need the secret
+ */
+export const SERVE_READY = (
+  url: string,
+  navigators: string[],
+  preview?: string,
+  overrides?: 'on' | 'signed',
+  render?: { endpoint: string; secret: boolean },
+) =>
+  readyBox('Mariner Serve', 'cyan', url, navigators, preview, [
+    ...(overrides ? [OVERRIDES_ON(overrides)] : []),
+    ...(render ? [RENDER_ON(render.endpoint, render.secret)] : []),
+  ])
+
+/** `sail serve --render`: where a backend asks for its islands (server rendering, experimental) */
+export const RENDER_ON = (endpoint: string, secret: boolean) =>
+  `render: POST ${endpoint} (experimental; ${secret ? 'Authorization: Bearer SAIL_RENDER_SECRET' : 'no secret: anyone who reaches this server can call it'})`
+
+/** `sail serve --render` without `SAIL_RENDER_SECRET` */
+export const RENDER_NO_SECRET =
+  'SAIL_RENDER_SECRET is not set: anyone who reaches this server can call its render endpoint. Set it and send Authorization: Bearer <secret> from the backend, or keep the server where only the backend reaches it'
+
+/** `SAIL_RENDER_SECRET` without `--render` */
+export const RENDER_SECRET_UNUSED =
+  'SAIL_RENDER_SECRET is set, but the render endpoint is off: pass --render to answer it'
+
+/** `--render-origin` or `--render-timeout` (or their variables) without `--render` */
+export const RENDER_OPTIONS_UNUSED = (options: string[]) =>
+  `${options.join(' and ')} ${options.length > 1 ? 'apply' : 'applies'} to the render endpoint, which is off: pass --render`
 
 /** `sail serve --overrides`: what testers can do */
 export const OVERRIDES_ON = (kind: 'on' | 'signed') =>
@@ -395,104 +425,10 @@ export const LINK_PROBLEMS_HINT =
 export const LINK_WARNINGS = (warnings: string[]) =>
   `Link warnings:\n${warnings.map((warning) => `  ! ${warning}`).join('\n')}`
 
-// Dev console
+// Dev console (the ready box, keys and restart lines are ./dev.ts, the dev console's own)
 
-/** Shared dependencies, in the ready box (the label of their lines) */
-export const SHARED_LABEL = '_shared'
-
-/** The preview pages, in the ready box */
-export const PREVIEW_LABEL = '_preview'
-
-const modeOf = (app: Pick<DevApp, 'fleet'>) => (app.fleet ? `fleet ${app.fleet}` : 'isolated')
-
-/** Every cell but a row's last padded to its column's width (a row's last cell may span the rest) */
-const aligned = (rows: string[][]) => {
-  const widths: number[] = []
-  for (const row of rows) row.slice(0, -1).forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)))
-  return rows.map((row) => row.map((cell, i) => (i < row.length - 1 ? cell.padEnd(widths[i]) : cell)))
-}
-
-/**
- * `sail dev` is ready. In a terminal, a box titled with the dev server's URL: per app its name (in its
- * label color), mode (isolated, or its shared fleet) and navigator URL, then the shared packages served
- * and the preview pages' path. Otherwise plain lines: `Mariner Dev: url`, an aligned line per app, the
- * shared packages and the previews.
- */
-export const DEV_READY = (url: string, apps: DevApp[], shared: string[] = [], preview?: string) => {
-  const interactive = isInteractive()
-  const previewPath = preview?.startsWith(url) ? preview.slice(url.length) : preview
-  const rows = aligned([
-    ...apps.map((app) => [app.name, modeOf(app), app.navigator]),
-    ...(shared.length > 0 ? [[SHARED_LABEL, shared.join(interactive ? style('dim', ' · ') : ', ')]] : []),
-    ...(previewPath && apps.length > 0
-      ? [[PREVIEW_LABEL, `${previewPath}${interactive ? style('dim', '/{app}') : ''}`]]
-      : []),
-  ])
-  if (!interactive) return [`Mariner Dev: ${url}`, ...rows.map((row) => `  ${row.join('  ')}`)].join('\n')
-
-  const lines = rows.map(([name, ...rest]) => {
-    const label = style([labelColor(name.trim()), 'bold'], name)
-    return rest.length === 2 ? [label, style('dim', rest[0]), rest[1]].join('   ') : [label, ...rest].join('   ')
-  })
-  return renderBox(lines.join('\n'), ` Mariner dev · ${url} `, {
-    rounded: true,
-    contentPadding: 2,
-    formatBorder: (text) => style('green', text),
-  })
-}
-
-/** The dev console's keys, in the order the hint lists them */
-export const SHORTCUT_KEYS = [
-  { key: 'o', name: 'open' },
-  { key: 'u', name: 'urls' },
-  { key: 'r', name: 'restart' },
-  { key: 't', name: 'types' },
-  { key: 'l', name: 'request log' },
-  { key: 'c', name: 'clear' },
-  { key: 'q', name: 'quit' },
-] as const
-
-/** The line under the ready box: every key and what it does, in a word */
-export const SHORTCUTS_HINT =
-  '  ' +
-  SHORTCUT_KEYS.map(({ key, name }) => `${style('bold', key)} ${style('dim', name)}`).join(style('dim', ' · ')) +
-  style('dim', '   (h shows this)')
-
-/** `h`: what each key does */
-export const SHORTCUTS_HELP = (openUrl: string, requestLog: boolean) =>
-  [
-    style('bold', '  Shortcuts'),
-    ...(
-      [
-        ['o', `open ${openUrl} in the browser`],
-        ['u', 'show the apps and URLs again'],
-        ['r', 'restart: find the apps again (new, removed, fleet.config.json) and reload their configs'],
-        ['t', 'generate types (.mariner/mariner.d.ts)'],
-        ['l', `turn the request log ${requestLog ? 'off' : 'on'}`],
-        ['c', 'clear the screen'],
-        ['q', 'quit (also Ctrl+C)'],
-      ] as const
-    ).map(([key, description]) => `  ${style('bold', key)}  ${style('dim', description)}`),
-  ].join('\n')
-
-export const OPENING = (url: string) => `opening ${url}`
-
-export const OPEN_HINT = 'the dev index page; open your host page instead with --open <url> (or SAIL_OPEN)'
-
-export const OPEN_FAILED = (url: string) => `could not open a browser (BROWSER=none?): open ${url} yourself`
-
-export const RESTARTING = 'restarting the Vite servers...'
-
-export const RESTARTED = (ms: number) => `restarted in ${ms} ms`
-
-export const RESTART_FAILED = (message: string) => `restart failed: ${message}`
-
-/** What a restart changed in the apps it runs: one line each */
-export const APP_CHANGES = ({ added, removed, moved }: AppChanges) => [
-  ...added.map((app) => `added ${app.name} (${modeOf(app)}) ${app.navigator}`),
-  ...removed.map((app) => `removed ${app.name}`),
-  ...moved.map(({ name, from, to }) => `${name}: ${modeOf({ fleet: from })} → ${modeOf({ fleet: to })}`),
-]
+/** An `ssr` app's note: in the dev console's ready box and a build's row (its islands render on the server) */
+export const SSR_NOTE = 'ssr'
 
 export const RESTART_APPS_GONE = (names: string[]) =>
   `${list(names)} ${names.length === 1 ? 'is' : 'are'} no longer in the workspace: not run`
@@ -502,14 +438,6 @@ export const RESTART_NO_FLEET = (fleet: string, fleets: string[]) =>
 
 export const RESTART_NO_APPS =
   'none of the apps sail dev runs is left in the workspace: quit and start sail dev with others'
-
-export const BUSY = (what: string) => `${what} is still running`
-
-export const GENERATING_TYPES_FOR = (apps: string[]) => `generating types: ${apps.join(', ')}`
-
-export const NO_TYPESCRIPT_APPS = 'no TypeScript apps to generate types for'
-
-export const TYPES_FAILED = (message: string) => `type generation failed: ${message}`
 
 /** The line that says what went wrong (Rolldown's `Build failed with 1 error:` comes first; its code frame after) */
 const firstErrorLine = (error: string) =>
@@ -527,8 +455,6 @@ export const TYPES_KEPT = (error: string, app?: string) =>
   `${app ? `${app}: ` : ''}types not generated, the last ones kept: ${firstErrorLine(error)}`
 
 export const TYPES_CHANGED = (file: string) => `${file} changed → `
-
-export const REQUEST_LOG = (on: boolean) => `request log ${on ? 'on' : 'off'}`
 
 export const CARGO_RAN = (ms: number) => `cargo ran in ${ms} ms`
 

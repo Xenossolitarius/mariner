@@ -2,7 +2,7 @@ import { program } from 'commander'
 import { MARINER_DESCRIPTION } from '../messages'
 import { styleErr } from '../ui'
 import { cliVersion } from '../version'
-import { ENV } from './options'
+import { ENV, SECRET_ENV } from './options'
 import { helpSection, helpStyles } from './help'
 
 // Configured before any command is added: commands copy these settings when they are created
@@ -24,10 +24,11 @@ program
       ]),
       helpSection('Environment', [
         `${Object.values(ENV)
-          .filter((name) => name !== ENV.overrideSecret)
+          .filter((name) => !SECRET_ENV.includes(name))
           .join(', ')}`,
         'set option defaults (a flag wins); NO_COLOR and FORCE_COLOR control colors.',
         `${ENV.overrideSecret}: the secret sail serve --overrides checks overrides with (sail releases sign).`,
+        `${ENV.renderSecret}: the secret callers of sail serve --render's endpoint send (Authorization: Bearer).`,
       ]),
       helpSection('Examples', [
         'sail                     guided setup',

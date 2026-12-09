@@ -439,3 +439,33 @@ describe('the newest navigation wins', () => {
     stop()
   })
 })
+
+describe('hydrating what the server rendered (server rendering, experimental)', () => {
+  it("hydrates once the router is at the page's URL (a lazy route): the server's nodes, no mismatch", async () => {
+    at('/vrh/5')
+    const history = createHelmHistory({ app: 'vrh' })
+    const router = createRouter({
+      history,
+      routes: [
+        { path: '/vrh/:id', name: 'item', component: () => new Promise((resolve) => setTimeout(() => resolve(Item))) },
+        elsewhereRoute(),
+      ],
+    })
+    registerRoutes(router)
+    const element = host()
+    element.innerHTML = '<main><p>item 5</p></main>'
+    const server = element.querySelector('p')
+    const errors: unknown[] = []
+    element.addEventListener('mariner:error', (event) => errors.push(event.detail))
+    const warn = vi.spyOn(console, 'warn')
+    const Shell = defineComponent(() => () => h('main', h(RouterView)))
+
+    const mounted = createVueNavigator(Shell, { name: 'vrh', setup: (vue) => vue.use(router) }).hydrate!(element)
+    await mounted.ready
+    expect(element.innerHTML).toBe('<main><p>item 5</p></main>')
+    expect(element.querySelector('p')).toBe(server)
+    expect(errors).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+})

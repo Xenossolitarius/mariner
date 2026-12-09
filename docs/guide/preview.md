@@ -44,7 +44,7 @@ For each app on the page:
 | Cargo            | The app's last [cargo](./cargo) run: when it ran, how long it took, the data or the error. Read without running the cargo again; **Refresh** reads it again                             |
 | Times            | Per instance, under its props: the last `import`, `mount`, `update` and `unmount`, in milliseconds (`import 12.4 ms · mount 3.1 ms`), as the island and the adapters measured them      |
 
-Each instance shows its state (`loading`, `mounted`, `unmounted`, or the phase that failed).
+Each instance shows its state (`loading`, `mounted`, `unmounted`, or the phase that failed; with [server rendering](#server-rendering), `server-rendered in 4 ms`, then `hydrated · server 4 ms`).
 
 The times are the [performance measures](./navigators#performance-measures) (`mariner:{app}:{phase}`) whose detail names the instance's island by its `id`: the island measures the navigator's import, the adapters (`mariner-fe/navigator/vue`, `/react`) the mount, each update and the unmount. A navigator written by hand measures nothing, so only its `import` shows. Each phase shows its last measure: after **Apply props** the `update`, after **Unmount** the `unmount`, after **Remount** a new `mount`. The errors list collects every `mariner-island:error` on the page and the page's uncaught errors and rejections, with a count in the panel's header; **Clear** empties it. The links at the bottom open the other apps' previews.
 
@@ -129,4 +129,17 @@ The preview's own URLs start with `@`, and a page of several apps names them wit
 
 ## Server Rendering
 
-Preview pages render on the client: each island mounts its app in the browser. Server rendering is planned (see the roadmap): an island would then hold the app's server HTML and hydrate it, and the preview pages would show it with a switch.
+In `sail dev` and `sail serve --preview`, the islands of apps with [`ssr: true`](./server-rendering) (experimental) are rendered on the server: the page arrives with each island holding the app's HTML (`<mariner-island ssr>`), its CSS linked and its cargo embedded in the head, and the island hydrates it. Other apps mount in the browser as before. In `sail dev` the CSS links are the CSS modules on the apps' Vite servers (marked `data-mariner-dev`), removed once the app mounted so CSS HMR stays Vite's; a build's CSS file links (`sail serve --preview`) stay.
+
+| On the page           | What                                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `?ssr=0`, `?ssr=1`    | Off or on for this page, whatever `sail dev` was started with (`--no-ssr`, `SAIL_SSR=0`: off; always on in `sail serve --preview`)       |
+| `?instances=2`        | Two islands of each app (up to 8), rendered in one page view with one cargo run per app                                                  |
+| The panel's toggle    | Reloads the page with server rendering the other way                                                                                     |
+| Each instance's state | `server-rendered in 4 ms`, then `hydrated · server 4 ms`, or `mounted` (in the browser)                                                  |
+| Times                 | `hydrate` in place of `mount` for server HTML                                                                                            |
+| Errors                | A server render's failure (the island fell back to rendering in the browser), and each hydration mismatch, labelled `hydration mismatch` |
+
+A render that fails or takes longer than 5 seconds leaves the island's "Loading…" fallback, so the app mounts in the browser; the error list says why. See [Server Rendering: In the dev preview pages](./server-rendering#in-the-dev-preview-pages) for how the render runs.
+
+`sail serve --preview` renders a build's previews with the build's server modules (`{app}/server-[hash].mjs`), through the [render service](./server-rendering#the-render-service-over-http) that `sail serve --render` answers over HTTP; `--preview` needs no `--render`. A preview page is a page view as a backend's would be: the page's request (its cookies, the `Mariner-Release` header with `--overrides`) chooses each app's release, each island's `src` is that release's module (an `inline` app's with `?mariner_cargo=page`, so the browser runs no second cargo), and a canary's seed drawn for the page comes back as its `Set-Cookie`. The head links each app's CSS file and embeds its cargo; the panel shows the cargo run the render made. A render takes at most 3 seconds (`--render-timeout` with `--render`), and `--render-origin` with `--render` puts the islands' URLs on that origin.

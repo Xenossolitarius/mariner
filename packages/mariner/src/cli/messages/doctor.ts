@@ -287,12 +287,36 @@ export const CARGO_CONFIG_PROBLEM = (folder: string, configFile: string, problem
   `${folder}/${configFile}: ${problem}`
 
 export const CARGO_FILE_MISSING = (app: string, mode: string) =>
-  `${app}: built with ${mode} cargo, but its cargo.js is missing (sail serve has nothing to run)`
+  `${app}: built with ${mode} cargo, but its built cargo (cargo.mjs) is missing (sail serve has nothing to run)`
 
 export const CARGO_LINE_MISSING = (app: string) =>
   `${app}: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)`
 
 export const CARGO_FIX = "cargo: { mode: 'build' | 'runtime' | 'inline' } in mariner.config, then sail build"
+
+// Server rendering
+
+export const SSR_NONE = 'No app renders on the server (ssr: true in its mariner.config)'
+
+export const SSR_OK = (apps: string[], dir: string, built: number) =>
+  `${apps.join(', ')} ${apps.length === 1 ? 'renders' : 'render'} on the server (ssr: true, experimental)${built > 0 ? `: ${dir} has ${built === apps.length ? (built === 1 ? 'its' : 'their') : `${built} of their`} server ${built === 1 ? 'module' : 'modules'}` : ''}`
+
+export const SSR_PROBLEMS = 'Apps with ssr: true whose server module cannot be built'
+
+export const SSR_CONFIG_PROBLEM = (folder: string, configFile: string, problem: string) =>
+  `${folder}/${configFile}: ${problem}`
+
+export const SSR_NAVIGATOR_IMPORT = (app: string, file: string, source: string) =>
+  `${app}: ${file} imports "${source}", which a server module cannot do yet (sail build fails it)`
+
+export const SSR_IMPORT_FIX = "drop the import of the other app, or the app's ssr: true"
+
+export const SSR_CONFIG_FIX = 'set ssr to true or false'
+
+export const SSR_UNBUILT = (dir: string, apps: string[]) =>
+  `${dir} has ${apps.join(', ')} built without ${apps.length === 1 ? 'its' : 'their'} server ${apps.length === 1 ? 'module' : 'modules'}: built before ssr: true (sail serve --render cannot render ${apps.length === 1 ? 'it' : 'them'})`
+
+export const SSR_UNBUILT_FIX = (apps: string[]) => `sail build -n ${apps.join(',')}`
 
 // Releases
 

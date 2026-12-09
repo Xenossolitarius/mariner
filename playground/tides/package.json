@@ -1,0 +1,20 @@
+{
+  "name": "tides",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "golar tsc --noEmit"
+  },
+  "dependencies": {
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@golar/vue": "^0.1.11",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "golar": "^0.1.11",
+    "mariner-fe": "workspace:*",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.1"
+  }
+}

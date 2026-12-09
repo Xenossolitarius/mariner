@@ -10,6 +10,7 @@ import { createDevServer, type DevServer } from '../server/dev/dev'
 import type { DevEvent } from '../server/dev/events'
 import type { MarinerProject } from '../setup'
 import path from 'node:path'
+import { withoutSsrFlag } from '../config/ssr'
 
 // Tests the dev server Vite middleware setup for individual apps.
 // Requires mariner-fe to be built first.
@@ -34,7 +35,7 @@ async function createTestServer(project: MarinerProject): Promise<ViteDevServer>
   const base = `/${project.mariner}`
 
   return createViteServer({
-    ...config,
+    ...withoutSsrFlag(config),
     appType: 'custom',
     base,
     mode: 'development',

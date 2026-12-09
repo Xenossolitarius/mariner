@@ -6,7 +6,8 @@ import { hostTemplateFile } from '../preview/template'
 
 // The preview pages (`--preview`) for the fetch handler: the node-style preview handler `sail dev` uses too,
 // given a Request and answering a Response. Node only (it reads and watches the host template), loaded by
-// the handler when the first request comes with `preview` on
+// the handler when the first request comes with `preview` on. The handler gives it a renderer over the render
+// service when it can import the server modules: the islands of `ssr` apps render on the server
 
 export type PreviewFetchOptions = Omit<PreviewHandlerOptions, 'template' | 'readPanel'> & {
   /** The host template; default `mariner.host.html` in the working directory */
@@ -73,11 +74,17 @@ export const answerNodeStyle = (
     get headersSent() {
       return sent
     },
-    writeHead: (status: number, more?: Record<string, string>) => {
+    writeHead: (status: number, more?: Record<string, string | string[]>) => {
       if (sent) return res
       sent = true
       const headers = new Headers(base)
-      for (const [name, value] of Object.entries(more ?? {})) headers.set(name, value)
+      for (const [name, value] of Object.entries(more ?? {})) {
+        if (!Array.isArray(value)) headers.set(name, value)
+        else {
+          headers.delete(name)
+          for (const one of value) headers.append(name, one)
+        }
+      }
       const empty = request.method === 'HEAD' || status === 204 || status === 304
       respond(new Response(empty ? null : body, { status, headers }))
       return res

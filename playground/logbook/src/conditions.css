@@ -1,0 +1,31 @@
+/* The lazily loaded panel's own CSS: in the browser it comes with the panel's chunk; on a server-rendered page it
+   must be there before any JS runs */
+.conditions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 1rem 0 0;
+}
+.conditions div {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: #e9f1f4;
+}
+.conditions dt {
+  color: #5b7280;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.conditions dd {
+  margin: 0.125rem 0 0;
+  color: #0b2a3c;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 30rem) {
+  .conditions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

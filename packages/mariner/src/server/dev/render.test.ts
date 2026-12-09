@@ -1,0 +1,630 @@
+import { describe, it, expect, vi } from 'vitest'
+import { forApp as helmForApp } from '../../helm/index'
+import { forApp } from '../../lighthouse/index'
+import type { AnyProps, RenderContext } from '../../navigator/types'
+import type { RenderIslandsInput } from '../render/call'
+import { renderScope } from '../render/scope'
+import type { ResolveCargoApi } from '../plugins/resolve-cargo'
+import type { PreviewIsland } from '../preview/page'
+import {
+  createDevRenderer,
+  cssLinks,
+  embeddedCargo,
+  NO_RENDER,
+  NOT_RUNNING,
+  NOT_SSR,
+  reachedModules,
+  REDIRECTED,
+  RENDER_TIMED_OUT,
+  routerOf,
+  ROUTED_NOTE,
+  type DevRenderModule,
+  type DevRenderTarget,
+} from './render'
+
+const node = (url: string, imported: DevRenderModule[] = [], deps: string[] = []): DevRenderModule => ({
+  id: `/app${url.split('?')[0]}`,
+  url,
+  importedModules: new Set(imported),
+  transformResult: { deps },
+})
+
+/** A fake Vite server: the navigator module `module`, the graph from `graph`, its files at `base` */
+const target = (
+  module: () => Promise<Record<string, unknown>>,
+  graph: DevRenderModule,
+  cargo?: ResolveCargoApi,
+  base = '/root/app1/',
+) =>
+  ({
+    navigator: '/app/navigator.ts',
+    vite: {
+      config: { base },
+      environments: {
+        ssr: {
+          runner: { import: module },
+          moduleGraph: {
+            getModulesByFile: (file: string) => (file === '/app/navigator.ts' ? new Set([graph]) : undefined),
+          },
+        },
+      },
+    },
+    ...(cargo && { cargo }),
+  }) satisfies DevRenderTarget
+
+const cargoApi = (data: unknown) => {
+  const run = vi.fn(async () => ({ data, ms: 1, at: 1 }))
+  return { api: { hasCargo: () => true, lastRun: () => undefined, run } satisfies ResolveCargoApi, run }
+}
+
+/** The page view's cargo the rendering island's app has (each app reads its own), as `{ [app]: value }` */
+const ownCargo = () => {
+  const scope = renderScope()
+  const app = scope?.island?.app ?? ''
+  return scope?.cargo && Object.hasOwn(scope.cargo, app) ? { [app]: scope.cargo[app] } : {}
+}
+
+const islands = (app: string, count: number): PreviewIsland[] =>
+  Array.from({ length: count }, (_, i) => ({ id: `${app}-${i + 1}`, name: app, props: { n: i + 1 } }))
+
+describe('createDevRenderer', () => {
+  it("runs each app's cargo once for the page view, then renders every island with it in one scope", async () => {
+    const { api, run } = cargoApi({ greeting: 'hi' })
+    const css = node('/style.css')
+    const graph = node('/navigator.ts', [node('/App.vue', [css, node('/App.vue?vue&type=style&index=0&lang.css')])])
+    const render = vi.fn(async (props: { n: number }, _context?: RenderContext) => ({
+      html: `<p>${JSON.stringify(renderScope()?.cargo)} ${props.n}</p>`,
+      ...(props.n === 2 && { head: '<meta name="x">' }),
+    }))
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: () => target(async () => ({ navigator: { render } }), graph, api),
+      origin: 'http://localhost:3000',
+    })
+    const result = await renderer.render(islands('app1', 2), {})
+    expect(run).toHaveBeenCalledTimes(1)
+    // Each island's id (the preview page's), which the app's ids (`useId`) include, as in the browser
+    expect(render.mock.calls.map(([, context]) => context?.id)).toEqual(['app1-1', 'app1-2'])
+    expect([...result.islands.values()].map((one) => one.html)).toEqual([
+      '<p>{"app1":{"greeting":"hi"}} 1</p>',
+      '<p>{"app1":{"greeting":"hi"}} 2</p>',
+    ])
+    expect(result.head).toBe(
+      [
+        '',
+        '<link rel="stylesheet" href="http://localhost:3000/root/app1/style.css" data-mariner-css="app1" data-mariner-dev>',
+        '<link rel="stylesheet" href="http://localhost:3000/root/app1/App.vue?vue&#38;type=style&#38;index=0&#38;lang.css" data-mariner-css="app1" data-mariner-dev>',
+        '<script type="application/json" data-mariner="cargo" data-app="app1">{"greeting":"hi"}</script>',
+        '<meta name="x">',
+      ].join('\n'),
+    )
+    expect(renderer.enabled).toBe(true)
+  })
+
+  it('reports a failed import, a navigator without render() and a failed render; the cargo still embedded', async () => {
+    const { api } = cargoApi(1)
+    const graph = node('/navigator.ts')
+    const failing = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: (app) =>
+        app === 'missing'
+          ? undefined
+          : app === 'broken'
+            ? target(async () => Promise.reject(new Error('does not compile')), graph, api)
+            : app === 'plain'
+              ? target(async () => ({ navigator: { mount: () => ({}) } }), graph)
+              : target(async () => ({ navigator: { render: async () => Promise.reject(new Error('boom')) } }), graph),
+      origin: '',
+    })
+    const result = await failing.render(
+      [...islands('broken', 1), ...islands('plain', 1), ...islands('throws', 1), ...islands('missing', 1)],
+      {},
+    )
+    expect([...result.islands.values()].map((one) => one.error)).toEqual([
+      'does not compile',
+      NO_RENDER('plain'),
+      'boom',
+      'missing is not running',
+    ])
+    expect([...result.islands.values()].every((one) => one.html === undefined)).toBe(true)
+    // No CSS for an app nothing of rendered; its cargo for the browser (it ran)
+    expect(result.head).toBe('\n<script type="application/json" data-mariner="cargo" data-app="broken">1</script>')
+  })
+
+  it('gives up on a page view past the timeout: each island falls back, saying so', async () => {
+    const renderer = createDevRenderer({
+      enabled: false,
+      renders: () => true,
+      target: () => target(async () => ({ navigator: { render: () => new Promise(() => {}) } }), node('/navigator.ts')),
+      origin: '',
+      timeout: 30,
+    })
+    const result = await renderer.render(islands('slow', 2), {})
+    expect([...result.islands.values()].map((one) => one.error)).toEqual([RENDER_TIMED_OUT(30), RENDER_TIMED_OUT(30)])
+  })
+
+  it('says why a routed app failed: its router has no window on the server', async () => {
+    const graph = node('/navigator.ts', [node('/router.tsx', [], ['react', '@tanstack/react-router'])])
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: () => target(async () => Promise.reject(new ReferenceError('window is not defined')), graph),
+      origin: '',
+    })
+    const result = await renderer.render(islands('shop', 1), {})
+    expect(result.islands.get('shop-1')).toEqual({
+      ms: expect.any(Number),
+      error: 'window is not defined',
+      note: ROUTED_NOTE('shop', 'TanStack Router'),
+    })
+  })
+})
+
+/** A context token's JSON */
+const tokenOf = (context: string) =>
+  JSON.parse(Buffer.from(context, 'base64url').toString('utf8')) as Record<string, unknown>
+
+describe('createDevRenderer: renderIslands (the render endpoint)', () => {
+  /** A renderer of app1 (cargo, a CSS module) and app2 (no cargo); `plain` runs without ssr: true */
+  const endpointRenderer = (
+    render = vi.fn(async (props: AnyProps, _context?: RenderContext) => ({
+      html: `<p>${JSON.stringify(ownCargo())} ${String(props.n)}</p>`,
+      ...(props.n === 2 && { head: '<meta name="x">' }),
+    })),
+  ) => {
+    const { api, run } = cargoApi({ greeting: 'hi' })
+    const graph = node('/navigator.ts', [node('/App.vue', [node('/style.css')])])
+    const renderer = createDevRenderer({
+      // The preview pages' switch (--no-ssr): not the endpoint's
+      enabled: false,
+      renders: (app) => app !== 'plain',
+      target: (app) =>
+        app === 'missing'
+          ? undefined
+          : target(async () => ({ navigator: { render } }), graph, app === 'app1' ? api : undefined, `/root/${app}/`),
+      origin: 'http://localhost:3000',
+      root: '/root',
+    })
+    return { renderer, render, run }
+  }
+
+  it("answers the service's JSON: the dev navigator.js as src, the head part marked dev, no-store, no cookies", async () => {
+    const { renderer, render, run } = endpointRenderer()
+    const result = await renderer.renderIslands({
+      islands: [
+        { app: 'app1', props: { n: 1 }, id: 'a' },
+        { app: 'app1', props: { n: 2 } },
+        { app: 'app2', id: 'b' },
+      ],
+      request: { url: 'https://shop.test/cart?x=1', headers: { 'accept-language': 'de' } },
+      nonce: 'n1',
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(result.islands).toEqual([
+      {
+        app: 'app1',
+        id: 'a',
+        html: '<p>{"app1":{"greeting":"hi"}} 1</p>',
+        attributes: { src: 'http://localhost:3000/root/app1/navigator.js', ssr: '' },
+        ms: expect.any(Number),
+      },
+      {
+        app: 'app1',
+        html: '<p>{"app1":{"greeting":"hi"}} 2</p>',
+        attributes: { src: 'http://localhost:3000/root/app1/navigator.js', ssr: '' },
+        ms: expect.any(Number),
+      },
+      {
+        app: 'app2',
+        id: 'b',
+        html: '<p>{} undefined</p>',
+        attributes: { src: 'http://localhost:3000/root/app2/navigator.js', ssr: '' },
+        ms: expect.any(Number),
+      },
+    ])
+    expect(result.head).toBe(
+      [
+        // Each app's part in the page's app order: app1's CSS, cargo and its render's head, then app2's
+        '<link rel="stylesheet" href="http://localhost:3000/root/app1/style.css" data-mariner-css="app1" data-mariner-dev nonce="n1">',
+        '<script type="application/json" data-mariner="cargo" data-app="app1" nonce="n1">{"greeting":"hi"}</script>',
+        '<meta name="x">',
+        '<link rel="stylesheet" href="http://localhost:3000/root/app2/style.css" data-mariner-css="app2" data-mariner-dev nonce="n1">',
+      ].join('\n'),
+    )
+    expect(result.cacheControl).toBe('no-store')
+    expect(result.cookies).toEqual([])
+    expect(tokenOf(result.context)).toEqual({
+      v: 1,
+      releases: {},
+      cargo: { app1: { greeting: 'hi' } },
+      apps: ['app1', 'app2'],
+    })
+    // Each island's id, and the page's request with the forwarded headers
+    const contexts = render.mock.calls.map(([, context]) => context)
+    expect(contexts.map((context) => context?.id)).toEqual(['a', undefined, 'b'])
+    expect(contexts[0]?.request?.url).toBe('https://shop.test/cart?x=1')
+    expect(contexts[0]?.request?.headers.get('accept-language')).toBe('de')
+  })
+
+  it('reuses the context: no second cargo run, the carried value rendered, no head part for the apps it lists', async () => {
+    const { renderer, run } = endpointRenderer()
+    const first = await renderer.renderIslands({ islands: [{ app: 'app1', props: { n: 1 } }] })
+    expect(run).toHaveBeenCalledTimes(1)
+    const second = await renderer.renderIslands({
+      islands: [
+        { app: 'app1', props: { n: 3 } },
+        { app: 'app2', props: { n: 4 } },
+      ],
+      context: first.context,
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(second.islands.map((island) => island.html)).toEqual(['<p>{"app1":{"greeting":"hi"}} 3</p>', '<p>{} 4</p>'])
+    // app2 is new to the page view: its part only
+    expect(second.head).toBe(
+      '<link rel="stylesheet" href="http://localhost:3000/root/app2/style.css" data-mariner-css="app2" data-mariner-dev>',
+    )
+    expect(tokenOf(second.context)).toMatchObject({ cargo: { app1: { greeting: 'hi' } }, apps: ['app1', 'app2'] })
+    // A token it cannot read: a page view of its own
+    await renderer.renderIslands({ islands: [{ app: 'app1' }], context: 'not a token' })
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it("merges the tokens of a page view's parallel calls (one per app), and takes a seed (no releases: unused)", async () => {
+    const { renderer, run } = endpointRenderer()
+    const [app1, app2] = await Promise.all([
+      renderer.renderIslands({ islands: [{ app: 'app1', props: { n: 1 } }], seed: 'seed-1' }),
+      renderer.renderIslands({ islands: [{ app: 'app2', props: { n: 3 } }], seed: 'seed-1' }),
+    ])
+    expect(run).toHaveBeenCalledTimes(1)
+    expect([app1!.cookies, app2!.cookies]).toEqual([[], []])
+    const next = await renderer.renderIslands({
+      islands: [
+        { app: 'app1', props: { n: 4 } },
+        { app: 'app2', props: { n: 5 } },
+      ],
+      context: [app1!.context, app2!.context],
+    })
+    // Both apps listed: no run, no head part again, app1's cargo carried
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(next.head).toBe('')
+    expect(next.islands.map((island) => island.html)).toEqual(['<p>{"app1":{"greeting":"hi"}} 4</p>', '<p>{} 5</p>'])
+    expect(tokenOf(next.context)).toMatchObject({ cargo: { app1: { greeting: 'hi' } }, apps: ['app1', 'app2'] })
+  })
+
+  it('says why an island did not render: not running, no ssr: true, a failed import, a failed render', async () => {
+    const graph = node('/navigator.ts', [node('/router.tsx', [], ['@tanstack/react-router'])])
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: (app) => app !== 'plain',
+      target: (app) =>
+        app === 'missing'
+          ? undefined
+          : app === 'broken'
+            ? target(async () => Promise.reject(new ReferenceError('window is not defined')), graph)
+            : target(
+                async () => ({ navigator: { render: async () => Promise.reject(new Error('boom')) } }),
+                node('/n.ts'),
+              ),
+      origin: '',
+    })
+    const result = await renderer.renderIslands({
+      islands: [{ app: 'missing' }, { app: 'plain' }, { app: 'broken' }, { app: 'throws' }],
+    })
+    expect(result.islands.map(({ error, attributes, html }) => ({ error, attributes, html }))).toEqual([
+      { error: NOT_RUNNING('missing'), attributes: {}, html: undefined },
+      { error: NOT_SSR('plain'), attributes: {}, html: undefined },
+      // The browser mounts it from the dev server: src, no ssr
+      {
+        error: `window is not defined; ${ROUTED_NOTE('broken', 'TanStack Router')}`,
+        attributes: { src: '/broken/navigator.js' },
+        html: undefined,
+      },
+      { error: 'boom', attributes: { src: '/throws/navigator.js' }, html: undefined },
+    ])
+    expect(tokenOf(result.context)).toMatchObject({ apps: ['broken', 'throws'] })
+  })
+
+  it('leaves out of the context an app whose cargo did not come in time: the next call runs it', async () => {
+    const run = vi.fn(() => new Promise<never>(() => {}))
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: () =>
+        target(async () => ({ navigator: { render: async () => ({ html: '<p></p>' }) } }), node('/n.ts'), {
+          hasCargo: () => true,
+          lastRun: () => undefined,
+          run,
+        }),
+      origin: '',
+      timeout: 30,
+    })
+    const result = await renderer.renderIslands({ islands: [{ app: 'slow' }] })
+    expect(result.islands[0].error).toBe(RENDER_TIMED_OUT(30))
+    expect(result.head).toBe('')
+    expect(tokenOf(result.context)).toEqual({ v: 1, releases: {}, cargo: {}, apps: [] })
+  })
+
+  it('throws a TypeError naming what is wrong in the input', async () => {
+    const { renderer } = endpointRenderer()
+    await expect(renderer.renderIslands({ islands: [{ app: '' }] } as RenderIslandsInput)).rejects.toThrow(TypeError)
+    await expect(renderer.renderIslands({} as RenderIslandsInput)).rejects.toThrow('islands')
+  })
+
+  /** app1's navigator imported only when `release` is called; app2's at once */
+  const heldRenderer = () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const started: string[] = []
+    const renderOf = (app: string) => async (props: AnyProps) => {
+      started.push(app)
+      return { html: `<p>${app} ${String(props.n)}</p>` }
+    }
+    const graph = node('/navigator.ts', [node('/style.css')])
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: (app) =>
+        target(
+          async () => {
+            if (app === 'app1') await held
+            return { navigator: { render: renderOf(app) } }
+          },
+          graph,
+          undefined,
+          `/root/${app}/`,
+        ),
+      origin: 'http://localhost:3000',
+      root: '/root',
+    })
+    return { renderer, release, started }
+  }
+  const input: RenderIslandsInput = {
+    islands: [
+      { app: 'app1', props: { n: 1 }, id: 'a' },
+      { app: 'app2', props: { n: 2 }, id: 'b' },
+    ],
+  }
+
+  it('renders each app as soon as it is ready, not after every app loaded', async () => {
+    const { renderer, release, started } = heldRenderer()
+    const result = renderer.renderIslands(input)
+    await vi.waitFor(() => expect(started).toEqual(['app2']))
+    release()
+    expect((await result).islands.map((island) => island.html)).toEqual(['<p>app1 1</p>', '<p>app2 2</p>'])
+    expect(started).toEqual(['app2', 'app1'])
+  })
+
+  it("streams the start part once the navigators are imported, each app's part as it finishes, then the end", async () => {
+    const { renderer, release, started } = heldRenderer()
+    const parts = renderer.renderIslandsStream({ ...input, nonce: 'n1' })
+    const first = parts.next()
+    // app2 rendered while app1's navigator loads: the start part (and app2's part after it) waits for app1's
+    await vi.waitFor(() => expect(started).toEqual(['app2']))
+    release()
+    // Each app's CSS modules and its dev navigator.js, in first-island order, with the nonce
+    const css = (app: string) =>
+      `<link rel="stylesheet" href="http://localhost:3000/root/${app}/style.css" data-mariner-css="${app}" data-mariner-dev nonce="n1">`
+    const preload = (app: string) =>
+      `<link rel="modulepreload" href="http://localhost:3000/root/${app}/navigator.js" nonce="n1">`
+    expect((await first).value).toEqual({
+      type: 'start',
+      head: [css('app1'), preload('app1'), css('app2'), preload('app2')].join('\n'),
+    })
+    const rest: unknown[] = []
+    for await (const part of parts) rest.push(part)
+    expect(rest).toMatchObject([
+      {
+        type: 'app',
+        app: 'app2',
+        islands: [{ app: 'app2', id: 'b', html: '<p>app2 2</p>', attributes: { ssr: '' } }],
+      },
+      { type: 'app', app: 'app1', islands: [{ id: 'a', html: '<p>app1 1</p>' }] },
+      { type: 'end', cacheControl: 'no-store', cookies: [] },
+    ])
+    const again = heldRenderer()
+    again.release()
+    const buffered = await again.renderer.renderIslands({ ...input, nonce: 'n1' })
+    const [app2, app1, end] = rest as { head?: string; markup?: string; context?: string }[]
+    // The app parts without their CSS: the buffered head is the start part's CSS and theirs
+    expect(app1!.head).toBe('')
+    expect(app2!.head).toBe('')
+    expect(buffered.head).toBe([css('app1'), css('app2')].join('\n'))
+    expect(app1!.markup).toContain(
+      '<template data-mariner-island="a" src="http://localhost:3000/root/app1/navigator.js" ssr><p>app1 1</p></template>',
+    )
+    expect(tokenOf(end!.context!)).toEqual(tokenOf(buffered.context))
+  })
+
+  it('a streamed call: nothing in the start part for an app that is not running, not ssr or the context lists', async () => {
+    const { renderer } = endpointRenderer()
+    const call = (context?: string) =>
+      renderer.renderIslandsStream({
+        islands: [
+          { app: 'missing', id: 'm' },
+          { app: 'plain', id: 'p' },
+          { app: 'app1', id: 'a' },
+        ],
+        ...(context && { context }),
+      })
+    const parts: { type: string; head?: string; context?: string }[] = []
+    for await (const part of call()) parts.push(part)
+    expect(parts.map((part) => part.type)).toEqual(['start', 'app', 'app', 'app', 'end'])
+    expect(parts[0]!.head).toBe(
+      '<link rel="stylesheet" href="http://localhost:3000/root/app1/style.css" data-mariner-css="app1" data-mariner-dev>\n' +
+        '<link rel="modulepreload" href="http://localhost:3000/root/app1/navigator.js">',
+    )
+    const again = call(parts.at(-1)!.context)
+    expect((await again.next()).value).toEqual({ type: 'start', head: '' })
+    await again.return?.()
+  })
+
+  it('throws a TypeError for a streamed call whose island has no id', () => {
+    const { renderer } = endpointRenderer()
+    expect(() => renderer.renderIslandsStream({ islands: [{ app: 'app1' }] })).toThrow(TypeError)
+  })
+})
+
+describe('createDevRenderer: Lighthouse (each app renders alone, its state in the head per app)', () => {
+  // app1 defines its count (an action) and renders it after a bump; app2 renders app1's count, another app's beacon:
+  // the literal initial `importmap.js` notes (`beacons`), never what app1 did
+  const app1 = () => {
+    const count = forApp('app1').defineBeacon('app1:count', {
+      initial: 0,
+      owner: 'app1',
+      actions: { bump: (n: number) => n + 1 },
+    })
+    return { render: async () => ({ html: `<p>app1 ${count.bump() ? count.get() : 'not bumped'}</p>` }) }
+  }
+  const app2 = () => {
+    const count = forApp('app2').lighthouse<number>('app1:count')
+    return { render: async () => ({ html: `<p>app2 ${String(count.get())}</p>` }) }
+  }
+  const lighthouseRenderer = () =>
+    createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: (app) => target(async () => ({ navigator: app === 'app1' ? app1() : app2() }), node('/n.ts')),
+      origin: '',
+      beacons: async () => ({ initial: { 'app1:count': 0 }, actions: { 'app1:count': ['bump'] } }),
+    })
+
+  it("embeds each app's state script in the preview page, with the nonce; another app's beacon its noted initial", async () => {
+    const result = await lighthouseRenderer().render([...islands('app1', 2), ...islands('app2', 1)], { nonce: 'n1' })
+    expect([...result.islands.values()].map((one) => one.html)).toEqual([
+      '<p>app1 1</p>',
+      '<p>app1 1</p>',
+      '<p>app2 0</p>',
+    ])
+    expect(result.head.split('\n').filter((line) => line.includes('data-mariner="lighthouse"'))).toEqual([
+      '<script type="application/json" data-mariner="lighthouse" data-app="app1" nonce="n1">{"state":{"app1:count":1}}</script>',
+      '<script type="application/json" data-mariner="lighthouse" data-app="app2" nonce="n1">{"seen":[["app1:count",0]]}</script>',
+    ])
+  })
+
+  it("carries each app's state in the endpoint's context: the next call starts there and embeds only its changes", async () => {
+    const renderer = lighthouseRenderer()
+    const first = await renderer.renderIslands({ islands: [{ app: 'app1' }, { app: 'app2' }] })
+    expect(first.head).toContain('data-app="app1">{"state":{"app1:count":1}}</script>')
+    expect(tokenOf(first.context).state).toEqual({ app1: { 'app1:count': 1 } })
+    const second = await renderer.renderIslands({ islands: [{ app: 'app1' }, { app: 'app2' }], context: first.context })
+    expect(second.islands.map((island) => island.html)).toEqual(['<p>app1 2</p>', '<p>app2 0</p>'])
+    expect(second.head).toContain('data-app="app1">{"state":{"app1:count":2}}</script>')
+    expect(tokenOf(second.context).state).toEqual({ app1: { 'app1:count': 2 } })
+    // app2 alone: app1's state carried on, no script for it
+    const third = await renderer.renderIslands({ islands: [{ app: 'app2' }], context: second.context })
+    expect(third.head).not.toContain('data-app="app1"')
+    expect(tokenOf(third.context).state).toEqual({ app1: { 'app1:count': 2 } })
+  })
+})
+
+describe('createDevRenderer: Helm (each app at the page URL under its base, its own loaders)', () => {
+  // A help app whose module defines its routes with a loader (no source: the dev module runner's), as its dev server
+  // runs it once
+  const helpTarget = () => {
+    const loader = vi.fn(async ({ params }: { params: { topic: string } }) => `about ${params.topic}`)
+    const help = helmForApp('help')
+    const routes = help.defineRoutes({ topic: '/topic/:topic' }, { load: { topic: loader } })
+    const render = async () => {
+      const match = routes.current()
+      if (match?.params.topic === 'old') void help.navigate('help:topic', { params: { topic: 'new' } })
+      return { html: `<p>${JSON.stringify(match)}</p>` }
+    }
+    return { loader, target: target(async () => ({ navigator: { render } }), node('/navigator.ts')) }
+  }
+
+  it("renders a preview page's route: its URL under the page's base, the loader's data in the app's state", async () => {
+    const { loader, target: help } = helpTarget()
+    const renderer = createDevRenderer({ enabled: true, renders: () => true, target: () => help, origin: '' })
+    const result = await renderer.render(islands('help', 1), {
+      request: { url: 'http://localhost:3000/_preview/help/topic/returns', headers: {} },
+      base: '/_preview/help',
+    })
+    expect(result.islands.get('help-1')!.html).toBe(
+      '<p>{"name":"topic","params":{"topic":"returns"},"search":"","data":"about returns"}</p>',
+    )
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(result.head).toContain(
+      '<script type="application/json" data-mariner="lighthouse" data-app="help">{"seen":[["mariner:helm:data",{"path":"/topic/returns","search":"","base":"/_preview/help","loaded":{"topic":"about returns"}}]]}</script>',
+    )
+  })
+
+  it("answers the endpoint with the call's base, carries the data in the context, and names a redirect", async () => {
+    const { loader, target: help } = helpTarget()
+    const renderer = createDevRenderer({ enabled: true, renders: () => true, target: () => help, origin: 'http://o' })
+    const first = await renderer.renderIslands({
+      islands: [{ app: 'help' }],
+      request: { url: 'https://shop.example/docs/topic/faq' },
+      base: '/docs',
+    })
+    expect(first.islands[0]!.html).toContain('"data":"about faq"')
+    const again = await renderer.renderIslands({
+      islands: [{ app: 'help' }],
+      request: { url: 'https://shop.example/docs/topic/faq' },
+      base: '/docs',
+      context: first.context,
+    })
+    expect(again.islands[0]!.html).toBe(first.islands[0]!.html)
+    expect(loader).toHaveBeenCalledTimes(1)
+
+    const moved = await renderer.renderIslands({
+      islands: [{ app: 'help' }],
+      request: { url: 'https://shop.example/docs/topic/old' },
+      base: '/docs',
+    })
+    expect(moved.islands[0]).toEqual({
+      app: 'help',
+      attributes: { src: 'http://o/help/navigator.js' },
+      ms: expect.any(Number),
+      error: REDIRECTED('https://shop.example/docs/topic/new'),
+      redirect: 'https://shop.example/docs/topic/new',
+    })
+  })
+})
+
+describe("the renderer's parts", () => {
+  it('walks the modules the navigator reaches, each once', () => {
+    const shared = node('/shared.ts')
+    const graph = node('/navigator.ts', [node('/a.ts', [shared]), node('/b.ts', [shared])])
+    const vite = target(async () => ({}), graph).vite
+    expect(reachedModules(vite, '/app/navigator.ts').map((mod) => mod.url)).toEqual([
+      '/navigator.ts',
+      '/a.ts',
+      '/b.ts',
+      '/shared.ts',
+    ])
+    expect(reachedModules(vite, '/other.ts')).toEqual([])
+  })
+
+  it('finds a router among the modules and their imports that does not render on the server: TanStack Router', () => {
+    expect(routerOf([node('/a.ts', [], ['@tanstack/react-router'])])).toBe('TanStack Router')
+    expect(routerOf([node('/a.ts', [], ['@tanstack/vue-router'])])).toBe('TanStack Router')
+    // vue-router renders on the server (a router per page view), React Router too (its server entry)
+    expect(routerOf([{ ...node('/a.ts'), id: '\0mariner-helm-history:vue-router:app1' }])).toBeUndefined()
+    expect(routerOf([node('/a.ts', [], ['vue-router'])])).toBeUndefined()
+    expect(routerOf([{ ...node('/a.ts'), id: '\0mariner-helm-history:react-router:app1' }])).toBeUndefined()
+    expect(routerOf([node('/a.ts', [], ['react-router', 'mariner-fe/helm/react-router'])])).toBeUndefined()
+    // Helm's defineRoutes tables render on the server
+    expect(routerOf([node('/a.ts', [], ['mariner-fe/helm'])])).toBeUndefined()
+    expect(routerOf([{ ...node('/a.ts'), id: '\0mariner-helm:app1' }])).toBeUndefined()
+    expect(routerOf([node('/a.ts', [], ['vue', 'my-vue-router-helper'])])).toBeUndefined()
+  })
+
+  it("links the CSS modules that inject styles, marked sail dev's, with the nonce; not ?inline, ?url or ?raw ones", () => {
+    const vite = target(async () => ({}), node('/navigator.ts')).vite
+    const modules = [node('/a.css'), node('/b.scss?inline'), node('/c.css?url'), node('/d.ts'), node('/e.module.css')]
+    expect(cssLinks('app1', vite, modules, 'https://dev.test', 'n"1')).toEqual([
+      '<link rel="stylesheet" href="https://dev.test/root/app1/a.css" data-mariner-css="app1" data-mariner-dev nonce="n&#34;1">',
+      '<link rel="stylesheet" href="https://dev.test/root/app1/e.module.css" data-mariner-css="app1" data-mariner-dev nonce="n&#34;1">',
+    ])
+  })
+
+  it("embeds the cargo as JSON that never ends the script: null for what JSON can't say", () => {
+    expect(embeddedCargo('a', { html: '</script><b>' })).toBe(
+      '<script type="application/json" data-mariner="cargo" data-app="a">{"html":"\\u003c/script>\\u003cb>"}</script>',
+    )
+    expect(embeddedCargo('a', undefined)).toContain('>null</script>')
+    expect(embeddedCargo('a', { n: 1n })).toContain('>null</script>')
+  })
+})

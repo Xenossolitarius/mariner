@@ -72,7 +72,7 @@ export type MarinerRouteOptions = {
   preview?: MarinerPreviewOptions | false
   /** The dist dir's files, bundled (path → size, tag, lazy import) */
   files: Record<string, BundledFile>
-  /** Every `cargo.js` of the dir, bundled (path → its module) */
+  /** Every built cargo of the dir (`cargo.mjs`, or `cargo.js` of an earlier build), bundled (path → its module) */
   cargo: Record<string, CargoModule>
   /** `cache.defaults` of the Nitro config: merged into every cache rule, as Nitro merges them */
   cacheDefaults?: CacheRuleLike

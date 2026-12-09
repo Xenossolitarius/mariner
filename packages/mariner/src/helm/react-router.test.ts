@@ -34,6 +34,7 @@ import {
   type HelmRouterOptions,
   pageGuardsFirst,
 } from './react-router'
+import { ORDER_DATA, ORDER_HTML, type Order, orderRoutes } from './react-router-ssr.fixture'
 import type { NavigateDetail, PendingNavigation, Routes as TableRoutes, RouteTable } from './types'
 
 // A pass-through spy: what `createHelmRouter` gives React Router's `createRouter`
@@ -404,6 +405,64 @@ describe('declarative mode: unstable_HistoryRouter on createHelmHistory', () => 
     mounted.unmount()
     await tasks(1)
     expect(tableOf('rr11')?.live).toBe(false)
+  })
+})
+
+describe('server rendering (experimental): the hydration data the server rendered with', () => {
+  /** The page's Lighthouse answering for the app's state script (`mariner:helm:data`), as after a server render */
+  const rendered = (app: string, data: object) => {
+    const runtime = (globalThis as unknown as Record<symbol, { serverValue: (app: string, key: string) => unknown }>)[
+      Symbol.for('mariner.lighthouse')
+    ]!
+    vi.spyOn(runtime, 'serverValue').mockImplementation((one, key) =>
+      one === app && key === 'mariner:helm:data' ? { value: data } : undefined,
+    )
+  }
+
+  it("hydrates the server's HTML from its loader data: initialized at once, no HydrateFallback, no loader run", async () => {
+    at('/shop/orders/7', '/shop')
+    rendered('rr-ssr', { path: '/orders/7', search: '', base: '/shop', router: ORDER_DATA })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter(orderRoutes(load), { app: 'rr-ssr' })
+    expect(router.state).toMatchObject({ initialized: true, loaderData: ORDER_DATA.loaderData })
+    // The server's HTML (react-router-server.test.ts renders exactly this), hydrated
+    const element = host()
+    element.innerHTML = ORDER_HTML
+    const errors = vi.fn()
+    element.addEventListener('mariner:error', errors)
+    const consoleError = vi.spyOn(console, 'error')
+    const app = createReactNavigator(() => createElement(RouterProvider, { router }), { name: 'rr-ssr' })
+    const mounted = app.hydrate!(element, {})
+    await mounted.ready
+    await tasks()
+    expect(element.innerHTML).toBe(ORDER_HTML)
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+    router.dispose()
+  })
+
+  it("takes none where the page is not where the server rendered; the app's own hydrationData wins", async () => {
+    at('/shop/orders/9', '/shop')
+    rendered('rr-ssr2', { path: '/orders/7', search: '', base: '/shop', router: ORDER_DATA })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 9 }))
+    const elsewhere = createHelmRouter(orderRoutes(load), { app: 'rr-ssr2' })
+    expect(elsewhere.state.initialized).toBe(false)
+    await until(() => expect(elsewhere.state.loaderData).toEqual({ order: { id: '9', total: 9 } }))
+    expect(load).toHaveBeenCalledExactlyOnceWith('9')
+    elsewhere.dispose()
+
+    at('/shop/orders/7?x=1', '/shop')
+    const search = createHelmRouter(orderRoutes(load), { app: 'rr-ssr2' })
+    expect(search.state.initialized).toBe(false)
+    search.dispose()
+
+    at('/shop/orders/7', '/shop')
+    const own = { loaderData: { order: { id: 'own', total: 1 } } }
+    const given = createHelmRouter(orderRoutes(load), { app: 'rr-ssr2', hydrationData: own })
+    expect(given.state).toMatchObject({ initialized: true, loaderData: own.loaderData })
+    given.dispose()
   })
 })
 

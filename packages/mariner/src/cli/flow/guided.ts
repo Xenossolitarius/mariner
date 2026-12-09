@@ -2,6 +2,7 @@ import type { Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
 import { normalizePublicUrl } from '../../server/import-map/public-url'
+import { readAppManifests } from '../../server/shared/shared-dir'
 import { commandEnv, normalizeRootBase, parsePort } from '../commands/options'
 import {
   CARGO_OPTIONS,
@@ -16,6 +17,7 @@ import {
   PORT_QUESTION_BUSY,
   PREVIEW_QUESTION,
   PUBLIC_URL_QUESTION,
+  RENDER_QUESTION,
   WHAT_TO_DO,
   WORKING_IN,
 } from '../messages'
@@ -92,9 +94,10 @@ const toPort = (value?: string) => {
   }
 }
 
-type Context = { session: Session; command: Command; remembered: Values }
+/** `values`: the answers so far (a question may depend on one: `render` on `dist`) */
+type Context = { session: Session; command: Command; remembered: Values; values: Values }
 
-/** A question for one option; what it returns is the option's value */
+/** A question for one option; what it returns is the option's value (undefined: not asked, the flag left out) */
 type Ask = (context: Context) => Promise<unknown>
 
 /** The port, starting from the last one; a busy port is replaced by the next free one, and refused */
@@ -133,6 +136,23 @@ const askCargo: Ask = ({ session, remembered }) =>
 
 const askPreview: Ask = ({ session, remembered }) =>
   session.confirm({ message: PREVIEW_QUESTION, initialValue: remembered.preview === true })
+
+/** The build directory answered (`dist`) holds an app built with `ssr: true` (server rendering): none when unreadable */
+const buildRenders = (command: Command, values: Values) => {
+  const rootBase = normalizeRootBase(valueOf(command, 'rootBase') ?? '')
+  const dist = typeof values.dist === 'string' ? values.dist : (valueOf(command, 'dist') ?? 'dist')
+  try {
+    return readAppManifests(path.resolve(dist, rootBase)).some((manifest) => manifest.ssr)
+  } catch {
+    return false
+  }
+}
+
+/** The render endpoint (`--render`): asked only when the build has an app to render on the server */
+const askRender: Ask = async ({ session, command, remembered, values }) =>
+  buildRenders(command, values)
+    ? session.confirm({ message: RENDER_QUESTION, initialValue: remembered.render === true })
+    : undefined
 
 const askImportMap: Ask = ({ session, remembered }) =>
   session.confirm({ message: IMPORT_MAP_QUESTION, initialValue: remembered.importMap === true })
@@ -186,6 +206,7 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
     ['dist', askDist],
     ['port', askPort],
     ['preview', askPreview],
+    ['render', askRender],
   ],
   generate: [],
   link: [['dist', askDist]],
@@ -229,7 +250,7 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
   }
 
   for (const [key, ask] of QUESTIONS[name]) {
-    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered })
+    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered, values })
   }
 
   const argv = [name, ...toArgv(command, values)]

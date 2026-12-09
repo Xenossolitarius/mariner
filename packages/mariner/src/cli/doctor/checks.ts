@@ -3,6 +3,7 @@ import path from 'node:path'
 import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
 import { cargoConfigProblem } from '../../config/cargo'
+import { ssrConfigProblem } from '../../config/ssr'
 import { CARGO_INLINE_LINE, FILES, RESERVED_APP_NAMES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
 import { certificateValidity, reusableCertificate } from '../../server/dev/certificate'
@@ -14,6 +15,7 @@ import { hasOverlay } from '../../server/import-map/overlay'
 import { appsNewerThanIsland, readIslandRecord } from '../../server/island'
 import { fullImportMapFiles, linkDist, linkModes, linkProblems } from '../../server/link/link'
 import { servesCargo } from '../../server/build/navigator-output'
+import { navigatorImports } from '../../server/build/server-imports'
 import { releaseMissingFiles } from '../../server/releases/files'
 import { hasInlineCargoLine } from '../../server/serve/inline-cargo'
 import {
@@ -35,6 +37,7 @@ import {
 import { readAppManifests } from '../../server/shared/shared-dir'
 // The template helpers only (node:path): not the preview handler
 import { hasPlaceholder, hostTemplateFile } from '../../server/preview/template'
+import { builtCargoIn } from '../../server/utils/built-cargo'
 import * as M from '../messages/doctor'
 import type { SelectionFlags } from '../prompt/selection'
 import { fleetAppProblems } from '../steps/setup'
@@ -653,7 +656,7 @@ const fileStart = (file: string, bytes: number) => {
 
 /**
  * How the apps get their cargo: a config whose `cargo` is not valid (✖, the app's build fails), a runtime or
- * inline app built without its `cargo.js`, an inline app whose `navigator.js` lost its cargo line (✖); the
+ * inline app built without its `cargo.mjs`, an inline app whose `navigator.js` lost its cargo line (✖); the
  * apps whose cargo `sail serve` runs per request are named (a static host has no cargo for them)
  */
 export const cargoCheck = (context: DoctorContext): DoctorCheck => {
@@ -669,7 +672,7 @@ export const cargoCheck = (context: DoctorContext): DoctorCheck => {
   const served = manifests.filter(servesCargo)
   for (const manifest of served) {
     const appDir = path.join(context.distRoot, manifest.name)
-    if (!fs.existsSync(path.join(appDir, `${FILES.cargo}.js`))) {
+    if (!builtCargoIn(appDir)) {
       problems.push(M.CARGO_FILE_MISSING(manifest.name, manifest.cargo!))
     }
     if (
@@ -688,6 +691,59 @@ export const cargoCheck = (context: DoctorContext): DoctorCheck => {
     M.CARGO_PER_REQUEST(
       dir,
       served.map((manifest) => `${manifest.name} (${manifest.cargo})`),
+    ),
+  )
+}
+
+/**
+ * Server rendering (experimental): an app whose `ssr` is no boolean, an app with `ssr: true` whose source imports
+ * another app (`navigator:*`, which its server build refuses) (✖); an app of the dist dir built before its config said
+ * `ssr: true`, so without a server module (▲). Skipped when no app has `ssr: true`
+ */
+export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
+  const dir = relative(context, context.distRoot)
+  const configProblems: string[] = []
+  const importProblems: string[] = []
+  const rendered: DoctorApp[] = []
+  for (const app of context.apps) {
+    const problem = ssrConfigProblem(app.config?.ssr)
+    if (problem) configProblems.push(M.SSR_CONFIG_PROBLEM(app.folder, app.configFile, problem))
+    else if (app.config?.ssr === true) rendered.push(app)
+  }
+  for (const app of rendered) {
+    if (!app.navigator) continue
+    for (const found of await navigatorImports(app.root, path.join(app.root, app.navigator))) {
+      importProblems.push(M.SSR_NAVIGATOR_IMPORT(app.name, `${app.folder}/${found.file}`, found.source))
+    }
+  }
+
+  const manifests = rendered.length > 0 && fs.existsSync(context.distRoot) ? readAppManifests(context.distRoot) : []
+  const built = rendered.flatMap((app) => manifests.filter((manifest) => manifest.name === app.name && manifest.entry))
+  const unbuilt = built.filter((manifest) => !manifest.ssr).map((manifest) => manifest.name)
+
+  // A failure still names the apps built before their ssr: true, and each fix says what it is for
+  if (configProblems.length > 0 || importProblems.length > 0) {
+    const details = [...configProblems, ...importProblems, ...(unbuilt.length > 0 ? [M.SSR_UNBUILT(dir, unbuilt)] : [])]
+    const fixes = [
+      ...(configProblems.length > 0 ? [M.SSR_CONFIG_FIX] : []),
+      ...(importProblems.length > 0 ? [M.SSR_IMPORT_FIX] : []),
+      ...(unbuilt.length > 0 ? [M.SSR_UNBUILT_FIX(unbuilt)] : []),
+    ]
+    const fix = fixes.join('; ')
+    return check('ssr', 'build', 'fail', M.SSR_PROBLEMS, details, fix.charAt(0).toUpperCase() + fix.slice(1))
+  }
+  if (rendered.length === 0) return check('ssr', 'build', 'skip', M.SSR_NONE)
+  if (unbuilt.length > 0) {
+    return check('ssr', 'build', 'warn', M.SSR_UNBUILT(dir, unbuilt), [], M.SSR_UNBUILT_FIX(unbuilt))
+  }
+  return check(
+    'ssr',
+    'build',
+    'ok',
+    M.SSR_OK(
+      rendered.map((app) => app.name),
+      dir,
+      built.length,
     ),
   )
 }
@@ -750,6 +806,7 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
       importMapCheck(context),
       islandCheck(context),
       cargoCheck(context),
+      await ssrCheck(context),
       releasesCheck(context),
       exportsCheck(context),
     ],

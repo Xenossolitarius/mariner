@@ -1,0 +1,121 @@
+import { createCargoCache, type CargoLoader } from '../serve/cargo-cache'
+import type { MarinerFiles } from '../serve/files'
+import { onDisk } from '../serve/on-disk'
+import { createStateCache, loadServeState, servedCargoFiles } from '../serve/state'
+import type { CanaryConfig } from '../releases/types'
+import {
+  createRenderService,
+  type RenderIslandsInput,
+  type RenderIslandsResult,
+  type RenderStreamOptions,
+  type ServerModuleLoader,
+  type ServiceCargoRun,
+} from './service'
+import type { RenderStreamPart } from './stream'
+
+// `createMarinerRenderer` (server rendering, experimental): the render service in your own server's process. A
+// backend renders its page, asks for its islands' HTML in one call per page view, and puts it in. Over a dist dir
+// on disk (Node's parts loaded with a dynamic import on first use, as `createMarinerHandler` does), or over `files`
+// with the cargo and server module loaders (no Node)
+
+export type MarinerRendererOptions = {
+  /**
+   * Where `sail build` wrote, on disk (default `dist`): `{dist}/{rootBase}` read through `node:fs`, each built cargo
+   * and server module imported with `import()`
+   */
+  dist?: string
+  /** Or the files from elsewhere: `{dist}/{rootBase}` as `MarinerFiles`. Give `serverModules` (and `cargo`) with them */
+  files?: MarinerFiles
+  /** How a built cargo (`cargo.mjs`) is imported, with `files` (none: runtime and inline cargo is `null`) */
+  cargo?: CargoLoader
+  /** How a server module (`{app}/server-[hash].mjs`) is imported, with `files` */
+  serverModules?: ServerModuleLoader
+  /** The URL path the dir is served under (`sail build --rootBase`); default none */
+  rootBase?: string
+  /**
+   * The origin the browser loads the dir from (`https://cdn.example.com`, no path): the islands' `src`, the head's
+   * URLs and the server modules' asset URLs are on it. None: root-relative URLs (the page's own origin)
+   */
+  origin?: string
+  /** Overrides: the forwarded `mariner-release` header and `mariner_release` cookie pick releases. Off by default */
+  overrides?: boolean
+  /** With overrides on, only values signed with this secret (`SAIL_OVERRIDE_SECRET`) */
+  overrideSecret?: string
+  /** Canaries, by app, in place of the dir's `canary.json` (as `createMarinerHandler`'s) */
+  canary?: Record<string, CanaryConfig | null>
+  /** How long what it read of the dir is used before it reads it again, in ms. Default 1000 */
+  releaseTtl?: number
+  /** How long a call may take, in ms (default 3000): past it, the islands not rendered keep their fallbacks */
+  timeout?: number
+  /** Each cargo run (an app, its data, how long it took, its error) */
+  onCargoRun?: (app: string, run: ServiceCargoRun) => void
+}
+
+export type MarinerRenderer = {
+  /**
+   * Renders one page view's islands: their HTML and attributes, the head part, a `context` for the next call of the
+   * same page view, the page's `Cache-Control` and the cookies to set. Never rejects for what an app does (an
+   * island that could not render says why and keeps its fallback); a bad input throws a `TypeError`
+   */
+  renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
+  /**
+   * The same call streamed (a streamed page, experimental): first `{ type: 'start', head }` (each app's stylesheets
+   * and pinned module preloaded, before any render: for the page's `<head>`), then each app's part as it finishes,
+   * `{ type: 'app', app, islands, head, markup }` (its head without the stylesheets; `markup`: what a page streamed in
+   * any order appends, `streamedMarkup`; in order, `inOrderMarkup` per island), then `{ type: 'end', context,
+   * cacheControl, cookies }`. Every island needs its `id` (a `TypeError` here otherwise); leaving the loop early, or
+   * `signal`'s abort, cancels the renders still running
+   */
+  renderIslandsStream: (
+    input: RenderIslandsInput,
+    options?: RenderStreamOptions,
+  ) => AsyncIterableIterator<RenderStreamPart>
+  /** Forgets the server modules it imported */
+  close: () => void
+}
+
+/** Runtime and inline cargo without a loader: `null` (the run says why) */
+const noCargo: CargoLoader = () => Promise.reject(new Error('the renderer was given files without a cargo loader'))
+
+/**
+ * The render service over a built dist dir (server rendering, experimental): each app's release chosen once per
+ * page view as `sail serve` chooses it (an override, a canary by the seed cookie, the live one), its cargo run once,
+ * every island rendered by that release's server module in one render scope, each island's `src` pinned to that
+ * release
+ */
+export const createMarinerRenderer = (options: MarinerRendererOptions = {}): MarinerRenderer => {
+  const rootBase = options.rootBase ?? ''
+  if (options.files && !options.serverModules) {
+    throw new TypeError('[mariner] createMarinerRenderer with files needs serverModules: how to import a server module')
+  }
+  const disk = options.files ? null : onDisk(options.dist ?? 'dist', rootBase)
+  const files = options.files ?? disk!.files
+  const cargo = options.files ? (options.cargo ?? noCargo) : disk!.cargo
+  const caches = { live: createCargoCache(cargo, 256), releases: createCargoCache(cargo, 32) }
+  const state = createStateCache(async () => {
+    const read = await loadServeState(files, options.canary)
+    // Only the cargo files the dir still has stay
+    const kept = servedCargoFiles(read)
+    caches.live.keep(kept.live)
+    caches.releases.keep(kept.releases)
+    return read
+  }, options.releaseTtl)
+  const service = createRenderService({
+    files,
+    state: state.get,
+    cargo,
+    cargoCaches: caches,
+    serverModules: options.serverModules ?? disk!.serverModules,
+    rootBase,
+    ...(options.origin !== undefined && { origin: options.origin }),
+    ...(options.overrides !== undefined && { overrides: options.overrides }),
+    ...(options.overrideSecret !== undefined && { overrideSecret: options.overrideSecret }),
+    ...(options.timeout !== undefined && { timeout: options.timeout }),
+    ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
+  })
+  return {
+    renderIslands: service.renderIslands,
+    renderIslandsStream: service.renderIslandsStream,
+    close: service.close,
+  }
+}

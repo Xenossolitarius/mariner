@@ -85,6 +85,7 @@ const answers = (overrides: Partial<CreateAnswers> = {}): CreateAnswers => ({
   fleet: { kind: 'none' },
   shared: [],
   cargo: false,
+  ssr: false,
   ...overrides,
 })
 
@@ -158,6 +159,9 @@ describe('answersFromFlags', () => {
       name: 'b',
       mode: 'isolated',
     })
+    expect(answersFromFlags('x', { framework: 'react', ssr: true }, context())).toMatchObject({ ssr: true })
+    // The framework asked later: Vue or React only
+    expect(answersFromFlags('x', { ssr: true }, context())).toEqual({ name: 'x', ssr: true })
   })
 
   it('fails on a wrong one before anything is asked, with what to do', () => {
@@ -187,6 +191,10 @@ describe('answersFromFlags', () => {
     expect(cliError(() => answersFromFlags('x', { fleet: 'web' }, context())).hint).toMatch(
       /^Fix fleet.config.json first/,
     )
+    // A plain navigator writes its own render(): no template for it
+    const vanilla = cliError(() => answersFromFlags('x', { framework: 'vanilla', ssr: true }, context()))
+    expect(vanilla.message).toMatch(/^--ssr is for Vue and React apps: a plain navigator renders on the server/)
+    expect(vanilla.hint).toBe('Pass --framework vue or --framework react with --ssr, or leave --ssr out')
   })
 })
 
@@ -222,13 +230,22 @@ describe('askAnswers', () => {
       .mockResolvedValueOnce('shared')
     vi.mocked(clack.text).mockResolvedValueOnce('widgets')
     vi.mocked(clack.multiselect).mockResolvedValueOnce(['vue', 'pinia'])
-    vi.mocked(clack.confirm).mockResolvedValueOnce(true)
+    vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true)
 
     const asked = await askAnswers(session(), {}, context())
 
     expect(asked).toEqual(
-      answers({ fleet: { kind: 'new', name: 'widgets', mode: 'shared' }, shared: ['vue', 'pinia'], cargo: true }),
+      answers({
+        fleet: { kind: 'new', name: 'widgets', mode: 'shared' },
+        shared: ['vue', 'pinia'],
+        cargo: true,
+        ssr: true,
+      }),
     )
+    expect(vi.mocked(clack.confirm).mock.calls.map(([options]) => options.message)).toEqual([
+      'Add a cargo (server data for useCargo())?',
+      'Render on the server (ssr: true, experimental)?',
+    ])
     const [name, dir, fleetName] = vi.mocked(clack.text).mock.calls.map(([options]) => options)
     // The prompts' checks are functions (clack also takes a schema)
     const check = (options: clack.TextOptions) => options.validate as (value: string | undefined) => unknown
@@ -247,6 +264,18 @@ describe('askAnswers', () => {
       'vue',
       'pinia',
     ])
+  })
+
+  it('--ssr: offers Vue and React only, and does not ask about server rendering again', async () => {
+    vi.mocked(clack.select).mockResolvedValueOnce('react').mockResolvedValueOnce('')
+    vi.mocked(clack.multiselect).mockResolvedValueOnce([])
+    vi.mocked(clack.confirm).mockResolvedValueOnce(false)
+
+    const asked = await askAnswers(session(), { name: 'w', language: 'ts', dir: at('w'), ssr: true }, context())
+
+    expect(asked).toEqual(answers({ name: 'w', dir: at('w'), framework: 'react', ssr: true }))
+    expect(vi.mocked(clack.select).mock.calls[0][0].options.map((option) => option.value)).toEqual(['vue', 'react'])
+    expect(clack.confirm).toHaveBeenCalledTimes(1)
   })
 
   it('asks only what is missing, and nothing to share for vanilla', async () => {
@@ -324,6 +353,14 @@ describe('createArgs', () => {
       '--cargo',
       '--dir',
       'apps/new-app',
+      '--yes',
+    ])
+    expect(createArgs(answers({ framework: 'react', ssr: true }), context())).toEqual([
+      'create',
+      'new-app',
+      '--framework',
+      'react',
+      '--ssr',
       '--yes',
     ])
     expect(createArgs(answers({ fleet: { kind: 'join', name: 'web' } }), context())).toContain('--fleet')
@@ -443,6 +480,17 @@ describe('create', () => {
     // Nothing asked: nothing remembered, no frame to close
     expect(saveChoices).not.toHaveBeenCalled()
     expect(ui.outro).not.toHaveBeenCalled()
+  })
+
+  it('--ssr: says the app renders on the server, and where it shows', async () => {
+    const output = await run('new-app', { framework: 'vue', ssr: true })
+
+    expect(output.split('\n')).toEqual([
+      'Created playground/new-app (Vue · TypeScript · server-rendered): package.json, mariner.config.ts, navigator.ts, src/App.vue, tsconfig.json, src/vite-env.d.ts, golar.config.ts',
+      "ssr: true (experimental): sail dev's preview page renders it on the server; sail build writes its server module",
+      'Next: pnpm install, then sail dev -n new-app',
+    ])
+    expect(fs.readFileSync(at('playground', 'new-app', 'mariner.config.ts'), 'utf-8')).toContain('  ssr: true,')
   })
 
   it('fails without a name or a framework, writing nothing', async () => {

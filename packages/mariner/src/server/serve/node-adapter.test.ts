@@ -12,7 +12,7 @@ import { createServeServer } from './serve'
 type Answer = { status: number; raw: string[]; headers: http.IncomingHttpHeaders; body: string }
 
 /** One request, the path sent as it is (no URL normalized on the way): status, raw headers, body */
-const call = (port: number, pathname: string, options: http.RequestOptions = {}) =>
+const call = (port: number, pathname: string, options: http.RequestOptions = {}, body?: string | Buffer) =>
   new Promise<Answer>((resolve, reject) => {
     const req = http.request({ port, host: '127.0.0.1', path: pathname, ...options }, (res) => {
       const chunks: Buffer[] = []
@@ -27,7 +27,7 @@ const call = (port: number, pathname: string, options: http.RequestOptions = {})
       )
     })
     req.on('error', reject)
-    req.end()
+    req.end(body)
   })
 
 const listen = async (server: http.Server) => {
@@ -84,6 +84,19 @@ describe('toNodeListener', () => {
       })
       return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
     }
+    if (pathname === '/echo') {
+      const text = await request.text()
+      return new Response(`${request.method} ${text.length} ${text.slice(0, 20)}`, {
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    }
+    if (pathname === '/limited') {
+      // Reads the first chunk only, then refuses the rest (as the render endpoint does past its limit)
+      const reader = request.body!.getReader()
+      await reader.read()
+      await reader.cancel()
+      return new Response('too large', { status: 413 })
+    }
     if (pathname === '/not-modified') return new Response(null, { status: 304, headers: { ETag: '"abc"' } })
     if (pathname === '/throws') throw new Error('boom')
     return new Response('body', { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-cache' } })
@@ -128,6 +141,30 @@ describe('toNodeListener', () => {
     expect(seen!.url).toBe('http://example.test:8080/plain?x=1')
     expect(seen!.headers.get('cookie')).toBe('a=1')
     expect(seen!.headers.get('x-custom')).toBe('yes')
+  })
+
+  it('passes a POST body through as a stream the handler reads, and none for GET', async () => {
+    expect((await call(port, '/echo', { method: 'POST' }, '{"islands":[]}')).body).toBe('POST 14 {"islands":[]}')
+    // A body larger than a socket read, in chunks
+    const large = 'x'.repeat(3 * 1024 * 1024)
+    expect((await call(port, '/echo', { method: 'POST' }, large)).body).toBe(`POST ${large.length} ${'x'.repeat(20)}`)
+    expect((await call(port, '/echo', { method: 'PUT' }, 'put')).body).toBe('PUT 3 put')
+    expect((await call(port, '/echo', { method: 'POST' })).body).toBe('POST 0 ')
+    expect((await call(port, '/echo')).body).toBe('GET 0 ')
+    expect(seen!.body).toBeNull()
+  })
+
+  it('lets a body the handler stops reading flow away, and the connection goes on', async () => {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    try {
+      const refused = await call(port, '/limited', { method: 'POST', agent }, 'y'.repeat(4 * 1024 * 1024))
+      expect(refused.status).toBe(413)
+      expect(refused.body).toBe('too large')
+      const next = await call(port, '/echo', { method: 'POST', agent }, 'after')
+      expect(next.body).toBe('POST 5 after')
+    } finally {
+      agent.destroy()
+    }
   })
 
   it('cancels the body when the client goes away', async () => {

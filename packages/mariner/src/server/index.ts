@@ -1,18 +1,22 @@
 // `mariner-fe/server`: Mariner's serve handler, the one `sail serve` runs, for your own server. A fetch handler
 // (`(Request) => Promise<Response>`) for Node, Deno, Bun and Workers, over a dist dir on disk, bundled files or
-// a static host it reads over fetch (`origin`: at the edge), and a node:http adapter. No CLI code, and nothing
-// of Node is imported until a dist dir on disk (`dist`) or the preview pages are used
+// a static host it reads over fetch (`origin`: at the edge), a node:http adapter, and the render service
+// (`createMarinerRenderer`, and the handler's `render` endpoint: experimental). No CLI code, and nothing of Node is
+// imported until a dist dir on disk (`dist`), the preview pages or a render (`runRender`: AsyncLocalStorage) are used
 
 export { createMarinerHandler } from './serve/mariner-handler'
 export {
   CACHE_IMMUTABLE,
   CACHE_REVALIDATE,
+  RENDER_MAX_BODY,
+  RENDER_MAX_ISLANDS,
   VARY_RELEASE,
   type MarinerCacheKey,
   type MarinerHandler,
   type MarinerHandlerContext,
   type MarinerHandlerOptions,
   type MarinerPreviewOptions,
+  type MarinerRenderOptions,
 } from './serve/handler'
 export { bundledFiles, type BundledFile, type MarinerFileInfo, type MarinerFiles } from './serve/files'
 export { remoteFiles, type MarinerOrigin, type RemoteFilesOptions } from './serve/remote-files'
@@ -21,3 +25,43 @@ export { toNodeListener, type FetchHandler } from './serve/node-adapter'
 export type { CanaryConfig } from './releases/types'
 /** `releaseIndex: true`: what `/{rootBase}/_mariner/releases` answers */
 export type { IndexedApp, IndexedManifest, ReleaseIndexAnswer } from './serve/release-index'
+/** Server rendering (experimental): the page view an app's server module renders (`server-[hash].mjs`) */
+export {
+  renderIsland,
+  renderScope,
+  runRender,
+  setRenderOrigin,
+  type PageIsland,
+  type PagePinia,
+  type RenderGlobal,
+  type RenderScope,
+} from './render/scope'
+/**
+ * Server rendering (experimental): Lighthouse and Helm per page view, installed before the first server module is
+ * imported; each app's routes prepared in a page view (`prepareRoutes`: its loaders, before its islands render) and an
+ * island's redirect (`renderRedirect`)
+ */
+export { installServerRuntimes, prepareRoutes, renderRedirect } from './render/runtimes'
+export type { PrepareRoutesOptions } from './render/helm-runtime'
+/** Server rendering (experimental): the render service in your server's process, over a built dist dir */
+export { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from './render/renderer'
+/**
+ * Server rendering (experimental): a microfrontend's result as a page streamed in any order appends it, and one island
+ * of a page streamed in order
+ */
+export { inOrderMarkup, type InOrderIsland, streamedMarkup } from './render/page'
+export type { RenderedApp } from './render/call'
+/** Server rendering (experimental): a streamed call's parts (`renderIslandsStream`, the endpoint's NDJSON lines) */
+export type { RenderStreamApp, RenderStreamEnd, RenderStreamPart, RenderStreamStart } from './render/stream'
+export {
+  RENDER_SERVICE_TIMEOUT,
+  type RenderedIsland,
+  type RenderIslandInput,
+  type RenderIslandsInput,
+  type RenderIslandsResult,
+  type RenderRequestInfo,
+  type RenderStreamOptions,
+  type ServerModule,
+  type ServerModuleLoader,
+  type ServiceCargoRun,
+} from './render/service'

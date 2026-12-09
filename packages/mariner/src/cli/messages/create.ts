@@ -47,6 +47,9 @@ export const SHARED_QUESTION = 'Share dependencies by URL? (space selects; none:
 
 export const CARGO_QUESTION = 'Add a cargo (server data for useCargo())?'
 
+/** Vue and React only: a plain navigator writes its own render() */
+export const SSR_QUESTION = 'Render on the server (ssr: true, experimental)?'
+
 // Problems with an answer
 
 export const INVALID_NAME =
@@ -94,6 +97,11 @@ export const FLEET_CONFIG_HINT = 'Fix fleet.config.json first (sail doctor shows
 
 export const SHARED_HINT = 'Name packages: --shared vue,pinia'
 
+export const SSR_VANILLA =
+  '--ssr is for Vue and React apps: a plain navigator renders on the server with a render() of its own (defineNavigator), which no template can write for it'
+
+export const SSR_HINT = 'Pass --framework vue or --framework react with --ssr, or leave --ssr out'
+
 export const CREATE_FAILED = (message: string) => `Could not create the app: ${message}`
 
 export const CREATE_FAILED_HINT = 'Nothing was left behind: every file it wrote is removed again'
@@ -103,15 +111,20 @@ export const CREATE_FAILED_HINT = 'Nothing was left behind: every file it wrote 
 const FRAMEWORK_NAMES = { vue: 'Vue', react: 'React', vanilla: 'Vanilla' } as const
 const LANGUAGE_NAMES = { ts: 'TypeScript', js: 'JavaScript' } as const
 
-/** `Vue · TypeScript` */
-export const KIND = (framework: keyof typeof FRAMEWORK_NAMES, language: keyof typeof LANGUAGE_NAMES) =>
-  `${FRAMEWORK_NAMES[framework]} · ${LANGUAGE_NAMES[language]}`
+/** `Vue · TypeScript`, `· server-rendered` with `ssr: true` */
+export const KIND = (framework: keyof typeof FRAMEWORK_NAMES, language: keyof typeof LANGUAGE_NAMES, ssr = false) =>
+  `${FRAMEWORK_NAMES[framework]} · ${LANGUAGE_NAMES[language]}${ssr ? ' · server-rendered' : ''}`
 
 export const CREATED = (
   folder: string,
   framework: keyof typeof FRAMEWORK_NAMES,
   language: keyof typeof LANGUAGE_NAMES,
-) => `Created ${folder} ${style('dim', `(${KIND(framework, language)})`)}`
+  ssr = false,
+) => `Created ${folder} ${style('dim', `(${KIND(framework, language, ssr)})`)}`
+
+/** In the summary of an app made with `ssr: true` (server rendering): where it shows */
+export const SSR_CREATED =
+  "ssr: true (experimental): sail dev's preview page renders it on the server; sail build writes its server module"
 
 /** What happened to fleet.config.json */
 export const FLEET_JOINED = (app: string, fleet: string) => `fleet.config.json: ${app} joins ${fleet}`
@@ -132,6 +145,8 @@ export type CreatedSummary = {
   kind: string
   files: string[]
   fleet?: string
+  /** Made with `ssr: true` (server rendering): a line says where it shows */
+  ssr?: boolean
   /** What to run next: install, then the dev server */
   next: string[]
   /** The command line that does the same without prompts, when something was asked */
@@ -139,11 +154,12 @@ export type CreatedSummary = {
 }
 
 /** The app is written: its files, the fleet change, what to run next (a box in a terminal, plain lines otherwise) */
-export const CREATED_SUMMARY = ({ name, folder, kind, files, fleet, next, line }: CreatedSummary) => {
+export const CREATED_SUMMARY = ({ name, folder, kind, files, fleet, ssr, next, line }: CreatedSummary) => {
   if (!isInteractive()) {
     return [
       `Created ${folder} (${kind}): ${files.join(', ')}`,
       ...(fleet ? [fleet] : []),
+      ...(ssr ? [SSR_CREATED] : []),
       `Next: ${next.join(', then ')}`,
       ...(line ? [`Without prompts: ${line}`] : []),
     ].join('\n')
@@ -152,6 +168,7 @@ export const CREATED_SUMMARY = ({ name, folder, kind, files, fleet, next, line }
     style('bold', folder),
     ...files.map((file) => `  ${style('green', '+')} ${file}`),
     ...(fleet ? ['', style('dim', fleet)] : []),
+    ...(ssr ? ['', style('dim', SSR_CREATED)] : []),
     '',
     style('dim', 'Next:'),
     ...next.map((command) => `  ${style('cyan', command)}`),

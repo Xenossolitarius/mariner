@@ -44,6 +44,9 @@ import {
   NOT_IN_WORKSPACE,
   SHARED_HINT,
   SHARED_QUESTION,
+  SSR_HINT,
+  SSR_QUESTION,
+  SSR_VANILLA,
 } from '../messages/create'
 import { saveChoices, readChoices } from '../prompt/choices'
 import { formatCommandLine } from '../prompt/command-line'
@@ -91,6 +94,7 @@ export type CreateOptions = {
   fleetMode?: FleetMode
   shared?: string[]
   cargo?: true
+  ssr?: true
   dir?: string
   yes?: true
 }
@@ -163,6 +167,10 @@ export const answersFromFlags = (
     given.shared = options.shared
   }
   if (options.cargo) given.cargo = true
+  if (options.ssr) {
+    if (options.framework === 'vanilla') throw new CliError(SSR_VANILLA, SSR_HINT)
+    given.ssr = true
+  }
   return given
 }
 
@@ -186,6 +194,7 @@ export const defaultAnswers = (given: Partial<CreateAnswers>, context: CreateCon
     fleet: given.fleet ?? { kind: 'none' },
     shared: given.shared ?? [],
     cargo: given.cargo ?? false,
+    ssr: given.ssr ?? false,
   }
 }
 
@@ -266,13 +275,16 @@ export const askAnswers = async (
       })
       return path.resolve(cwd, answer.trim() || fallback)
     },
-    framework: async () =>
-      given.framework ??
-      session.select<Framework>({
+    framework: async () => {
+      if (given.framework) return given.framework
+      // --ssr: Vue and React only (a plain navigator writes its own render())
+      const options = FRAMEWORK_OPTIONS.filter((option) => !given.ssr || option.value !== 'vanilla')
+      return session.select<Framework>({
         message: FRAMEWORK_QUESTION,
-        options: [...FRAMEWORK_OPTIONS],
-        initialValue: remembered(session.remembered.framework, FRAMEWORK_OPTIONS) ?? 'vue',
-      }),
+        options: [...options],
+        initialValue: remembered(session.remembered.framework, options) ?? 'vue',
+      })
+    },
     language: async () =>
       given.language ??
       session.select<Language>({
@@ -292,6 +304,9 @@ export const askAnswers = async (
       })
     },
     cargo: async () => given.cargo ?? session.confirm({ message: CARGO_QUESTION, initialValue: false }),
+    ssr: async ({ results }) =>
+      given.ssr ??
+      (results.framework === 'vanilla' ? false : session.confirm({ message: SSR_QUESTION, initialValue: false })),
   })
 }
 
@@ -341,6 +356,7 @@ export const createArgs = (answers: CreateAnswers, context: CreateContext) => {
   }
   if (answers.shared.length > 0) args.push('--shared', answers.shared.join(','))
   if (answers.cargo) args.push('--cargo')
+  if (answers.ssr) args.push('--ssr')
   if (answers.dir !== defaultDir(context, answers.name)) args.push('--dir', relativeDir(context.cwd, answers.dir))
   args.push('--yes')
   return args
@@ -430,14 +446,15 @@ export const create = async (name: string | undefined, options: CreateOptions, c
   if (session.asked) saveChoices(session.command, { framework: answers.framework, language: answers.language })
 
   // In a terminal the frame closes, then a box; plain lines otherwise (the first one says what was created)
-  if (isInteractive()) ui.outro(CREATED(folder, answers.framework, answers.language))
+  if (isInteractive()) ui.outro(CREATED(folder, answers.framework, answers.language, answers.ssr))
   console.log(
     CREATED_SUMMARY({
       name: answers.name,
       folder,
-      kind: KIND(answers.framework, answers.language),
+      kind: KIND(answers.framework, answers.language, answers.ssr),
       files: created.files,
       fleet: created.fleet,
+      ssr: answers.ssr,
       next: steps,
       // Once, at the end: from the guided flow too (it asked nothing of create's)
       line: session.asked || fromGuidedFlow() ? formatCommandLine(createArgs(answers, context)) : undefined,

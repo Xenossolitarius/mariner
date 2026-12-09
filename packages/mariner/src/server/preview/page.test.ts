@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { previewHead, renderIsland, renderPreviewPage, renderUnknownApps, templateNonce } from './page'
+import {
+  MAX_INSTANCES,
+  previewHead,
+  previewIslands,
+  renderIsland,
+  renderPreviewPage,
+  renderUnknownApps,
+  templateNonce,
+} from './page'
 
 /** escapeHtml's character references back to text */
 const unescape = (html: string) => html.replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
@@ -157,5 +165,44 @@ describe('renderUnknownApps', () => {
       'Preview <a href="/_preview/app1">app1</a>, <a href="/_preview/app2">app2</a>, or <a href="/_preview">all of them</a>.',
     )
     expect(renderUnknownApps('', ['nope'], [])).toContain('No app is running.')
+  })
+})
+
+describe('previewIslands', () => {
+  it('gives each app its islands, numbered from 1: one, or ?instances= (1 to 8)', () => {
+    expect(previewIslands(['a', 'b'])).toEqual([
+      { id: 'mariner-preview-a-1', name: 'a', props: {} },
+      { id: 'mariner-preview-b-1', name: 'b', props: {} },
+    ])
+    expect(previewIslands(['a'], 3).map((island) => island.id)).toEqual([
+      'mariner-preview-a-1',
+      'mariner-preview-a-2',
+      'mariner-preview-a-3',
+    ])
+    expect(previewIslands(['a'], 0)).toHaveLength(1)
+    expect(previewIslands(['a'], Number.NaN)).toHaveLength(1)
+    expect(previewIslands(['a'], 99)).toHaveLength(MAX_INSTANCES)
+  })
+})
+
+describe('renderPreviewPage — server rendering', () => {
+  it("takes the islands, more of <head> after the preview's scripts, and the panel's ssr settings", () => {
+    const islands = [{ id: 'x-1', name: 'app1', props: {}, attributes: { ssr: '' } }]
+    const { html } = renderPreviewPage({
+      root: '',
+      apps: ['app1'],
+      available: ['app1'],
+      mode: 'dev',
+      importMap: true,
+      islands,
+      content: () => '<b>server</b>',
+      head: '<link rel="stylesheet" href="/a.css">',
+      ssr: { on: true, apps: ['app1'], renders: { 'x-1': { ms: 3 } } },
+    })
+    expect(html).toContain(
+      '<mariner-island id="x-1" name="app1" data-mariner-preview="app1" ssr><b>server</b></mariner-island>',
+    )
+    expect(html.indexOf('<link rel="stylesheet" href="/a.css">')).toBeGreaterThan(html.indexOf('mariner-island.js'))
+    expect(html).toContain('&#34;ssr&#34;:{&#34;on&#34;:true')
   })
 })

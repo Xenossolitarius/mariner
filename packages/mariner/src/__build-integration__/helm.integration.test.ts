@@ -245,7 +245,19 @@ describe('Helm in a build', () => {
     for (const app of ROUTING) {
       expect(codeOf(app), app).toContain(hashed)
       expect(manifestOf(app).pins).toMatchObject({ [`/${ROOT_BASE}/_shared/${CORE}/helm.js`]: hashed })
-      expect(manifestOf(app).shared[CORE].specifiers, app).toEqual(['mariner-fe/helm'])
+      // React Router's history reads the server's hydration data (`serverValue`) from Lighthouse's pinned module: the
+      // one Helm's core imports, one graph
+      expect(manifestOf(app).shared[CORE].specifiers, app).toEqual(
+        app === 'rr-app' ? ['mariner-fe/helm', 'mariner-fe/lighthouse'] : ['mariner-fe/helm'],
+      )
+      if (app === 'rr-app') {
+        expect(manifestOf(app).pins).toMatchObject({
+          [`/${ROOT_BASE}/_shared/${CORE}/lighthouse.js`]: `/${ROOT_BASE}/_shared/${pkg.entries['mariner-fe/lighthouse']}`,
+        })
+        expect(imported.map((url) => path.posix.basename(url))).toContain(
+          path.posix.basename(pkg.entries['mariner-fe/lighthouse']!),
+        )
+      }
     }
     expect(codeOf('js-app')).not.toContain('_shared')
     expect(manifestOf('js-app').shared).toEqual({})

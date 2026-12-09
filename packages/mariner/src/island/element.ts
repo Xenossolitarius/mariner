@@ -1,5 +1,6 @@
 // The <mariner-island> element. This file and index.ts are built into one browser module with no
 // imports (`dist/island/index.mjs`, served as `mariner-island.js`): import types only, nothing at runtime
+import type { LighthouseRuntime } from '../lighthouse/types'
 import type { AnyProps, MarinerPage, MountedNavigator } from '../navigator/types'
 
 /** The element's tag */
@@ -10,19 +11,32 @@ export type IslandLoading = 'eager' | 'visible' | 'idle'
 
 /**
  * What `mariner-island:mount` and `mariner-island:error` carry: the island's `name` and its navigator URL, and
- * the release the app runs when the page's import map knows it (`window.__MARINER__.releases`)
+ * the release the app runs when the page's import map knows it (`window.__MARINER__.releases`). `hydrated`
+ * (server rendering, experimental; `mariner-island:mount` only): the app started on the server's HTML
  */
-export type IslandEventDetail = { name: string; src: string; release?: string }
+export type IslandEventDetail = { name: string; src: string; release?: string; hydrated?: true }
 
 /**
  * Where an island failed: its `props` (the attribute, the script `props-from` names, or its JSON script child)
  * are not a JSON object (or `props-from` names no such script), it has neither `name` nor `src`, the navigator
  * module did not load (or not within `timeout`), it exports no `navigator` with `mount`, `mount`, `update` or
- * `unmount` threw, or the app failed later (`render`: what the adapters report as `mariner:error`)
+ * `unmount` threw, or the app failed later (`render`: what the adapters report as `mariner:error`). `hydrate`
+ * (server rendering, experimental): starting the app on the server's HTML failed, and the island shows that
+ * HTML again; with `info: 'mismatch'` the HTML did not match, the framework fixed it, and the app runs
  */
-export type IslandErrorPhase = 'props' | 'src' | 'import' | 'navigator' | 'mount' | 'render' | 'update' | 'unmount'
+export type IslandErrorPhase =
+  | 'props'
+  | 'src'
+  | 'import'
+  | 'navigator'
+  | 'mount'
+  | 'hydrate'
+  | 'render'
+  | 'update'
+  | 'unmount'
 
-export type IslandErrorDetail = IslandEventDetail & { phase: IslandErrorPhase; error: unknown }
+/** An error's detail: the island's, where it failed, the error, and what the adapter said of it (`info`) */
+export type IslandErrorDetail = IslandEventDetail & { phase: IslandErrorPhase; error: unknown; info?: string }
 
 declare global {
   /**
@@ -47,8 +61,14 @@ declare global {
 /** The props of the app named `Name`, as `MarinerIslands` types them; any object for a name it does not have */
 export type IslandProps<Name extends string> = Name extends keyof MarinerIslands ? MarinerIslands[Name] : AnyProps
 
-/** A navigator as the island finds it: v2 returns its mounted instance, a hand-written v1 one nothing */
-type LoadedNavigator = { mount(target: Element, props?: AnyProps): unknown }
+/**
+ * A navigator as the island finds it: v2 returns its mounted instance, a hand-written v1 one nothing; `hydrate`
+ * when it can start on the server's HTML (server rendering)
+ */
+type LoadedNavigator = {
+  mount(target: Element, props?: AnyProps): unknown
+  hydrate?(target: Element, props?: AnyProps): unknown
+}
 
 let configuredBase: string | undefined
 
@@ -185,11 +205,12 @@ const pageNonce = (own: HTMLScriptElement | undefined) => {
  * An app with runtime cargo (the import map notes it, `window.__MARINER__.cargo`): its `cargo-data.js` loads
  * with its navigator, not after it. A module preload with the credentials mode of this module's own script, as
  * the navigator's import of it will have, so that import reuses the module the preload fetched, and the page's
- * nonce
+ * nonce. Not when the page embeds the app's cargo (server rendering): an `ssr` app's code reads that instead
  */
 const preloadCargo = (app: string, url: string) => {
   const href = new URL('cargo-data.js', url).href
   if (page()?.cargo?.[app] !== 'runtime' || preloaded.has(href)) return
+  if (document.querySelector(`script[data-mariner=cargo][data-app="${app}"]`)) return
   preloaded.add(href)
   const link = document.createElement('link')
   const script = [...document.scripts].find((one) => one.src === moduleUrl)
@@ -263,14 +284,20 @@ export const parseProps = (json: string | null): AnyProps => {
   return value as AnyProps
 }
 
+/** A `<script type="application/json">`: data a template wrote, never part of what an app renders */
+const isJsonScript = (node: Node): node is HTMLScriptElement =>
+  (node as Element).localName === 'script' && (node as HTMLScriptElement).type.toLowerCase() === 'application/json'
+
 /**
  * A child holding the island's props as a template writes them: `<script type="application/json">` (one whose
  * `data-mariner` names another use, such as `cargo`, is not props)
  */
 const isPropsScript = (node: Node): node is HTMLScriptElement =>
-  (node as Element).localName === 'script' &&
-  (node as HTMLScriptElement).type.toLowerCase() === 'application/json' &&
-  ((node as HTMLElement).dataset.mariner ?? 'props') === 'props'
+  isJsonScript(node) && (node.dataset.mariner ?? 'props') === 'props'
+
+/** The element holds HTML to hydrate: a node that is neither blank text nor a JSON script */
+const holdsHtml = (element: Element) =>
+  [...element.childNodes].some((node) => !isJsonScript(node) && (node.nodeType !== 3 || node.textContent!.trim()))
 
 /** Calls `load` once the element is in view; returns how to stop waiting */
 const whenVisible = (element: Element, load: () => void) => {
@@ -297,6 +324,18 @@ const whenIdle = (load: () => void) => {
   return () => clearTimeout(id)
 }
 
+/**
+ * A streamed island's attribute (server rendering, experimental): `stream`, its microfrontend's result still to come
+ * (its children are a fallback); `stream="arriving"`, the result in the page, being swapped in
+ */
+const STREAMED = 'stream'
+
+/**
+ * The islands started while their children may still be coming (the parser adding them; a streamed island's result),
+ * and what begins each once they are complete. A streamed result's marker begins those before it
+ */
+const waiting = new Map<Element, () => void>()
+
 /** Calls `begin` once the document is parsed (the element's children with it); returns how to stop waiting */
 const whenParsed = (begin: () => void) => {
   if (document.readyState !== 'loading') {
@@ -321,11 +360,13 @@ const ElementBase: typeof HTMLElement =
  * together); without that, from a `<script type="application/json">` child, read once before the app mounts.
  * A change to `props` updates the app; a change to `name` or `src` mounts the other app; removing the element
  * unmounts it (moving it within one task does not). `timeout` (ms) gives up on a navigator module that takes
- * longer. It dispatches `mariner-island:mount` once mounted and `mariner-island:error` when anything fails,
+ * longer. With `ssr` (server rendering, experimental) the children are the app's HTML from the server: the first
+ * start hydrates them (the navigator's `hydrate`) instead of mounting over them; a navigator without `hydrate`,
+ * and any later start, mounts with that HTML as the fallback. It dispatches `mariner-island:mount` once mounted and `mariner-island:error` when anything fails,
  * the errors the adapters report (`mariner:error`) included (both bubble)
  */
 export class MarinerIslandElement<Name extends string = string> extends ElementBase {
-  static observedAttributes = ['name', 'src', 'props', 'props-from']
+  static observedAttributes = ['name', 'src', 'props', 'props-from', STREAMED]
 
   #props: AnyProps = {}
   /** The `props` property was set: a props script does not count */
@@ -340,8 +381,13 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   /** Bumped by every stop: a load that finishes after it is dropped */
   #run = 0
   #cancelWait: (() => void) | null = null
-  /** The children the element started with, put back when it loads an app again */
+  /**
+   * The children the element started with, put back when it loads an app again. An `ssr` island's are a copy:
+   * hydrating adopts (and may change) the nodes themselves
+   */
   #fallback: Node[] | null = null
+  /** No app started on the element's content yet, nor another app named: an `ssr` island's HTML is the server's */
+  #pristine = true
   #disconnecting = false
   /** Started, but the `props` attribute was not a JSON object: valid props load the app */
   #blockedByProps = false
@@ -357,13 +403,14 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     this.addEventListener('mariner:error', (event) => {
       const { detail } = event
       if (event.target !== this || detail.phase === 'lighthouse' || detail.phase === 'helm') return
-      const { phase, error } = detail
-      if (phase === 'mount') {
+      const { phase, error, info } = detail
+      // A mismatch is the framework's fix: the app runs on
+      if (phase === 'mount' || (phase === 'hydrate' && info !== 'mismatch')) {
         this.#appFailed = true
         this.#handle = null
       }
       // The adapter logged it (or the app's own error handler had it)
-      this.#report(phase, error, false)
+      this.#report(phase, error, false, info)
     })
   }
 
@@ -411,6 +458,11 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   attributeChangedCallback(attribute: string, previous: string | null, value: string | null) {
     // `props-from` set again, even to the same id, reads the script again (one the page replaced)
     if (previous === value && attribute !== 'props-from') return
+    // A streamed island's result swapped in (or none came by the end of the document): it begins
+    if (attribute === STREAMED) {
+      if (value === null) waiting.get(this)?.()
+      return
+    }
     if (attribute === 'props') {
       // Removed: back to the script `props-from` names, when the island has one
       if (value === null && this.#started && !this.#propsSet && this.hasAttribute('props-from')) this.#readSource()
@@ -425,8 +477,12 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
       }
       return
     }
-    // `name` or `src`: another app. Unmount this one, then load that one
-    if (this.#started) this.#restart()
+    // `name` or `src`: another app (the server's HTML is not its). Unmount this one, then load that one. Not while a
+    // streamed result gives the island its attributes: its own app's, for the HTML that comes with them
+    if (this.#started && !this.hasAttribute(STREAMED)) {
+      this.#pristine = false
+      this.#restart()
+    }
   }
 
   /** Props given to the island itself, the `props` attribute or property: they win over `props-from` and a script */
@@ -491,13 +547,13 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     return release ? { name, src: this.#url, release } : { name, src: this.#url }
   }
 
-  #report(phase: IslandErrorPhase, error: unknown, log = true) {
+  #report(phase: IslandErrorPhase, error: unknown, log = true, info?: string) {
     const detail = this.#detail()
     if (log) console.error(`[mariner-island] ${detail.name || detail.src || '(no name)'}: ${phase} failed`, error)
     this.dispatchEvent(
       new CustomEvent<IslandErrorDetail>('mariner-island:error', {
         bubbles: true,
-        detail: { ...detail, phase, error },
+        detail: { ...detail, phase, error, ...(info && { info }) },
       }),
     )
   }
@@ -505,10 +561,21 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   #start() {
     this.#started = true
     const run = this.#run
-    // Connected while the parser still adds its children: wait for them, they are the fallback
-    const cancel = whenParsed(() => {
+    // Begins once its children are complete: connected while the parser still adds them (they are the fallback), it
+    // waits for the end of the document or a streamed result's marker after it; past it already (a runtime that loaded
+    // late), at once. A streamed island waits for its result (`stream` removed); none by the end of the document: it
+    // mounts over its fallback
+    const begin = () => {
+      if (run !== this.#run || this.hasAttribute(STREAMED) || !waiting.delete(this)) return
+      this.#cancelWait?.()
       this.#cancelWait = null
-      if (run === this.#run) this.#begin(run)
+      this.#begin(run)
+    }
+    waiting.set(this, begin)
+    if (this.nextSibling && !this.hasAttribute(STREAMED)) return begin()
+    const cancel = whenParsed(() => {
+      if (this.getAttribute(STREAMED) === '') this.removeAttribute(STREAMED)
+      begin()
     })
     if (cancel) this.#cancelWait = cancel
   }
@@ -517,9 +584,10 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     const fromSource = !this.#ownProps() && this.hasAttribute('props-from')
     // The children are the fallback; an app loaded before left the element empty: show them again
     if (this.#fallback === null) {
-      this.#fallback = [...this.childNodes]
+      const nodes = [...this.childNodes]
+      this.#fallback = this.hasAttribute('ssr') ? nodes.map((node) => node.cloneNode(true)) : nodes
       // The props a template wrote as a JSON script child, when nothing else gives any
-      const script = this.#fallback.find(isPropsScript)
+      const script = nodes.find(isPropsScript)
       if (script && !this.#ownProps() && !fromSource) this.#take(() => parseProps(script.textContent))
     } else if (!this.hasChildNodes()) this.replaceChildren(...this.#fallback)
     // Props from the script `props-from` names: read (and watched) at every start
@@ -587,18 +655,25 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   }
 
   /**
-   * Starts the app in the element and keeps its handle. Today it always mounts (the app replaces the
-   * fallback). Server rendering (next) branches here: an island marked `ssr` that holds the app's server
-   * HTML calls the navigator's `hydrate(this, props)` instead, which adopts that HTML and returns the same
-   * `{ update, unmount }`; everything after (the handle, `ready`, the event) is shared
+   * Starts the app in the element and keeps its handle: mounts it (the app replaces the fallback), or, for an
+   * `ssr` island still holding the server's HTML whose navigator has `hydrate`, hydrates it (server rendering,
+   * experimental): its JSON scripts (a template's props) go first, so the app finds the HTML it rendered, and
+   * `hydrate(this, props)` adopts that HTML. Everything after (the handle, `ready`, the events) is the same
    */
   #attach(navigator: LoadedNavigator, url: string, run: number) {
     let handle: unknown
     this.#appFailed = false
+    const hydrating =
+      this.#pristine && this.hasAttribute('ssr') && typeof navigator.hydrate === 'function' && holdsHtml(this)
+    this.#pristine = false
+    const phase = hydrating ? 'hydrate' : 'mount'
     try {
-      handle = navigator.mount(this, this.#props)
+      if (hydrating) {
+        for (const node of [...this.childNodes]) if (isJsonScript(node)) node.remove()
+        handle = navigator.hydrate!(this, this.#props)
+      } else handle = navigator.mount(this, this.#props)
     } catch (error) {
-      this.#failed(error)
+      this.#failed(error, phase)
       return
     }
     // The adapter caught the failure, put the fallback back and reported it (the listener above)
@@ -613,8 +688,12 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     }
     const mounted = () => {
       if (run !== this.#run || this.#appFailed) return
+      const detail = this.#detail()
       this.dispatchEvent(
-        new CustomEvent<IslandEventDetail>('mariner-island:mount', { bubbles: true, detail: this.#detail() }),
+        new CustomEvent<IslandEventDetail>('mariner-island:mount', {
+          bubbles: true,
+          detail: hydrating ? { ...detail, hydrated: true } : detail,
+        }),
       )
     }
     // An app whose first render comes after mount() returned (React) says when it is in: its `ready`
@@ -633,14 +712,14 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
       } catch {
         // The fallback goes back either way
       }
-      this.#failed(error)
+      this.#failed(error, phase)
     })
   }
 
-  /** The mount failed: the fallback shows, whatever the app left, and the error goes out */
-  #failed(error: unknown) {
+  /** Mounting (or hydrating) failed: the fallback shows, whatever the app left, and the error goes out */
+  #failed(error: unknown, phase: IslandErrorPhase) {
     if (this.#fallback) this.replaceChildren(...this.#fallback)
-    this.#report('mount', error)
+    this.#report(phase, error)
   }
 
   #update() {
@@ -655,6 +734,7 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   #stop() {
     this.#run++
     this.#started = false
+    waiting.delete(this)
     this.#blockedByProps = false
     this.#cancelWait?.()
     this.#cancelWait = null
@@ -671,9 +751,76 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
   }
 }
 
-/** Defines `<mariner-island>`, unless it is defined already (or there is no `customElements`: outside a browser) */
+/**
+ * `<mariner-swap>` (server rendering, experimental: a streamed page). The marker a backend writes after a
+ * microfrontend's result, `<template data-mariner-result="{app}">`: its head part (CSS file, cargo, Lighthouse and Pinia
+ * state, the renders' heads) and a `<template data-mariner-island="{id}">` per island, holding the island's attributes
+ * (its pinned `src`; `ssr` with the server's HTML, its content). Connected as the parser inserts it, after the template
+ * closed: it begins the islands before it that wait for the end of the document (their children are complete), moves
+ * the head part into `document.head` (the Lighthouse state handed to the page's Lighthouse when one runs: else it reads
+ * it when installed), and once the stylesheets loaded (or failed) gives each island its attributes and HTML (keeping its
+ * JSON scripts, its props) and removes its `stream`: it begins at once, hydrating that HTML. No inline script: nothing
+ * for a CSP or Trusted Types
+ */
+class MarinerSwap extends ElementBase {
+  connectedCallback() {
+    // Before it in the document, not around it: complete
+    for (const [island, begin] of waiting) if ((island.compareDocumentPosition(this) & 21) === 4) begin()
+    const result = this.previousElementSibling
+    if (!(result instanceof HTMLTemplateElement)) return
+    const islands: [HTMLTemplateElement, Element][] = []
+    const loads: Promise<unknown>[] = []
+    for (const part of [...result.content.children]) {
+      if (part.matches('template[data-mariner-island]')) {
+        const island = document.getElementById(part.getAttribute('data-mariner-island')!)
+        island?.setAttribute(STREAMED, 'arriving')
+        if (island) islands.push([part as HTMLTemplateElement, island])
+        continue
+      }
+      if (part.matches('link[rel=stylesheet]')) {
+        loads.push(
+          new Promise((done) => {
+            part.addEventListener('load', done)
+            part.addEventListener('error', done)
+          }),
+        )
+      }
+      document.head.append(part)
+      if (part.matches('script[data-mariner=lighthouse]')) {
+        try {
+          const { state, seen } = JSON.parse(part.textContent!) as {
+            state?: Record<string, unknown>
+            seen?: [string, unknown][]
+          }
+          ;(globalThis as { [key: symbol]: LighthouseRuntime | undefined })[
+            Symbol.for('mariner.lighthouse')
+          ]?.restore?.(part.getAttribute('data-app'), state, seen)
+        } catch {
+          // Not the server's shape: nothing to restore
+        }
+      }
+    }
+    void Promise.all(loads).then(() => {
+      for (const [part, island] of islands) {
+        for (const { name, value } of part.attributes)
+          if (name !== 'data-mariner-island') island.setAttribute(name, value)
+        if (part.hasAttribute('ssr'))
+          island.replaceChildren(...[...island.childNodes].filter(isJsonScript), part.content)
+        island.removeAttribute(STREAMED)
+      }
+      result.remove()
+      this.remove()
+    })
+  }
+}
+
+/**
+ * Defines `<mariner-island>`, unless it is defined already (or there is no `customElements`: outside a browser), and
+ * `<mariner-swap>` first: a runtime that loads after a stream's results swaps them before any island begins
+ */
 export const defineIsland = () => {
   if (typeof customElements === 'undefined' || customElements.get(ISLAND_TAG)) return
+  customElements.define('mariner-swap', MarinerSwap)
   customElements.define(ISLAND_TAG, MarinerIslandElement)
 }
 
@@ -689,6 +836,12 @@ export type MountIslandOptions<Name extends string = string> = {
   loading?: IslandLoading
   /** Gives up on a navigator module that takes longer (ms): an `import` error */
   timeout?: number
+  /**
+   * Server rendering (experimental): the target holds the app's server HTML for these props, which the island
+   * hydrates instead of mounting over it (its `ssr` attribute). Leave `fallback` out: the target's content is the
+   * HTML, and `unmount` puts it back as it was
+   */
+  ssr?: boolean
 }
 
 /** How a `mountIsland` went: mounted, or where it failed (`target`: the target matched nothing) */
@@ -738,8 +891,11 @@ export const mountIsland = <Name extends string = string>(
     const value = options[attribute]
     if (value !== undefined) island.setAttribute(attribute, String(value))
   }
+  if (options.ssr) island.setAttribute('ssr', '')
   if (options.props) island.props = options.props
   const kept = [...parent.childNodes]
+  // The server's HTML goes into the island and is hydrated there: a copy of it is what goes back
+  const restore = options.ssr ? kept.map((node) => node.cloneNode(true)) : kept
   const { fallback } = options
   if (fallback === undefined) island.append(...kept)
   else island.append(typeof fallback === 'string' ? document.createTextNode(fallback) : fallback)
@@ -763,7 +919,7 @@ export const mountIsland = <Name extends string = string>(
     unmount() {
       if (!island.isConnected) return
       island.remove()
-      parent.replaceChildren(...kept)
+      parent.replaceChildren(...restore)
     },
   }
 }

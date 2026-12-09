@@ -351,6 +351,65 @@ describe('createDevClientScript', () => {
     delete page.__MARINER__
   })
 
+  it("removes sail dev's CSS links of an app once its island mounted; a build's link, other apps' stay", () => {
+    run(createDevClientScript({ apps: ['app1', 'app2'], refresh: [], url: 'http://localhost:3000/importmap.js' }))
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      [
+        '<link rel="stylesheet" href="http://localhost:3000/app1/a.css" data-mariner-css="app1" data-mariner-dev>',
+        '<link rel="stylesheet" href="http://localhost:3000/app1/b.css" data-mariner-css="app1" data-mariner-dev>',
+        '<link rel="stylesheet" href="http://localhost:3000/app2/c.css" data-mariner-css="app2" data-mariner-dev>',
+        '<link rel="stylesheet" href="/app1/style-1.css" data-mariner-css="app1">',
+      ].join(''),
+    )
+    const hrefs = () => [...document.querySelectorAll('link')].map((link) => link.getAttribute('href'))
+    const island = document.createElement('mariner-island')
+    document.body.append(island)
+    island.dispatchEvent(
+      new CustomEvent('mariner-island:mount', { bubbles: true, detail: { name: 'app1', src: '', hydrated: true } }),
+    )
+    expect(hrefs()).toEqual(['http://localhost:3000/app2/c.css', '/app1/style-1.css'])
+    // Again (the preview panel removes them too): nothing more to do
+    island.dispatchEvent(new CustomEvent('mariner-island:mount', { bubbles: true, detail: { name: 'app1', src: '' } }))
+    expect(hrefs()).toHaveLength(2)
+    island.remove()
+  })
+
+  it("warns once when an app rendered on the server under another Helm base than the page's", () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    run(createDevClientScript({ apps: ['help'], refresh: [], url: 'http://localhost:3000/importmap.js' }))
+    const data = (base: string) =>
+      `<script type="application/json" data-mariner="lighthouse" data-app="help">${JSON.stringify({ seen: [['mariner:helm:data', { path: '/a', search: '', base }]] })}</script>`
+    document.head.insertAdjacentHTML('beforeend', data('/store'))
+    const holder = globalThis as unknown as Record<symbol, unknown>
+    let base = '/store'
+    holder[Symbol.for('mariner.helm')] = { forApp: () => ({ base }) }
+    const island = document.createElement('mariner-island')
+    document.body.append(island)
+    const mount = () =>
+      island.dispatchEvent(
+        new CustomEvent('mariner-island:mount', { bubbles: true, detail: { name: 'help', src: '' } }),
+      )
+    mount()
+    expect(warn).not.toHaveBeenCalled()
+    base = '/other'
+    mount()
+    // Once per script run (the earlier tests' scripts listen too), never again
+    const warned = warn.mock.calls.length
+    expect(warned).toBeGreaterThan(0)
+    mount()
+    expect(warn).toHaveBeenCalledTimes(warned)
+    expect(new Set(warn.mock.calls.map(([message]) => String(message)))).toEqual(
+      new Set([
+        '[mariner] helm: help rendered on the server under the base "/store", and the page\'s Helm base is "/other": give the render call the page\'s base (its loaders\' data is for another route)',
+      ]),
+    )
+    island.remove()
+    document.head.querySelector('script[data-mariner="lighthouse"]')?.remove()
+    delete holder[Symbol.for('mariner.helm')]
+    warn.mockRestore()
+  })
+
   it("says how to load it, with the dev server's URL", () => {
     expect(createDevClientScript({ apps: [], refresh: [], url: 'http://localhost:3000/importmap.js' })).toContain(
       '// <script src="http://localhost:3000/importmap.js"></script>',

@@ -81,7 +81,8 @@ const vueTemplate = (sfc: string) => {
 }
 
 /** A source file's code as the reader takes it (a Vue component: its script blocks) */
-const moduleCode = (file: string, text: string) =>
+/** A source file's script, as the parser reads it: a Vue component's script blocks, else the file in its language */
+export const moduleCode = (file: string, text: string) =>
   file.endsWith('.vue') ? vueScript(text) : { code: text, language: languageOf(file) }
 
 const read = (file: string) => {

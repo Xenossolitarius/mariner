@@ -32,7 +32,7 @@ dist/{rootBase}/
       canary.json                     # a canary (sail promote --canary): { "release": "v1.4.1", "share": 10 }
       v1.4.0/release.json             # the record: id, time, the manifest as built
       v1.4.1/release.json
-      v1.4.1/cargo.js                 # runtime and inline cargo: the release's cargo
+      v1.4.1/cargo.mjs                # runtime and inline cargo: the release's cargo
     _shared/
       vue@3/v1.4.0/release.json       # a build of a shared package: its manifest as built and linked
   app1/
@@ -55,7 +55,7 @@ sail rollback app1 v1.3.2     # a release by id
 sail promote app1 v1.4.1      # make a release live
 ```
 
-Both rewrite the app's own files from the release: `navigator.js` (linked: the release's code; `--import-map`: a pointer to its entry module, then the import map is written again), `mariner-manifest.json`, and the `cargo.js` of a release with `runtime` or `inline` cargo. Nothing else changes and nothing is rebuilt, so rollback works on a dir served by any static host: run it where the files are (or on a copy, then upload the app's dir and `_releases/`).
+Both rewrite the app's own files from the release: `navigator.js` (linked: the release's code; `--import-map`: a pointer to its entry module, then the import map is written again), `mariner-manifest.json`, and the `cargo.mjs` of a release with `runtime` or `inline` cargo. Nothing else changes and nothing is rebuilt, so rollback works on a dir served by any static host: run it where the files are (or on a copy, then upload the app's dir and `_releases/`).
 
 They refuse, and change nothing, when a file the release needs is not in the dir (its entry, a chunk or asset its manifest lists, a shared module it imports), naming the files. Both also stop the app's canary, and so does a build that goes live.
 
@@ -224,8 +224,8 @@ What it reads, and how often: every file once when first asked for. The content-
 
 Security, with a remote origin:
 
-- **Code is never read from the origin.** A `cargo.js` there is ignored: the handler would run code a static host serves. Runtime and inline cargo run from the cargo modules the server has (`cargo`, which the Nitro module bundles from a local copy of the dir); without them the data is `null`, `cargo-data.js` and an inline `navigator.js` say so with `no-store`, and the handler warns once per app. Apps with `build` cargo need nothing.
-- **`_releases/` and `cargo.js` are public on a static host.** The handler answers them `404`, but the origin itself serves what was uploaded: release ids, build times and the manifests are readable by anyone who guesses the URL, and so is a `cargo.js`, which is server code. Don't upload `cargo.js` files (`{app}/cargo.js`, `_releases/{app}/{id}/cargo.js`) to a public origin: keep them where the server is built. If the history must not be public, make the origin private and give the handler its credentials (`headers`: an `Authorization`, a function for a token that rotates; a refused file counts as missing and is said once).
+- **Code is never read from the origin.** A `cargo.mjs` there is ignored: the handler would run code a static host serves. Runtime and inline cargo run from the cargo modules the server has (`cargo`, which the Nitro module bundles from a local copy of the dir); without them the data is `null`, `cargo-data.js` and an inline `navigator.js` say so with `no-store`, and the handler warns once per app. Apps with `build` cargo need nothing.
+- **`_releases/` and `cargo.mjs` are public on a static host.** The handler answers them `404`, but the origin itself serves what was uploaded: release ids, build times and the manifests are readable by anyone who guesses the URL, and so is a `cargo.mjs`, which is server code. Don't upload `cargo.mjs` files (`{app}/cargo.mjs`, `_releases/{app}/{id}/cargo.mjs`; `cargo.js` in a dir an earlier mariner-fe built) to a public origin: keep them where the server is built. If the history must not be public, make the origin private and give the handler its credentials (`headers`: an `Authorization`, a function for a token that rotates; a refused file counts as missing and is said once).
 - **Overrides** at the edge are as on `sail serve`: off by default, signed with `overrideSecret`.
 
 ## What Works Where

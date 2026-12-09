@@ -5,7 +5,16 @@ import type { AnyProps, MarinerPage } from '../navigator/types'
 import type { IslandErrorDetail, MarinerIslandElement } from '../island/element'
 import { HELM_GLOBAL, HELM_PROTOCOL } from '../helm/exports'
 import type { HelmRuntime } from '../helm/types'
-import { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelCargo, type PanelConfig } from './shared'
+import {
+  CSS_DEV_LINK,
+  CSS_LINK,
+  PANEL_TAG,
+  PREVIEW_ATTRIBUTE,
+  SSR_PARAM,
+  type PanelCargo,
+  type PanelConfig,
+  type PanelRender,
+} from './shared'
 import { cargoData, cargoText, describeError as describe, element, MEASURED_PHASES, pageNonce, roundMs } from './ui'
 
 export { PANEL_TAG, PREVIEW_ATTRIBUTE, type PanelCargo, type PanelConfig } from './shared'
@@ -31,8 +40,10 @@ export const recordErrors = (target: Window = window) => {
   if (recording) return
   recording = true
   target.document.addEventListener('mariner-island:error', (event) => {
-    const { name, src, phase, error } = (event as CustomEvent<IslandErrorDetail>).detail
-    record({ source: `${name || src || 'island'} · ${phase}`, message: describe(error) })
+    const { name, src, phase, error, info } = (event as CustomEvent<IslandErrorDetail>).detail
+    // A mismatch: the framework fixed the server's HTML, the app runs on
+    const what = info === 'mismatch' ? 'hydration mismatch' : phase
+    record({ source: `${name || src || 'island'} · ${what}`, message: describe(error) })
   })
   target.addEventListener('error', (event) => {
     record({ source: 'window', message: event.message || describe(event.error) })
@@ -155,9 +166,25 @@ const timingsOf = (doc: Document, phases: Map<string, number> | undefined) =>
     element(doc, 'span', { 'data-phase': phase }, `${phase} ${phases!.get(phase)} ms`),
   )
 
+/** An island's state before it mounts: its server render's, else loading */
+export const renderedState = (render: PanelRender | undefined) =>
+  !render ? 'loading' : render.error === undefined ? `server-rendered in ${render.ms} ms` : 'server render failed'
+
+/** An island's state once it mounted: hydrated (its server HTML) or mounted, and its server render */
+export const mountedState = (hydrated: boolean, render: PanelRender | undefined, mismatch: boolean) =>
+  hydrated
+    ? `hydrated${mismatch ? ' with a mismatch' : ''}${render ? ` · server ${render.ms} ms` : ''}`
+    : `mounted${render?.error !== undefined ? ' in the browser (server render failed)' : ''}`
+
 /** The panel's controls of one island: its props, its last measures, unmount and remount */
-const instanceControls = (doc: Document, island: MarinerIslandElement, signal: AbortSignal) => {
-  const state = element(doc, 'span', { class: 'state' }, 'loading')
+const instanceControls = (
+  doc: Document,
+  island: MarinerIslandElement,
+  signal: AbortSignal,
+  render: PanelRender | undefined,
+) => {
+  const state = element(doc, 'span', { class: 'state' }, renderedState(render))
+  let mismatch = false
   const toggle = element(doc, 'button', { type: 'button', 'data-action': 'unmount' }, 'Unmount')
   const editor = element(doc, 'textarea', { spellcheck: 'false', 'aria-label': `Props of ${island.id}` })
   editor.value = propsText(island.props)
@@ -203,16 +230,17 @@ const instanceControls = (doc: Document, island: MarinerIslandElement, signal: A
   })
   island.addEventListener(
     'mariner-island:mount',
-    () => {
-      state.textContent = 'mounted'
-      state.classList.remove('failed')
+    (event) => {
+      state.textContent = mountedState(!!event.detail?.hydrated, render, mismatch)
+      state.classList.toggle('failed', mismatch)
     },
     { signal },
   )
   island.addEventListener(
     'mariner-island:error',
     (event) => {
-      state.textContent = `${event.detail.phase} failed`
+      mismatch = event.detail.info === 'mismatch'
+      state.textContent = mismatch ? 'hydrated with a mismatch' : `${event.detail.phase} failed`
       state.classList.add('failed')
     },
     { signal },
@@ -310,12 +338,32 @@ export const startPreviewPanel = (doc: Document = document) => {
     return id
   }
 
+  // Server rendering (sail dev): on or off for the page, a toggle reloading it the other way
+  const ssr = config.ssr
+  if (ssr) {
+    const toggle = element(doc, 'button', { type: 'button', 'data-action': 'ssr' }, ssr.on ? 'Turn off' : 'Turn on')
+    toggle.addEventListener('click', () => {
+      const url = new URL(view.location.href)
+      url.searchParams.set(SSR_PARAM, ssr.on ? '0' : '1')
+      view.location.assign(url.href)
+    })
+    const state = `Server rendering ${ssr.on ? 'on' : 'off'} (${ssr.apps.join(', ')})`
+    body.append(element(doc, 'div', { class: 'row ssr' }, element(doc, 'span', { class: 'name' }, state), toggle))
+  }
+
   for (const app of config.apps ?? []) {
     const instances = element(doc, 'div', { class: 'instances' })
     // Each instance's island, and what holds its place in the page (itself, or its marker while unmounted)
     const placed: { island: MarinerIslandElement; place: () => Node }[] = []
+    // The server render's failures, each once for the app's islands
+    const failures = new Set<string>()
     const add = (island: MarinerIslandElement) => {
-      const controls = instanceControls(doc, island, signal)
+      const render = ssr?.renders[island.id]
+      if (render?.error !== undefined && !failures.has(render.error)) {
+        failures.add(render.error)
+        record({ source: `${app} · server render`, message: render.error })
+      }
+      const controls = instanceControls(doc, island, signal, render)
       placed.push({ island, place: controls.place })
       instances.append(controls.block)
       timingViews.set(island.id, controls.timings)
@@ -363,6 +411,11 @@ export const startPreviewPanel = (doc: Document = document) => {
         if (cargoRead || (event.target as Element).getAttribute(PREVIEW_ATTRIBUTE) !== app) return
         cargoRead = true
         void showCargo()
+        // `sail dev`'s CSS links: the app's own styles are on the page now (Vite's, which CSS HMR updates). A build's
+        // CSS file stays: the app's code left its styles to it
+        for (const link of doc.querySelectorAll(`link[${CSS_LINK}=${JSON.stringify(app)}][${CSS_DEV_LINK}]`)) {
+          link.remove()
+        }
       },
       { signal },
     )

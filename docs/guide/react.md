@@ -80,7 +80,7 @@ import { NavigatorApp } from './src/main-navigator'
 export const navigator = createReactNavigator(NavigatorApp)
 ```
 
-Options for every root it creates go in `root`: `createReactNavigator(App, { root: { identifierPrefix: 'app3-' } })`.
+Options for every root it creates go in `root`: `createReactNavigator(App, { root: { identifierPrefix: 'app3-' } })`. Each instance adds its target's `id` to `identifierPrefix`, so two islands of the app give other `useId`s ([Ids](../api/navigator#ids)).
 
 ## Errors
 
@@ -118,6 +118,10 @@ A build needs no preamble.
 ::: tip
 If HMR is not working in your React app, verify that `@vitejs/plugin-react` is included in your config's `plugins` array, and that the host page loads the preamble first.
 :::
+
+## Server Rendering
+
+With server rendering (`ssr: true`, experimental), a server build uses `mariner-fe/navigator/react/server`, the same `createReactNavigator` with `render`, in place of the browser entry: `navigator.ts` stays as it is, and `hydrate` adopts the server's HTML in the browser ([Server Rendering](./server-rendering)). A React Router app on `createHelmRouter` changes nothing either: on the server its router is the page view's, at the page's URL, its loaders run once per page view, and in the browser the router starts from their data, so no loader runs again before it hydrates ([React Router on the server](./server-rendering#react-router-on-the-server)).
 
 ## Cross-App Imports
 

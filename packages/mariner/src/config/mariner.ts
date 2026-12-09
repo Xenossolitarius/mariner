@@ -3,6 +3,7 @@ import { defu } from 'defu'
 import { marinerBuildOptions } from './build-options'
 import type { SharedConfig } from '../server/shared/types'
 import type { CargoConfig } from './cargo'
+import type { SsrConfig } from './ssr'
 
 export type MarinerUserConfig = {
   /**
@@ -29,7 +30,15 @@ export type MarinerUserConfig = {
    * of the apps that set none (default `build`). Dev runs the cargo on every page load either way
    */
   cargo?: CargoConfig
-} & UserConfig
+  /**
+   * Server rendering (experimental): `true` makes `sail build` also build the app's server module,
+   * `server-[hash].mjs` in its dir (`navigator.render(props, context)`, one self-contained ESM file for Node, Bun,
+   * Deno and Workers), and write its CSS as `style-[hash].css` for the page's `<link data-mariner-css>`; its
+   * manifest's `ssr` names both. The app's code may not import another app (`navigator:*`) yet. Dev is unchanged.
+   * Vite's own `ssr` options have no use here (`environments.ssr` sets them for the server build)
+   */
+  ssr?: SsrConfig
+} & Omit<UserConfig, 'ssr'>
 
 // Mariner's defaults go first: defu keeps the first value it finds, so the app cannot override them
 export const defineMarinerConfig = (marinerOptions: MarinerUserConfig) =>

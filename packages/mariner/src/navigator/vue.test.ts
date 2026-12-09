@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect, expectTypeOf, vi } from 'vitest'
 import { defineComponent, h, inject, nextTick, ref, type App, type DefineComponent } from 'vue'
+import { createPinia, defineStore } from 'pinia'
+import { createRouter, createWebHistory, RouterView, useRoute } from 'vue-router'
 import type { AnyProps, MountedNavigator, Navigator, MountErrorDetail, NavigatorProps } from './types'
 import { createVueNavigator } from './vue'
 
@@ -302,5 +304,94 @@ describe('createVueNavigator', () => {
         vi.unstubAllGlobals()
       }
     })
+  })
+})
+
+describe('hydrate: a router and a pinia (server rendering, experimental)', () => {
+  const Item = defineComponent(() => {
+    const route = useRoute()
+    return () => h('p', `item ${String(route.params.id)}`)
+  })
+  /** A router whose route's component loads (as a lazy route does): its first navigation ends a task later */
+  const routerAt = (path: string) => {
+    window.history.replaceState(null, '', path)
+    return createRouter({
+      history: createWebHistory(),
+      routes: [{ path: '/items/:id', component: () => new Promise((resolve) => setTimeout(() => resolve(Item))) }],
+    })
+  }
+  const hydrateMeasures = (app: string) => performance.getEntriesByName(`mariner:${app}:hydrate`, 'measure')
+
+  it("waits for the app's router before it hydrates: no mismatch, ready and the measure then", async () => {
+    const router = routerAt('/items/2')
+    const element = host('routed')
+    element.innerHTML = '<p>item 2</p>'
+    const server = element.firstChild
+    const errors = errorsOn(element)
+    const warn = vi.spyOn(console, 'warn')
+
+    const mounted = createVueNavigator(() => h(RouterView), {
+      name: 'routed',
+      setup: (app: App) => app.use(router),
+    }).hydrate!(element)
+    expect(mounted.ready).toBeInstanceOf(Promise)
+    expect(hydrateMeasures('routed')).toHaveLength(0)
+    await mounted.ready
+
+    expect(element.innerHTML).toBe('<p>item 2</p>')
+    expect(element.firstChild).toBe(server)
+    expect(hydrateMeasures('routed')).toHaveLength(1)
+    expect(errors).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+    mounted.unmount()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('an unmount while the router gets ready: it never mounts, ready resolves; a mount waits for nothing', async () => {
+    const router = routerAt('/items/3')
+    const element = host('early')
+    element.innerHTML = '<p>item 3</p>'
+    const navigator = createVueNavigator(() => h(RouterView), { name: 'early', setup: (app: App) => app.use(router) })
+    const mounted = navigator.hydrate!(element)
+    mounted.unmount()
+    await mounted.ready
+    expect(hydrateMeasures('early')).toHaveLength(0)
+    expect(element.innerHTML).toBe('<p>item 3</p>')
+
+    expect(createVueNavigator(Counter).mount(host('plain')).ready).toBeUndefined()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('gives the pinia the stores the page embedded that it does not hold yet, never one it holds', async () => {
+    const script = document.createElement('script')
+    script.type = 'application/json'
+    script.setAttribute('data-mariner', 'pinia')
+    script.setAttribute('data-app', 'cart')
+    script.textContent = JSON.stringify({ cart: { items: ['x'] }, other: { on: true } })
+    document.head.append(script)
+    const useCart = defineStore('cart', { state: () => ({ items: [] as string[] }) })
+    const Cart = defineComponent(() => {
+      const cart = useCart()
+      return () => h('p', cart.items.join(','))
+    })
+    const pinia = createPinia()
+    const navigator = createVueNavigator(Cart, { name: 'cart', setup: (app: App) => app.use(pinia) })
+    const warn = vi.spyOn(console, 'warn')
+
+    const first = host('cart-1')
+    first.innerHTML = '<p>x</p>'
+    navigator.hydrate!(first)
+    expect(pinia.state.value).toEqual({ cart: { items: ['x'] }, other: { on: true } })
+    expect(warn).not.toHaveBeenCalled()
+
+    // The app's second island on the same pinia: its stores as they are now, not the page's again
+    useCart(pinia).items.push('y')
+    const second = host('cart-2')
+    second.innerHTML = '<p>x,y</p>'
+    navigator.hydrate!(second)
+    await nextTick()
+    expect(second.innerHTML).toBe('<p>x,y</p>')
+    expect(warn).not.toHaveBeenCalled()
+    script.remove()
   })
 })

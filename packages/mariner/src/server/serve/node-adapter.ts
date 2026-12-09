@@ -16,9 +16,60 @@ export const headerName = (name: string) =>
   SPELLED[name] ?? name.replace(/(^|-)([a-z])/g, (_, dash: string, letter: string) => dash + letter.toUpperCase())
 
 /**
+ * An IncomingMessage's body as a stream read on demand (`highWaterMark` 0: nothing is read before the handler
+ * asks), the message paused between reads. A body the handler leaves unread stays in the socket for Node to drain
+ * after the response; one it cancels (too large) is let flow away
+ */
+const bodyOf = (req: http.IncomingMessage) => {
+  let started = false
+  let finished = false
+  const done = () => {
+    finished = true
+    req.off('data', onData)
+  }
+  let controller: ReadableStreamDefaultController<Uint8Array>
+  const onData = (chunk: Buffer | string) => {
+    if (finished) return
+    const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk
+    controller.enqueue(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+    req.pause()
+  }
+  return new ReadableStream<Uint8Array>(
+    {
+      start: (streamController) => {
+        controller = streamController
+      },
+      pull: () => {
+        if (!started) {
+          started = true
+          req.on('data', onData)
+          req.once('end', () => {
+            if (finished) return
+            done()
+            controller.close()
+          })
+          req.once('error', (error) => {
+            if (finished) return
+            done()
+            controller.error(error)
+          })
+        }
+        req.resume()
+      },
+      cancel: () => {
+        // Read no more of it: what is left flows away (the response is on its way)
+        done()
+        req.resume()
+      },
+    },
+    { highWaterMark: 0 },
+  )
+}
+
+/**
  * The Request for an IncomingMessage: its URL from the `Host` header (https on a TLS socket), its headers as
- * Node joined them (one `Cookie`), and an abort when the client goes away. No body: a Mariner handler answers
- * GET, HEAD and OPTIONS only
+ * Node joined them (one `Cookie`), an abort when the client goes away, and for a method with a body (POST: the
+ * render service's endpoint) the body as a stream the handler reads on demand
  */
 export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal) => {
   const protocol = (req.socket as { encrypted?: boolean } | undefined)?.encrypted ? 'https' : 'http'
@@ -42,7 +93,10 @@ export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal) => {
       // A value fetch's Headers refuses: left out
     }
   }
-  return new Request(url, { method: req.method, headers, signal })
+  const method = req.method ?? 'GET'
+  if (method === 'GET' || method === 'HEAD') return new Request(url, { method, headers, signal })
+  // A stream body needs `duplex: 'half'` (fetch's Request, which the DOM types do not list yet)
+  return new Request(url, { method, headers, signal, body: bodyOf(req), duplex: 'half' } as RequestInit)
 }
 
 /**

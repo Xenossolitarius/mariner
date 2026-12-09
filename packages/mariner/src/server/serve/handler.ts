@@ -1,6 +1,11 @@
 import { FILES, MARINER_DIR, PREVIEW_DIR } from '../../constants'
+import { CARGO_PAGE_PARAMETER } from '../../constants/render'
+import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import type { PanelCargo, PanelCargoRun } from '../../preview/shared'
-import { type AppManifest, codeAtNavigator, createPointerSource } from '../build/manifest'
+import { type AppManifest, codeAtNavigator, createPointerSource, SERVER_MODULE_FILE } from '../build/manifest'
+import { createRenderEndpoint } from '../render/endpoint'
+import { renderOrigin } from '../render/page'
+import type { RenderService, ServerModuleLoader } from '../render/service'
 import { pageRoutesOf } from '../helm/tables'
 import { pageBeaconsOf } from '../lighthouse/page-beacons'
 import {
@@ -12,9 +17,6 @@ import {
   withChosenReleases,
 } from '../import-map/scripts'
 import {
-  chooseRelease,
-  newSeed,
-  parseCookies,
   parseReleaseList,
   RELEASE_COOKIE,
   RELEASE_HEADER,
@@ -22,6 +24,7 @@ import {
   SEED_COOKIE,
   SEED_MAX_AGE,
 } from '../releases/choice'
+import { requestChoice } from '../releases/request-choice'
 import { plainRelease, signedRelease } from '../releases/signing'
 import type { CanaryConfig, ReleaseRecord } from '../releases/types'
 import { JS, MIME_TYPES } from '../utils/mime'
@@ -34,7 +37,14 @@ import { cargoLiteral, injectInlineCargo } from './inline-cargo'
 import { answerOverride } from './override'
 import type { PreviewFetch, PreviewFetchOptions } from './preview-fetch'
 import { type MarinerOrigin, originFiles } from './remote-files'
-import { createStateCache, loadServeState, type ServeState } from './state'
+import {
+  createStateCache,
+  liveCargoFile,
+  loadServeState,
+  releaseCargoFile,
+  servedCargoFiles,
+  type ServeState,
+} from './state'
 
 // The serve handler: a dist dir answered as `(Request) => Promise<Response>`, on any runtime with fetch's
 // Request and Response (Node, Deno, Bun, Workers). `sail serve` is it behind a node:http adapter
@@ -57,6 +67,27 @@ export type MarinerPreviewOptions = {
   panel?: string
 }
 
+/**
+ * The render service's endpoint (server rendering, experimental): `POST /{rootBase}/_mariner/render`, a backend's
+ * call for its page's islands
+ */
+export type MarinerRenderOptions = {
+  /**
+   * The origin the browser loads the dir from (`https://cdn.example.com`, no path): the islands' `src`, the head's
+   * URLs and the server modules' asset URLs are on it. None: root-relative URLs (this server's origin)
+   */
+  origin?: string
+  /** How long a call may take, in ms (default 3000): past it, the islands not rendered keep their fallbacks */
+  timeout?: number
+  /**
+   * The secret a caller sends as `Authorization: Bearer <secret>` (`SAIL_RENDER_SECRET`), else 401. None: whoever
+   * reaches the server may call it
+   */
+  secret?: string
+}
+
+export { RENDER_MAX_BODY, RENDER_MAX_ISLANDS } from '../render/endpoint'
+
 export type MarinerHandlerOptions = {
   /**
    * Where `sail build` wrote, on disk (`sail serve --dist`; default `dist`): the files are read from
@@ -77,8 +108,9 @@ export type MarinerHandlerOptions = {
    */
   origin?: MarinerOrigin
   /**
-   * How a `cargo.js` is imported, with `files` or `origin` (with `dist`: Node's `import()`, once per version of
-   * the file). With `origin`, a cargo is there when this resolves for its path
+   * How a built cargo (`cargo.mjs`, or `cargo.js` of a dir an earlier mariner-fe built) is imported, with `files` or
+   * `origin` (with `dist`: Node's `import()`, once per version of the file). With `origin`, a cargo is there when
+   * this resolves for its path (`cargo.mjs` is asked first)
    */
   cargo?: CargoLoader
   /** The URL path the dir is served under (`sail build --rootBase`): `cdn` for `/cdn/…`; default none */
@@ -116,6 +148,16 @@ export type MarinerHandlerOptions = {
    * (something in front answers them)
    */
   cors?: boolean
+  /**
+   * `sail serve --render` (server rendering, experimental; off by default: 404): the render service's endpoint,
+   * `POST /{rootBase}/_mariner/render`, for a backend's server (JSON in and out, no CORS). `true`, or its options
+   */
+  render?: boolean | MarinerRenderOptions
+  /**
+   * How an `ssr` app's server module (`{app}/server-[hash].mjs`) is imported, with `files` or `origin` (with `dist`:
+   * Node's `import()` of the file): the render endpoint needs it, and the preview pages render with it
+   */
+  serverModules?: ServerModuleLoader
 }
 
 /**
@@ -146,7 +188,7 @@ export type MarinerHandler = {
 
 /**
  * An app's cargo for the preview panel: the last run of a cargo the handler runs per request (runtime, inline,
- * or a build's `cargo.js` whose manifest names no mode), the build's (in its code), or none
+ * or a build's built cargo whose manifest names no mode), the build's (in its code), or none
  */
 const previewCargo = (
   manifest: AppManifest | null | undefined,
@@ -200,12 +242,21 @@ const extensionOf = (file: string) => {
 
 /**
  * @internal What the handler takes from its runtime besides fetch: a dist dir on disk (`dist`: Node's files and
- * `import()`) and the preview pages (Node only). `createMarinerHandler` gives both, loaded when first used
+ * `import()`), the preview pages (Node only) and the render service. `createMarinerHandler` gives them, loaded when
+ * first used
  */
 export type HandlerParts = {
-  disk?: (dist: string, rootBase: string) => { files: MarinerFiles; cargo: CargoLoader }
+  disk?: (
+    dist: string,
+    rootBase: string,
+  ) => { files: MarinerFiles; cargo: CargoLoader; serverModules?: ServerModuleLoader }
   preview?: () => Promise<{ createPreviewFetch: (options: PreviewFetchOptions) => PreviewFetch }>
+  /** The render service (the endpoint, the preview pages' server render): its module, loaded when first used */
+  render?: () => Promise<RenderPart>
 }
+
+/** The render service's module, as the handler loads it */
+type RenderPart = typeof import('../render/handler-part')
 
 const noCargo: CargoLoader = () => Promise.reject(new Error('the handler was given files without a cargo loader'))
 
@@ -241,13 +292,22 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const overridePath = `${root}/${MARINER_DIR}/override`
   const choicePath = `${root}/${MARINER_DIR}/choice`
   const releaseIndexPath = `${root}/${MARINER_DIR}/releases`
+  const renderPath = `${root}/${MARINER_DIR}/render`
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
-  const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${FILES.cargo}\\.js$`)
-  /** A file of the dir no browser gets (a path relative to it): the release records, an app's built cargo */
-  const builtCargo = new RegExp(`^[^/]+/${FILES.cargo}\\.js$`)
-  const isServerOnly = (file: string) =>
-    file === FILES.releasesDir || file.startsWith(`${FILES.releasesDir}/`) || builtCargo.test(file)
+  const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${BUILT_CARGO_PATTERN}$`)
+  /**
+   * A file of the dir no browser gets (a path relative to it): the release records, an app's built cargo, an `ssr`
+   * app's server module and its map (those a manifest lists, and any `server-*.mjs` of an app dir no manifest lists as
+   * a browser's file: one a build left behind)
+   */
+  const builtCargo = new RegExp(`^[^/]+/${BUILT_CARGO_PATTERN}$`)
+  const isServerOnly = (file: string, current: Pick<ServeState, 'serverOnly' | 'immutable'>) =>
+    file === FILES.releasesDir ||
+    file.startsWith(`${FILES.releasesDir}/`) ||
+    builtCargo.test(file) ||
+    current.serverOnly.has(file) ||
+    (SERVER_MODULE_FILE.test(file) && !current.immutable.has(file))
 
   // Each cargo module is imported once per version of its file: the live apps' and the releases' apart
   const liveCargo = createCargoCache(load, 256)
@@ -256,16 +316,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const read = await loadServeState(files, options.canary)
     files.immutable?.(read.immutable)
     // Only the cargo files the dir still has stay
-    liveCargo.keep(new Set([...read.cargo].map((app) => `${app}/${FILES.cargo}.js`)))
-    releaseCargo.keep(
-      new Set(
-        [...read.apps].flatMap(([app, served]) =>
-          [...served.records.values()]
-            .filter((record) => record.cargo)
-            .map((record) => `${FILES.releasesDir}/${app}/${record.id}/${FILES.cargo}.js`),
-        ),
-      ),
-    )
+    const kept = servedCargoFiles(read)
+    liveCargo.keep(kept.live)
+    releaseCargo.keep(kept.releases)
     return read
   }, options.releaseTtl)
 
@@ -317,9 +370,48 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
 
   const loadPreview = parts.preview
   const previewOptions = options.preview && loadPreview ? (options.preview === true ? {} : options.preview) : null
+
+  // The render service (server rendering, experimental): the endpoint's, and the preview pages' server render. It
+  // reads the dir through the handler's state and runs each cargo from the handler's caches. Its module is a part,
+  // loaded when first used (the Nitro module's handler has none)
+  const renderOptions = options.render ? (options.render === true ? {} : options.render) : null
+  const serverModules = options.serverModules ?? disk?.serverModules
+  const loadRender = parts.render
+  if (renderOptions && !loadRender) {
+    throw new Error('[mariner] The render endpoint needs createMarinerHandler (mariner-fe/server)')
+  }
+  if (renderOptions && !serverModules) {
+    throw new TypeError(
+      '[mariner] The render endpoint needs serverModules with files or origin: how to import a server module',
+    )
+  }
+  // A bad origin fails now, not on the first call
+  if (renderOptions) renderOrigin(renderOptions.origin)
+  let rendering: Promise<{ service: RenderService; part: RenderPart }> | undefined
+  const renderService =
+    serverModules && loadRender && (renderOptions || previewOptions)
+      ? () =>
+          (rendering ??= loadRender().then((part) => ({
+            part,
+            service: part.createRenderService({
+              files,
+              state: state.get,
+              cargo: load,
+              cargoCaches: { live: liveCargo, releases: releaseCargo },
+              serverModules,
+              rootBase: options.rootBase,
+              overrides,
+              ...(secret && { overrideSecret: secret }),
+              ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
+              ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
+              // The preview panel shows each app's last run
+              onCargoRun: (app, run) => lastRuns.set(app, run),
+            }),
+          })))
+      : null
   let preview: Promise<PreviewFetch> | undefined
   const previewHandler = () => {
-    preview ??= loadPreview!().then(({ createPreviewFetch }) => {
+    preview ??= Promise.all([loadPreview!(), renderService?.()]).then(([{ createPreviewFetch }, rendered]) => {
       const latest = () => state.latest()
       const settings: PreviewFetchOptions = {
         root,
@@ -337,6 +429,13 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         cargo: (app) =>
           previewCargo(latest()?.apps.get(app)?.manifest, latest()?.cargo.has(app) ?? false, lastRuns.get(app)),
         warn: (message) => console.warn(`[mariner] ${message}`),
+        // The islands of `ssr` apps rendered with their server modules (a page's `?ssr=0`: in the browser only)
+        ...(rendered && {
+          renderer: rendered.part.servicePreviewRenderer(
+            rendered.service,
+            (app) => !!latest()?.apps.get(app)?.manifest?.ssr?.server,
+          ),
+        }),
       }
       return createPreviewFetch(settings)
     })
@@ -370,7 +469,30 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     return missing
   }
 
+  /**
+   * `POST {root}/_mariner/render` (server rendering, experimental): a backend's call for its page's islands, answered
+   * as `sail dev` answers it (`render/endpoint.ts`); 404 when off
+   */
+  const renderEndpoint =
+    renderService && renderOptions
+      ? createRenderEndpoint({
+          render: async (input) => (await renderService()).service.renderIslands(input),
+          stream: async (input, signal) => (await renderService()).service.renderIslandsStream(input, { signal }),
+          ...(renderOptions.secret && { secret: renderOptions.secret }),
+        })
+      : () => Promise.resolve(new Response(null, { status: 404 }))
+
+  /** The request is for the render endpoint's path (any method: it answers them all, without CORS) */
+  const atRenderPath = (request: Request) => {
+    try {
+      return decodeURIComponent(new URL(request.url).pathname) === renderPath
+    } catch {
+      return false
+    }
+  }
+
   const answer = async (request: Request, cached: MarinerCacheKey | undefined): Promise<Response> => {
+    if (atRenderPath(request)) return renderEndpoint(request)
     const head = request.method === 'HEAD'
     const headers = new Headers()
     // CORS: the origin back (with credentials) when there is one; under a cache that does not key Origin, `*`
@@ -437,33 +559,20 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     }
 
     // The release a request gets for each app: an override it names, a canary, or the live one
-    const cookies = parseCookies(request.headers.get('cookie') ?? undefined)
     const appMatch = appFile.exec(pathname)
-    // An override in a navigator.js URL counts as the header does (`navigator.js?mariner=app1@pr-123`: what an
-    // import map's `?mariner=` names an inline cargo release by, as that module is never a hashed one)
-    const named =
-      overrides && appMatch?.[2] === FILES.navigator
-        ? parseReleaseList(url.searchParams.getAll(OVERRIDE_PARAMETER).join(','), accept)
-        : null
-    const headerText = request.headers.get(RELEASE_HEADER) ?? undefined
-    const asked = overrides ? parseReleaseList(headerText, accept) : null
-    const header = named?.size ? new Map([...(asked ?? []), ...named]) : asked
-    const cookie = overrides ? parseReleaseList(cookies.get(RELEASE_COOKIE), accept) : null
-    let seed = cookies.get(SEED_COOKIE) ?? (appMatch?.[2] === FILES.navigator ? seedInUrl(url) : undefined)
-    const hadSeed = seed !== undefined
-    const choose = (app: string) => {
-      const served = current.apps.get(app)
-      if (!served) return null
-      return chooseRelease({
-        app,
-        live: served.live,
-        has: (id) => served.records.has(id),
-        canary: served.canary,
-        header,
-        cookie,
-        seed: () => (seed ??= newSeed()),
-      })
-    }
+    const atNavigator = appMatch?.[2] === FILES.navigator
+    const requested = requestChoice({
+      cookie: request.headers.get('cookie') ?? undefined,
+      header: request.headers.get(RELEASE_HEADER) ?? undefined,
+      // An override in a navigator.js URL counts as the header does (`navigator.js?mariner=app1@pr-123`: what an
+      // import map's `?mariner=` names an inline cargo release by, as that module is never a hashed one)
+      named: atNavigator ? url.searchParams.getAll(OVERRIDE_PARAMETER).join(',') : undefined,
+      urlSeed: atNavigator ? seedInUrl(url) : undefined,
+      overrides,
+      accept,
+    })
+    const { cookies, header, headerText, cookie, hadSeed } = requested
+    const choose = (app: string) => requested.choose(app, current.apps.get(app))
     /**
      * The URL an import map names an inline cargo release by (relative to its app's dir): `navigator.js`, with the
      * choice the map made (the override as the request gave it, signed ones signed, or the canary seed), so a
@@ -476,6 +585,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         const value = header?.get(app) === choice.id ? asGiven(headerText) : asGiven(cookies.get(RELEASE_COOKIE))
         if (value !== undefined) return `${navigator}?${OVERRIDE_PARAMETER}=${encodeURIComponent(`${app}@${value}`)}`
       }
+      const seed = requested.seed()
       return current.apps.get(app)?.canary && seed !== undefined ? `${navigator}?${SEED_COOKIE}=${seed}` : navigator
     }
     /** The cookie attributes of the cookies it sets: its own path, same-site, never read by scripts */
@@ -484,19 +594,25 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       return `Path=${root}/; SameSite=Lax; HttpOnly${secure ? '; Secure' : ''}`
     }
     /** A canary drew a seed for this request: the browser keeps it, so it stays on its side */
-    const drewSeed = () => !hadSeed && seed !== undefined
+    const drewSeed = requested.drewSeed
     const keepSeed = () => {
       if (drewSeed())
-        headers.set('Set-Cookie', `${SEED_COOKIE}=${seed}; Max-Age=${SEED_MAX_AGE}; ${cookieAttributes()}`)
+        headers.set('Set-Cookie', `${SEED_COOKIE}=${requested.seed()}; Max-Age=${SEED_MAX_AGE}; ${cookieAttributes()}`)
     }
     /**
+     * The module of an `inline` app on a page that embeds its cargo (`?mariner_cargo=page`, the render service's
+     * pinned `src`): `null` for the data, its cargo not run again (the app reads the page's)
+     */
+    const pageCargo = url.searchParams.get(CARGO_PAGE_PARAMETER.name) === CARGO_PAGE_PARAMETER.value
+    /**
      * A response made for this request (`cargo-data.js`, an inline cargo `navigator.js`): never kept, or under a
-     * cache that keys everything its choice read (and when it set no cookie and its cargo ran), left to it
+     * cache that keys everything its choice read (and when it set no cookie and its cargo ran), left to it. One
+     * with the page's cargo (`null`) is never kept: a cache must not give it to a page without that cargo
      */
     const perRequest = (body: Uint8Array, app: string, reads: RequestReads, failed: boolean) => {
       headers.set('Content-Type', JS)
       const missing = cached ? unkeyed(cached, current, app, reads) : []
-      if (cached && missing.length === 0 && !failed && !drewSeed()) headers.delete('Vary')
+      if (cached && missing.length === 0 && !failed && !pageCargo && !drewSeed()) headers.delete('Vary')
       else {
         headers.set('Cache-Control', 'no-store')
         headers.set('Vary', releaseVary)
@@ -535,9 +651,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         .map((id) => copies.find((record) => record.id === id))
         .find((record) => record !== undefined)
       const live = runs?.id === served.live
-      const cargoFile = live ? `${app}/${FILES.cargo}.js` : `${FILES.releasesDir}/${app}/${runs?.id}/${FILES.cargo}.js`
-      // HEAD runs no cargo
-      const run = head || !runs?.cargo ? NO_RUN : await inlineRun(app, cargoFile, live)
+      const cargoFile = live ? liveCargoFile(current, app) : releaseCargoFile(served, app, runs?.id ?? '')
+      // HEAD runs no cargo, nor a page that embeds it
+      const run = head || pageCargo || !runs?.cargo ? NO_RUN : await inlineRun(app, cargoFile, live)
       return perRequest(injectInlineCargo(code, run.literal), app, INLINE_COPY_READS, run.failed)
     }
 
@@ -573,9 +689,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const record = choice ? served?.records.get(choice.id) : undefined
       const carried = choice?.why === 'override' || (choice?.why === 'canary' && hadSeed)
       const fromRelease = carried && choice?.id !== served?.live && !!record?.cargo
-      const file = fromRelease
-        ? `${FILES.releasesDir}/${app}/${choice!.id}/${FILES.cargo}.js`
-        : `${app}/${FILES.cargo}.js`
+      const file = fromRelease ? releaseCargoFile(served, app, choice!.id) : liveCargoFile(current, app)
       // Only for runtime cargo (or a build whose manifest names no mode): inline and build cargo have none
       const mode = (fromRelease ? record?.manifest : served?.manifest)?.cargo
       if (mode !== 'inline' && mode !== 'build' && (await files.stat(file))) {
@@ -606,9 +720,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
             : null
         if (code) {
           keepSeed()
-          const file = live ? `${app}/${FILES.cargo}.js` : `${FILES.releasesDir}/${app}/${chosen!.id}/${FILES.cargo}.js`
-          // HEAD runs no cargo: it gets the headers alone
-          const run = head ? NO_RUN : await inlineRun(app, file, live)
+          const file = live ? liveCargoFile(current, app) : releaseCargoFile(served, app, chosen!.id)
+          // HEAD runs no cargo: it gets the headers alone; a page that embeds the app's cargo gets null
+          const run = head || pageCargo ? NO_RUN : await inlineRun(app, file, live)
           return perRequest(injectInlineCargo(code, run.literal), app, INLINE_NAVIGATOR_READS, run.failed)
         }
       }
@@ -689,8 +803,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
 
     // Inside the dir only: a request like /app1/../../etc/passwd must not leave it
     const file = insideDist(pathname.slice(root.length))
-    // Checked again on the resolved path: `/app1/x%2f..%2fcargo.js` only becomes `app1/cargo.js` here
-    if (file && isServerOnly(file)) return empty(404)
+    // Checked again on the resolved path: `/app1/x%2f..%2fcargo.mjs` only becomes `app1/cargo.mjs` here
+    if (file && isServerOnly(file, current)) return empty(404)
     const copies = file ? current.inlineCopies.get(file) : undefined
     if (copies) return inlineCopy(file!, copies)
     const info = file ? await files.stat(file) : null
@@ -718,6 +832,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   return Object.assign(handler, {
     close: () => {
       void preview?.then((answering) => answering.close())
+      void rendering?.then(({ service }) => service.close())
     },
   })
 }

@@ -3,8 +3,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Nitro, NitroModule } from 'nitro/types'
 import { FILES } from '../constants'
-import type { CanaryConfig } from '../server/releases/types'
+import { type AppManifest, SERVER_MODULE_FILE, serverOnlyFiles } from '../server/build/manifest'
+import type { CanaryConfig, ReleaseRecord } from '../server/releases/types'
 import { previewPanelFile } from '../server/preview/panel-file'
+import { isBuiltCargoName } from '../server/serve/cargo-file'
 import { urlBase } from '../server/utils/url'
 import { marinerPackage } from '../utils/package-root'
 import type { CacheRuleLike, MarinerRouteOptions } from './runtime'
@@ -33,7 +35,8 @@ export type MarinerNitroOptions = {
   canary?: Record<string, CanaryConfig | null>
   /**
    * `sail serve --preview`: the preview pages at `/{rootBase}/_preview/…`, with the host template (default
-   * `mariner.host.html` in Nitro's `rootDir`). Node presets only: they read the template from disk
+   * `mariner.host.html` in Nitro's `rootDir`). Node presets only: they read the template from disk. The islands of
+   * `ssr` apps mount in the browser: the module bundles no server modules (no server rendering, no render endpoint)
    */
   preview?: boolean | { template?: string }
   /** Mariner's CORS on its URLs (default on). Off: no CORS headers from Mariner (a `cors` route rule answers) */
@@ -62,7 +65,7 @@ export type MarinerNitroOptions = {
 
 /**
  * A dist dir as the server build takes it: each file the handler reads (size, tag, and its content as text or
- * bytes, or none: a release's `cargo.js`, known by its tag, run from the cargo modules), and each cargo module
+ * bytes, or none: a release's built cargo, known by its tag, run from the cargo modules), and each cargo module
  */
 export type ScannedDist = {
   files: { path: string; size: number; etag: string; content: 'text' | 'bytes' | null }[]
@@ -71,13 +74,52 @@ export type ScannedDist = {
 
 const TEXT = new Set(['.js', '.mjs', '.json', '.map', '.css', '.html', '.txt', '.svg'])
 
+/** A JSON file of the dir, null when it is not there or not JSON */
+const readJsonFile = <T>(file: string): T | null => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The server modules (`ssr`) of the dir's apps and releases, which the handler never serves: those the manifests and
+ * records list, and any other `{app}/server-*.mjs` (and map) no manifest lists as a browser's file (a build's leftover)
+ */
+const serverModulesOf = (distDir: string) => {
+  const serverOnly = new Set<string>()
+  const listed = new Set<string>()
+  const add = (app: string, manifest: AppManifest | undefined | null) => {
+    if (!manifest?.files) return
+    for (const file of manifest.files) listed.add(path.posix.join(app, file))
+    for (const file of serverOnlyFiles(manifest)) serverOnly.add(path.posix.join(app, file))
+  }
+  for (const app of fs.readdirSync(distDir)) {
+    if (app === FILES.releasesDir) continue
+    add(app, readJsonFile<AppManifest>(path.join(distDir, app, FILES.manifest)))
+  }
+  const releases = path.join(distDir, FILES.releasesDir)
+  for (const app of fs.existsSync(releases) ? fs.readdirSync(releases) : []) {
+    const dir = path.join(releases, app)
+    if (!fs.statSync(dir).isDirectory()) continue
+    for (const id of fs.readdirSync(dir)) {
+      add(app, readJsonFile<ReleaseRecord>(path.join(dir, id, FILES.releaseRecord))?.manifest)
+    }
+  }
+  return (file: string) => serverOnly.has(file) || (SERVER_MODULE_FILE.test(file) && !listed.has(file))
+}
+
 /**
  * Every file of the dist dir the handler may need: what it serves (the release records' dir aside), the
- * release records and canaries (it reads them), and every `cargo.js` (each app's and each release's) as code;
- * a release's `cargo.js` is listed by its tag too (the handler checks it is there), with no content
+ * release records and canaries (it reads them), and every built cargo (each app's and each release's, `cargo.mjs`,
+ * or `cargo.js` of an earlier build) as code; a release's is listed by its tag too (the handler checks it is there),
+ * with no content. Not the apps'
+ * server modules (`ssr`), which the handler never serves
  */
 export const scanDist = (distDir: string): ScannedDist => {
   const scanned: ScannedDist = { files: [], cargo: [] }
+  const serverModule = serverModulesOf(distDir)
   const walk = (dir: string, prefix: string) => {
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name)
@@ -88,8 +130,9 @@ export const scanDist = (distDir: string): ScannedDist => {
         continue
       }
       if (!stat.isFile() || /[?#\\]/.test(file)) continue
+      if (serverModule(file)) continue
       const releases = file.startsWith(`${FILES.releasesDir}/`)
-      const cargo = name === `${FILES.cargo}.js` && (releases || (prefix !== '' && !prefix.includes('/')))
+      const cargo = isBuiltCargoName(name) && (releases || (prefix !== '' && !prefix.includes('/')))
       if (cargo) scanned.cargo.push(file)
       if (releases && !cargo && name !== FILES.releaseRecord && name !== FILES.canary) continue
       const bytes = fs.readFileSync(full)
@@ -117,7 +160,7 @@ export const filesModule = (distDir: string, scanned: ScannedDist) =>
     '',
   ].join('\n')
 
-/** The virtual module of the cargo: every `cargo.js`, imported statically into the server build */
+/** The virtual module of the cargo: every built cargo, imported statically into the server build */
 export const cargoModule = (distDir: string, scanned: ScannedDist) =>
   [
     ...scanned.cargo.map((file, i) => `import * as cargo${i} from ${JSON.stringify(path.join(distDir, file))}`),

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { execFileSync, execSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -33,13 +34,18 @@ function getDirSize(dirPath: string): number {
   return size
 }
 
-/** The files a dist module imports (relative specifiers only), statically or with import() */
+/**
+ * The files a dist module imports (relative specifiers only), statically (`import … from`, and `export … from`: a
+ * facade such as `navigator/react.mjs` re-exports a chunk) or with import()
+ */
 function relativeImports(file: string): { static: string[]; dynamic: string[] } {
   const code = fileContent(file)
   const resolve = (specifier: string) =>
     path.relative(distDir, path.resolve(path.dirname(path.join(distDir, file)), specifier))
   return {
-    static: [...code.matchAll(/^import\s[^;]*?from\s*["'](\.[^"']+)["']/gm)].map((match) => resolve(match[1])),
+    static: [...code.matchAll(/^(?:import|export)\s[^;]*?from\s*["'](\.[^"']+)["']/gm)].map((match) =>
+      resolve(match[1]),
+    ),
     dynamic: [...code.matchAll(/import\(\s*["'](\.[^"']+)["']\s*\)/g)].map((match) => resolve(match[1])),
   }
 }
@@ -103,8 +109,8 @@ describe('package build — file structure', () => {
     expect(fileExists('navigator/index.d.mts')).toBe(true)
   })
 
-  it('produces the framework adapters as entries of their own (mariner-fe/navigator/vue, /react)', () => {
-    for (const adapter of ['vue', 'react']) {
+  it('produces the framework adapters as entries of their own (mariner-fe/navigator/vue, /react, their /server)', () => {
+    for (const adapter of ['vue', 'react', 'vue-server', 'react-server']) {
       expect(fileExists(`navigator/${adapter}.mjs`), adapter).toBe(true)
       expect(fileExists(`navigator/${adapter}.d.mts`), adapter).toBe(true)
     }
@@ -195,7 +201,9 @@ describe('package build — bundle sizes', () => {
 
     expect(indexSize, 'index.mjs').toBeLessThan(10 * 1024)
     expect(navSize, 'navigator should be tiny').toBeLessThan(2 * 1024)
-    expect(pluginsSize, 'plugins').toBeLessThan(10 * 1024)
+    // ~12 KB (11.95 KiB), most of it resolveCargo: with server rendering's branches (~1.3 KB with sail dev's preview
+    // renders; its code and the top-level check are chunks loaded only by an `ssr` app's builds)
+    expect(pluginsSize, 'plugins').toBeLessThan(12 * 1024)
   })
 
   it('CLI bundle is self-contained but reasonable', () => {
@@ -259,8 +267,10 @@ describe('package build — bundle sizes', () => {
     // app makes of the others (sail check), the CSS injection with the page's CSP nonce, shared
     // dependency resolution, Lighthouse's per-app facade and usage plugin, and Helm's per-app modules plugin
     // with the ids of its facade and history modules (~45 KB; ~38 KB before Helm's ~7 KB: the plugin's hooks,
-    // which every build needs to see an app import Helm, and the shared cores generalized)
-    expect(buildWorker).toBeLessThan(48 * 1024)
+    // which every build needs to see an app import Helm, and the shared cores generalized), and server rendering's
+    // hooks (~51 KB with them: the `ssr` check, the manifest's `ssr`, the cargo's server branches; the server build,
+    // the CSS file plugin, the render code and the shared fleet build are chunks loaded only when an app needs them)
+    expect(buildWorker).toBeLessThan(53 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
     // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
     // module whose code names mariner-fe/lighthouse; so are Helm's reader (the app's routes and links:
@@ -271,10 +281,18 @@ describe('package build — bundle sizes', () => {
     expect(worker).not.toContain('const vueRouterTable')
     expect(worker).not.toContain('const readModuleRoutes')
     expect(worker).not.toContain('const helmFacade =')
+    // Server rendering's server build, CSS file plugin, cargo modules and top-level check: chunks of their own, loaded
+    // only by an `ssr` app's builds
+    expect(worker).not.toContain('const reactDomClientStub')
+    expect(worker).not.toContain('const serverCargoModule')
     expect([...new Set(relativeImports('server/build/worker.mjs').dynamic)].sort()).toEqual([
+      expect.stringMatching(/code\.mjs$/),
+      expect.stringMatching(/css-file\.mjs$/),
       expect.stringMatching(/facade-code\.mjs$/),
       expect.stringMatching(/module-usage\.mjs$/),
       expect.stringMatching(/scan\.mjs$/),
+      expect.stringMatching(/server-module\.mjs$/),
+      expect.stringMatching(/top-level\.mjs$/),
     ])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
     // only for a navigator that reaches .vue files
@@ -302,9 +320,11 @@ describe('package build — library exports', () => {
     expect(code).not.toContain('createReactNavigator')
   })
 
-  it('navigator/vue.mjs and navigator/react.mjs export their adapter', () => {
+  it('navigator/vue.mjs and navigator/react.mjs export their adapter, and so do their server entries', () => {
     expect(fileContent('navigator/vue.mjs')).toContain('createVueNavigator')
     expect(fileContent('navigator/react.mjs')).toContain('createReactNavigator')
+    expect(fileContent('navigator/vue-server.mjs')).toMatch(/export\s*\{[^}]*createVueNavigator/)
+    expect(fileContent('navigator/react-server.mjs')).toMatch(/export\s*\{[^}]*createReactNavigator/)
   })
 
   it('island/index.mjs defines <mariner-island> when imported', () => {
@@ -347,9 +367,61 @@ describe('package build — externals', () => {
     expect(graphImports('navigator/vue.mjs')).toEqual(['vue'])
     // (react from the adapter and from `_chunks/library/react-app.mjs`, the context it shares with Lighthouse)
     expect(graphImports('navigator/react.mjs')).toEqual(['react', 'react-dom/client'])
-    // Not bundled: the adapters are a few kilobytes (their error handling and measures included)
-    expect(fileSize('navigator/vue.mjs')).toBeLessThan(4 * 1024)
-    expect(fileSize('navigator/react.mjs')).toBeLessThan(4 * 1024)
+    // Not bundled: the adapters are a few kilobytes with the chunks they load (their error handling, measures and
+    // hydrate included; ~4.5 KB and ~5.3 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
+    // the tree it renders, which its server entry renders too
+    const graphSize = (entry: string) => staticGraph(entry).reduce((sum, file) => sum + fileSize(file), 0)
+    expect(graphSize('navigator/vue.mjs')).toBeLessThan(5.5 * 1024)
+    expect(graphSize('navigator/react.mjs')).toBeLessThan(6.5 * 1024)
+  })
+
+  it('the server entries add only their framework’s server renderer, external, to the adapter they extend', () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(graphImports('navigator/vue-server.mjs')).toEqual(['vue', 'vue/server-renderer'])
+    expect(graphImports('navigator/react-server.mjs')).toEqual(['react', 'react-dom/client', 'react-dom/server'])
+    expect(packageImports('navigator/vue-server.mjs')).toContain('vue/server-renderer')
+    expect(packageImports('navigator/react-server.mjs')).toContain('react-dom/server')
+    // The browser's adapter (mount and hydrate), not a copy of it
+    expect(staticGraph('navigator/vue-server.mjs')).toContain('navigator/vue.mjs')
+    expect(staticGraph('navigator/react-server.mjs')).toEqual(
+      expect.arrayContaining(staticGraph('navigator/react.mjs').filter((file) => file !== 'navigator/react.mjs')),
+    )
+    // Vue's holds the router and the pinia per page view (`pageViewRouter`, `pageViewPinia`: ~3.6 KB)
+    for (const [entry, limit] of [
+      ['navigator/vue-server.mjs', 6 * 1024],
+      ['navigator/react-server.mjs', 2 * 1024],
+    ] as const) {
+      expect(fileSize(entry), entry).toBeLessThan(limit)
+      expect(fileContent(entry), entry).not.toContain('createRoot(')
+    }
+  })
+
+  it('no browser module reaches a server renderer: the adapters, the navigator entry, the island, Lighthouse, Helm', () => {
+    const renderers = ['vue/server-renderer', 'react-dom/server']
+    for (const entry of [
+      'navigator/index.mjs',
+      'navigator/vue.mjs',
+      'navigator/react.mjs',
+      'island/index.mjs',
+      'lighthouse/index.mjs',
+      'lighthouse/vue.mjs',
+      'lighthouse/react.mjs',
+      'helm/index.mjs',
+      'helm/vue.mjs',
+      'helm/react.mjs',
+      'helm/vue-router.mjs',
+      'helm/react-router.mjs',
+    ]) {
+      const graph = fullGraph(entry)
+      for (const renderer of renderers) expect(graph.flatMap(packageImports), entry).not.toContain(renderer)
+      expect(graph, entry).not.toContain('navigator/vue-server.mjs')
+      expect(graph, entry).not.toContain('navigator/react-server.mjs')
+      expect(graph, entry).not.toContain('helm/react-router-server.mjs')
+      for (const file of graph) {
+        expect(fileContent(file), `${entry}: ${file}`).not.toMatch(/renderToString|renderToReadableStream/)
+      }
+    }
+    expect(fileContent('island/mariner-island.js')).not.toMatch(/renderToString|renderToReadableStream|server-renderer/)
   })
 
   it('the island runtime is self-contained: no import of any file or package, so it is served as one file', () => {
@@ -361,8 +433,9 @@ describe('package build — externals', () => {
     expect(code).not.toMatch(/(?:^|[\s}])from\s*["']/m)
     // Its one import() is of a navigator's URL, which bundlers must leave alone
     expect(code).toContain('/* @vite-ignore */')
-    // Readable (an app's bundler minifies it, sail dev serves it): not what a built page downloads
-    expect(fileSize('island/index.mjs')).toBeLessThan(16 * 1024)
+    // Readable (an app's bundler minifies it, sail dev serves it): not what a built page downloads. ~17.7 KB: streamed
+    // pages (`<mariner-swap>`, the `stream` wait) took it from ~15.3 KB past 16 KiB
+    expect(fileSize('island/index.mjs')).toBeLessThan(18 * 1024)
   })
 
   it('the island runtime a build writes is minified, self-contained, with a sourcemap back to the readable entry', () => {
@@ -383,10 +456,15 @@ describe('package build — externals', () => {
     // No banner and no sourceMappingURL: sail build adds both (the version is stamped after the package build)
     expect(code).not.toContain('sourceMappingURL')
     expect(code.split('\n').filter(Boolean)).toHaveLength(1)
-    // ~7.5 KB, ~3 KB gzipped (the readable entry: ~13 KB, ~4 KB)
-    expect(size).toBeLessThan(8 * 1024)
+    // ~10 KB, ~3.9 KB gzipped (the readable entry: ~17.7 KB). Server rendering's hydration (the `ssr` attribute,
+    // the copy of the server's HTML, `hydrate`'s phase and `info`, `mountIsland`'s `ssr`) took it from ~8.1 KB past
+    // 8 KiB to ~8.7 KB (8.75 KiB); streamed pages (`<mariner-swap>`: a result's head part moved, its Lighthouse state
+    // handed to `restore`, its stylesheets waited for, its islands' attributes and HTML swapped in; the `stream` wait,
+    // the islands before a marker begun) added ~1.3 KB, ~450 bytes gzipped: 10.25 KiB and 4 KiB (the user's call,
+    // 2026-12-09: in this file, not a second one)
+    expect(size).toBeLessThan(10.25 * 1024)
     expect(size).toBeLessThan(readable * 0.7)
-    expect(gzipped).toBeLessThan(3.5 * 1024)
+    expect(gzipped).toBeLessThan(4 * 1024)
     const map = JSON.parse(fileContent('island/mariner-island.js.map')) as {
       file: string
       sources: string[]
@@ -427,7 +505,8 @@ describe('package build — externals', () => {
     console.log(
       `    📄 lighthouse/index.mjs: ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip; readable ${formatKB(readable.length)})`,
     )
-    // ~10.8 KB, ~4.5 KB gzipped (readable ~22.5 KB): alien-signals' system is ~1.8 KB of it. Beacons raised it from
+    // ~11.3 KB, ~4.7 KB gzipped (readable ~23.4 KB): alien-signals' system is ~1.8 KB of it. `restore` (a streamed
+    // result's state handed over late) replaced the startup's own reading of the server's state: 48 bytes smaller. Beacons raised it from
     // 10 KiB and 4 KiB (~9.3 and ~3.8 KB before): their actions (a method on every app's handle, learned from a
     // definition or the map), owner lists and the second definition's checks, the map's initial values; and the
     // development messages stay in a production build, as `dev()` must survive a page with no `process`
@@ -443,7 +522,7 @@ describe('package build — externals', () => {
     expect(relativeImports('lighthouse/vue.mjs')).toEqual({ static: [], dynamic: [] })
     // The context createReactNavigator provides the app with: one chunk, both entries import it
     expect(relativeImports('lighthouse/react.mjs')).toEqual({ static: ['_chunks/library/react-app.mjs'], dynamic: [] })
-    expect(relativeImports('navigator/react.mjs').static).toContain('_chunks/library/react-app.mjs')
+    expect(staticGraph('navigator/react.mjs')).toContain('_chunks/library/react-app.mjs')
     expect(fileContent('_chunks/library/react-app.mjs')).toMatch(/createContext\(null\)/)
     for (const entry of ['lighthouse/vue.mjs', 'lighthouse/react.mjs']) {
       expect(fileSize(entry), entry).toBeLessThan(3 * 1024)
@@ -542,7 +621,8 @@ describe('package build — externals', () => {
   it('the histories import their router (vue-router: types only) and the core by its name, through one shared chunk', () => {
     const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('helm/vue-router.mjs')).toEqual(['mariner-fe/helm'])
-    expect(graphImports('helm/react-router.mjs')).toEqual(['mariner-fe/helm', 'react-router'])
+    // Lighthouse by its name too: `serverValue`, the hydration data a server render gave the app (server rendering)
+    expect(graphImports('helm/react-router.mjs')).toEqual(['mariner-fe/helm', 'mariner-fe/lighthouse', 'react-router'])
     // The page history and the normalizers: one chunk both share, importing only the core
     for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs'])
       expect(relativeImports(entry), entry).toEqual({ static: ['_chunks/library/history.mjs'], dynamic: [] })
@@ -565,6 +645,46 @@ describe('package build — externals', () => {
     )
   })
 
+  it("React Router's server entry: its static handler and router (no UNSAFE API), the browser entry's history, no browser module importing it", () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(packageImports('helm/react-router-server.mjs').sort()).toEqual(['mariner-fe/helm', 'react-router'])
+    expect(fileContent('helm/react-router-server.mjs')).toMatch(
+      /import \{[^}]*\bcreateStaticHandler\b[^}]*\bcreateStaticRouter\b[^}]*\} from "react-router"/,
+    )
+    // `createHelmHistory` and `elsewhereRoute` are the browser entry's own (imported, not copied)
+    const server = relativeImports('helm/react-router-server.mjs')
+    expect({ ...server, static: server.static.toSorted() }).toEqual({
+      static: ['_chunks/library/history.mjs', 'helm/react-router.mjs'],
+      dynamic: [],
+    })
+    expect(graphImports('helm/react-router-server.mjs')).toEqual([
+      'mariner-fe/helm',
+      'mariner-fe/lighthouse',
+      'react-router',
+    ])
+    // Small: the preparation, the stable router, the inert one (~5 KB readable, ~2.9 KB minified, ~1.5 KB gzipped;
+    // a server module bundles it, no page loads it)
+    const code = fileContent('helm/react-router-server.mjs')
+    const minified = minifySync('react-router-server.mjs', code.replace(/^import[^;\n]*from\s*"\.[^"]+";?$/gm, ''), {
+      module: true,
+      compress: true,
+      mangle: { toplevel: true },
+    })
+    expect(minified.errors).toEqual([])
+    expect(code.length).toBeLessThan(6 * 1024)
+    expect(minified.code.length).toBeLessThan(3.5 * 1024)
+    expect(gzipSync(minified.code).length).toBeLessThan(2 * 1024)
+    expect(fileContent('helm/react-router-server.mjs')).not.toContain('startViewTransition')
+    // Only a server module imports it: no browser entry, island, worker or other server entry reaches it
+    const entries = fs
+      .readdirSync(distDir, { recursive: true, encoding: 'utf8' })
+      .map((file) => file.split(path.sep).join('/'))
+      .filter((file) => file.endsWith('.mjs') && !/^(?:cli|_chunks)\//.test(file))
+      .filter((file) => file !== 'helm/react-router-server.mjs')
+    expect(entries).toContain('helm/react-router.mjs')
+    for (const entry of entries) expect(fullGraph(entry), entry).not.toContain('helm/react-router-server.mjs')
+  })
+
   it('the histories are under 8.5 KiB minified, 4 KiB gzipped each, with the chunk they share', () => {
     const measure = (entry: string) => {
       // One module: the chunk, then the entry, their relative imports dropped
@@ -582,7 +702,8 @@ describe('package build — externals', () => {
       )
       return { minified: minified.code.length, gzipped }
     }
-    // ~6.8 KB and ~3.1 KB (vue-router), ~7.6 KB and ~3.5 KB (React Router): the page history, the normalizers
+    // ~6.9 KB and ~3.1 KB (vue-router), ~7.9 KB and ~3.6 KB (React Router, with the server's hydration data): the page
+    // history, the normalizers
     for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs']) {
       const { minified, gzipped } = measure(entry)
       expect(minified, entry).toBeLessThan(8.5 * 1024)
@@ -720,7 +841,8 @@ describe('package build — externals', () => {
     expect(code).toContain('mariner-preview-panel')
     // Not an entry of the package: no declarations, not in exports
     expect(fileExists('preview/index.d.mts')).toBe(false)
-    expect(fileSize('preview/index.mjs')).toBeLessThan(16 * 1024)
+    // Readable (dev only): 17 KiB with server rendering's states (hydrated, the render's time, failures, the toggle)
+    expect(fileSize('preview/index.mjs')).toBeLessThan(17 * 1024)
   })
 
   it('the overlay is self-contained as well: sail dev serves it, sail build --overlay writes it', () => {
@@ -1047,6 +1169,13 @@ describe('package build — type declarations', () => {
     }
     expect(fileContent('navigator/vue.d.mts')).toContain('createVueNavigator')
     expect(fileContent('navigator/react.d.mts')).toContain('createReactNavigator')
+    // Server rendering (experimental): the contract's `render` and `hydrate`, their types from every entry
+    for (const entry of ['index', 'vue', 'react', 'vue-server', 'react-server']) {
+      const declarations = fileContent(`navigator/${entry}.d.mts`)
+      for (const name of ['RenderContext', 'RenderResult']) expect(declarations, `${entry}: ${name}`).toContain(name)
+    }
+    expect(fileContent('navigator/vue-server.d.mts')).toMatch(/createVueNavigator: typeof createVueNavigator/)
+    expect(fileContent('navigator/react-server.d.mts')).toMatch(/createReactNavigator: typeof createReactNavigator/)
   })
 
   it('island types declare the element, its events and the MarinerIslands map', () => {
@@ -1142,6 +1271,10 @@ describe('package build — type declarations', () => {
       'RouterHistory',
     ])
       expect(vue, name).toContain(name)
+    const server = fileContent('helm/react-router-server.d.mts')
+    expect(server).toMatch(/from ["']react-router["']/)
+    for (const name of ['createHelmRouter', 'createHelmHistory', 'elsewhereRoute', 'pageGuardsFirst', 'DataRouter'])
+      expect(server, name).toContain(name)
     const react = fileContent('helm/react-router.d.mts')
     expect(react).toMatch(/from ["']react-router["']/)
     expect(react).toMatch(/from ["']mariner-fe\/helm["']/)
@@ -1171,6 +1304,8 @@ describe('package build — type declarations', () => {
     expect(fileExists('navigator/index.d.mts')).toBe(true)
     expect(fileExists('navigator/vue.d.mts')).toBe(true)
     expect(fileExists('navigator/react.d.mts')).toBe(true)
+    expect(fileExists('navigator/vue-server.d.mts')).toBe(true)
+    expect(fileExists('navigator/react-server.d.mts')).toBe(true)
     expect(fileExists('island/index.d.mts')).toBe(true)
     expect(fileExists('lighthouse/index.d.mts')).toBe(true)
     expect(fileExists('lighthouse/vue.d.mts')).toBe(true)
@@ -1180,6 +1315,7 @@ describe('package build — type declarations', () => {
     expect(fileExists('helm/react.d.mts')).toBe(true)
     expect(fileExists('helm/vue-router.d.mts')).toBe(true)
     expect(fileExists('helm/react-router.d.mts')).toBe(true)
+    expect(fileExists('helm/react-router-server.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
     expect(fileExists('server/index.d.mts')).toBe(true)
     expect(fileExists('nitro/index.d.mts')).toBe(true)
@@ -1234,6 +1370,16 @@ describe('package build — the serve handler and the Nitro module', () => {
       'MarinerHandlerOptions',
       'toNodeListener',
       'ReleaseIndexAnswer',
+      'createMarinerRenderer',
+      'MarinerRendererOptions',
+      'RenderIslandsInput',
+      'RenderIslandsResult',
+      'ServerModuleLoader',
+      'streamedMarkup',
+      'inOrderMarkup',
+      'InOrderIsland',
+      'RenderStreamStart',
+      'RenderedApp',
     ]) {
       expect(fileContent('server/index.d.mts'), name).toContain(name)
     }
@@ -1253,6 +1399,136 @@ describe('package build — the serve handler and the Nitro module', () => {
       expect(response.headers.get('cache-control')).toBe('no-cache')
       expect(await response.text()).toBe('export const navigator = {}\n')
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('renders an ssr app of a dist dir through the built renderer (server rendering, experimental)', async () => {
+    type Renderer = {
+      renderIslands: (input: { islands: { app: string; props?: object }[] }) => Promise<{
+        islands: { html?: string; attributes: Record<string, string>; error?: string }[]
+      }>
+    }
+    const { createMarinerRenderer } = (await import(path.join(distDir, 'server/index.mjs'))) as {
+      createMarinerRenderer: (options: { dist: string }) => Renderer
+    }
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'mariner-pkg-renderer-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'app1'))
+      fs.writeFileSync(path.join(dir, 'app1/navigator.js'), 'export const navigator = {}\n')
+      fs.writeFileSync(
+        path.join(dir, 'app1/server-abcd1234.mjs'),
+        'export const navigator = { render: async (props) => ({ html: `<p>${props.name}</p>` }) }\n',
+      )
+      fs.writeFileSync(
+        path.join(dir, 'app1/mariner-manifest.json'),
+        JSON.stringify({
+          version: 1,
+          name: 'app1',
+          entry: 'navigator.js',
+          exports: ['navigator'],
+          files: [],
+          integrity: {},
+          navigators: [],
+          shared: {},
+          cargo: null,
+          links: 'pinned',
+          ssr: { server: 'server-abcd1234.mjs', css: [] },
+        }),
+      )
+      const result = await createMarinerRenderer({ dist: dir }).renderIslands({
+        islands: [{ app: 'app1', props: { name: 'built' } }],
+      })
+      expect(result.islands[0]).toMatchObject({
+        html: '<p>built</p>',
+        attributes: { src: '/app1/navigator.js', ssr: '' },
+      })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('streams a call over HTTP through the built handler: each app its line as it finishes, then the end line', async () => {
+    type Handler = ((request: Request) => Promise<Response>) & { close: () => void }
+    const { createMarinerHandler, toNodeListener } = (await import(path.join(distDir, 'server/index.mjs'))) as {
+      createMarinerHandler: (options: { dist: string; render: boolean }) => Handler
+      toNodeListener: (handler: Handler) => http.RequestListener
+    }
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'mariner-pkg-stream-'))
+    const app = (name: string, delay: number) => {
+      fs.mkdirSync(path.join(dir, name))
+      fs.writeFileSync(path.join(dir, name, 'navigator.js'), 'export const navigator = {}\n')
+      fs.writeFileSync(
+        path.join(dir, name, 'server-abcd1234.mjs'),
+        `export const navigator = { render: async (props) => { await new Promise((r) => setTimeout(r, ${delay})); return { html: '<p>' + props.name + '</p>' } } }\n`,
+      )
+      fs.writeFileSync(
+        path.join(dir, name, 'mariner-manifest.json'),
+        JSON.stringify({
+          version: 1,
+          name,
+          entry: 'navigator.js',
+          exports: ['navigator'],
+          files: [],
+          integrity: {},
+          navigators: [],
+          shared: {},
+          cargo: null,
+          links: 'pinned',
+          ssr: { server: 'server-abcd1234.mjs', css: [] },
+        }),
+      )
+    }
+    app('slow', 600)
+    app('fast', 0)
+    const handler = createMarinerHandler({ dist: dir, render: true })
+    const server = http.createServer(toNodeListener(handler))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      const started = performance.now()
+      const response = await fetch(`http://127.0.0.1:${port}/_mariner/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+        body: JSON.stringify({
+          islands: [
+            { app: 'slow', props: { name: 'late' }, id: 's1' },
+            { app: 'fast', props: { name: 'soon' }, id: 'f1' },
+          ],
+        }),
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('application/x-ndjson; charset=utf-8')
+      // Each line as it comes off the socket, with when it came
+      const lines: { line: { type: string; app?: string; markup?: string; head?: string }; at: number }[] = []
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let rest = ''
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        rest += value
+        let end: number
+        while ((end = rest.indexOf('\n')) >= 0) {
+          lines.push({ line: JSON.parse(rest.slice(0, end)), at: performance.now() - started })
+          rest = rest.slice(end + 1)
+        }
+      }
+      expect(lines.map(({ line }) => line.app ?? line.type)).toEqual(['start', 'fast', 'slow', 'end'])
+      // The start line first, before any render (the modules to preload), then the fast app's long before the slow
+      // app finishes
+      const start = lines.shift()!
+      expect(start.line).toEqual({
+        type: 'start',
+        head: '<link rel="modulepreload" href="/slow/navigator.js">\n<link rel="modulepreload" href="/fast/navigator.js">',
+      })
+      expect(start.at).toBeLessThan(lines[1]!.at - 300)
+      expect(lines[0]!.at).toBeLessThan(lines[1]!.at - 300)
+      expect(lines[0]!.line.markup).toBe(
+        '<template data-mariner-result="fast"><template data-mariner-island="f1" src="/fast/navigator.js" ssr><p>soon</p></template></template><mariner-swap></mariner-swap>',
+      )
+      expect(lines[1]!.line.markup).toContain('<p>late</p>')
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+      handler.close()
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -1279,7 +1555,9 @@ describe('package build — package.json consistency', () => {
       expect.arrayContaining([
         './navigator',
         './navigator/vue',
+        './navigator/vue/server',
         './navigator/react',
+        './navigator/react/server',
         './island',
         './lighthouse',
         './lighthouse/vue',
@@ -1289,6 +1567,7 @@ describe('package build — package.json consistency', () => {
         './helm/react',
         './helm/vue-router',
         './helm/react-router',
+        './helm/react-router/server',
       ]),
     )
   })

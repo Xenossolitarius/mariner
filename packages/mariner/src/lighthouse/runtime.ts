@@ -95,7 +95,7 @@ type BeaconNode = SignalNode & {
 
 type Listener = { fn: (payload: unknown, meta: { app: string | null; at: number }) => void; app: string | null }
 
-type Source = 'init' | 'persist' | 'sync'
+type Source = 'init' | 'persist' | 'sync' | 'server'
 
 /** What `sync` posts on its channel: `from` the page that posted it */
 type SyncMessage = { lighthouse: number; from: string; key: string; value: unknown }
@@ -113,8 +113,12 @@ const ownersOf = (owner: string | readonly string[] | undefined) =>
 
 const listed = (owners: readonly string[] | null) => (owners ? owners.join(', ') : 'none (anyone)')
 
-/** A new Lighthouse with a graph of its own */
-export const createRuntime = (): LighthouseRuntime => {
+/**
+ * A new Lighthouse with a graph of its own. `notes`: the beacons' `initial` values and action names, in place of the
+ * page's `window.__MARINER__.lighthouse` (a server's graphs take their renderer's). What the page's server rendered
+ * with comes in through its `restore`
+ */
+export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): LighthouseRuntime => {
   const {
     signal,
     read,
@@ -129,6 +133,8 @@ export const createRuntime = (): LighthouseRuntime => {
   const beacons = new Map<string, BeaconNode>()
   const listeners = new Map<string, Set<Listener>>()
   const apps = new Map<string | null, Lighthouse>()
+  /** App → key → what the server rendered the app's islands with (`restore`, for `serverValue`) */
+  const seen = new Map<string | null, Map<string, unknown>>()
   /** This page, on `sync`'s channels: a message it posted is not its to take */
   const id = Math.random().toString(36).slice(2)
 
@@ -149,7 +155,7 @@ export const createRuntime = (): LighthouseRuntime => {
     }
   }
 
-  /** Writes the value as `app`: its source (`init`, `persist`, `sync`) or its action for the log */
+  /** Writes the value as `app`: its source (`init`, `persist`, `sync`, `server`) or its action for the log */
   const write = (beacon: BeaconNode, value: unknown, app: string | null, source?: Source, action?: string) => {
     if (dev()) deepFreeze(value)
     beacon.has = true
@@ -240,8 +246,8 @@ export const createRuntime = (): LighthouseRuntime => {
   const beaconOf = (key: string, app: string | null) => {
     let beacon = beacons.get(key)
     if (!beacon) {
-      const notes = page()?.lighthouse
-      const value = notes?.initial && Object.hasOwn(notes.initial, key) ? notes.initial[key] : undefined
+      const noted = notes ?? page()?.lighthouse
+      const value = noted?.initial && Object.hasOwn(noted.initial, key) ? noted.initial[key] : undefined
       if (dev()) deepFreeze(value)
       const made = Object.assign(signal(value, app), {
         key,
@@ -251,7 +257,7 @@ export const createRuntime = (): LighthouseRuntime => {
         names: new Set<string>(),
       })
       beacons.set(key, (beacon = made))
-      learn(beacon, notes?.actions?.[key] ?? [])
+      learn(beacon, noted?.actions?.[key] ?? [])
       if (watchers.size) tell()
     }
     return beacon
@@ -510,6 +516,15 @@ export const createRuntime = (): LighthouseRuntime => {
     inspect() {
       if (!inspected) inspected = recording = true
       return inspector
+    },
+    restore(app, state = {}, read = []) {
+      if (app) seen.set(app, new Map([...(seen.get(app) ?? []), ...Object.entries(state), ...read]))
+      // Written as the page's server's: a definition keeps them (it writes `initial` only to a beacon without a value)
+      for (const key in state) write(beaconOf(key, null), state[key], null, 'server')
+    },
+    serverValue(app, key) {
+      const values = seen.get(app)
+      return values?.has(key) ? { value: values.get(key) } : undefined
     },
   }
   return runtime

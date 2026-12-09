@@ -4,10 +4,11 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/manifest'
-import type { MarinerHandler, MarinerHandlerOptions } from './handler'
+import { builtCargoIn } from '../utils/built-cargo'
+import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions } from './handler'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
-import { nodeCargo, nodeFiles } from './node-files'
+import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
 
 export { MIME_TYPES } from '../utils/mime'
 export { CACHE_IMMUTABLE, CACHE_REVALIDATE, VARY_RELEASE } from './handler'
@@ -48,6 +49,11 @@ export type ServeOptions = {
   releaseTtl?: number
   /** `--release-index`: `/{rootBase}/_mariner/releases` tells `sail check --against <url>` every version (off by default) */
   releaseIndex?: boolean
+  /**
+   * `--render` (server rendering, experimental; off by default): the render service's endpoint, `POST
+   * /{rootBase}/_mariner/render`, with `--render-origin`, `--render-timeout` and `SAIL_RENDER_SECRET`
+   */
+  render?: MarinerRenderOptions
 }
 
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
@@ -60,10 +66,9 @@ export const loadAppBundles = (distDir: string): AppBundle[] => {
     const navigatorPath = path.join(distDir, entry.name, `${FILES.navigator}.js`)
     if (!fs.existsSync(navigatorPath)) continue
 
-    const cargoPath = path.join(distDir, entry.name, `${FILES.cargo}.js`)
     bundles.push({
       name: entry.name,
-      cargoPath: fs.existsSync(cargoPath) ? cargoPath : null,
+      cargoPath: builtCargoIn(path.join(distDir, entry.name)),
       manifest: readJsonSync<AppManifest>(path.join(distDir, entry.name, FILES.manifest)),
     })
   }
@@ -78,12 +83,14 @@ export const loadAppBundles = (distDir: string): AppBundle[] => {
 export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOptions => ({
   files: nodeFiles(options.distDir),
   cargo: nodeCargo(options.distDir),
+  serverModules: nodeServerModules(options.distDir),
   rootBase: options.rootBase,
   overrides: options.overrides === true,
   ...(options.overrideSecret && { overrideSecret: options.overrideSecret }),
   ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
   ...(options.releaseIndex && { releaseIndex: true }),
   ...(options.preview && { preview: { ...(options.previewTemplate && { template: options.previewTemplate }) } }),
+  ...(options.render && { render: options.render }),
 })
 
 /** `sail serve`: the handler of the dist dir behind a node:http server, listening */

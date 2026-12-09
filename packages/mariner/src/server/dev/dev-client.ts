@@ -1,10 +1,11 @@
 import { FILES } from '../../constants'
-import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
+import { CSS_DEV_ATTRIBUTE, CSS_LINK_ATTRIBUTE } from '../../constants/render'
+import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_STATE_SCRIPT, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
 import { sharedPointerPath } from '../shared/packages'
 import { OVERLAY_PARAM, OVERLAY_SHORTCUT, overlaySetup } from '../import-map/overlay'
 import { helmImportLines, lighthouseImportLines, noteBeacons, type PageRoutes } from '../import-map/scripts'
 import type { PageBeacons } from '../lighthouse/page-beacons'
-import { HELM_SUBPATH } from '../../helm/exports'
+import { HELM_DATA, HELM_GLOBAL, HELM_SUBPATH } from '../../helm/exports'
 import { NONCE_LINES, trustedScriptLines } from '../utils/csp'
 import { MAP_TYPE_LINES } from '../utils/import-map-type'
 
@@ -15,7 +16,8 @@ export { OVERLAY_PARAM, OVERLAY_SHORTCUT } from '../import-map/overlay'
  * page loads the same tag in dev and against such a build. A classic script that runs at once, before any
  * module: it adds an import map naming every running app (`navigator:app1` → the app's dev
  * `navigator.js`), and when React apps run, what React Fast Refresh needs before they load. Every URL is
- * built from the script's own `src`, so a host page on another origin works as it is.
+ * built from the script's own `src`, so a host page on another origin works as it is. It also removes the CSS
+ * links of `sail dev`'s server render once their app mounted.
  */
 export type DevClientOptions = {
   /** The running apps: `navigator:{name}` → `{dir}/{name}/navigator.js` */
@@ -127,6 +129,45 @@ const REFRESH_SETUP = [
   '  map.after(runtimes)',
 ]
 
+/**
+ * Server rendering (experimental): the CSS links of `sail dev`'s render (`data-mariner-dev`: the render endpoint's head
+ * part on a backend's page, a preview page's) go once their app's island mounted: its styles are then Vite's own,
+ * which CSS HMR updates. A build's CSS file link (no mark) stays: the app's code left its styles to it
+ */
+const DEV_CSS_LINES = [
+  "  document.addEventListener('mariner-island:mount', function (event) {",
+  '    var name = event.detail && event.detail.name',
+  `    var links = document.querySelectorAll('link[${CSS_LINK_ATTRIBUTE}][${CSS_DEV_ATTRIBUTE}]')`,
+  '    for (var i = 0; i < links.length; i++) {',
+  `      if (links[i].getAttribute('${CSS_LINK_ATTRIBUTE}') === name) links[i].remove()`,
+  '    }',
+  '  })',
+]
+
+/**
+ * Server rendering (experimental): an app rendered on the server under another Helm base than the page's (its state
+ * script's `mariner:helm:data`) rendered another route than the page shows: warned once, when an island mounts. A
+ * page with no base takes the server's (no warning)
+ */
+const DEV_HELM_BASE_LINES = [
+  '  var helmBaseWarned = false',
+  "  document.addEventListener('mariner-island:mount', function () {",
+  `    var helm = globalThis[Symbol.for(${JSON.stringify(HELM_GLOBAL)})]`,
+  "    if (helmBaseWarned || !helm || typeof helm.forApp !== 'function') return",
+  '    var base = helm.forApp(null).base',
+  `    var scripts = document.querySelectorAll(${JSON.stringify(LIGHTHOUSE_STATE_SCRIPT)})`,
+  '    for (var i = 0; i < scripts.length && !helmBaseWarned; i++) {',
+  '      var seen = []',
+  '      try { seen = JSON.parse(scripts[i].textContent).seen || [] } catch (error) {}',
+  '      seen.forEach(function (entry) {',
+  `        if (helmBaseWarned || entry[0] !== ${JSON.stringify(HELM_DATA)} || !entry[1] || entry[1].base === base) return`,
+  '        helmBaseWarned = true',
+  "        console.warn('[mariner] helm: ' + scripts[i].getAttribute('data-app') + ' rendered on the server under the base \"' + entry[1].base + '\", and the page\\'s Helm base is \"' + base + '\": give the render call the page\\'s base (its loaders\\' data is for another route)')",
+  '      })',
+  '    }',
+  '  })',
+]
+
 /** The source of `/{rootBase}/importmap.js` in `sail dev` */
 export const createDevClientScript = ({
   apps,
@@ -194,6 +235,8 @@ export const createDevClientScript = ({
           `  marinerPage.island = { url: new URL(${JSON.stringify(FILES.island)}, dir).href, version: ${JSON.stringify(island.version)} }`,
         ]
       : []),
+    ...DEV_CSS_LINES,
+    ...DEV_HELM_BASE_LINES,
     ...(overlay ? overlaySetup({ mode: 'dev', ...overlay }) : []),
     '})()',
     '',

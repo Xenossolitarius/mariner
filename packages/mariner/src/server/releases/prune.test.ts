@@ -204,6 +204,32 @@ describe('pruneDist', () => {
     expect(exists('mariner-island-0ld12345.js')).toBe(false)
   })
 
+  it("deletes an old release's server module (ssr) and its map, and keeps the live one's", async () => {
+    const withServer = (id: string, days: number, server: string) => {
+      const file = `_releases/app1/${id}/release.json`
+      const record = JSON.parse(fs.readFileSync(at(file), 'utf8')) as ReleaseRecord
+      const files = [...record.manifest.files, server]
+      write(file, { ...record, manifest: { ...record.manifest, files, ssr: { server, css: [] } } }, days)
+      write(`app1/${server}`, 'export const navigator = {}\n', days)
+      // Listed by no manifest: a server module's map goes with its module
+      write(`app1/${server}.map`, '{}', days)
+    }
+    withServer('v1', 30, 'server-Ss1111aa.mjs')
+    withServer('v3', 1, 'server-Ss3333aa.mjs')
+    const live = JSON.parse(fs.readFileSync(at('app1/mariner-manifest.json'), 'utf8')) as AppManifest
+    const ssr = { server: 'server-Ss3333aa.mjs', css: [] }
+    write('app1/mariner-manifest.json', { ...live, files: [...live.files, ssr.server], ssr }, 1)
+
+    const report = await pruneDist({ distRoot: dist, keep: 1, graceMs: 7 * 86_400_000, now })
+    expect(report.files).toEqual(expect.arrayContaining(['app1/server-Ss1111aa.mjs', 'app1/server-Ss1111aa.mjs.map']))
+    for (const file of ['app1/server-Ss1111aa.mjs', 'app1/server-Ss1111aa.mjs.map']) {
+      expect(exists(file), file).toBe(false)
+    }
+    for (const file of ['app1/server-Ss3333aa.mjs', 'app1/server-Ss3333aa.mjs.map']) {
+      expect(exists(file), file).toBe(true)
+    }
+  })
+
   it('--dry-run deletes nothing', async () => {
     const files = () => (fs.readdirSync(dist, { recursive: true }) as string[]).sort()
     const before = files()

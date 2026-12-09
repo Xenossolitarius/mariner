@@ -52,6 +52,7 @@ vi.mock('../../utils/json', async (importOriginal) => ({
   readJsonSync: vi.fn(() => null),
 }))
 vi.mock('./fleet', () => ({ buildFleet: vi.fn() }))
+vi.mock('./server-module', () => ({ buildServerModule: vi.fn(async () => 'server-abcdefgh.mjs') }))
 vi.mock('./report', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./report')>()),
   appOutputStats: vi.fn(async () => ({
@@ -139,6 +140,7 @@ import { buildSharedDeps } from '../shared/build-shared'
 import { WorkerPool } from '../worker-pool'
 import { buildCargo } from './build-cargo'
 import { buildFleet } from './fleet'
+import { buildServerModule } from './server-module'
 import { readJsonSync } from '../../utils/json'
 
 beforeEach(() => {
@@ -259,6 +261,77 @@ describe('buildNavigator', () => {
     await buildNavigator(makeOpts(), makeProject())
 
     expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+  })
+
+  it("builds an ssr app's server module first, then its browser build with the CSS file and the manifest's ssr", async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', ssr: true, cargo: { mode: 'runtime' } } as never,
+      dependencies: [],
+    })
+    const order: string[] = []
+    vi.mocked(buildServerModule).mockImplementationOnce(async () => {
+      order.push('server')
+      return 'server-abcdefgh.mjs'
+    })
+    vi.mocked(build).mockImplementationOnce(async () => {
+      order.push('browser')
+      return [] as never
+    })
+    const emit = vi.fn()
+
+    await buildNavigator(makeOpts(), makeProject(), emit)
+
+    expect(order).toEqual(['server', 'browser'])
+    const server = vi.mocked(buildServerModule).mock.calls[0][0]
+    expect(server).toMatchObject({ cargo: 'runtime', project: makeProject() })
+    expect(server.fleet).toBeUndefined()
+    // The two builds share the cargo's runs, and the server build's findings are the app's warnings
+    server.onWarning!({ app: 'app1', message: 'top-level' })
+    expect(emit).toHaveBeenCalledWith({ type: 'warning', warning: { code: 'ssr-cargo', message: 'top-level' } })
+    const config = vi.mocked(build).mock.calls[0][0] as { ssr?: unknown; plugins: { name?: string }[] }
+    // Mariner's flag is no Vite option
+    expect(config).not.toHaveProperty('ssr')
+    expect(config.plugins.map((plugin) => plugin.name)).toContain('mariner-css-file')
+    expect(cssInjectedByJs).not.toHaveBeenCalledWith(CSS_INJECTION)
+    expect(vi.mocked(cssInjectedByJs).mock.calls[0][0]).toMatchObject({ injectCode: expect.any(Function) })
+  })
+
+  it('fails an ssr app whose server build fails before its browser build writes anything', async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', ssr: true } as never,
+      dependencies: [],
+    })
+    vi.mocked(buildServerModule).mockRejectedValueOnce(new Error('app1: navigator.ts imports "navigator:app2"'))
+
+    await expect(buildNavigator(makeOpts(), makeProject())).rejects.toThrow('imports "navigator:app2"')
+    expect(build).not.toHaveBeenCalled()
+  })
+
+  it('fails an app whose ssr is not a boolean, naming environments.ssr', async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', ssr: { noExternal: true } } as never,
+      dependencies: [],
+    })
+
+    await expect(buildNavigator(makeOpts(), makeProject())).rejects.toThrow('environments.ssr')
+    expect(buildServerModule).not.toHaveBeenCalled()
+  })
+
+  it('builds an app without ssr as before: no server module, the CSS injected as every app', async () => {
+    vi.mocked(loadMarinerConfigFile).mockResolvedValue({
+      path: '/p',
+      config: { mariner: 'app1', ssr: false } as never,
+      dependencies: [],
+    })
+
+    await buildNavigator(makeOpts(), makeProject())
+
+    expect(buildServerModule).not.toHaveBeenCalled()
+    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+    expect(vi.mocked(build).mock.calls[0][0]).not.toHaveProperty('ssr')
   })
 
   it('keeps the rest of the build options a plain config sets', async () => {
@@ -440,6 +513,15 @@ describe('createBuildServer', () => {
     ])
     expect(report.totals.warnings).toBe(2)
     expect(report.ok).toBe(true)
+  })
+
+  it("gives an ssr app its server build's findings (ssr-cargo) as warnings", async () => {
+    const warning = { code: 'ssr-cargo' as const, message: 'src/a.ts calls useCargo() once outside a function' }
+    workerScript.app1 = { events: [{ type: 'warning', warning }] }
+
+    const { report } = await run(makeOpts([makeProject('app1')]))
+
+    expect(report.apps[0].warnings).toEqual([warning])
   })
 
   it('builds every app when one fails, leaves the shared dependencies as they were, and links what built', async () => {

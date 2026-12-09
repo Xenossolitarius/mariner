@@ -1,0 +1,407 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { APIRequestContext, Page } from '@playwright/test'
+import type { RenderIslandsResult } from '../src/server/render/call'
+import { canaryBucket } from '../src/server/releases/choice'
+import type { ReleaseRecord } from '../src/server/releases/types'
+import { SSR_E2E } from './ssr-workspace'
+import { test, expect } from './setup'
+
+// Server rendering (experimental) in Chromium: apps built with `ssr: true` (vue-shop: Vue, runtime cargo, an image,
+// scoped CSS; react-app: React, inline cargo, Suspense, useId; canary-app: React, runtime cargo, v1 live and v2 a 50%
+// canary), served by sail serve's server, on test pages of another origin whose islands e2e/ssr-entry.ts renders
+// through the render service (`createMarinerRenderer`): the head links each app's CSS file (`data-mariner-css`) and
+// embeds its cargo once, the body has `<mariner-island ssr>` with the server's HTML and the release's pinned `src`
+
+const PAGES = `http://localhost:${SSR_E2E.pages}`
+const BASE = `http://localhost:${SSR_E2E.port}/${SSR_E2E.rootBase}`
+const RELEASES = path.join(SSR_E2E.workspace, 'dist', SSR_E2E.rootBase, '_releases')
+
+type Recorded = {
+  type: string
+  island: string | null
+  phase?: string
+  info?: string
+  hydrated?: boolean
+  message: string
+}
+
+test.beforeAll(async ({ request }) => {
+  const response = await request.get(`${PAGES}/ssr`)
+  if (!response.ok()) throw new Error(`${PAGES} is not served: build mariner-fe (pnpm build in packages/mariner)`)
+})
+
+/** The events the page recorded (mariner:error, mariner-island:error, mariner-island:mount) */
+const events = (page: Page) => page.evaluate(() => (window as unknown as { events: Recorded[] }).events)
+
+/** Waits for both islands' mount events */
+const mounted = async (page: Page, count = 2) => {
+  await expect
+    .poll(async () => (await events(page)).filter((event) => event.type === 'mariner-island:mount').length, {
+      timeout: 15000,
+    })
+    .toBe(count)
+}
+
+/** The page's requests whose path ends with `suffix` */
+const requestsEnding = (page: Page, suffix: string) => {
+  const urls: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith(suffix)) urls.push(request.url())
+  })
+  return urls
+}
+
+/** The service's answers the page was assembled from (each call's result, without the islands' HTML) */
+const renderCalls = (page: Page) =>
+  page.evaluate(() => JSON.parse(document.getElementById('render-calls')!.textContent!) as RenderIslandsResult[])
+
+/** The cargo the page embedded for an app */
+const embeddedCargo = (page: Page, app: string) =>
+  page.evaluate(
+    (name) => JSON.parse(document.querySelector(`script[data-mariner="cargo"][data-app="${name}"]`)!.textContent!),
+    app,
+  )
+
+/** A release's module, as its record names it (`navigator-[hash].js`) */
+const releaseEntry = (app: string, id: string) =>
+  (JSON.parse(fs.readFileSync(path.join(RELEASES, app, id, 'release.json'), 'utf-8')) as ReleaseRecord).manifest.entry
+
+/** How many times vue-shop's and react-app's cargo ran in the server's process (`/runs` counts the routed apps' too) */
+const cargoRuns = async (request: APIRequestContext) => {
+  const runs = (await (await request.get(`${PAGES}/runs`)).json()) as Record<'vue-shop' | 'react-app', number>
+  return { 'vue-shop': runs['vue-shop'], 'react-app': runs['react-app'] }
+}
+
+/** Every request of the page to the dir sail serve answers */
+const dirRequests = (page: Page) => {
+  const urls: string[] = []
+  page.on('request', (request) => {
+    if (request.url().startsWith(`${BASE}/`)) urls.push(request.url())
+  })
+  return urls
+}
+
+/** The text of the page's own `<style>` elements (what a build injects) */
+const injectedStyles = (page: Page) =>
+  page.evaluate(() => [...document.querySelectorAll('style')].map((style) => style.textContent ?? ''))
+
+test.describe('server rendering — hydration', () => {
+  test("hydrates the server's HTML: its nodes kept, no error, interactive, the page view's cargo", async ({ page }) => {
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await page.goto(`${PAGES}/ssr`)
+    await mounted(page)
+
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(
+      recorded.map(({ island, hydrated }) => ({ island, hydrated })).sort((a, b) => a.island!.localeCompare(b.island!)),
+    ).toEqual([
+      { island: 'react', hydrated: true },
+      { island: 'vue', hydrated: true },
+    ])
+    expect(pageErrors).toEqual([])
+    // The nodes the server sent, marked before the island runtime ran, are the ones the apps run on
+    const kept = await page.evaluate(() => {
+      const marked = (window as unknown as { serverNodes: Record<string, Element> }).serverNodes
+      return Object.entries(marked).map(
+        ([id, node]) => node.isConnected && document.getElementById(id)!.firstElementChild === node,
+      )
+    })
+    expect(kept).toEqual([true, true])
+
+    // The cargo the page embedded (the page view's, as the server rendered it): no cargo-data.js
+    const cargo = (await embeddedCargo(page, 'vue-shop')) as { run: number }
+    await expect(page.locator('#vue .greeting')).toHaveText('runtime cargo N')
+    await expect(page.locator('#vue .run')).toHaveText(`run ${cargo.run}`)
+    await expect(page.locator('#react label')).toHaveText('T inline cargo')
+    expect(cargoData).toEqual([])
+
+    // React's useId matched (the label still names the input), Suspense's content kept
+    const id = await page.locator('#react input').getAttribute('id')
+    expect(id).toMatch(/^_r-react-/)
+    await expect(page.locator('#react label')).toHaveAttribute('for', id!)
+    await expect(page.locator('#react .later')).toHaveText('resolved later')
+
+    // Interactive
+    await page.locator('#vue button').click()
+    await page.locator('#react button').click()
+    await expect(page.locator('#vue button')).toHaveText('clicked 1')
+    await expect(page.locator('#react button')).toHaveText('clicked 1')
+    expect(await events(page)).toHaveLength(2)
+  })
+
+  test('styles the apps from the linked CSS files only: their code injects no <style> on such a page', async ({
+    page,
+  }) => {
+    await page.goto(`${PAGES}/ssr`)
+    await mounted(page)
+    await expect(page.locator('#vue .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+    await expect(page.locator('#react .react-box')).toHaveCSS('color', 'rgb(4, 5, 6)')
+    expect(await injectedStyles(page)).toEqual([])
+    const linked = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLLinkElement>('link[data-mariner-css]')].map((link) => [
+        link.dataset.marinerCss,
+        !!link.sheet,
+      ]),
+    )
+    expect(linked).toEqual([
+      ['vue-shop', true],
+      ['react-app', true],
+    ])
+    // The asset URL the server rendered is the browser's
+    const logo = await page.locator('#vue img').getAttribute('src')
+    expect(logo).toMatch(new RegExp(`^${BASE}/vue-shop/logo-[\\w-]{8}\\.svg$`))
+    expect(await page.locator('#vue img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(
+      10,
+    )
+  })
+
+  test('a client-only page of the same apps: styled by the injected CSS, its cargo fetched as before', async ({
+    page,
+  }) => {
+    const cargoData = requestsEnding(page, '/vue-shop/cargo-data.js')
+    await page.goto(`${PAGES}/client`)
+    await mounted(page)
+
+    expect((await events(page)).map(({ hydrated }) => hydrated)).toEqual([undefined, undefined])
+    await expect(page.locator('#vue .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+    await expect(page.locator('#react .react-box')).toHaveCSS('color', 'rgb(4, 5, 6)')
+    const styles = await injectedStyles(page)
+    expect(styles.filter((css) => css.includes('.shop['))).toHaveLength(1)
+    expect(styles.filter((css) => css.includes('.react-box'))).toHaveLength(1)
+    // runtime: cargo-data.js (once: the island's preload, then the import); inline: navigator.js carried it
+    await expect(page.locator('#vue .greeting')).toHaveText('runtime cargo N')
+    await expect(page.locator('#react label')).toHaveText('T inline cargo')
+    expect(cargoData).toEqual([`${BASE}/vue-shop/cargo-data.js`])
+  })
+
+  test("reports HTML the app does not render the same as phase 'hydrate' (a mismatch): the app runs on", async ({
+    page,
+  }) => {
+    await page.goto(`${PAGES}/mismatch`)
+    await mounted(page, 1)
+
+    const recorded = await events(page)
+    const errors = recorded.filter((event) => event.type !== 'mariner-island:mount')
+    expect(errors.map(({ type, island, phase, info }) => ({ type, island, phase, info }))).toEqual([
+      { type: 'mariner:error', island: 'react', phase: 'hydrate', info: 'mismatch' },
+      { type: 'mariner-island:error', island: 'react', phase: 'hydrate', info: 'mismatch' },
+    ])
+    expect(errors[0].message).toContain('418')
+    // React rendered the island's props over the server's HTML, and it works
+    await expect(page.locator('#react label')).toHaveText('client inline cargo')
+    await page.locator('#react button').click()
+    await expect(page.locator('#react button')).toHaveText('clicked 1')
+  })
+})
+
+test.describe('server rendering — the render service', () => {
+  test("pins each island's src to its release's module: the browser loads it, and an inline app's cargo runs once", async ({
+    page,
+    request,
+  }) => {
+    const before = await cargoRuns(request)
+    const requested = dirRequests(page)
+    const inlineModule = page.waitForResponse((response) => response.url().includes('/react-app/navigator-'))
+    const response = await page.goto(`${PAGES}/ssr`)
+    await mounted(page)
+    expect(response!.headers()['cache-control']).toBe('no-store')
+
+    // The release each island rendered, its module pinned in `src`: an inline app's with the page's cargo flag
+    const [call] = await renderCalls(page)
+    const shopSrc = `${BASE}/vue-shop/${releaseEntry('vue-shop', 'v1')}`
+    const reactSrc = `${BASE}/react-app/${releaseEntry('react-app', 'v1')}?mariner_cargo=page`
+    expect(shopSrc).toMatch(/\/navigator-[\w-]{8}\.js$/)
+    expect(call.islands.map(({ app, release, attributes }) => ({ app, release, attributes }))).toEqual([
+      { app: 'vue-shop', release: 'v1', attributes: { src: shopSrc, ssr: '' } },
+      { app: 'react-app', release: 'v1', attributes: { src: reactSrc, ssr: '' } },
+    ])
+    expect(await page.locator('#vue').getAttribute('src')).toBe(shopSrc)
+    expect(await page.locator('#react').getAttribute('src')).toBe(reactSrc)
+
+    // The browser ran those modules: never navigator.js, never cargo-data.js
+    expect(requested).toContain(shopSrc)
+    expect(requested).toContain(reactSrc)
+    expect(requested.filter((url) => /\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+
+    // The inline app's module came without its cargo (the page has it): no run for it, one for the page view
+    expect(await (await inlineModule).text()).toMatch(/^const __MARINER_CARGO__=null;\n/)
+    const after = await cargoRuns(request)
+    expect(after).toEqual({ 'vue-shop': before['vue-shop'] + 1, 'react-app': before['react-app'] + 1 })
+    expect(await embeddedCargo(page, 'react-app')).toEqual({ greeting: 'inline cargo', run: after['react-app'] })
+  })
+
+  test("a canary's two sides: each page view's HTML, code and cargo are one release, hydrated with no mismatch", async ({
+    page,
+  }) => {
+    // A seed on each side of canary-app's 50% canary (v2 below 50)
+    const seeds = Array.from({ length: 40 }, (_, i) => `e2e-seed-${i}`)
+    const sides = [
+      { id: 'v1', edition: 'one', seed: seeds.find((seed) => canaryBucket(seed, 'canary-app') >= 50)! },
+      { id: 'v2', edition: 'two', seed: seeds.find((seed) => canaryBucket(seed, 'canary-app') < 50)! },
+    ]
+    const entries = sides.map(({ id }) => releaseEntry('canary-app', id))
+    expect(entries[0]).not.toBe(entries[1])
+
+    for (const [i, { id, edition, seed }] of sides.entries()) {
+      const requested = dirRequests(page)
+      const response = await page.goto(`${PAGES}/canary?seed=${seed}`)
+      const html = await response!.text()
+      await mounted(page, 1)
+
+      // The service chose the seed's side, rendered its HTML with its cargo, and pinned its code
+      const [call] = await renderCalls(page)
+      expect(call.islands[0].release).toBe(id)
+      const src = `${BASE}/canary-app/${entries[i]}`
+      expect(call.islands[0].attributes).toEqual({ src, ssr: '' })
+      expect(html).toContain(`<p class="edition">edition ${edition}</p><p class="cargo">cargo ${edition}</p>`)
+      expect(html).toContain(
+        `<script type="application/json" data-mariner="cargo" data-app="canary-app">{"edition":"cargo ${edition}"}</script>`,
+      )
+      // A canary chose: not for a shared cache. The seed was the request's: no cookie
+      expect(response!.headers()['cache-control']).toBe('no-store')
+      expect((await response!.allHeaders())['set-cookie']).toBeUndefined()
+
+      // The browser ran that release's code over that HTML with that cargo: no mismatch, nothing fetched again
+      expect(await events(page)).toEqual([
+        { type: 'mariner-island:mount', island: 'canary', hydrated: true, message: '' },
+      ])
+      await expect(page.locator('#canary .code')).toHaveText(`code ${edition}`)
+      await expect(page.locator('#canary .edition')).toHaveText(`edition ${edition}`)
+      await expect(page.locator('#canary .cargo')).toHaveText(`cargo ${edition}`)
+      expect(requested).toContain(src)
+      expect(requested.filter((url) => /\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+      page.removeAllListeners('request')
+    }
+  })
+
+  test('a visitor without a seed gets one with the page, and stays on its side', async ({ page }) => {
+    const response = await page.goto(`${PAGES}/canary`)
+    await mounted(page, 1)
+    expect((await response!.allHeaders())['set-cookie']).toMatch(
+      /^mariner_seed=[\w-]+; Max-Age=2592000; Path=\/; SameSite=Lax; HttpOnly$/,
+    )
+    const seed = (await page.context().cookies(PAGES)).find((cookie) => cookie.name === 'mariner_seed')!.value
+    const [{ islands }] = await renderCalls(page)
+    const side = islands[0].release
+    expect(side).toBe(canaryBucket(seed, 'canary-app') < 50 ? 'v2' : 'v1')
+    expect(['v1', 'v2']).toContain(side)
+
+    for (let view = 0; view < 2; view++) {
+      const again = await page.reload()
+      await mounted(page, 1)
+      expect((await again!.allHeaders())['set-cookie']).toBeUndefined()
+      expect((await renderCalls(page))[0].islands[0].release).toBe(side)
+      await expect(page.locator('#canary .code')).toHaveText(side === 'v1' ? 'code one' : 'code two')
+    }
+  })
+
+  test('one page view in two calls: the context keeps the releases and the cargo, the head part comes once', async ({
+    page,
+    request,
+  }) => {
+    const before = await cargoRuns(request)
+    await page.goto(`${PAGES}/context`)
+    await mounted(page, 3)
+
+    const [first, second] = await renderCalls(page)
+    // The second call reused the first's release of vue-shop and gave the head part of react-app alone
+    expect(second.islands[0].release).toBe(first.islands[0].release)
+    expect(second.islands[0].attributes.src).toBe(first.islands[0].attributes.src)
+    expect(first.head).toContain('data-mariner-css="vue-shop"')
+    expect(second.head).not.toContain('vue-shop')
+    expect(second.head).toContain('data-mariner-css="react-app"')
+    expect(second.head).toContain('data-app="react-app"')
+    for (const app of ['vue-shop', 'react-app']) {
+      await expect(page.locator(`link[data-mariner-css="${app}"]`)).toHaveCount(1)
+      await expect(page.locator(`script[data-mariner="cargo"][data-app="${app}"]`)).toHaveCount(1)
+    }
+
+    // One cargo run per app for the page view: both of vue-shop's islands rendered (and run) with it
+    const after = await cargoRuns(request)
+    expect(after).toEqual({ 'vue-shop': before['vue-shop'] + 1, 'react-app': before['react-app'] + 1 })
+    await expect(page.locator('#shop-1 .run')).toHaveText(`run ${after['vue-shop']}`)
+    await expect(page.locator('#shop-2 .run')).toHaveText(`run ${after['vue-shop']}`)
+    await expect(page.locator('#shop-1 .greeting')).toHaveText('runtime cargo A')
+    await expect(page.locator('#shop-2 .greeting')).toHaveText('runtime cargo B')
+
+    // One page: every island hydrated, no error
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => `${island} ${hydrated}`).sort()).toEqual([
+      'box-1 true',
+      'shop-1 true',
+      'shop-2 true',
+    ])
+    await page.locator('#shop-2 button').click()
+    await expect(page.locator('#shop-2 button')).toHaveText('clicked 1')
+    await expect(page.locator('#shop-1 button')).toHaveText('clicked 0')
+  })
+})
+
+test.describe('server rendering — calls per microfrontend', () => {
+  test('one call per app, in parallel: the page hydrates as from one call, each head part once', async ({ page }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await page.goto(`${PAGES}/ssr?calls=app`)
+    await mounted(page)
+
+    // One call per app, each with its own islands and head part
+    const calls = await renderCalls(page)
+    expect(calls.map((call) => call.islands.map((island) => island.app))).toEqual([['vue-shop'], ['react-app']])
+    expect(calls[0].head).toContain('data-mariner-css="vue-shop"')
+    expect(calls[0].head).not.toContain('react-app')
+    expect(calls[1].head).toContain('data-mariner-css="react-app"')
+    for (const app of ['vue-shop', 'react-app']) {
+      await expect(page.locator(`link[data-mariner-css="${app}"]`)).toHaveCount(1)
+      await expect(page.locator(`script[data-mariner="cargo"][data-app="${app}"]`)).toHaveCount(1)
+    }
+
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => `${island} ${hydrated}`).sort()).toEqual(['react true', 'vue true'])
+    expect(pageErrors).toEqual([])
+    await expect(page.locator('#vue .greeting')).toHaveText('runtime cargo N')
+    await expect(page.locator('#react label')).toHaveText('T inline cargo')
+    await page.locator('#react button').click()
+    await expect(page.locator('#react button')).toHaveText('clicked 1')
+  })
+
+  test("a first visit: the backend's one seed for every call, one cookie, and the canary's side kept", async ({
+    page,
+  }) => {
+    const response = await page.goto(`${PAGES}/canary?calls=app`)
+    await mounted(page, 3)
+    // One Set-Cookie: canary-app's call took the backend's seed, the others had no canary
+    const cookies = (await response!.headersArray()).filter(({ name }) => name.toLowerCase() === 'set-cookie')
+    expect(cookies.map(({ value }) => value)).toEqual([
+      expect.stringMatching(/^mariner_seed=[\w-]+; Max-Age=2592000; Path=\/; SameSite=Lax; HttpOnly$/),
+    ])
+    const seed = (await page.context().cookies(PAGES)).find((cookie) => cookie.name === 'mariner_seed')!.value
+    const calls = await renderCalls(page)
+    expect(calls.map((call) => [call.islands[0].app, call.cookies.length])).toEqual([
+      ['canary-app', 1],
+      ['vue-shop', 0],
+      ['react-app', 0],
+    ])
+    const side = calls[0].islands[0].release
+    expect(side).toBe(canaryBucket(seed, 'canary-app') < 50 ? 'v2' : 'v1')
+    expect(response!.headers()['cache-control']).toBe('no-store')
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.every((event) => event.hydrated)).toBe(true)
+
+    // The browser keeps it: the next page views send it, draw none, and stay on the side
+    for (let view = 0; view < 2; view++) {
+      const again = await page.reload()
+      await mounted(page, 3)
+      expect((await again!.allHeaders())['set-cookie']).toBeUndefined()
+      expect((await renderCalls(page))[0].islands[0].release).toBe(side)
+      await expect(page.locator('#canary .code')).toHaveText(side === 'v1' ? 'code one' : 'code two')
+    }
+  })
+})

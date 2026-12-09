@@ -314,7 +314,7 @@ dist/
     navigator-[hash].js     # The same code, kept for its release (rollback)
     mariner-manifest.json   # Entry, files, integrity, navigators, shared deps, release
     .vite/manifest.json     # Vite asset manifest
-    cargo.js                # Only for runtime and inline cargo
+    cargo.mjs               # Only for runtime and inline cargo
     logo-[hash].png         # Hashed static assets
     vite.svg                # public/ files, copied unhashed
   app2/

@@ -203,12 +203,14 @@ const definitionOf = (key: string, options: unknown, constants: Constants): Ligh
     ? propertiesOf(properties.get('actions'), constants)
     : new Map<string, unknown>()
   const initial = properties.has('initial') ? jsonOf(properties.get('initial'), constants) : NOT_JSON
+  const persist = properties.has('persist') ? jsonOf(properties.get('persist'), constants) : undefined
   return {
     key,
     owners: owners ?? null,
     actions: [...(actions?.keys() ?? [])].sort(),
     literal: initial !== NOT_JSON,
     ...(initial !== NOT_JSON && initial !== undefined && { initial }),
+    ...(persist !== undefined && persist !== false && persist !== null && { persist: true as const }),
     ...((owners === undefined || !actions) && { dynamic: true as const }),
   }
 }

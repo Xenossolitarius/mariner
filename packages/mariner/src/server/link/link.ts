@@ -4,6 +4,7 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import { type AppManifest, contentHash, createPointerSource, subresourceIntegrity } from '../build/navigator-output'
+import { serverOnlyFiles } from '../build/manifest'
 import { parseSpecifier, sharedPointerPath } from '../shared/packages'
 import { findRangeMismatches, rangeMismatchMessage, type RangeMismatch } from '../shared/ranges'
 import { indexSharedDir, readSharedPackageManifests } from '../shared/shared-dir'
@@ -163,8 +164,7 @@ const readUnits = (distRoot: string, releases = false, ownPins: string[] = []): 
       dir,
       manifestFile,
       manifest,
-      hashed: manifest.files
-        .filter((file) => file.endsWith('.js'))
+      hashed: linkedFiles(manifest)
         .map((file) => posix.normalize(`${dir}/${file}`))
         .filter((file) => file !== stable),
       stable: [stable],
@@ -191,6 +191,15 @@ const readUnits = (distRoot: string, releases = false, ownPins: string[] = []): 
   return units.sort((a, b) => a.dir.localeCompare(b.dir) || a.name.localeCompare(b.name))
 }
 
+/**
+ * An app's modules the link step reads: the JavaScript of its `files`, the server module (`ssr`) aside, which imports
+ * no shared package (everything is in it) and which no page loads
+ */
+const linkedFiles = (manifest: AppManifest) => {
+  const serverOnly = serverOnlyFiles(manifest)
+  return manifest.files.filter((file) => file.endsWith('.js') && !serverOnly.includes(file))
+}
+
 /** Each release the dist dir keeps: its modules are the app dir's files its record lists (the entry among them) */
 const readReleaseUnits = (distRoot: string): Unit[] =>
   [...readRecords(distRoot).values()].flat().map((record) => {
@@ -201,7 +210,7 @@ const readReleaseUnits = (distRoot: string): Unit[] =>
       dir,
       manifestFile: recordFile(distRoot, record.app, record.id),
       manifest: record.manifest,
-      hashed: [...new Set([record.manifest.entry, ...record.manifest.files])]
+      hashed: [...new Set([record.manifest.entry, ...linkedFiles(record.manifest)])]
         .filter((file) => file.endsWith('.js'))
         .map((file) => posix.normalize(`${dir}/${file}`)),
       stable: [],

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { AppManifest } from '../build/manifest'
 import type { ReleaseRecord } from '../releases/types'
 import { type BundledFile, bundledFiles } from './files'
-import { loadServeState } from './state'
+import { liveCargoFile, loadServeState, releaseCargoFile, servedCargoFiles } from './state'
 
 // What the handler reads of a dist dir, from a table of files: the releases each app runs, the immutable files
 
@@ -91,5 +91,71 @@ describe('loadServeState', () => {
     ])
     // The shared releases are not an app's
     expect([...state.apps.keys()]).toEqual(['app1'])
+  })
+
+  it("marks an ssr app's server modules (and maps) server-only, its release's too, never immutable", async () => {
+    const ssr = { server: 'server-Ssssssss.mjs', css: ['style-Yyyyyyyy.css'] }
+    const state = await loadServeState(
+      dir({ files: ['chunk-Cccccccc.js', 'style-Yyyyyyyy.css', 'server-Ssssssss.mjs'], ssr }),
+    )
+
+    expect([...state.serverOnly].sort()).toEqual(['app1/server-Ssssssss.mjs', 'app1/server-Ssssssss.mjs.map'])
+    expect(state.immutable.has('app1/style-Yyyyyyyy.css')).toBe(true)
+    expect(state.immutable.has('app1/server-Ssssssss.mjs')).toBe(false)
+  })
+
+  it("finds each built cargo by its name: a build's cargo.mjs, an earlier mariner-fe's cargo.js", async () => {
+    const release = (id: string, at: string): ReleaseRecord => ({
+      version: 1,
+      app: 'app1',
+      id,
+      at,
+      cargo: true,
+      manifest: manifest({ cargo: 'runtime' }),
+    })
+    const state = await loadServeState(
+      table({
+        'app1/mariner-manifest.json': manifest({
+          cargo: 'runtime',
+          release: { id: 'v3', at: '2026-12-03T00:00:00.000Z' },
+        }),
+        'app1/navigator.js': 'export const navigator = 3',
+        // Both in the live dir (a dir changed by hand): cargo.mjs, what a build writes, runs
+        'app1/cargo.mjs': 'export const cargo = () => 3',
+        'app1/cargo.js': 'export const cargo = () => 0',
+        // v1 recorded by an earlier mariner-fe, v2 by this one, v3 lost its file
+        '_releases/app1/v1/release.json': release('v1', '2026-12-01T00:00:00.000Z'),
+        '_releases/app1/v1/cargo.js': 'export const cargo = () => 1',
+        '_releases/app1/v2/release.json': release('v2', '2026-12-02T00:00:00.000Z'),
+        '_releases/app1/v2/cargo.mjs': 'export const cargo = () => 2',
+        '_releases/app1/v3/release.json': release('v3', '2026-12-03T00:00:00.000Z'),
+        'app2/mariner-manifest.json': manifest({ name: 'app2', cargo: 'runtime' }),
+        'app2/navigator.js': 'export const navigator = 2',
+        'app2/cargo.js': 'export const cargo = () => 2',
+      }),
+    )
+
+    expect(state.cargo).toEqual(
+      new Map([
+        ['app1', 'app1/cargo.mjs'],
+        ['app2', 'app2/cargo.js'],
+      ]),
+    )
+    const served = state.apps.get('app1')!
+    expect(served.cargo).toEqual(
+      new Map([
+        ['v1', '_releases/app1/v1/cargo.js'],
+        ['v2', '_releases/app1/v2/cargo.mjs'],
+      ]),
+    )
+    expect(servedCargoFiles(state)).toEqual({
+      live: new Set(['app1/cargo.mjs', 'app2/cargo.js']),
+      releases: new Set(['_releases/app1/v1/cargo.js', '_releases/app1/v2/cargo.mjs']),
+    })
+    expect(liveCargoFile(state, 'app2')).toBe('app2/cargo.js')
+    expect(releaseCargoFile(served, 'app1', 'v1')).toBe('_releases/app1/v1/cargo.js')
+    // None found: where a build writes it (its run fails: the data is null)
+    expect(liveCargoFile(state, 'app3')).toBe('app3/cargo.mjs')
+    expect(releaseCargoFile(served, 'app1', 'v3')).toBe('_releases/app1/v3/cargo.mjs')
   })
 })

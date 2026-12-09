@@ -1,0 +1,984 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { forApp as helmForApp } from '../../helm/index'
+import { forApp } from '../../lighthouse/index'
+import type { AnyProps, RenderContext } from '../../navigator/types'
+import { canaryBucket, SEED_COOKIE } from '../releases/choice'
+import { signOverride } from '../releases/signing'
+import type { CanaryConfig } from '../releases/types'
+import type { CargoModule } from '../serve/cargo-cache'
+import { type BundledFile, bundledFiles } from '../serve/files'
+import { createStateCache, loadServeState } from '../serve/state'
+import { base64url, contentTag } from '../utils/sha256'
+import { decodeContext, decodeContexts } from './call'
+import { cssLink, modulePreload, REDIRECTED, RENDER_TIMED_OUT, streamedMarkup } from './page'
+import { renderScope, setRenderOrigin, type RenderGlobal } from './scope'
+import {
+  checkRenderInput,
+  createRenderService,
+  type RenderedIsland,
+  type RenderIslandsInput,
+  type RenderServiceOptions,
+  type ServerModule,
+} from './service'
+import type { RenderStreamPart } from './stream'
+
+// The render service alone (server rendering, experimental): a dist dir as a bundled table, its cargo and server
+// modules from tables too. No file system, no Node
+
+const manifest = (app: string, extra: Record<string, unknown> = {}) => ({
+  version: 1,
+  name: app,
+  entry: 'navigator.js',
+  exports: ['navigator'],
+  files: [],
+  integrity: {},
+  navigators: [],
+  shared: {},
+  cargo: null,
+  links: 'pinned',
+  ...extra,
+})
+const record = (app: string, id: string, at: string, extra: Record<string, unknown>, cargo = true) =>
+  JSON.stringify({ version: 1, app, id, at, live: at, ...(cargo && { cargo: true }), manifest: manifest(app, extra) })
+
+const AT1 = '2026-12-01T00:00:00.000Z'
+const AT2 = '2026-12-02T00:00:00.000Z'
+const ssr = (server: string, css: string[] = []) => ({ ssr: { server, css } })
+
+/**
+ * shop: runtime cargo, live v2, v1 kept (each its own server module and CSS file); cart: inline cargo, live v1;
+ * plain: no `ssr`; gone: `ssr`, its server module not in the dir; bare: `--no-release` (no records), build cargo.
+ * shop's built cargo is `cargo.mjs` (what a build writes), cart's and gone's `cargo.js` (a dir mariner-fe 3.0.x built)
+ */
+const DIST: Record<string, string | null> = {
+  'shop/navigator.js': 'export const navigator = "shop v2"\n',
+  'shop/mariner-manifest.json': JSON.stringify(
+    manifest('shop', { cargo: 'runtime', ...ssr('server-v2.mjs', ['style-v2.css']), release: { id: 'v2', at: AT2 } }),
+  ),
+  'shop/cargo.mjs': 'export const cargo = () => ({})\n',
+  'shop/server-v1.mjs': 'server v1',
+  'shop/server-v2.mjs': 'server v2',
+  'shop/style-v1.css': 'p{}',
+  'shop/style-v2.css': 'p{}',
+  '_releases/shop/v1/release.json': record('shop', 'v1', AT1, {
+    entry: 'navigator-aaaa1111.js',
+    cargo: 'runtime',
+    ...ssr('server-v1.mjs', ['style-v1.css']),
+  }),
+  '_releases/shop/v1/cargo.mjs': null,
+  '_releases/shop/v2/release.json': record('shop', 'v2', AT2, {
+    entry: 'navigator-bbbb2222.js',
+    cargo: 'runtime',
+    ...ssr('server-v2.mjs', ['style-v2.css']),
+  }),
+  'cart/navigator.js': 'export const navigator = "cart"\n',
+  'cart/mariner-manifest.json': JSON.stringify(
+    manifest('cart', { cargo: 'inline', ...ssr('server-c1.mjs'), release: { id: 'c1', at: AT1 } }),
+  ),
+  'cart/cargo.js': 'export const cargo = () => ({})\n',
+  'cart/server-c1.mjs': 'server c1',
+  '_releases/cart/c1/release.json': record('cart', 'c1', AT1, {
+    entry: 'navigator-cccc3333.js',
+    cargo: 'inline',
+    ...ssr('server-c1.mjs'),
+  }),
+  'plain/navigator.js': 'export const navigator = "plain"\n',
+  'plain/mariner-manifest.json': JSON.stringify(manifest('plain', { release: { id: 'p1', at: AT1 } })),
+  '_releases/plain/p1/release.json': record('plain', 'p1', AT1, { entry: 'navigator-dddd4444.js' }, false),
+  'gone/navigator.js': 'export const navigator = "gone"\n',
+  'gone/mariner-manifest.json': JSON.stringify(
+    manifest('gone', { cargo: 'runtime', ...ssr('server-g1.mjs'), release: { id: 'g1', at: AT1 } }),
+  ),
+  'gone/cargo.js': 'export const cargo = () => ({})\n',
+  '_releases/gone/g1/release.json': record('gone', 'g1', AT1, {
+    entry: 'navigator-eeee5555.js',
+    cargo: 'runtime',
+    ...ssr('server-g1.mjs'),
+  }),
+  'bare/navigator.js': 'export const navigator = "bare"\n',
+  'bare/mariner-manifest.json': JSON.stringify(manifest('bare', { cargo: 'build', ...ssr('server-b1.mjs') })),
+  'bare/server-b1.mjs': 'server b1',
+}
+
+const table = (files: Record<string, string | null>): Record<string, BundledFile> =>
+  Object.fromEntries(
+    Object.entries(files).map(([file, text]) => [
+      file,
+      text === null
+        ? { size: 0, etag: 'cargo000' }
+        : { size: text.length, etag: contentTag(text), load: async () => ({ default: text }) },
+    ]),
+  )
+
+/** A server module whose render says what it rendered with: its props, the page view's cargo, its release */
+const serverModule = (app: string, release: string, render?: ServerModule['navigator']): ServerModule => ({
+  navigator: render ?? {
+    render: async (props: AnyProps, context: RenderContext) => ({
+      html: `<p>${app} ${release} ${String(props.name)} ${JSON.stringify(renderScope()?.cargo?.[app] ?? null)}${context.id ? ` #${context.id}` : ''}</p>`,
+    }),
+  },
+})
+
+type Setup = {
+  dist?: Record<string, string | null>
+  modules?: Record<string, ServerModule | (() => Promise<ServerModule>)>
+  canary?: Record<string, CanaryConfig | null>
+  /** Cargo modules in place of the default ones */
+  cargoModules?: Record<string, CargoModule>
+} & Partial<Omit<RenderServiceOptions, 'files' | 'state' | 'cargo' | 'serverModules'>>
+
+const serviceOf = ({
+  dist = DIST,
+  modules: extra = {},
+  canary,
+  cargoModules: ownCargo = {},
+  ...options
+}: Setup = {}) => {
+  const runs: string[] = []
+  const imports: string[] = []
+  const cargo = (name: string): CargoModule => ({
+    cargo: async () => {
+      runs.push(name)
+      return { from: name }
+    },
+  })
+  const cargoModules: Record<string, CargoModule> = {
+    'shop/cargo.mjs': cargo('shop live'),
+    '_releases/shop/v1/cargo.mjs': cargo('shop v1'),
+    'cart/cargo.js': cargo('cart live'),
+    'gone/cargo.js': cargo('gone live'),
+    ...ownCargo,
+  }
+  const modules: Record<string, ServerModule | (() => Promise<ServerModule>)> = {
+    'shop/server-v1.mjs': serverModule('shop', 'v1'),
+    'shop/server-v2.mjs': serverModule('shop', 'v2'),
+    'cart/server-c1.mjs': serverModule('cart', 'c1'),
+    'bare/server-b1.mjs': serverModule('bare', 'b1'),
+    ...extra,
+  }
+  const files = bundledFiles(table(dist))
+  const state = createStateCache(() => loadServeState(files, canary), 0)
+  const service = createRenderService({
+    files,
+    state: state.get,
+    cargo: async (file) => {
+      if (!Object.hasOwn(cargoModules, file)) throw new Error(`${file} is not bundled`)
+      return cargoModules[file]
+    },
+    serverModules: async (file) => {
+      imports.push(file)
+      const module = modules[file]
+      if (!module) throw new Error(`${file} is not bundled`)
+      return typeof module === 'function' ? module() : module
+    },
+    ...options,
+  })
+  return { service, runs, imports }
+}
+
+const islands = (...apps: string[]): RenderIslandsInput['islands'] =>
+  apps.map((app, i) => ({ app, props: { name: `n${i}` }, id: `i${i}` }))
+
+/** A seed on each side of a 50% canary of the app */
+const seedFor = (app: string, side: 'canary' | 'live') => {
+  for (let i = 0; ; i++) {
+    const seed = `seed-${i}`
+    if (canaryBucket(seed, app) < 50 === (side === 'canary')) return seed
+  }
+}
+
+afterEach(() => setRenderOrigin(undefined))
+
+describe('the render service (server rendering, experimental)', () => {
+  it("renders an app's islands with its live release: the HTML, the pinned src, the head part, once per app", async () => {
+    const { service, runs } = serviceOf()
+    const result = await service.renderIslands({ islands: islands('shop', 'shop') })
+    expect(result.islands).toEqual([
+      {
+        app: 'shop',
+        id: 'i0',
+        html: '<p>shop v2 n0 {"from":"shop live"} #i0</p>',
+        attributes: { src: '/shop/navigator-bbbb2222.js', ssr: '' },
+        release: 'v2',
+        ms: expect.any(Number),
+      },
+      {
+        app: 'shop',
+        id: 'i1',
+        html: '<p>shop v2 n1 {"from":"shop live"} #i1</p>',
+        attributes: { src: '/shop/navigator-bbbb2222.js', ssr: '' },
+        release: 'v2',
+        ms: expect.any(Number),
+      },
+    ])
+    // One cargo run for the page view, embedded once with the app's CSS file
+    expect(runs).toEqual(['shop live'])
+    expect(result.head).toBe(
+      [
+        '<link rel="stylesheet" href="/shop/style-v2.css" data-mariner-css="shop">',
+        '<script type="application/json" data-mariner="cargo" data-app="shop">{"from":"shop live"}</script>',
+      ].join('\n'),
+    )
+    // Runtime cargo: the page is the request's
+    expect(result.cacheControl).toBe('no-store')
+    expect(result.cookies).toEqual([])
+  })
+
+  it("pins an inline app's src with ?mariner_cargo=page (its module runs no cargo), never a runtime app's", async () => {
+    const { service, runs } = serviceOf()
+    const result = await service.renderIslands({ islands: islands('cart', 'shop') })
+    expect(result.islands.map((island) => island.attributes.src)).toEqual([
+      '/cart/navigator-cccc3333.js?mariner_cargo=page',
+      '/shop/navigator-bbbb2222.js',
+    ])
+    expect(runs.toSorted()).toEqual(['cart live', 'shop live'])
+    expect(result.head).toContain('data-app="cart">{"from":"cart live"}</script>')
+  })
+
+  it('renders an app with no release records (--no-release) from its live manifest, no-cache with build cargo', async () => {
+    const { service, runs } = serviceOf()
+    const result = await service.renderIslands({ islands: islands('bare') })
+    expect(result.islands[0]).toMatchObject({
+      html: '<p>bare b1 n0 null #i0</p>',
+      attributes: { src: '/bare/navigator.js', ssr: '' },
+    })
+    expect(result.islands[0].release).toBeUndefined()
+    expect(runs).toEqual([])
+    expect(result.head).toBe('')
+    expect(result.cacheControl).toBe('no-cache')
+    // The context keeps it for the next call
+    const next = await service.renderIslands({ islands: islands('bare'), context: result.context })
+    expect(next.islands[0].attributes.src).toBe('/bare/navigator.js')
+  })
+
+  it('chooses a canary by the seed cookie, draws a seed when there is none and returns its cookie', async () => {
+    const canary = { shop: { release: 'v1', share: 50 } }
+    const { service, runs } = serviceOf({ canary })
+    const onCanary = await service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', 'canary')}` } },
+    })
+    expect(onCanary.islands[0]).toMatchObject({
+      release: 'v1',
+      html: '<p>shop v1 n0 {"from":"shop v1"} #i0</p>',
+      attributes: { src: '/shop/navigator-aaaa1111.js', ssr: '' },
+    })
+    expect(onCanary.head).toContain('href="/shop/style-v1.css"')
+    expect(onCanary.cookies).toEqual([])
+    const onLive = await service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { cookie: [`a=1`, `${SEED_COOKIE}=${seedFor('shop', 'live')}`] } },
+    })
+    expect(onLive.islands[0].release).toBe('v2')
+    expect(runs).toEqual(['shop v1', 'shop live'])
+
+    const drawn = await service.renderIslands({
+      islands: islands('shop'),
+      request: { url: 'https://shop.example.com/', headers: {} },
+    })
+    expect(drawn.cookies).toHaveLength(1)
+    expect(drawn.cookies[0]).toMatch(
+      new RegExp(`^${SEED_COOKIE}=[\\w-]+; Max-Age=2592000; Path=/; SameSite=Lax; HttpOnly; Secure$`),
+    )
+    expect(drawn.cacheControl).toBe('no-store')
+    // The drawn seed decided the side
+    const seed = /=([\w-]+);/.exec(drawn.cookies[0])![1]
+    expect(drawn.islands[0].release).toBe(canaryBucket(seed, 'shop') < 50 ? 'v1' : 'v2')
+  })
+
+  it('takes an override (header, cookie) only with overrides on, and only signed values with a secret', async () => {
+    const header = { 'mariner-release': 'shop@v1' }
+    const off = serviceOf()
+    expect(
+      (await off.service.renderIslands({ islands: islands('shop'), request: { headers: header } })).islands[0],
+    ).toMatchObject({ release: 'v2' })
+
+    const on = serviceOf({ overrides: true })
+    const byHeader = await on.service.renderIslands({ islands: islands('shop'), request: { headers: header } })
+    expect(byHeader.islands[0]).toMatchObject({ release: 'v1', html: '<p>shop v1 n0 {"from":"shop v1"} #i0</p>' })
+    expect(byHeader.cacheControl).toBe('no-store')
+    const byCookie = await on.service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { Cookie: 'mariner_release=shop@v1' } },
+    })
+    expect(byCookie.islands[0].release).toBe('v1')
+
+    const signed = serviceOf({ overrides: true, overrideSecret: 'secret' })
+    const plain = await signed.service.renderIslands({ islands: islands('shop'), request: { headers: header } })
+    expect(plain.islands[0].release).toBe('v2')
+    const value = signOverride('secret', 'shop', 'v1', Math.floor(Date.now() / 1000) + 3600)
+    const good = await signed.service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { 'mariner-release': `shop@${value}` } },
+    })
+    expect(good.islands[0].release).toBe('v1')
+  })
+
+  it("carries a page view's releases and cargo in its context: no second run, the head part once per app", async () => {
+    const canary = { shop: { release: 'v1', share: 50 } }
+    const { service, runs } = serviceOf({ canary })
+    const first = await service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', 'canary')}` } },
+    })
+    expect(first.islands[0].release).toBe('v1')
+    // The next call of the page view: another seed (or none) changes nothing for shop; cart is new
+    const second = await service.renderIslands({
+      islands: islands('shop', 'cart'),
+      request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', 'live')}` } },
+      context: first.context,
+    })
+    expect(second.islands.map((island) => island.release)).toEqual(['v1', 'c1'])
+    expect(second.islands[0].html).toBe('<p>shop v1 n0 {"from":"shop v1"} #i0</p>')
+    expect(runs).toEqual(['shop v1', 'cart live'])
+    expect(second.head).not.toContain('data-app="shop"')
+    expect(second.head).not.toContain('style-v1.css')
+    expect(second.head).toContain('data-app="cart"')
+    expect(second.cacheControl).toBe('no-store')
+
+    // A seed the first call drew goes with the context: no second cookie, the same side
+    const drawn = await service.renderIslands({ islands: islands('shop') })
+    expect(drawn.cookies).toHaveLength(1)
+    const again = await service.renderIslands({ islands: islands('cart'), context: drawn.context })
+    expect(again.cookies).toEqual([])
+    const third = await service.renderIslands({ islands: islands('shop'), context: again.context })
+    expect(third.islands[0].release).toBe(drawn.islands[0].release)
+    expect(third.head).toBe('')
+  })
+
+  it('chooses again for a release the context names that the dir no longer has, and ignores a bad token', async () => {
+    const { service } = serviceOf()
+    const stale = base64url(
+      new TextEncoder().encode(JSON.stringify({ v: 1, releases: { shop: 'v0' }, cargo: { shop: 1 }, apps: ['shop'] })),
+    )
+    const result = await service.renderIslands({ islands: islands('shop'), context: stale })
+    expect(result.islands[0]).toMatchObject({ release: 'v2', html: '<p>shop v2 n0 {"from":"shop live"} #i0</p>' })
+    expect(result.head).toContain('data-app="shop"')
+    for (const context of ['not a token', base64url(new TextEncoder().encode('{"v":2}')), '']) {
+      const fresh = await service.renderIslands({ islands: islands('shop'), context })
+      expect(fresh.islands[0].release).toBe('v2')
+    }
+  })
+
+  it('keeps the src pinned and the cargo embedded for an island whose render fails; the others render', async () => {
+    const failing = serverModule('shop', 'v2', {
+      render: async (props: AnyProps) => {
+        if (props.name === 'n0') throw new Error('shop broke')
+        return { html: '<p>fine</p>', head: '<meta name="shop">' }
+      },
+    })
+    const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': failing } })
+    const result = await service.renderIslands({ islands: islands('shop', 'shop') })
+    expect(result.islands[0]).toEqual({
+      app: 'shop',
+      id: 'i0',
+      attributes: { src: '/shop/navigator-bbbb2222.js' },
+      release: 'v2',
+      ms: expect.any(Number),
+      error: 'shop broke',
+    })
+    expect(result.islands[1]).toMatchObject({ html: '<p>fine</p>', attributes: { ssr: '' } })
+    expect(result.head).toContain('data-app="shop">{"from":"shop live"}')
+    expect(result.head.endsWith('<meta name="shop">')).toBe(true)
+  })
+
+  it('ends a slow page view at its timeout: the islands not rendered say why, the call resolves', async () => {
+    const slow = serverModule('shop', 'v2', { render: () => new Promise(() => {}) })
+    const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': slow }, timeout: 30 })
+    const result = await service.renderIslands({ islands: islands('shop', 'bare') })
+    expect(result.islands[0]).toMatchObject({ error: RENDER_TIMED_OUT(30), attributes: { src: expect.any(String) } })
+    expect(result.islands[0].html).toBeUndefined()
+    expect(result.islands[1].html).toBe('<p>bare b1 n1 null #i1</p>')
+  })
+
+  it('renders nothing for an app it cannot (unknown, no ssr, its server module not there): no attributes, no run', async () => {
+    const { service, runs, imports } = serviceOf()
+    const result = await service.renderIslands({ islands: islands('nope', 'plain', 'gone') })
+    expect(result.islands.map(({ attributes, error, html }) => ({ attributes, error, html }))).toEqual([
+      { attributes: {}, error: 'nope is not in the dist dir', html: undefined },
+      { attributes: {}, error: 'plain has no server module: build it with ssr: true', html: undefined },
+      { attributes: {}, error: "gone's server module server-g1.mjs is not in the dist dir", html: undefined },
+    ])
+    expect(runs).toEqual([])
+    expect(imports).toEqual([])
+    expect(result.head).toBe('')
+    expect(result.cacheControl).toBe('no-cache')
+  })
+
+  it('imports each server module once, tries a failed import again, and says when a navigator has no render', async () => {
+    let fail = true
+    const { service, imports } = serviceOf({
+      modules: {
+        'shop/server-v2.mjs': async () => {
+          if (fail) throw new Error('import failed')
+          return serverModule('shop', 'v2')
+        },
+        'bare/server-b1.mjs': { navigator: {} },
+      },
+    })
+    const first = await service.renderIslands({ islands: islands('shop', 'bare', 'cart') })
+    expect(first.islands.map((island) => island.error)).toEqual([
+      'import failed',
+      expect.stringContaining("bare's navigator has no render()"),
+      undefined,
+    ])
+    fail = false
+    const second = await service.renderIslands({ islands: islands('shop', 'cart') })
+    expect(second.islands.map((island) => island.error)).toEqual([undefined, undefined])
+    expect(imports.filter((file) => file === 'shop/server-v2.mjs')).toHaveLength(2)
+    expect(imports.filter((file) => file === 'cart/server-c1.mjs')).toHaveLength(1)
+  })
+
+  it("puts the nonce on the head part's tags, the origin on its URLs, and sets the render origin before importing", async () => {
+    const seen: (string | undefined)[] = []
+    const KEY = Symbol.for('mariner.render')
+    const { service } = serviceOf({
+      origin: 'https://cdn.example.com',
+      rootBase: 'mfe',
+      modules: {
+        'shop/server-v2.mjs': async () => {
+          seen.push((globalThis as unknown as Record<symbol, RenderGlobal | undefined>)[KEY]?.origin)
+          return serverModule('shop', 'v2')
+        },
+      },
+    })
+    const result = await service.renderIslands({ islands: islands('shop'), nonce: 'n"1' })
+    expect(seen).toEqual(['https://cdn.example.com'])
+    expect(result.islands[0].attributes.src).toBe('https://cdn.example.com/mfe/shop/navigator-bbbb2222.js')
+    expect(result.head).toBe(
+      [
+        '<link rel="stylesheet" href="https://cdn.example.com/mfe/shop/style-v2.css" data-mariner-css="shop" nonce="n&#34;1">',
+        '<script type="application/json" data-mariner="cargo" data-app="shop" nonce="n&#34;1">{"from":"shop live"}</script>',
+      ].join('\n'),
+    )
+    expect(() => serviceOf({ origin: 'https://cdn.example.com/mfe' })).toThrow(TypeError)
+  })
+
+  it("gives each render the page's request (its URL and the forwarded headers), the island's id and the signal", async () => {
+    const contexts: RenderContext[] = []
+    const { service } = serviceOf({
+      modules: {
+        'shop/server-v2.mjs': serverModule('shop', 'v2', {
+          render: async (_props: AnyProps, context: RenderContext) => {
+            contexts.push(context)
+            return { html: '' }
+          },
+        }),
+      },
+    })
+    await service.renderIslands({
+      islands: [{ app: 'shop', id: 'cart-1' }],
+      request: { url: 'https://shop.example.com/p?x=1', headers: { 'Accept-Language': 'hr', 'user-agent': 'test' } },
+    })
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0].id).toBe('cart-1')
+    expect(contexts[0].signal).toBeInstanceOf(AbortSignal)
+    expect(contexts[0].request?.url).toBe('https://shop.example.com/p?x=1')
+    expect(contexts[0].request?.headers.get('accept-language')).toBe('hr')
+    // No URL: no request
+    await service.renderIslands({ islands: [{ app: 'shop' }] })
+    expect(contexts[1].request).toBeUndefined()
+    expect(contexts[1].id).toBeUndefined()
+  })
+})
+
+describe('checkRenderInput', () => {
+  it('takes islands with an app, an object of props and a string id, a request, a context and a nonce', () => {
+    const input = {
+      islands: [{ app: 'shop', props: { a: 1 }, id: 'x' }, { app: 'cart' }],
+      request: { url: 'https://a.example/', headers: { cookie: 'a=1', accept: ['a', 'b'] } },
+      context: 'abc',
+      nonce: 'n',
+      base: '/store',
+    }
+    expect(checkRenderInput(input)).toBe(input)
+    expect(checkRenderInput({ islands: [], base: '' })).toEqual({ islands: [], base: '' })
+  })
+
+  it('throws a TypeError naming what is wrong', () => {
+    for (const [input, message] of [
+      [null, /an object/],
+      [{}, /islands: an array/],
+      [{ islands: [{}] }, /islands\[0\]/],
+      [{ islands: [{ app: 'a', props: [1] }] }, /islands\[0\]\.props/],
+      [{ islands: [{ app: 'a', id: 1 }] }, /islands\[0\]\.id/],
+      [{ islands: [], request: { headers: { a: 1 } } }, /request\.headers/],
+      [{ islands: [], request: { url: 1 } }, /request\.url/],
+      [{ islands: [], context: 1 }, /context/],
+      [{ islands: [], nonce: 1 }, /nonce/],
+      [{ islands: [], base: 'store' }, /base: a path starting with \//],
+      [{ islands: [], base: '/store?x' }, /base/],
+      [{ islands: [], base: 1 }, /base/],
+    ] as const) {
+      expect(() => checkRenderInput(input)).toThrow(message)
+    }
+  })
+
+  it('makes renderIslands reject a bad input', async () => {
+    const { service } = serviceOf()
+    await expect(service.renderIslands({ islands: 'shop' } as unknown as RenderIslandsInput)).rejects.toThrow(TypeError)
+  })
+})
+
+describe('the render service streamed (server rendering, experimental)', () => {
+  const later = (ms: number): ServerModule =>
+    serverModule('shop', 'v2', {
+      render: async (props: AnyProps, context: RenderContext) => {
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        return { html: `<p>shop late ${String(props.name)} #${context.id}</p>` }
+      },
+    })
+  const collect = async (parts: AsyncIterable<RenderStreamPart>) => {
+    const seen: RenderStreamPart[] = []
+    for await (const part of parts) seen.push(part)
+    return seen
+  }
+
+  it("gives each app's part as it finishes, then the end part: the buffered call's answer, piece by piece", async () => {
+    const input = { islands: islands('shop', 'bare', 'shop'), seed: 'seed-1', request: { url: 'https://shop.test/' } }
+    const modules = { 'shop/server-v2.mjs': later(40) }
+    const streamed = await collect(serviceOf({ modules }).service.renderIslandsStream(input))
+    const buffered = await serviceOf({ modules }).service.renderIslands(input)
+    const timeless = (islands: RenderedIsland[]) => islands.map(({ ms: _, ...island }) => island)
+    // The start part, then the fast app; the slow one's islands together, in their order
+    expect(streamed.map((part) => (part.type === 'app' ? part.app : part.type))).toEqual([
+      'start',
+      'bare',
+      'shop',
+      'end',
+    ])
+    const [start, bare, shop, end] = streamed
+    if (bare?.type !== 'app' || shop?.type !== 'app') throw new Error('no app parts')
+    expect(timeless(bare.islands)).toEqual(timeless([buffered.islands[1]!]))
+    expect(timeless(shop.islands)).toEqual(timeless([buffered.islands[0]!, buffered.islands[2]!]))
+    // The stylesheets in the start part, before the modules, per app in first-island order; the app parts without them
+    const stylesheet = cssLink('shop', '/shop/style-v2.css')
+    expect(start).toEqual({
+      type: 'start',
+      head: [stylesheet, modulePreload('/shop/navigator-bbbb2222.js'), modulePreload('/bare/navigator.js')].join('\n'),
+    })
+    expect(buffered.head.startsWith(`${stylesheet}\n`)).toBe(true)
+    expect(bare.head).toBe('')
+    expect(shop.head).toBe(buffered.head.slice(stylesheet.length + 1))
+    expect(shop.markup).toBe(streamedMarkup(shop))
+    expect(bare.markup).toBe(streamedMarkup(bare))
+    expect(end).toEqual({
+      type: 'end',
+      context: buffered.context,
+      cacheControl: buffered.cacheControl,
+      cookies: buffered.cookies,
+    })
+  })
+
+  it('streams an app past the timeout as its part, its islands without ssr (they mount), then the end', async () => {
+    const stuck = serverModule('shop', 'v2', { render: () => new Promise(() => {}) })
+    const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': stuck }, timeout: 30 })
+    const parts = await collect(service.renderIslandsStream({ islands: islands('bare', 'shop') }))
+    expect(parts.map((part) => (part.type === 'app' ? part.app : part.type))).toEqual(['start', 'bare', 'shop', 'end'])
+    const shop = parts[2]
+    if (shop?.type !== 'app') throw new Error('no shop part')
+    expect(shop.islands[0]).toMatchObject({
+      error: RENDER_TIMED_OUT(30),
+      attributes: { src: '/shop/navigator-bbbb2222.js' },
+    })
+    expect(shop.islands[0]!.attributes).not.toHaveProperty('ssr')
+    expect(shop.markup).toContain('<template data-mariner-island="i1" src="/shop/navigator-bbbb2222.js"></template>')
+  })
+
+  it('cancels the renders still running when the caller leaves early or its signal aborts', async () => {
+    const signals: AbortSignal[] = []
+    const waiting = serverModule('shop', 'v2', {
+      render: (_props: AnyProps, context: RenderContext) => {
+        signals.push(context.signal!)
+        return new Promise(() => {})
+      },
+    })
+    const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': waiting } })
+    for await (const part of service.renderIslandsStream({ islands: islands('bare', 'shop') })) {
+      if (part.type === 'start') continue
+      expect(part).toMatchObject({ app: 'bare' })
+      break
+    }
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(true)
+
+    const client = new AbortController()
+    const parts = service.renderIslandsStream({ islands: islands('shop') }, { signal: client.signal })
+    expect((await parts.next()).value).toMatchObject({ type: 'start' })
+    const first = parts.next()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    client.abort(new Error('client gone'))
+    expect(signals[1]!.aborted).toBe(true)
+    expect((await first).value).toMatchObject({ type: 'app', app: 'shop', islands: [{ error: 'client gone' }] })
+  })
+
+  it('gives the start part from the releases alone: before the cargo ran or any render; nothing for what cannot render', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const rendered: string[] = []
+    const { service } = serviceOf({
+      cargoModules: {
+        'shop/cargo.mjs': {
+          cargo: async () => {
+            await gate
+            return { slow: true }
+          },
+        },
+      },
+      modules: {
+        'shop/server-v2.mjs': serverModule('shop', 'v2', {
+          render: async () => {
+            rendered.push('shop')
+            return { html: '<p>shop</p>' }
+          },
+        }),
+      },
+    })
+    const input = { islands: islands('cart', 'shop', 'plain', 'gone', 'nope', 'shop'), nonce: 'n1' }
+    const parts = service.renderIslandsStream(input)
+    const started = performance.now()
+    // cart (inline cargo): its module with the page's flag, no stylesheet; shop: its stylesheet and module; plain (no
+    // ssr), gone (no server module) and nope (not in the dir): nothing
+    expect((await parts.next()).value).toEqual({
+      type: 'start',
+      head: [
+        modulePreload('/cart/navigator-cccc3333.js?mariner_cargo=page', 'n1'),
+        cssLink('shop', '/shop/style-v2.css', 'n1'),
+        modulePreload('/shop/navigator-bbbb2222.js', 'n1'),
+      ].join('\n'),
+    })
+    expect(performance.now() - started).toBeLessThan(50)
+    expect(rendered).toEqual([])
+    release()
+    const rest = await collect(parts)
+    const shop = rest.find((part) => part.type === 'app' && part.app === 'shop')
+    if (shop?.type !== 'app') throw new Error('no shop part')
+    expect(shop.head).not.toContain('stylesheet')
+    expect(shop.head).toContain('data-mariner="cargo" data-app="shop" nonce="n1">{"slow":true}')
+    expect(rendered).toEqual(['shop', 'shop'])
+
+    // The page view's next call: the apps it gave are in no start part again
+    const end = rest.at(-1)
+    if (end?.type !== 'end') throw new Error('no end part')
+    const next = await collect(service.renderIslandsStream({ islands: islands('shop', 'bare'), context: end.context }))
+    expect(next[0]).toEqual({ type: 'start', head: modulePreload('/bare/navigator.js') })
+  })
+
+  it('throws a TypeError before any render for an island without its id', () => {
+    const { service, imports } = serviceOf()
+    expect(() => service.renderIslandsStream({ islands: [{ app: 'shop' }] })).toThrow(
+      "islands[0].id: a streamed call needs each island's id (the page's <mariner-island id stream>)",
+    )
+    expect(imports).toEqual([])
+  })
+})
+
+describe('Lighthouse in the render service (server rendering, experimental)', () => {
+  // shop defines its cart (owned by shop, an action whose v1 marks the item) and a persisted theme, and renders them;
+  // cart (another app) renders shop's cart and Helm's route. shop's live manifest notes the cart's literal initial
+  const source = (release: string) => `file:///dist/shop/server-${release}.mjs`
+  const shopModule = (release: string, ms = 0): ServerModule => {
+    const lighthouse = forApp('shop', { source: source(release) })
+    const cart = lighthouse.defineBeacon('shop:cart', {
+      initial: [] as string[],
+      owner: 'shop',
+      actions: { add: (items: string[], item: string) => [...items, release === 'v1' ? `${item}!` : item] },
+    })
+    const theme = lighthouse.defineBeacon('shop:theme', { initial: 'light', owner: 'shop', persist: 'local' })
+    return {
+      __mariner_source__: source(release),
+      navigator: {
+        render: async (props: AnyProps) => {
+          cart.add(String(props.name))
+          await new Promise((resolve) => setTimeout(resolve, ms))
+          return { html: `<p>shop ${release} ${cart.get().join(',')} ${String(theme.get())}</p>` }
+        },
+      },
+    }
+  }
+  const cartModule = (): ServerModule => {
+    const lighthouse = forApp('cart', { source: 'file:///dist/cart/server-c1.mjs' })
+    return {
+      navigator: {
+        render: async () => {
+          const route = lighthouse.lighthouse('mariner:helm').get()
+          return { html: `<p>cart ${JSON.stringify(lighthouse.lighthouse('shop:cart').get())} ${String(route)}</p>` }
+        },
+      },
+    }
+  }
+  const defines = { defines: [{ key: 'shop:cart', owners: ['shop'], actions: ['add'], literal: true, initial: [] }] }
+  const dist = {
+    ...DIST,
+    'shop/mariner-manifest.json': JSON.stringify(
+      manifest('shop', {
+        cargo: 'runtime',
+        ...ssr('server-v2.mjs'),
+        release: { id: 'v2', at: AT2 },
+        lighthouse: { ...defines, reads: [], calls: [], emits: [], listens: [] },
+      }),
+    ),
+  }
+  const lighthouseService = (canary?: Setup['canary'], ms?: number) =>
+    serviceOf({
+      dist,
+      canary,
+      modules: {
+        'shop/server-v1.mjs': async () => shopModule('v1', ms),
+        'shop/server-v2.mjs': async () => shopModule('v2', ms),
+        'cart/server-c1.mjs': async () => cartModule(),
+      },
+    })
+  const scripts = (head: string) => head.split('\n').filter((line) => line.includes('data-mariner="lighthouse"'))
+
+  it("renders each app with its own state, each island from its app's snapshot, and embeds one state script per app", async () => {
+    const { service } = lighthouseService()
+    const result = await service.renderIslands({ islands: islands('shop', 'shop', 'cart'), nonce: 'n1' })
+    expect(result.islands.map((island) => island.html)).toEqual([
+      '<p>shop v2 n0 undefined</p>',
+      '<p>shop v2 n1 undefined</p>',
+      '<p>cart [] undefined</p>',
+    ])
+    expect(scripts(result.head)).toEqual([
+      '<script type="application/json" data-mariner="lighthouse" data-app="shop" nonce="n1">{"state":{"shop:cart":["n1"]},"seen":[["shop:theme"]]}</script>',
+      '<script type="application/json" data-mariner="lighthouse" data-app="cart" nonce="n1">{"seen":[["shop:cart",[]]]}</script>',
+    ])
+    expect(result.head).not.toContain('mariner:helm')
+    expect(decodeContext(result.context)?.state).toEqual({ shop: { 'shop:cart': ['n1'] } })
+  })
+
+  it("seeds a page view's next call with each app's state, embeds only what it changes, and carries the rest", async () => {
+    const { service } = lighthouseService()
+    const first = await service.renderIslands({ islands: islands('shop') })
+    const second = await service.renderIslands({
+      islands: [{ app: 'shop', props: { name: 'x' } }],
+      context: first.context,
+    })
+    expect(second.islands[0]!.html).toBe('<p>shop v2 n0,x undefined</p>')
+    expect(scripts(second.head)).toEqual([
+      '<script type="application/json" data-mariner="lighthouse" data-app="shop">{"state":{"shop:cart":["n0","x"]},"seen":[["shop:theme"]]}</script>',
+    ])
+    // cart alone: shop's state carried, no script for it; cart still reads the noted initial
+    const third = await service.renderIslands({ islands: islands('cart'), context: second.context })
+    expect(third.islands[0]!.html).toBe('<p>cart [] undefined</p>')
+    expect(scripts(third.head)).toEqual([expect.stringContaining('data-app="cart">{"seen":[["shop:cart",[]]]}')])
+    expect(decodeContext(third.context)?.state).toEqual({ shop: { 'shop:cart': ['n0', 'x'] } })
+  })
+
+  it('renders the same HTML in one call for the page as in a first call and parallel calls carrying its context', async () => {
+    const { service } = lighthouseService(undefined, 5)
+    const page = [
+      { app: 'shop', props: { name: 'a' }, id: 's1' },
+      { app: 'cart', id: 'c1' },
+      { app: 'shop', props: { name: 'b' }, id: 's2' },
+    ]
+    const one = await service.renderIslands({ islands: page })
+    const first = await service.renderIslands({ islands: [] })
+    const parts = await Promise.all(
+      page.map((island) => service.renderIslands({ islands: [island], context: first.context })),
+    )
+    expect(parts.map((part) => part.islands[0]!.html)).toEqual(one.islands.map((island) => island.html))
+    expect(one.islands.map((island) => island.html)).toEqual([
+      '<p>shop v2 a undefined</p>',
+      '<p>cart [] undefined</p>',
+      '<p>shop v2 b undefined</p>',
+    ])
+  })
+
+  it('renders one call per app as one call for the page: the same HTML, the heads joined, one seed and cookie', async () => {
+    const canary = { shop: { release: 'v1', share: 50 } }
+    const seed = seedFor('shop', 'canary')
+    const page = [
+      { app: 'shop', props: { name: 'a' }, id: 's1' },
+      { app: 'cart', id: 'c1' },
+      { app: 'shop', props: { name: 'b' }, id: 's2' },
+    ]
+    const call = { request: { url: 'https://shop.test/x' }, nonce: 'n1', seed }
+    const one = await lighthouseService(canary, 5).service.renderIslands({ islands: page, ...call })
+    const { service, runs } = lighthouseService(canary, 5)
+    const [shop, cart] = await Promise.all([
+      service.renderIslands({ islands: [page[0]!, page[2]!], ...call }),
+      service.renderIslands({ islands: [page[1]!], ...call }),
+    ])
+    expect([...shop!.islands, ...cart!.islands].map(({ ms: _, ...island }) => island)).toEqual(
+      [one.islands[0], one.islands[2], one.islands[1]].map(({ ms: _, ...island }) => island),
+    )
+    expect(one.islands.map((island) => island.release)).toEqual(['v1', 'c1', 'v1'])
+    // Each app's head part in the page's app order: shop's CSS file (v1's), cargo and state, then cart's
+    expect(one.head).toBe([shop!.head, cart!.head].join('\n'))
+    const kinds = one.head
+      .split('\n')
+      .map(
+        (tag) =>
+          /data-mariner-css="(\w+)"/.exec(tag)?.[1]?.replace(/^/, 'css ') ??
+          /data-mariner="(\w+)" data-app="(\w+)"/.exec(tag)?.slice(1).join(' '),
+      )
+    expect(kinds).toEqual(['css shop', 'cargo shop', 'lighthouse shop', 'cargo cart', 'lighthouse cart'])
+    // The backend's seed: the canary took it, so the cookie names it, the same from every call that used it
+    const cookie = `${SEED_COOKIE}=${seed}; Max-Age=2592000; Path=/; SameSite=Lax; HttpOnly; Secure`
+    expect([one.cookies, shop!.cookies, cart!.cookies]).toEqual([[cookie], [cookie], []])
+    expect([one.cacheControl, shop!.cacheControl, cart!.cacheControl]).toEqual(['no-store', 'no-store', 'no-store'])
+
+    // The next call carries both tokens: the releases and cargo kept, nothing run again, no head part twice
+    const next = await service.renderIslands({ islands: page, context: [shop!.context, cart!.context] })
+    expect(next.islands.map((island) => island.release)).toEqual(['v1', 'c1', 'v1'])
+    expect(runs).toEqual(['shop v1', 'cart live'])
+    expect(next.head).not.toContain('data-mariner="cargo"')
+    expect(next.cookies).toEqual([])
+    expect(decodeContexts(next.context)).toMatchObject({ apps: ['shop', 'cart'], seed, varies: true })
+  })
+
+  it("keeps a visitor its own seed over the backend's, and takes none when no canary is on", async () => {
+    const canary = { shop: { release: 'v1', share: 50 } }
+    const { service } = lighthouseService(canary)
+    const own = await service.renderIslands({
+      islands: islands('shop'),
+      request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', 'live')}` } },
+      seed: seedFor('shop', 'canary'),
+    })
+    expect([own.islands[0]!.release, own.cookies]).toEqual(['v2', []])
+    const none = await service.renderIslands({ islands: islands('cart'), seed: 'unused' })
+    expect(none.cookies).toEqual([])
+    expect(decodeContext(none.context)?.seed).toBeUndefined()
+    await expect(service.renderIslands({ islands: [], seed: 'not a seed' })).rejects.toThrow(TypeError)
+  })
+
+  it("renders each side of a canary with its own release's definitions, concurrently", async () => {
+    const { service } = lighthouseService({ shop: { release: 'v1', share: 50 } }, 5)
+    const sides = await Promise.all(
+      (['canary', 'live', 'canary'] as const).map((side) =>
+        service.renderIslands({
+          islands: islands('shop'),
+          request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', side)}` } },
+        }),
+      ),
+    )
+    expect(sides.map((side) => side.islands[0]!.html)).toEqual([
+      '<p>shop v1 n0! undefined</p>',
+      '<p>shop v2 n0 undefined</p>',
+      '<p>shop v1 n0! undefined</p>',
+    ])
+    expect(decodeContext(sides[0]!.context)?.state).toEqual({ shop: { 'shop:cart': ['n0!'] } })
+  })
+})
+
+describe('Helm in the render service (server rendering, experimental)', () => {
+  // help: a defineRoutes table with a loader (a topic that moved navigates elsewhere while rendering); header: another
+  // app following help's route by name. Built cargo, no release records
+  const loads: string[] = []
+  const helpModule = (): ServerModule => {
+    const help = helmForApp('help', { source: 'file:///dist/help/server-h1.mjs' })
+    const routes = help.defineRoutes(
+      { topic: '/help/:topic' },
+      {
+        load: {
+          topic: async ({ params }: { params: { topic: string } }) => {
+            loads.push(params.topic)
+            return `about ${params.topic}`
+          },
+        },
+      },
+    )
+    return {
+      __mariner_source__: 'file:///dist/help/server-h1.mjs',
+      navigator: {
+        render: async () => {
+          const match = routes.current()
+          if (match?.params.topic === 'moved') void help.navigate('/help/new')
+          return { html: `<p>${JSON.stringify(match)}</p>` }
+        },
+      },
+    }
+  }
+  const headerModule = (): ServerModule => {
+    const header = helmForApp('header')
+    return {
+      navigator: {
+        render: async () => {
+          const topic = header.helm('help:topic')
+          return { html: `<p>${JSON.stringify(topic.get())} ${topic.href({ topic: 'faq' })}</p>` }
+        },
+      },
+    }
+  }
+  const table = { tables: [{ kind: 'defineRoutes', file: 'src/routes.ts', routes: { topic: '/help/:topic' } }] }
+  const helmService = () =>
+    serviceOf({
+      dist: {
+        ...DIST,
+        'help/navigator.js': 'export const navigator = "help"\n',
+        'help/mariner-manifest.json': JSON.stringify(
+          manifest('help', { cargo: 'build', ...ssr('server-h1.mjs'), helm: table }),
+        ),
+        'help/server-h1.mjs': 'server h1',
+        'header/navigator.js': 'export const navigator = "header"\n',
+        'header/mariner-manifest.json': JSON.stringify(manifest('header', { cargo: 'build', ...ssr('server-r1.mjs') })),
+        'header/server-r1.mjs': 'server r1',
+      },
+      modules: { 'help/server-h1.mjs': async () => helpModule(), 'header/server-r1.mjs': async () => headerModule() },
+    })
+  const scripts = (head: string) => head.split('\n').filter((line) => line.includes('data-mariner="lighthouse"'))
+  const url = (path: string) => ({ url: `https://shop.example${path}` })
+
+  it("renders each app at the request's URL under the base: its loaders' data in its state, another app's route without", async () => {
+    loads.length = 0
+    const { service } = helmService()
+    const result = await service.renderIslands({
+      islands: [{ app: 'help' }, { app: 'header' }],
+      request: url('/store/help/returns?from=cart'),
+      base: '/store',
+    })
+    expect(result.islands.map((island) => island.html)).toEqual([
+      '<p>{"name":"topic","params":{"topic":"returns"},"search":"?from=cart","data":"about returns"}</p>',
+      '<p>{"params":{"topic":"returns"}} /store/help/faq</p>',
+    ])
+    const data = { path: '/help/returns', search: '?from=cart', base: '/store', loaded: { topic: 'about returns' } }
+    expect(scripts(result.head)).toEqual([
+      `<script type="application/json" data-mariner="lighthouse" data-app="help">${JSON.stringify({ seen: [['mariner:helm:data', data]] })}</script>`,
+    ])
+    expect(decodeContext(result.context)?.state).toEqual({ help: { 'mariner:helm:data': data } })
+    // A loader ran: the page is this request's
+    expect(result.cacheControl).toBe('no-store')
+    expect(loads).toEqual(['returns'])
+
+    // The page view's next call: no loader again, nothing embedded again
+    const next = await service.renderIslands({
+      islands: [{ app: 'help' }],
+      request: url('/store/help/returns?from=cart'),
+      base: '/store',
+      context: result.context,
+    })
+    expect(next.islands[0]!.html).toBe(result.islands[0]!.html)
+    expect(scripts(next.head)).toEqual([])
+    expect(next.cacheControl).toBe('no-store')
+    expect(loads).toEqual(['returns'])
+  })
+
+  it('renders no route without a URL, or outside the base: no loader, no-cache', async () => {
+    loads.length = 0
+    const { service } = helmService()
+    for (const input of [{}, { request: url('/help/returns'), base: '/store' }]) {
+      const result = await service.renderIslands({ islands: [{ app: 'help' }], ...input })
+      expect(result.islands[0]!.html).toBe('<p>null</p>')
+      expect(result.cacheControl).toBe('no-cache')
+    }
+    expect(loads).toEqual([])
+  })
+
+  it('leaves an island that navigated elsewhere while rendering to the browser, naming the URL', async () => {
+    const { service } = helmService()
+    const result = await service.renderIslands({
+      islands: [{ app: 'help', id: 'h' }, { app: 'header' }],
+      request: url('/help/moved'),
+    })
+    expect(result.islands[0]).toEqual({
+      app: 'help',
+      id: 'h',
+      attributes: { src: '/help/navigator.js' },
+      ms: expect.any(Number),
+      error: REDIRECTED('https://shop.example/help/new'),
+      redirect: 'https://shop.example/help/new',
+    })
+    expect(result.islands[1]!.html).toBe('<p>{"params":{"topic":"moved"}} /help/faq</p>')
+  })
+})

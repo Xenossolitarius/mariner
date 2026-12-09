@@ -18,6 +18,7 @@ import type { LinkMode } from '../link/types'
 import { MARINER_FE } from '../shared/mariner-cores'
 import { parseSpecifier, sharedUrl } from '../shared/packages'
 import type { SharedUsage } from '../shared/types'
+import type { CssFileApi } from '../plugins/css-file'
 import { type AppManifest, createPointerSource } from './manifest'
 
 export { codeAtNavigator, createPointerSource, servesCargo } from './manifest'
@@ -40,6 +41,13 @@ export type NavigatorOutputOptions = {
    * content-hashed `navigator-[hash].js` and `navigator.js` a pointer re-exporting it
    */
   links?: LinkMode
+  /**
+   * Server rendering (experimental): each `ssr` app's server module, built before this build (`server-[hash].mjs`,
+   * relative to its dir), for the manifest's `ssr`
+   */
+  serverModules?: Record<string, string>
+  /** The `ssr` apps' CSS files (`cssFiles`' api): the manifest's `ssr.css`; another app's is not in an app's `files` */
+  cssFiles?: CssFileApi
 }
 
 const HASH_LENGTH = 8
@@ -252,9 +260,15 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           integrity[relative(fileName)] = subresourceIntegrity(content)
         }
 
+        // Not another app's CSS file (a shared fleet's): its own is in its dir
+        const ownCss = options.cssFiles?.files(name) ?? []
+        const otherCss = new Set(options.cssFiles?.all().filter((file) => !ownCss.includes(file)))
         const assets = Object.values(bundle)
-          .filter((file) => file.type === 'asset' && !file.fileName.startsWith('.vite/'))
+          .filter(
+            (file) => file.type === 'asset' && !file.fileName.startsWith('.vite/') && !otherCss.has(file.fileName),
+          )
           .map((file) => relative(file.fileName))
+        const server = options.serverModules?.[name]
 
         const navigators = [...externals.map((id) => ownNavigator.exec(id)?.[1]), ...inBuild].filter(
           (other): other is string => !!other && other !== name,
@@ -281,7 +295,12 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           ...(links === 'pointer' && cargo !== 'inline' && { pointer: path.basename(chunk.fileName) }),
           exports: [...chunk.exports].sort(),
           // navigator.js is never immutable: by default it is the code, and it changes with every build
-          files: [...(entry !== path.basename(chunk.fileName) ? [entry] : []), ...chunks.map(relative), ...assets],
+          files: [
+            ...(entry !== path.basename(chunk.fileName) ? [entry] : []),
+            ...chunks.map(relative),
+            ...assets,
+            ...(server ? [server] : []),
+          ],
           integrity,
           navigators: [...new Set(navigators)].sort(),
           imports: recordedImports(found),
@@ -289,6 +308,7 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           ...withLighthouse(options.lighthouseUsage?.(name)),
           ...withHelm(options.helmUsage?.(name)),
           cargo,
+          ...(server && { ssr: { server, css: ownCss.map(relative) } }),
           links,
           pins: {},
           mariner: marinerPackage().json.version,

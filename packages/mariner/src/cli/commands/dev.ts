@@ -10,6 +10,8 @@ import { resolvePort } from '../steps/port'
 import { addExamples } from './help'
 import {
   commandEnv,
+  ENV,
+  envTurnsOff,
   hostnameOption,
   openOption,
   originOption,
@@ -27,6 +29,8 @@ export type DevCommandOptions = SelectionOptions & {
   debug?: true
   /** `--no-types`: false */
   types?: boolean
+  /** `--no-ssr`: false */
+  ssr?: boolean
   open?: string | boolean
 }
 
@@ -65,6 +69,8 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     https: options.https,
     requestLog: options.debug,
     types: options.types !== false,
+    // The flag, else SAIL_SSR (a negated flag takes no value from the environment)
+    ssr: options.ssr !== false && !envTurnsOff(process.env[ENV.ssr]),
     onEvent: printer.event,
   })
 
@@ -103,6 +109,10 @@ command
   .option('--https', 'Serve over HTTPS with a self-signed certificate')
   .option('-d, --debug', 'Log every request the dev server answers (l toggles it)')
   .option('--no-types', "Leave .mariner/mariner.d.ts alone when a TypeScript app's files change (t still generates)")
+  .option(
+    '--no-ssr',
+    `Render the preview pages' islands of apps built with ssr: true in the browser only (env: ${ENV.ssr}=0; a page's ?ssr=1 still renders)`,
+  )
 openOption(command)
 yesOption(command)
 addExamples(command, [

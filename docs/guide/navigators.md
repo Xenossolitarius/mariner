@@ -27,6 +27,8 @@ type AnyProps = Record<string, unknown>
 
 Mounting again renders another instance: one page can show the same app several times, each with its own state.
 
+A navigator may also have `render` and `hydrate`, for [server rendering](#server-rendering-experimental) (experimental): `render(props)` gives the app's HTML on a server, `hydrate(target, props)` starts the app on that HTML in the browser. Both are optional.
+
 ### When the First Render Is on the Page
 
 `mount` returns its handle at once, and a framework may render after that: React does, Vue does not. A handle can say when its first render is on the page with an optional `ready` promise: it resolves once the first render is committed (or the instance was unmounted first) and rejects with the error when the first render failed. `createReactNavigator` gives one; `createVueNavigator` needs none (its first render runs inside `mount`); a hand-written navigator may leave it out. A [`<mariner-island>`](./islands#events-and-errors) waits for `ready` before it dispatches `mariner-island:mount`, so an app whose first render fails never says it mounted.
@@ -258,12 +260,13 @@ An app that fails should cost the page that app, not the page. The adapters see 
 </script>
 ```
 
-| `phase`   | What failed                                                                                                                                                                  |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mount`   | The first render (or `setup`): the target shows its fallback again                                                                                                           |
-| `render`  | A later render or lifecycle hook (Vue: also a watcher or an event handler). A Vue app keeps running, as Vue does; a React app is unmounted and the target shows its fallback |
-| `update`  | The handle's `update` threw                                                                                                                                                  |
-| `unmount` | The handle's `unmount` threw                                                                                                                                                 |
+| `phase`   | What failed                                                                                                                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mount`   | The first render (or `setup`): the target shows its fallback again                                                                                                                                                                                    |
+| `hydrate` | Starting the app on the server's HTML failed: the target shows that HTML again, as it came. With `info: 'mismatch'`, the HTML did not match, the framework rendered over it, and the app runs on ([Server Rendering](#server-rendering-experimental)) |
+| `render`  | A later render or lifecycle hook (Vue: also a watcher or an event handler). A Vue app keeps running, as Vue does; a React app is unmounted and the target shows its fallback                                                                          |
+| `update`  | The handle's `update` threw                                                                                                                                                                                                                           |
+| `unmount` | The handle's `unmount` threw                                                                                                                                                                                                                          |
 
 The detail also has `instance` (the page's first mount of the app is 1, the next 2, …) and `info` (Vue's error info, React's component stack). The framework still logs as it does: a Vue app's own `app.config.errorHandler` (set in `setup`) keeps running, else the adapter logs `[mariner] app1: …`; React logs what its root caught.
 
@@ -293,6 +296,7 @@ The adapters measure every mount, update and unmount with `performance.measure()
 | ---------------------- | ------------------------------------------------------------------------- |
 | `mariner:app1:import`  | An island loading `app1/navigator.js` (`detail`: `{ app, src }`)          |
 | `mariner:app1:mount`   | `mount`, until Vue mounted or React committed the first render            |
+| `mariner:app1:hydrate` | [`hydrate`](#server-rendering-experimental), as `mount`                   |
 | `mariner:app1:update`  | `update`, until the new props are rendered (Vue: the updates of one tick) |
 | `mariner:app1:unmount` | `unmount`                                                                 |
 
@@ -314,6 +318,41 @@ A failed mount is not measured (it is a `mariner:error`), and measuring never th
 ### The Release
 
 A build's `importmap.js` notes the [release](./releases) each app runs on the page, as `window.__MARINER__.releases` (`{ app1: '20261206-1408-3f2a9c1d' }`): the live release of the dir, the release `sail serve` chose for the request (a canary, an override), or the one `?mariner=app1@pr-123` picked. The adapters' measures and `mariner:error`, and an island's `import` measure and events, add it as `release`, so monitoring can split numbers by release: a canary against live. Without the script (a page that imports `navigator.js` by URL alone), or in `sail dev`, there is none, and the detail has no `release`.
+
+## Server Rendering (experimental)
+
+::: warning Experimental
+Server rendering is experimental: what is here may change in a minor release.
+:::
+
+A server-rendered app is in two halves. On the server, `render(props)` resolves to the app's HTML for those props; the page sends that HTML inside the app's element. In the browser, `hydrate(target, props)` starts the app on that HTML: the framework adopts the nodes it finds instead of rendering them again, so the visitor sees the app before its code has loaded, and nothing flickers when it has.
+
+The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`). `render` is in their server entries, `mariner-fe/navigator/vue/server` and `mariner-fe/navigator/react/server`: the same `createVueNavigator` and `createReactNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer` or `react-dom/server`.
+
+```ts
+// On the server, the app's server module (ssr: true in its mariner.config; sail build writes it as
+// {app}/server-[hash].mjs): `navigator` is app1's createVueNavigator(App, { setup }) with render
+const { html } = await navigator.render!({ title: 'Compass' }, { signal: AbortSignal.timeout(2000) })
+// The page: <div id="app1">${html}</div>
+```
+
+```ts
+// In the browser, on that element, with the same props
+import { navigator } from 'navigator:app1'
+
+navigator.hydrate!('#app1', { title: 'Compass' })
+```
+
+Or let an island do it: [`<mariner-island name="app1" ssr>`](./islands#server-rendered-html-ssr) with the HTML inside hydrates it.
+
+- `render` creates a new app each time (Vue: `createSSRApp` and `setup`; React: the same tree `mount` renders), waits for async `setup`, Suspense and `lazy`, and rejects with the app's first error or on `context.signal`'s abort. React's `useId` matches when both sides have the same `root.identifierPrefix`
+- Ids (`useId`) include the instance's id: the target's `id` in the browser, `context.id` on the server (the island's `id`, which a renderer passes), so two islands of an app give other ids ([Ids](../api/navigator#ids))
+- `hydrate` returns the handle `mount` returns and measures `mariner:{app}:hydrate`
+- HTML that does not match what the app renders for these props: the framework renders over what differs, the app runs on, and the adapter reports a `mariner:error` with `phase: 'hydrate'` and `info: 'mismatch'` (Vue only in development builds; React for each error it recovers from)
+- An app that throws while hydrating is unmounted, and the element gets the server's HTML back as it was: a page with server rendering shows what the server sent, whatever the app does
+- On the server, `mariner-fe/lighthouse` and `mariner-fe/helm` give each app a graph and a route per page view (`installServerRuntimes()`, which the render service calls): [Lighthouse](./server-rendering#lighthouse-on-the-server) and [Helm](./server-rendering#helm-on-the-server) on the server
+
+See the [Server Rendering](./server-rendering) guide for `ssr: true`, the server module, the CSS file, cargo in a render, the render service, apps with routes and streamed pages, and [Server Rendering](../api/navigator#server-rendering-experimental) in the API.
 
 ## Exporting Additional Values
 

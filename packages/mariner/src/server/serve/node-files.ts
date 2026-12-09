@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { ServerModule, ServerModuleLoader } from '../render/service'
 import type { CargoLoader, CargoModule } from './cargo-cache'
 import type { MarinerFiles } from './files'
 
@@ -62,7 +63,7 @@ export const nodeFiles = (dist: string): MarinerFiles => {
 }
 
 /**
- * Imports a `cargo.js` of the dir with its entity tag in the URL: the same file is the same module (the
+ * Imports a built cargo of the dir (`cargo.mjs`, or `cargo.js` of an earlier build) with its entity tag in the URL: the same file is the same module (the
  * handler keeps it, and runs its function per request), a changed one a new module. Node keeps every module
  * it imported, so memory grows by one module per version of a file, not per request
  */
@@ -70,4 +71,13 @@ export const nodeCargo = (dist: string): CargoLoader => {
   const root = path.resolve(dist)
   return async (file, info) =>
     (await import(`${pathToFileURL(path.join(root, file)).href}?v=${encodeURIComponent(info.etag)}`)) as CargoModule
+}
+
+/**
+ * Imports an `ssr` app's server module of the dir (`{app}/server-[hash].mjs`, server rendering, experimental):
+ * content-hashed, so one file is one module, imported once (the render service keeps it)
+ */
+export const nodeServerModules = (dist: string): ServerModuleLoader => {
+  const root = path.resolve(dist)
+  return async (file) => (await import(pathToFileURL(path.join(root, file)).href)) as ServerModule
 }

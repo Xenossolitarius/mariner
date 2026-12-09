@@ -22,9 +22,20 @@ export const ENV = {
   origin: 'SAIL_ORIGIN',
   release: 'SAIL_RELEASE',
   cargo: 'SAIL_CARGO',
+  /** `sail dev --no-ssr`'s default: `0`, `false`, `off` or `no` turn server rendering in the preview pages off */
+  ssr: 'SAIL_SSR',
+  /** `sail serve --render-origin`: the origin the render service's islands load from */
+  renderOrigin: 'SAIL_RENDER_ORIGIN',
+  /** `sail serve --render-timeout`: how long a call of the render service may take, in ms */
+  renderTimeout: 'SAIL_RENDER_TIMEOUT',
   /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
   overrideSecret: 'SAIL_OVERRIDE_SECRET',
+  /** Not an option's default: the secret callers of `sail serve --render`'s endpoint send (`Authorization: Bearer`) */
+  renderSecret: 'SAIL_RENDER_SECRET',
 } as const
+
+/** The environment variables that hold secrets: read by the commands themselves, never an option's default */
+export const SECRET_ENV: string[] = [ENV.overrideSecret, ENV.renderSecret]
 
 /**
  * `--rootBase` as every command uses it: a path segment without surrounding slashes
@@ -47,6 +58,15 @@ export const parsePort = (value: string) => {
     throw new InvalidArgumentError('A port is a whole number from 1 to 65535.')
   }
   return port
+}
+
+/** `--render-timeout` (and `SAIL_RENDER_TIMEOUT`): milliseconds, a whole number from 1 */
+export const parseTimeout = (value: string) => {
+  const ms = Number(value.trim())
+  if (!/^\d+$/.test(value.trim()) || ms < 1) {
+    throw new InvalidArgumentError('A timeout is a whole number of milliseconds from 1.')
+  }
+  return ms
 }
 
 /** `--threads`: a whole number from 1 */
@@ -169,6 +189,31 @@ export const distOption = (command: Command) =>
   command.addOption(new Option('--dist <dir>', 'Dist directory').env(ENV.dist).default('dist'))
 
 /**
+ * `sail serve --render` (server rendering, experimental; no env var for the flag, as the other on/off flags) with
+ * `--render-origin <url>` and `--render-timeout <ms>`. `SAIL_RENDER_SECRET` (a value) is read from the environment
+ * only: a flag would show in the process list
+ */
+export const renderOptions = (command: Command) =>
+  command
+    .option(
+      '--render',
+      `Answer POST /_mariner/render, the render service: a backend's server asks for its page's islands of ssr apps (experimental; off by default; callers send Authorization: Bearer with ${ENV.renderSecret} set)`,
+    )
+    .addOption(
+      new Option(
+        '--render-origin <url>',
+        "With --render: the origin the browser loads the apps from (the islands' src, the CSS links); default root-relative URLs",
+      )
+        .env(ENV.renderOrigin)
+        .argParser(parseOrigin),
+    )
+    .addOption(
+      new Option('--render-timeout <ms>', 'With --render: how long a call may take (default 3000)')
+        .env(ENV.renderTimeout)
+        .argParser(parseTimeout),
+    )
+
+/**
  * `--json` (sail build): stdout is the JSON report, everything else goes to stderr. No `SAIL_JSON`: it
  * changes what stdout means, which belongs on the command line next to the pipe that reads it
  */
@@ -177,3 +222,7 @@ export const jsonOption = (command: Command, description: string) => command.opt
 /** `--yes`, on every command that can prompt */
 export const yesOption = (command: Command, description = 'Never prompt: take the last choices, or the defaults') =>
   command.option('-y, --yes', description)
+
+/** `SAIL_SSR` turns a default off: `0`, `false`, `off` or `no` (any case); anything else, or none, leaves it on */
+export const envTurnsOff = (value: string | undefined) =>
+  value !== undefined && /^(?:0|false|off|no)$/i.test(value.trim())

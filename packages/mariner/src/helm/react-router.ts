@@ -16,7 +16,8 @@ import {
   UNSAFE_defaultMapRouteProperties,
   UNSAFE_hydrationRouteProperties,
 } from 'react-router'
-import type { RouteTable } from 'mariner-fe/helm'
+import { forApp, type HelmServerData, type RouteTable } from 'mariner-fe/helm'
+import { serverValue } from 'mariner-fe/lighthouse'
 import { type Change, createPageHistory, HISTORY, type HistoryLink } from './history'
 import { ELSEWHERE, ELSEWHERE_PATH, type ReactRouteObject, reactRouterTable } from './normalize'
 
@@ -36,8 +37,8 @@ export type HelmHistoryOptions = {
 }
 
 /**
- * `createHelmRouter`'s options: `createBrowserRouter`'s, and the app. `hydrationData` is only what is given:
- * React Router's global hydration data is one per page, and a page has several apps
+ * `createHelmRouter`'s options: `createBrowserRouter`'s, and the app. `hydrationData` is what is given, else what the
+ * server rendered the app with: React Router's global hydration data is one per page, and a page has several apps
  */
 export type HelmRouterOptions = DOMRouterOpts & {
   /** The app the router is: its routes, its state in each entry, its navigations (null: the page's) */
@@ -123,22 +124,41 @@ export const createHelmHistory = (options: HelmHistoryOptions = {}): ReactRouter
 export const elsewhereRoute = () => ({ id: ELSEWHERE, path: ELSEWHERE_PATH, element: null }) satisfies RouteObject
 
 /**
+ * Server rendering (experimental): React Router's hydration data the server rendered the app with (its
+ * `HelmServerData`, `mariner:helm:data` in its state script), while the page is where the server rendered (path and
+ * search, as the core's tables take their loaders' data): the router starts initialized, no `HydrateFallback`, no
+ * loader run
+ */
+const serverRendered = (app: string | null | undefined) => {
+  if (!app) return undefined
+  const data = serverValue(app, 'mariner:helm:data')?.value as HelmServerData | undefined
+  const route = forApp(app).route()
+  return data?.router && data.path === route.path && data.search === route.search
+    ? (data.router as DOMRouterOpts['hydrationData'])
+    : undefined
+}
+
+/**
  * `createBrowserRouter`'s twin on Helm's history: `<RouterProvider router={createHelmRouter(routes)} />`. The
  * routes are registered with Helm from the array (nested paths joined, `id`s as names; a route without one
  * is intercepted, not linked to by name), again when `patchRoutesOnNavigation` or `patchRoutes` adds some. The app is
- * live while a `<RouterProvider>` renders the router. A URL that is not the app's renders nothing
+ * live while a `<RouterProvider>` renders the router. A URL that is not the app's renders nothing. On a page an `ssr`
+ * island of the app was rendered on, the router starts from the data its loaders gave the server (the app's own
+ * `hydrationData` wins)
  */
 export const createHelmRouter = (routes: RouteObject[], options: HelmRouterOptions = {}): DataRouter => {
   const { history, core } = createHistory({ app: options.app, basename: options.basename }, false)
   core.link.registerRouter({ routes })
   const patch = options.patchRoutesOnNavigation
-  // As `createBrowserRouter` (react-router 8.5), but the history, and no global hydration data
+  // As `createBrowserRouter` (react-router 8.5), but the history, and no global hydration data: the app's, else what
+  // the server rendered it with
+  const hydrationData = options.hydrationData ?? serverRendered(options.app)
   const router = UNSAFE_createRouter({
     basename: options.basename,
     getContext: options.getContext,
     future: options.future,
     history,
-    hydrationData: options.hydrationData,
+    hydrationData,
     routes: [...routes, elsewhereRoute()],
     mapRouteProperties: UNSAFE_defaultMapRouteProperties,
     hydrationRouteProperties: UNSAFE_hydrationRouteProperties,

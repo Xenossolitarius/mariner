@@ -46,10 +46,15 @@ export const createFleetNavServers = async (
     commonRoot,
     group.projects.map((project) => ({ name: project.mariner!, root: project.root })),
   )
+  // Server rendering in the preview pages: the SSR environment resolves each `ssr` app as its server module is built
+  const ssr = group.projects.filter((project) => project.configFile?.config?.ssr === true)
+  const render = ssr.length > 0 ? await import('./render-plugins') : undefined
   const cargo = resolveCargo({
     projects: group.projects,
     onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
+    ...(ssr.length > 0 && { rendered: ssr.map((project) => project.mariner!) }),
   })
+  const shared = sharedDev?.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))
 
   const vite = await createViteServer({
     appType: 'custom',
@@ -67,7 +72,7 @@ export const createFleetNavServers = async (
       // Each app's history modules of Helm, from its routes as its source declares them now
       ...(devRoutes ? [helmModules(group.projects, devRoutes)] : []),
       // One module graph for the whole fleet: what any app shares, every app shares
-      ...(sharedDev ? [sharedDev.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))] : []),
+      ...(shared ? [render ? render.browserOnly(shared) : shared] : []),
       resolveVirtualNavigatorsFleet({
         navigators: navigatorNames(options),
         fleet: group.projects,
@@ -75,6 +80,7 @@ export const createFleetNavServers = async (
       }),
       resolveFleetPublicAssets(group.projects),
       cargo,
+      ...(render ? render.devRenderPlugins(ssr) : []),
     ],
     optimizeDeps: { entries: group.projects.map((p) => path.join(p.root, p.navigator!)) },
     server: {

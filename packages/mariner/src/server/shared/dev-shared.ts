@@ -30,6 +30,12 @@ export type SharedDevOptions = {
   mode: string
   /** Where development builds and the list of known specifiers are kept (`node_modules/.mariner/shared`) */
   cacheDir: string
+  /**
+   * The builds' own dir under `{cacheDir}/build/` (`sail dev`: its port). A session builds what it serves when it
+   * starts, so the dir is no cache between sessions: two dev servers started in one directory (another root base,
+   * other apps) each keep their own, and neither serves a build of the other's, whose URLs name its root base
+   */
+  buildKey?: string
   /** Receives each build, and each failure (printed to stderr without it) */
   onEvent?: (event: SharedDevEvent) => void
   /** Vite's logger for the builds */
@@ -82,7 +88,7 @@ export const createSharedDev = (options: SharedDevOptions): SharedDev => {
     mergeShared(options.projects.map((project) => project.configFile?.config?.shared)),
   ).set(MARINER_FE, null)
   const sharedBase = `${urlBase(options.rootBase)}/${FILES.sharedDir}/`
-  const buildDir = path.join(options.cacheDir, 'build')
+  const buildDir = path.join(options.cacheDir, 'build', ...(options.buildKey ? [options.buildKey] : []))
   const specifiersFile = path.join(options.cacheDir, 'specifiers.json')
   const packages = new Map<string, DevPackage>()
   let reload = () => {}

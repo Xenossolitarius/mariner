@@ -156,9 +156,12 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
     ].join('|')})`,
   )
 
-  /** A shared URL as an external import: a full URL in dev, which Vite's import analysis leaves alone */
-  const externalUrl = (url: string) => ({
-    id: serveConfig ? devExternalUrl(serveConfig, url) : url,
+  /**
+   * A shared URL as an external import: a full URL in dev, which Vite's import analysis leaves alone. `full: false`
+   * keeps it root-relative (the pre-bundled deps: see the optimizer's plugin)
+   */
+  const externalUrl = (url: string, full = true) => ({
+    id: serveConfig && full ? devExternalUrl(serveConfig, url) : url,
     external: true as const,
   })
 
@@ -191,9 +194,16 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
 
   /**
    * Shared specifier → its URL (or the ESM proxy, for require(); an app's own import of one of mariner-fe's cores:
-   * its facade, unless `facade` is false), recording the use; null if not shared
+   * its facade, unless `facade` is false), recording the use; null if not shared. `full: false`: the URL
+   * root-relative in dev too
    */
-  const resolveSharedId = (source: string, importer: string | undefined, kind: string | undefined, facade = true) => {
+  const resolveSharedId = (
+    source: string,
+    importer: string | undefined,
+    kind: string | undefined,
+    facade = true,
+    full = true,
+  ) => {
     const specifier = parseSpecifier(source)
     if (!specifier) return null
     const core = specifier.name === MARINER_FE ? coreOfSubpath(specifier.subpath) : undefined
@@ -223,7 +233,7 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
       if (!facades.has(`${core.subpath}:${mariner}`)) facades.set(`${core.subpath}:${mariner}`, url)
       return { id: core.id(mariner) }
     }
-    return externalUrl(url)
+    return externalUrl(url, full)
   }
 
   /** The require proxy's or a facade's code */
@@ -246,20 +256,24 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
       if (command !== 'serve' || options.self) return
       // Dev: Vite must not pre-bundle a shared package (nor mariner-fe's cores), and the deps it does pre-bundle
       // (vue-router → vue, mariner-fe/lighthouse/vue → mariner-fe/lighthouse, mariner-fe/helm/react-router →
-      // mariner-fe/helm) must load them by URL too
+      // mariner-fe/helm) must load them by URL too. Root-relative there: Vite keeps the pre-bundled code across
+      // sessions (node_modules/.vite) and its cache key has no dev origin, so a full URL would outlive a session on
+      // another port or --origin (every import of the bundle then on a server that is gone). Serving the bundle,
+      // Vite's import analysis resolves the root-relative URL through this plugin's `resolveId` (the shared base):
+      // the session's full URL. The plugin's name is in that cache key: renamed when the code it makes changes
       return {
         optimizeDeps: {
           exclude: [...(config.optimizeDeps?.exclude ?? []), ...shared.keys(), LIGHTHOUSE_SPECIFIER, HELM_SPECIFIER],
           rolldownOptions: {
             plugins: [
               {
-                name: 'mariner-resolve-shared-deps',
+                name: 'mariner-shared-deps-root-relative',
                 resolveId: {
                   filter: { id: idFilter },
                   handler: (source, importer, extra) => {
                     if (source.startsWith(sharedBase)) return { id: source, external: true }
-                    // A dependency's code: never a facade (an app's own code is not pre-bundled)
-                    return resolveSharedId(source, importer, extra?.kind, false)
+                    // A dependency's code: never a facade (an app's own code is not pre-bundled); root-relative
+                    return resolveSharedId(source, importer, extra?.kind, false, false)
                   },
                 },
                 load: {

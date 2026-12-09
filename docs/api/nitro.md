@@ -25,7 +25,7 @@ export default defineConfig({
 When the server is built, the module:
 
 - mounts a middleware and Mariner's route handler on `/{rootBase}/**` (every path without a `rootBase`);
-- reads `{dist}/{rootBase}` and puts its files in the server build (each a lazy import, with its size and content tag), and every `cargo.js` as a module of the build, so the server reads no files at run time (the build fails when the dir is not there: run `sail build` first); with `origin`, only the cargo modules (and a warning when there is no local dir), the files read from the origin at run time;
+- reads `{dist}/{rootBase}` and puts its files in the server build (each a lazy import, with its size and content tag), and every `cargo.mjs` as a module of the build, so the server reads no files at run time (the build fails when the dir is not there: run `sail build` first); with `origin`, only the cargo modules (and a warning when there is no local dir), the files read from the origin at run time;
 - warns about route rules over Mariner's URLs that undo what it sends: a `headers` rule whose `Cache-Control` lets caches keep a response, a `cors` rule while its own CORS is on;
 - with `preview` on a preset that is not Node-compatible, warns and leaves the preview pages out.
 

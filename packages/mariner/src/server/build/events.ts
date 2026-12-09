@@ -37,7 +37,8 @@ export const TYPES_TASK = '_types'
  * route of another app of the dist dir (or its canary) (`sail check`); `helm-link`: the app links by name to a route
  * another app of the dist dir does not have, or without a param its pattern requires, or no longer has (or requires a
  * param more for) a route another app links to (`sail check`); `types` (`--types`): the app's declarations could not
- * be written
+ * be written; `ssr-cargo` (server rendering, experimental): an `ssr` app with per-request cargo calls `useCargo()`
+ * outside a function, which its server module runs once per process (no page view's cargo)
  */
 export type BuildWarningCode =
   | 'vite'
@@ -61,6 +62,7 @@ export type BuildWarningCode =
   | 'helm-conflict'
   | 'helm-link'
   | 'types'
+  | 'ssr-cargo'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }
 
@@ -77,6 +79,13 @@ export type EntryReport = {
   bytes: number
   /** Size gzipped (level 9) */
   gzip: number
+}
+
+/** An `ssr` app's server module (server rendering, experimental) */
+export type ServerModuleReport = {
+  /** File name, relative to the app's directory: `server-[hash].mjs` */
+  file: string
+  bytes: number
 }
 
 /** One app of `sail build` */
@@ -97,6 +106,12 @@ export type AppBuildReport = {
    * `runtime` and `inline` need `sail serve`
    */
   cargo?: CargoMode | null
+  /**
+   * Its server module (`ssr: true`, server rendering, experimental): `server-[hash].mjs` (relative to the app's
+   * directory) and its size, as its manifest's `ssr.server` names it. Absent for an app without one, or that failed.
+   * Not in `files` and `bytes`, which count what a page loads
+   */
+  server?: ServerModuleReport
   warnings: BuildWarning[]
   /** Why it failed (the build error's message) */
   error?: string
@@ -297,3 +312,4 @@ export type BuildEventListener = (event: BuildEvent) => void
 export type BuildWorkerEvent =
   | { type: 'log'; level: BuildLogLevel; message: string }
   | { type: 'cargo'; app: string; ms: number; error?: string }
+  | { type: 'warning'; warning: BuildWarning }

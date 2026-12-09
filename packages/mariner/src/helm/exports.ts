@@ -28,6 +28,7 @@ export const HELM_ELSEWHERE = { name: 'mariner:elsewhere', path: '/@mariner-else
 /** The core's run-time exports, sorted (`exports.test.ts` checks them against the module) */
 export const HELM_EXPORTS = [
   'addGuard',
+  'createRuntime',
   'currentRoute',
   'defineRoutes',
   'forApp',
@@ -57,6 +58,9 @@ export const HELM_BOUND: Readonly<Record<string, string>> = {
   subscribe: 'subscribe',
 }
 
+/** The exports an app's per-app module leaves out: Mariner's server renderer's (`createRuntime`: a Helm of its own) */
+export const HELM_INTERNAL: readonly string[] = ['createRuntime']
+
 /** Where the page's runtime is: `globalThis[Symbol.for(HELM_GLOBAL)]` */
 export const HELM_GLOBAL = 'mariner.helm'
 
@@ -65,3 +69,10 @@ export const HELM_PROTOCOL = 1
 
 /** The Lighthouse beacon the route is in (`runtime.ts` `ROUTE_BEACON`), owned by `mariner` */
 export const HELM_BEACON = 'mariner:helm'
+
+/**
+ * Server rendering (experimental): the key of what an app's server render was given of Helm (`HelmServerData`), in
+ * its state script's `seen` and its `context` entry (`serverValue(app, HELM_DATA)` in the browser; `runtime.ts`
+ * `SERVER_DATA`)
+ */
+export const HELM_DATA = 'mariner:helm:data'

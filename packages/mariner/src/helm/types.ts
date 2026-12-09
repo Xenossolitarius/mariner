@@ -384,7 +384,53 @@ export type Helm = {
   /** Sets the page base for every app (`/app`; `''` or `/`: none): matches and `href`s follow at once */
   setBase(base: string): void
   inspect(): HelmInspector
+  /**
+   * @internal Server rendering (experimental), on the server only (`installServerRuntimes()`'s Helm; absent in the
+   * browser): what the app's router prepared for the page view being rendered (the value its `serverRouter` preparer
+   * gave), undefined when none
+   */
+  preparedRouter?(): unknown
+  /**
+   * @internal Server rendering (experimental), on the server only (`installServerRuntimes()`'s Helm; absent in the
+   * browser): registers how the app's router prepares a page view (`prepareRoutes` runs it before the islands
+   * render), from the module the call comes from
+   */
+  serverRouter?(preparer: RouterPreparer): void
 }
+
+/**
+ * Server rendering (experimental): what an app's server render was given of Helm, in its state script's `seen`
+ * (`serverValue(app, 'mariner:helm:data')`) and its `context` entry: where it rendered (the route's path under the
+ * base, its search, the base), its own `defineRoutes` loaders' data and its router's hydration data. Only the app's
+ * own: another app's routes had no data in its render. The browser's Helm takes the data while the page is where the
+ * server rendered (no loader runs again for it), and takes the base when the page gives none
+ */
+export type HelmServerData = {
+  /** The route's path under the base (`Route.path`; null: the URL is outside the base, or there was none) */
+  path: string | null
+  /** The URL's search (`?…`, or `''`) */
+  search: string
+  /** The page base it rendered under (`''`: none) */
+  base: string
+  /** Route name (of the app's own tables) → its loader's data for that URL (JSON) */
+  loaded?: Record<string, unknown>
+  /** The app's router's hydration data (React Router's `{ loaderData }`) */
+  router?: unknown
+}
+
+/**
+ * @internal Server rendering (experimental): a router's preparation of one page view (`Helm.serverRouter`), run by
+ * `prepareRoutes` before the islands render. `carried`: the hydration data an earlier call of the page view gave at
+ * the same URL. It gives what `preparedRouter()` returns during the renders (`value`), the hydration data for the
+ * browser (`data`, JSON), a redirect (every island of the app falls back), and whether a loader ran (`no-store`)
+ */
+export type RouterPreparer = (context: {
+  url: URL | undefined
+  base: string
+  signal: AbortSignal
+  request?: Request
+  carried?: unknown
+}) => Promise<{ value?: unknown; data?: unknown; redirect?: string; ran?: boolean }>
 
 /**
  * What the first copy of `mariner-fe/helm` to run installs at `globalThis[Symbol.for('mariner.helm')]`, and
@@ -395,7 +441,10 @@ export type Helm = {
 export type HelmRuntime = {
   readonly protocol: number
   readonly version: string
-  /** Helm attributed to `app` (null: the page), one object per app */
-  forApp(app: string | null): Helm
+  /**
+   * Helm attributed to `app` (null: the page), one object per app. `options.source`: the module the calls come from
+   * (an app's server module passes its URL; a server's runtime keeps its route tables by it, the browser's ignores it)
+   */
+  forApp(app: string | null, options?: { source?: string }): Helm
   inspect(): HelmInspector
 }

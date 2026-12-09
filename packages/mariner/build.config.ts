@@ -59,14 +59,18 @@ export default defineBuildConfig({
   entries: [
     // Library entries (consumed by user code) — with declarations. The navigator adapters are entries of
     // their own (`mariner-fe/navigator/vue`, `/react`), each importing its framework: `mariner-fe/navigator`,
-    // bundled into every app, imports none. The island (`mariner-fe/island`, also served as
+    // bundled into every app, imports none. Their server entries (`/vue/server`, `/react/server`: server rendering,
+    // experimental) are the only modules importing a server renderer (`vue/server-renderer`, `react-dom/server`,
+    // external: the app's own), so the browser's adapters never load one. The island (`mariner-fe/island`, also served as
     // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries. So is
     // the Lighthouse core (`mariner-fe/lighthouse`, alien-signals bundled in); its bindings (`/vue`, `/react`)
     // import it by that name, external, so an app's bindings use the app's copy (or the page's shared one). Helm,
     // the page router (`mariner-fe/helm`), imports only the Lighthouse core, by that name (its route is a beacon), and
     // its bindings import it by its own name, so the adapters, which import neither, never load it. The histories
     // (`/vue-router`, `/react-router`) import the core by that name too, and their router (vue-router only its types;
-    // React Router its UNSAFE `createRouter`, there alone), external: the app's own.
+    // React Router its UNSAFE `createRouter`, there alone), external: the app's own. React Router's server entry
+    // (`/react-router/server`, server rendering, experimental) imports its static handler and router, and the
+    // browser history's entry for `createHelmHistory`: no browser module imports it.
     // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
@@ -77,7 +81,9 @@ export default defineBuildConfig({
         'src/index.ts',
         'src/navigator/index.ts',
         'src/navigator/vue.ts',
+        'src/navigator/vue-server.ts',
         'src/navigator/react.ts',
+        'src/navigator/react-server.ts',
         'src/island/index.ts',
         'src/lighthouse/index.ts',
         'src/lighthouse/vue.ts',
@@ -87,6 +93,7 @@ export default defineBuildConfig({
         'src/helm/react.ts',
         'src/helm/vue-router.ts',
         'src/helm/react-router.ts',
+        'src/helm/react-router-server.ts',
         'src/server/plugins/index.ts',
         'src/server/index.ts',
         'src/nitro/index.ts',
@@ -100,8 +107,10 @@ export default defineBuildConfig({
           'vite',
           'defu',
           'vue',
+          'vue/server-renderer',
           'react',
           'react-dom/client',
+          'react-dom/server',
           'vue-router',
           'react-router',
           /^nitro(\/|$)/,
@@ -138,7 +147,9 @@ export default defineBuildConfig({
       dts: false,
       license: { gzip: false },
     },
-    // CLI (standalone bundle, inline deps)
+    // CLI (standalone bundle, inline deps). The server renderers' Lighthouse and Helm (`server/render/runtimes.ts`,
+    // `helm-runtime.ts`, in lazy chunks only) import the cores by their names, external: the package's own
+    // `dist/lighthouse/index.mjs` and `dist/helm/index.mjs`
     {
       type: 'bundle',
       input: ['src/cli/index.ts'],
@@ -146,6 +157,8 @@ export default defineBuildConfig({
       license: { gzip: false },
       rolldown: {
         external: [
+          'mariner-fe/lighthouse',
+          'mariner-fe/helm',
           'vite',
           'rolldown',
           'rolldown-plugin-dts',

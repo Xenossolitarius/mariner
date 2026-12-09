@@ -20,7 +20,7 @@ export type ReleaseRecord = {
   live?: string
   /** When it last stopped being live (another release went live): what prune's grace period counts from */
   replaced?: string
-  /** Its cargo runs per request on `sail serve` (runtime, inline): kept as `cargo.js` next to the record */
+  /** Its cargo runs per request on `sail serve` (runtime, inline): kept as `cargo.mjs` next to the record (`cargo.js` in a record an earlier mariner-fe wrote) */
   cargo?: boolean
   /**
    * The release's modules as recorded, pinned to the shared packages of its build: what `sail rollback

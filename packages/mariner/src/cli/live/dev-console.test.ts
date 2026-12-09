@@ -23,6 +23,7 @@ const fakeServer = (overrides: Partial<DevServer> = {}): DevServer => {
     url: 'http://localhost:3000',
     indexUrl: 'http://localhost:3000/',
     previewUrl: 'http://localhost:3000/_preview',
+    renderUrl: 'http://localhost:3000/_mariner/render',
     bases: ['/app1'],
     apps: [{ name: 'app1', base: '/app1', navigator: '/app1/navigator.js' }],
     sharedPackages: () => ['vue@3'],
@@ -75,6 +76,29 @@ describe('devConsoleActions', () => {
 
     expect(printed).toEqual([
       'Mariner Dev: http://localhost:3000\n  app1      isolated  /app1/navigator.js\n  _shared   vue@3\n  _preview  /_preview',
+    ])
+  })
+
+  it('u: with an ssr app, its note and the render endpoint', () => {
+    const server = fakeServer({
+      apps: [
+        { name: 'app1', base: '/app1', navigator: '/app1/navigator.js' },
+        { name: 'tides', base: '/tides', navigator: '/tides/navigator.js', ssr: true },
+      ],
+    })
+    const { printed, actions } = setup({}, server)
+
+    actions.urls()
+
+    expect(printed).toEqual([
+      [
+        'Mariner Dev: http://localhost:3000',
+        '  app1      isolated       /app1/navigator.js',
+        '  tides     isolated  ssr  /tides/navigator.js',
+        '  _shared   vue@3',
+        '  _preview  /_preview',
+        '  _render   POST /_mariner/render',
+      ].join('\n'),
     ])
   })
 
@@ -138,13 +162,15 @@ describe('devConsoleActions', () => {
   })
 
   it('r with a new selection: its notes, the restart with it, then what changed in the apps', async () => {
-    const before = [
+    const before: DevServer['apps'] = [
       { name: 'app1', base: '/app1', navigator: '/app1/navigator.js' },
       { name: 'old', base: '/old', navigator: '/old/navigator.js' },
+      { name: 'tides', base: '/tides', navigator: '/tides/navigator.js' },
     ]
-    const after = [
+    const after: DevServer['apps'] = [
       { name: 'app1', base: '/app1', navigator: '/app1/navigator.js', fleet: 'shared-vue' },
-      { name: 'app9', base: '/app9', navigator: '/app9/navigator.js' },
+      { name: 'app9', base: '/app9', navigator: '/app9/navigator.js', ssr: true },
+      { name: 'tides', base: '/tides', navigator: '/tides/navigator.js', ssr: true },
     ]
     let apps = before
     const server = fakeServer({
@@ -166,9 +192,10 @@ describe('devConsoleActions', () => {
       'info [mariner] restarting the Vite servers...',
       'warn [mariner] old is no longer in the workspace: not run',
       expect.stringMatching(/^info \[mariner\] restarted in \d+ ms$/),
-      'info [mariner] added app9 (isolated) /app9/navigator.js',
+      'info [mariner] added app9 (isolated, ssr) /app9/navigator.js',
       'info [mariner] removed old',
       'info [mariner] app1: isolated → fleet shared-vue',
+      'info [mariner] tides: renders on the server now (ssr: true): its preview pages and the render endpoint',
     ])
   })
 

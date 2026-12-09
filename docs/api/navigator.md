@@ -1,14 +1,16 @@
 # Navigator API
 
-The navigator contract (v2), its framework adapters and `useCargo`, in three entries:
+The navigator contract (v2), its framework adapters and `useCargo`, in five entries:
 
-| Entry                        | Exports                                                                                                                           | Imports                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `mariner-fe/navigator`       | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `useCargo` | nothing                     |
-| `mariner-fe/navigator/vue`   | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, and the contract's types                                        | `vue`                       |
-| `mariner-fe/navigator/react` | `createReactNavigator`, `ReactNavigatorOptions`, and the contract's types                                                         | `react`, `react-dom/client` |
+| Entry                               | Exports                                                                                                                                                            | Imports                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `mariner-fe/navigator`              | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `RenderContext`, `RenderResult`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `useCargo` | nothing                                         |
+| `mariner-fe/navigator/vue`          | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, and the contract's types                                                                         | `vue`                                           |
+| `mariner-fe/navigator/react`        | `createReactNavigator`, `ReactNavigatorOptions`, and the contract's types                                                                                          | `react`, `react-dom/client`                     |
+| `mariner-fe/navigator/vue/server`   | The same as `/vue`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                  | `vue`, `vue/server-renderer`                    |
+| `mariner-fe/navigator/react/server` | The same as `/react`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                | `react`, `react-dom/client`, `react-dom/server` |
 
-`mariner-fe/navigator` is bundled into every app and imports no framework. Each adapter imports its own, so a React app never resolves `vue` and a Vue app never resolves `react`. `vue` (`^3.3.0`), `react` and `react-dom` (`>=18.0.0`) are optional peer dependencies of `mariner-fe`: install the one your app uses.
+`mariner-fe/navigator` is bundled into every app and imports no framework. Each adapter imports its own, so a React app never resolves `vue` and a Vue app never resolves `react`. `vue` (`^3.3.0`), `react` and `react-dom` (`>=18.0.0`) are optional peer dependencies of `mariner-fe`: install the one your app uses. The `/server` entries are for a server build of an app; only they import a server renderer, so what a browser loads never does.
 
 The `<mariner-island>` element is in [`mariner-fe/island`](#mariner-fe-island). The guides: [Navigators](../guide/navigators), [Islands](../guide/islands).
 
@@ -21,10 +23,15 @@ What a microfrontend exports as `navigator`.
 ```ts
 type Navigator<Props extends object = AnyProps> = {
   mount(target: string | Element, props?: Props): MountedNavigator<Props>
+  // Server rendering (experimental)
+  render?(props?: Props, context?: RenderContext): Promise<RenderResult>
+  hydrate?(target: string | Element, props?: Props): MountedNavigator<Props>
 }
 ```
 
 `mount` renders one instance of the app into `target` with `props` and returns its handle. `target` is a CSS selector or an element; a string is always a selector (`'#app1'`, never a bare id). Mounting again renders another instance, with its own state.
+
+`render` and `hydrate` are optional: `render` gives the app's HTML for some props on a server, `hydrate` starts the app in the browser on that HTML instead of rendering it again. See [Server Rendering](#server-rendering-experimental).
 
 ### MountedNavigator
 
@@ -69,6 +76,23 @@ import { navigator } from 'navigator:app1'
 type App1Props = NavigatorProps<typeof navigator> // { readonly title?: string }
 ```
 
+### RenderContext and RenderResult
+
+What [`render`](#server-rendering-experimental) takes besides the props, and what it resolves to (experimental).
+
+```ts
+type RenderContext = {
+  request?: Request // the request the page is rendered for
+  signal?: AbortSignal // abort the render: it rejects
+  id?: string // the id of the element the HTML goes into (the island's): the app's ids include it
+}
+
+type RenderResult = {
+  html: string // the app's HTML, for the element hydrate starts on
+  head?: string // markup for the page's <head> (the adapters give none yet)
+}
+```
+
 ## createVueNavigator
 
 A navigator rendering a Vue component. From `mariner-fe/navigator/vue`.
@@ -109,6 +133,7 @@ type VueNavigatorOptions = {
 - Props the component does not declare fall through as attributes, as with any Vue component
 - An error goes to `app.config.errorHandler` (the one `setup` set, else `console.error`) and to a [`mariner:error`](#mariner-error) event on the target. When the first render or `setup` throws, the app is unmounted, the target gets back what it held before `mount` (phase `mount`), and the handle's `update` and `unmount` do nothing. A later error (a render, a lifecycle hook, a watcher, an event handler) is phase `render`: the app keeps running, as Vue's own handler lets it
 - It measures `mariner:{name}:mount`, `:update` (until Vue rendered the new props) and `:unmount`
+- `hydrate(target, props)` (experimental) is the same with `createSSRApp`: it adopts the HTML [`render`](#server-rendering-experimental) gave for these props instead of rendering it, and measures `mariner:{name}:hydrate`
 
 ### Props
 
@@ -141,7 +166,7 @@ type ReactNavigatorOptions = {
 
 | Option | Description                                                                                                                                                                                                                                                                         |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `root` | Options of every root the navigator creates (`createRoot(element, root)`: `identifierPrefix`, `onRecoverableError`, …)                                                                                                                                                              |
+| `root` | Options of every root the navigator creates (`createRoot(element, root)`, `hydrateRoot`'s too: `identifierPrefix`, `onRecoverableError`, …). Each instance adds its [id](#ids) to `identifierPrefix`; the server entry's `render` uses it too                                       |
 | `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
 
 ### Behavior
@@ -152,6 +177,7 @@ type ReactNavigatorOptions = {
 - A render or lifecycle error (React logs it as usual) unmounts the root, gives the target back what it held before `mount`, and dispatches [`mariner:error`](#mariner-error): phase `mount` before the first commit, `render` after it. React renders after `mount` returns, so the event comes after it too
 - The handle's `ready` resolves at the first commit and rejects with the error when the first render fails, so an island dispatches `mariner-island:mount` only once the app is on the page. Errors of event handlers and effects' async work are not render errors: React does not catch them, and neither does the adapter
 - It measures `mariner:{name}:mount` and `:update` until React committed, and `:unmount`
+- `hydrate(target, props)` (experimental) is the same with `hydrateRoot`: it adopts the HTML [`render`](#server-rendering-experimental) gave for these props, and `ready` and the measure (`mariner:{name}:hydrate`) are at its first commit
 
 ### Props
 
@@ -166,6 +192,79 @@ const NavigatorApp = (props: AppProps) => (
 
 export const navigator = createReactNavigator(NavigatorApp)
 ```
+
+## Server Rendering (experimental)
+
+::: warning Experimental
+Server rendering is experimental: `render` and `hydrate` may change in a minor release.
+:::
+
+A navigator may have two more members: `render(props, context)`, run on a server, resolves to the app's HTML for those props; `hydrate(target, props)`, run in the browser on an element holding that HTML, starts the app on it instead of rendering it again, and returns the same handle as `mount`. Both are optional: a navigator without them mounts as before.
+
+### The Server Entries
+
+`mariner-fe/navigator/vue/server` and `mariner-fe/navigator/react/server` are drop-in replacements for the browser entries: the same `createVueNavigator` and `createReactNavigator`, the same options and types, with `render` added. A server build of the app resolves `mariner-fe/navigator/vue` (or `/react`) to its `/server` entry, so `navigator.ts` stays as it is. Mariner's server build will do that; until it does, alias the entry in a server bundle of your own (Vite's `resolve.alias` in an SSR build):
+
+```ts
+// What a server build makes of app1/navigator.ts
+import { createVueNavigator } from 'mariner-fe/navigator/vue/server'
+import { createPinia } from 'pinia'
+import App from './src/App.vue'
+
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(createPinia()) })
+
+// In the server
+const { html } = await navigator.render!({ title: 'Compass' }, { signal: AbortSignal.timeout(2000) })
+// '<article><h2>Compass</h2>…</article>'
+```
+
+The browser entries have `hydrate` but never import `vue/server-renderer` or `react-dom/server`.
+
+### render
+
+|                  | `createVueNavigator` (`/vue/server`)                                                            | `createReactNavigator` (`/react/server`)                  |
+| ---------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Renders          | A new app per call (`createSSRApp`), `setup` run on it, then `renderToString`                   | `renderToReadableStream`, read once `allReady`            |
+| Waits for        | Async `setup` (Suspense), a router on Helm's history at the page view's location (`isReady()`)  | Suspense and `lazy`                                       |
+| Rejects with     | The app's first error, even one Vue would only log (the app's own `errorHandler` still gets it) | The app's first error, one inside a Suspense boundary too |
+| `context.signal` | Rejects as it aborts (Vue cannot stop a render: it runs on, its HTML dropped)                   | Aborts the render: rejects                                |
+| Ids              | `useId` with `app.config.idPrefix` and `context.id` ([Ids](#ids))                               | `useId` with `root.identifierPrefix` and `context.id`     |
+
+Each call renders a new app, so a plugin or store made in `setup` belongs to that request; other state a module keeps is shared by every request the process renders. A router and a pinia the module keeps are the exception in a server build: its `createRouter` and `createPinia` make one per page view (`pageViewRouter`, `pageViewPinia`, exported by `/vue/server` for the build's modules; [vue-router and Pinia on the server](../guide/server-rendering#vue-router-and-pinia-on-the-server)). A router whose guard redirected renders nothing (`html: ''`): the island's redirect. `render` names the app as `mount` does (`name`, for Lighthouse's bindings). With `installServerRuntimes()` (the renderers call it), `mariner-fe/lighthouse` and `mariner-fe/helm` are each page view's own ([Lighthouse on the server](../guide/server-rendering#lighthouse-on-the-server)). `context.request` is passed through; the adapters do not read it.
+
+### hydrate
+
+Call it on the element holding `render`'s HTML, with the same props:
+
+```ts
+import { navigator } from 'navigator:app1'
+
+const app1 = navigator.hydrate!('#app1', { title: 'Compass' })
+```
+
+- It adopts the server's nodes (nothing is rendered again) and returns the handle `mount` returns: `update`, `unmount`, and for React `ready`
+- Vue, after `setup`: the app's pinia (`app.use(pinia)`) gets the stores of the page's `<script type="application/json" data-mariner="pinia" data-app="{name}">` it does not hold yet, and an app with a router (`app.use(router)`) hydrates once `router.isReady()`, so it finds the route the server rendered: its handle has `ready` then (rejecting when hydrating failed), the measure comes after it, and an `unmount` meanwhile means it never mounts
+- It measures `mariner:{name}:hydrate` in place of `:mount`
+- A mismatch (the HTML is not what the app renders for these props): the framework renders over what differs, and the adapter dispatches [`mariner:error`](#mariner-error) with `phase: 'hydrate'` and `info: 'mismatch'`. The app runs on. Vue reports a mismatch in development builds only (its production build logs one line, which the adapter cannot see); the warning still goes to the app's `warnHandler`, else the console. React's is each recoverable error of the root, still passed to `root.onRecoverableError`, else to React's default report
+- A failure (the first render throws): the app is unmounted, the element gets the server's HTML back exactly as it was (the adapter keeps a copy before hydrating), `mariner:error` says `phase: 'hydrate'`, `ready` rejects (React's, a routed Vue app's), and the handle does nothing
+- React: give the same `root.identifierPrefix` to the server entry and the browser one, so `useId` matches
+
+### Ids
+
+Two instances of an app on one page must not give the same ids (`useId`: a label's `for`, `aria-*`), and hydrating must find the ids the server gave. Each instance adds an id to the framework's prefix:
+
+- In the browser (`mount`, `hydrate`): the target's `id`. For an island, its `id` attribute: `<mariner-island id="log-2" name="logbook">`
+- On the server (`render`): `context.id`, the `id` of the island the HTML goes into. A renderer gives it whenever the island has one; without it, hydrating that island finds other ids (a mismatch: Vue reports it in development, React logs it in development and keeps the server's attributes)
+- React's ids get `{root.identifierPrefix}{id}-` (`_log-2-R_0_`), Vue's `{app.config.idPrefix or v}-{id}` (`v-log-2-0`; a prefix `setup` set comes first)
+- No id (a target without one, no `context.id`): the framework's own prefix, as before. Two islands of an app that uses `useId` should have ids
+
+`sail dev`'s preview pages give each island an id and pass it to `render`.
+
+A [`<mariner-island ssr>`](../guide/islands#server-rendered-html-ssr) calls `hydrate` for you.
+
+### The Rest
+
+The server build of the apps, the render service, cargo in a render, Lighthouse and Helm per page view and streamed pages: [Server Rendering](../guide/server-rendering). React's `render` reads React's stream whole (Suspense resolved): its HTML is not streamed into the island.
 
 ## defineNavigator
 
@@ -284,11 +383,11 @@ type MountErrorDetail = {
   instance: number // which mount of the app on this page: 1, 2, …
   phase: MountErrorPhase
   error: unknown
-  info?: string // Vue's error info, React's component stack
+  info?: string // Vue's error info, React's component stack; 'mismatch' (phase hydrate)
   release?: string // the release the app runs, when the page's import map knows it
 }
 
-type MountErrorPhase = 'mount' | 'render' | 'update' | 'unmount'
+type MountErrorPhase = 'mount' | 'hydrate' | 'render' | 'update' | 'unmount'
 type NavigatorErrorPhase = MountErrorPhase | 'lighthouse' | 'helm'
 ```
 
@@ -302,12 +401,13 @@ document.addEventListener('mariner:error', ({ detail }) => {
 })
 ```
 
-| `phase`   | What failed                                                                                                                                          |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mount`   | The first render (or Vue's `setup`): the app is gone, the target shows what it held before `mount`                                                   |
-| `render`  | A later render or lifecycle hook (Vue: a watcher, an event handler too). A Vue app keeps running; a React app is gone, the target shows what it held |
-| `update`  | The handle's `update` threw                                                                                                                          |
-| `unmount` | The handle's `unmount` threw                                                                                                                         |
+| `phase`   | What failed                                                                                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mount`   | The first render (or Vue's `setup`): the app is gone, the target shows what it held before `mount`                                                                                                                         |
+| `hydrate` | [Hydrating](#hydrate) the server's HTML (experimental) failed: the app is gone, the target shows that HTML as it came. With `info: 'mismatch'`, the HTML did not match: the framework rendered over it and the app runs on |
+| `render`  | A later render or lifecycle hook (Vue: a watcher, an event handler too). A Vue app keeps running; a React app is gone, the target shows what it held                                                                       |
+| `update`  | The handle's `update` threw                                                                                                                                                                                                |
+| `unmount` | The handle's `unmount` threw                                                                                                                                                                                               |
 
 `mount` throws only when the target matches nothing. The types come from `mariner-fe/navigator` (and both adapter entries); the event is in `GlobalEventHandlersEventMap`. An island passes it on as `mariner-island:error` with the same phase. A hand-written navigator can dispatch the same event for its own errors.
 
@@ -319,6 +419,7 @@ The adapters and the island runtime measure what they do with `performance.measu
 | ----------------------- | ------------------ | ---------------------------------------------------------------- | ---------------------------------- |
 | `mariner:{app}:import`  | `<mariner-island>` | Loading the navigator module                                     | `{ app, src, id?, release? }`      |
 | `mariner:{app}:mount`   | The adapters       | `mount`: until Vue mounted, until React committed the first time | `{ app, instance, id?, release? }` |
+| `mariner:{app}:hydrate` | The adapters       | [`hydrate`](#hydrate) (experimental), as `mount`                 | `{ app, instance, id?, release? }` |
 | `mariner:{app}:update`  | The adapters       | `update` until the new props are rendered (Vue: one per tick)    | `{ app, instance, id?, release? }` |
 | `mariner:{app}:unmount` | The adapters       | `unmount`                                                        | `{ app, instance, id?, release? }` |
 
@@ -365,11 +466,11 @@ Importing `mariner-fe/island` defines the [`<mariner-island>`](../guide/islands)
 | `setIslandBase(url)`         | Sets that URL (`'https://cdn.example.com/mfe/'`), for islands that start loading after the call: needed when a bundler serves the module                                          |
 | `IslandProps<Name>`          | The props of the app named `Name`, from `MarinerIslands`                                                                                                                          |
 | `IslandLoading`              | `'eager' \| 'visible' \| 'idle'`                                                                                                                                                  |
-| `IslandEventDetail`          | `mariner-island:mount`'s detail: `{ name, src }`                                                                                                                                  |
-| `IslandErrorDetail`          | `mariner-island:error`'s detail: `{ name, src, phase, error }`                                                                                                                    |
-| `IslandErrorPhase`           | `'props' \| 'src' \| 'import' \| 'navigator' \| 'mount' \| 'render' \| 'update' \| 'unmount'`                                                                                     |
+| `IslandEventDetail`          | `mariner-island:mount`'s detail: `{ name, src, release?, hydrated? }` (`hydrated: true`: the app started on the server's HTML, experimental)                                      |
+| `IslandErrorDetail`          | `mariner-island:error`'s detail: `{ name, src, release?, phase, error, info? }` (`info`: the adapter's, such as `'mismatch'`)                                                     |
+| `IslandErrorPhase`           | `'props' \| 'src' \| 'import' \| 'navigator' \| 'mount' \| 'hydrate' \| 'render' \| 'update' \| 'unmount'`                                                                        |
 | `mountIsland(target, opts)`  | Mounts an app in a `<mariner-island>` put into `target`, never throws: `{ element, ready, update, unmount }`. See [From JavaScript](../guide/islands#from-javascript-mountisland) |
-| `MountIslandOptions<Name>`   | `mountIsland`'s options: `name`, `src`, `props`, `fallback` (text or a node), `loading`, `timeout` (ms)                                                                           |
+| `MountIslandOptions<Name>`   | `mountIsland`'s options: `name`, `src`, `props`, `fallback` (text or a node), `loading`, `timeout` (ms), `ssr` (the target holds the app's server HTML: hydrate it, experimental) |
 | `MountIslandResult`          | What `ready` settles with: `{ mounted: true }` or `{ mounted: false, phase, error }` (`phase` is an `IslandErrorPhase` or `'target'`)                                             |
 | `MountedIsland<Name>`        | What `mountIsland` returns                                                                                                                                                        |
 | `NavigatorErrorDetail`       | `mariner:error`'s detail (see [Errors](#errors)), re-exported with `NavigatorErrorPhase`                                                                                          |

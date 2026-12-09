@@ -1,6 +1,6 @@
 # Server API
 
-Imported from `mariner-fe/server`: the handler [`sail serve`](/guide/serve-mode) runs, for a server of your own. It is a fetch handler, `(Request) => Promise<Response>`, so it runs wherever fetch's `Request` and `Response` are: Node, Bun, Deno, Workers. The entry has no CLI code and imports nothing of Node until it reads a dist dir on disk or answers a preview page.
+Imported from `mariner-fe/server`: the handler [`sail serve`](/guide/serve-mode) runs, for a server of your own. It is a fetch handler, `(Request) => Promise<Response>`, so it runs wherever fetch's `Request` and `Response` are: Node, Bun, Deno, Workers. It also has, experimental, the render service for server-rendered islands: in your server's process ([`createMarinerRenderer`](#createmarinerrenderer)) or over HTTP, the handler's [render endpoint](#the-render-endpoint) (`sail serve --render`). The entry has no CLI code and imports nothing of Node until it reads a dist dir on disk, answers a preview page or renders.
 
 ## createMarinerHandler
 
@@ -13,7 +13,7 @@ type MarinerHandler = {
 }
 ```
 
-It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), and, with `preview`, the preview pages. `_releases/` and each app's `cargo.js` (server code) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise).
+It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), with `preview` the preview pages, and, with `render`, the [render endpoint](#the-render-endpoint) (`POST /{rootBase}/_mariner/render`). An `inline` app's module requested with `?mariner_cargo=page` (the [render service](#createmarinerrenderer)'s pinned `src`, on a page that embeds the app's cargo) gets `null` in place of its data, without a run, `no-store`. `_releases/` and each app's `cargo.mjs` (server code; and the `cargo.js` of a dir an earlier mariner-fe built) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise; the render endpoint `POST` only).
 
 The dir is on disk (`dist`), in files you give it (`files`), or on another server it reads over fetch (`origin`: a static host, a bucket, a CDN). With `origin` the handler runs at the edge, in front of the host the build was uploaded to; see [Releases at the edge](/guide/releases#at-the-edge).
 
@@ -41,23 +41,27 @@ type MarinerHandlerOptions = {
   preview?: boolean | { template?: string }
   cors?: boolean
   releaseIndex?: boolean
+  render?: boolean | MarinerRenderOptions
+  serverModules?: ServerModuleLoader
 }
 ```
 
-| Option           | `sail serve`              | Default                | What it does                                                                                                                                                                                                                                                                                       |
-| ---------------- | ------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dist`           | `--dist`                  | `dist`                 | Where `sail build` wrote, on disk: the files are read from `{dist}/{rootBase}` (`node:fs`), each cargo imported with `import()`                                                                                                                                                                    |
-| `files`          | (none)                    | none                   | The files from elsewhere instead (a bundle, a store): `{dist}/{rootBase}` as [`MarinerFiles`](#the-files). Give `cargo` with it                                                                                                                                                                    |
-| `origin`         | (none)                    | none                   | Or the dir on another server, read over fetch: its URL (what `sail build` wrote to `{dist}/{rootBase}`), or [`{ url, …RemoteFilesOptions }`](#remotefiles). Never imports code from it: give `cargo`                                                                                               |
-| `cargo`          | (none)                    | `import()` of the file | How a `cargo.js` is imported, with `files` or `origin`. With `origin`, a release's cargo exists when this resolves for its path; without it, runtime and inline cargo is `null` (said once per app)                                                                                                |
-| `rootBase`       | `--rootBase`              | none                   | The URL path the dir is served under: `cdn` for `/cdn/…`                                                                                                                                                                                                                                           |
-| `overrides`      | `--overrides`             | `false`                | The `Mariner-Release` header, the `mariner_release` cookie, the override endpoint (`/{rootBase}/_mariner/override`) and the releases the import map carries for `?mariner=`                                                                                                                        |
-| `overrideSecret` | `SAIL_OVERRIDE_SECRET`    | none                   | With overrides: take only [signed values](/guide/releases#signed-overrides). The handler reads no environment: pass `process.env.SAIL_OVERRIDE_SECRET`                                                                                                                                             |
-| `canary`         | (the dir's `canary.json`) | the dir's              | Canaries by app, in place of `_releases/{app}/canary.json`: `{ release, share }`, `null` for none. An app not named keeps its file's                                                                                                                                                               |
-| `releaseTtl`     | (1 s)                     | `1000`                 | How long what it read of the dir (manifests, releases, canaries) is used before it reads it again, in ms (with `origin`, the files' own `ttl` comes on top)                                                                                                                                        |
-| `preview`        | `--preview`               | `false`                | The [preview pages](/guide/preview) at `/{rootBase}/_preview/…`, with `mariner.host.html` from the working directory (or `{ template }`). Reads the template from disk                                                                                                                             |
-| `cors`           | (always on)               | `true`                 | Mariner's CORS: an `Origin` echoed with credentials allowed (else `*`), `Vary: Origin`, preflights answered. `false`: no CORS headers, for something in front to answer                                                                                                                            |
-| `releaseIndex`   | `--release-index`         | `false`                | `/{rootBase}/_mariner/releases`: JSON (`no-store`) of each app's live release, canary and kept releases with their manifests' `exports`, `imports` and `types` (no cargo, no code), what [`sail check --against <url>`](/guide/check#against-what-is-deployed) reads to see them. `404` without it |
+| Option           | `sail serve`              | Default                 | What it does                                                                                                                                                                                                                                                                                       |
+| ---------------- | ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dist`           | `--dist`                  | `dist`                  | Where `sail build` wrote, on disk: the files are read from `{dist}/{rootBase}` (`node:fs`), each cargo imported with `import()`                                                                                                                                                                    |
+| `files`          | (none)                    | none                    | The files from elsewhere instead (a bundle, a store): `{dist}/{rootBase}` as [`MarinerFiles`](#the-files). Give `cargo` with it                                                                                                                                                                    |
+| `origin`         | (none)                    | none                    | Or the dir on another server, read over fetch: its URL (what `sail build` wrote to `{dist}/{rootBase}`), or [`{ url, …RemoteFilesOptions }`](#remotefiles). Never imports code from it: give `cargo`                                                                                               |
+| `cargo`          | (none)                    | `import()` of the file  | How a `cargo.mjs` is imported, with `files` or `origin`. With `origin`, a release's cargo exists when this resolves for its path; without it, runtime and inline cargo is `null` (said once per app)                                                                                               |
+| `rootBase`       | `--rootBase`              | none                    | The URL path the dir is served under: `cdn` for `/cdn/…`                                                                                                                                                                                                                                           |
+| `overrides`      | `--overrides`             | `false`                 | The `Mariner-Release` header, the `mariner_release` cookie, the override endpoint (`/{rootBase}/_mariner/override`) and the releases the import map carries for `?mariner=`                                                                                                                        |
+| `overrideSecret` | `SAIL_OVERRIDE_SECRET`    | none                    | With overrides: take only [signed values](/guide/releases#signed-overrides). The handler reads no environment: pass `process.env.SAIL_OVERRIDE_SECRET`                                                                                                                                             |
+| `canary`         | (the dir's `canary.json`) | the dir's               | Canaries by app, in place of `_releases/{app}/canary.json`: `{ release, share }`, `null` for none. An app not named keeps its file's                                                                                                                                                               |
+| `releaseTtl`     | (1 s)                     | `1000`                  | How long what it read of the dir (manifests, releases, canaries) is used before it reads it again, in ms (with `origin`, the files' own `ttl` comes on top)                                                                                                                                        |
+| `preview`        | `--preview`               | `false`                 | The [preview pages](/guide/preview) at `/{rootBase}/_preview/…`, with `mariner.host.html` from the working directory (or `{ template }`). Reads the template from disk. With `serverModules` (or `dist`), the islands of `ssr` apps are [rendered on the server](/guide/preview#server-rendering)  |
+| `cors`           | (always on)               | `true`                  | Mariner's CORS: an `Origin` echoed with credentials allowed (else `*`), `Vary: Origin`, preflights answered. `false`: no CORS headers, for something in front to answer                                                                                                                            |
+| `releaseIndex`   | `--release-index`         | `false`                 | `/{rootBase}/_mariner/releases`: JSON (`no-store`) of each app's live release, canary and kept releases with their manifests' `exports`, `imports` and `types` (no cargo, no code), what [`sail check --against <url>`](/guide/check#against-what-is-deployed) reads to see them. `404` without it |
+| `render`         | `--render`                | `false`                 | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render` (experimental): `true`, or `{ origin, timeout, secret }` (`--render-origin`, `--render-timeout`, `SAIL_RENDER_SECRET`). `404` without it                                                                           |
+| `serverModules`  | (`import()` of the file)  | with `dist`, `import()` | `ServerModuleLoader`: how an `ssr` app's server module is imported, with `files` or `origin`. `render` needs it (with `dist` it is Node's `import()` of the file)                                                                                                                                  |
 
 ### The context
 
@@ -92,7 +96,7 @@ type MarinerFileInfo = {
 }
 ```
 
-Paths are relative to `{dist}/{rootBase}`, `/`-separated, with no leading `/` and no `.` or `..` segments (`app1/navigator.js`, `_releases/app1/v1/release.json`; `''` is the dir). `read` and `stat` return `null` for a directory or a missing file; `list` returns the names a directory holds, files and directories, or `[]`. The `etag` is sent as the file's `ETag`, and a `cargo.js` is imported again when its tag changes: Mariner's is the first 8 characters of the bytes' SHA-256 in base64url.
+Paths are relative to `{dist}/{rootBase}`, `/`-separated, with no leading `/` and no `.` or `..` segments (`app1/navigator.js`, `_releases/app1/v1/release.json`; `''` is the dir). `read` and `stat` return `null` for a directory or a missing file; `list` returns the names a directory holds, files and directories, or `[]`. The `etag` is sent as the file's `ETag`, and a `cargo.mjs` is imported again when its tag changes: Mariner's is the first 8 characters of the bytes' SHA-256 in base64url.
 
 ### bundledFiles
 
@@ -106,7 +110,7 @@ type BundledFile = {
 }
 ```
 
-Files from a table: each one's size and tag, and a lazy import of its content (text is UTF-8), loaded on its first `read` and then kept. A file with no `load` is known by its size and tag alone and never read (the Nitro module lists a release's `cargo.js` so: it runs from the cargo modules).
+Files from a table: each one's size and tag, and a lazy import of its content (text is UTF-8), loaded on its first `read` and then kept. A file with no `load` is known by its size and tag alone and never read (the Nitro module lists a release's `cargo.mjs` so: it runs from the cargo modules).
 
 ### The cargo
 
@@ -115,7 +119,7 @@ type CargoLoader = (file: string, info: MarinerFileInfo) => Promise<CargoModule>
 type CargoModule = { cargo?: unknown; default?: unknown } // the function each request runs
 ```
 
-With `files`, `cargo` imports a `cargo.js` of the dir (`app1/cargo.js`, `_releases/app1/v1/cargo.js`): a server that bundled them returns the module it bundled. The handler imports each file once per version (its path and tag) and runs the module's `cargo` (or default) export per request; a changed file is imported again. It keeps the live apps' modules (up to 256) apart from the releases' (overrides and canaries: up to 32, the least recently run dropped first), and drops a file's module when the dir no longer has it. On Node, `dist` imports a version as `cargo.js?v={etag}`: Node keeps each module it imported, so memory grows with each new version of a file (a deploy), not with requests.
+With `files`, `cargo` imports a `cargo.mjs` of the dir (`app1/cargo.mjs`, `_releases/app1/v1/cargo.mjs`): a server that bundled them returns the module it bundled. mariner-fe 3.0.x built it as `cargo.js`: the handler asks for `cargo.mjs` first and for `cargo.js` only where a dir has no `cargo.mjs` (with `origin`, where it lists nothing, it asks the loader for `cargo.mjs`, then for `cargo.js` when that rejects), so a loader that knows its files by path needs the new names, and keeps the old ones for a dir an earlier mariner-fe built. The handler imports each file once per version (its path and tag) and runs the module's `cargo` (or default) export per request; a changed file is imported again. It keeps the live apps' modules (up to 256) apart from the releases' (overrides and canaries: up to 32, the least recently run dropped first), and drops a file's module when the dir no longer has it. On Node, `dist` imports a version as `cargo.mjs?v={etag}`: Node keeps each module it imported, so memory grows with each new version of a file (a deploy), not with requests.
 
 ### remoteFiles
 
@@ -133,7 +137,7 @@ type RemoteFilesOptions = {
 }
 ```
 
-The files of a dist dir on another server, read over fetch: what `origin` uses (`createMarinerHandler({ origin })` is `remoteFiles` with the `cargo.js` files left out). A file is fetched when first asked for, by everyone asking at the time in one request, and kept: the content-hashed files the handler names until `maxBytes` runs short (the least recently used go first), the others for `ttl`, then asked again with `If-None-Match` (or `If-Modified-Since`). A `404` or `410` is a missing file; a `401` or `403` too, said once (give the origin's credentials in `headers`: a function is called for each request, for a token that rotates). While the origin cannot be reached, or answers `5xx`, the copy it has is used; without one the request fails.
+The files of a dist dir on another server, read over fetch: what `origin` uses (`createMarinerHandler({ origin })` is `remoteFiles` with the `cargo.mjs` files left out). A file is fetched when first asked for, by everyone asking at the time in one request, and kept: the content-hashed files the handler names until `maxBytes` runs short (the least recently used go first), the others for `ttl`, then asked again with `If-None-Match` (or `If-Modified-Since`). A `404` or `410` is a missing file; a `401` or `403` too, said once (give the origin's credentials in `headers`: a function is called for each request, for a token that rotates). While the origin cannot be reached, or answers `5xx`, the copy it has is used; without one the request fails.
 
 A static host lists no directories, so `list` reads what the dir says of itself: the apps of `_releases/mariner-releases.json`, of the import maps and of `apps`, their releases and the shared packages' from the index, and the island runtime from `mariner-island.json`. A dir built with `--no-release` and without a map needs `apps`.
 
@@ -144,7 +148,7 @@ import { createMarinerHandler, type CargoModule } from 'mariner-fe/server'
 
 // The runtime and inline cargo of the apps, bundled with the Worker (from the build, not from the bucket)
 const cargoModules: Record<string, () => Promise<CargoModule>> = {
-  'app1/cargo.js': () => import('./dist/mfe/app1/cargo.js'),
+  'app1/cargo.mjs': () => import('./dist/mfe/app1/cargo.mjs'),
 }
 
 const handler = createMarinerHandler({
@@ -158,7 +162,7 @@ const handler = createMarinerHandler({
 })
 ```
 
-A release's cargo (`_releases/app1/v1/cargo.js`, for an override or a canary) runs only if it is bundled too. The [Nitro module](/guide/nitro#an-origin-instead-of-the-files)'s `origin` bundles every `cargo.js` of a local copy of the dir this way.
+A release's cargo (`_releases/app1/v1/cargo.mjs`, for an override or a canary) runs only if it is bundled too. The [Nitro module](/guide/nitro#an-origin-instead-of-the-files)'s `origin` bundles every `cargo.mjs` of a local copy of the dir this way.
 
 ## toNodeListener
 
@@ -169,6 +173,7 @@ function toNodeListener(handler: (request: Request) => Promise<Response>): http.
 `node:http` in front of a fetch handler, written by hand (no dependency): `sail serve` is `http.createServer(toNodeListener(createMarinerHandler(…)))`.
 
 - The `Request`'s URL is built from the `Host` header (`https` on a TLS socket; an unreadable `Host` falls back to `localhost`), its headers as Node joined them. Mariner reads `X-Forwarded-Proto: https` itself, for its cookies' `Secure`.
+- A request body (`POST` and the other methods but `GET` and `HEAD`) is the `Request`'s body stream, read from the socket as the handler reads it; a body the handler stops reading (it cancels the stream) flows away, so the connection goes on.
 - When the client goes away, the request's `signal` aborts and the body stream is cancelled.
 - Headers keep their usual spelling (`Content-Type`, `ETag`), each `Set-Cookie` on its own line.
 - No body for `HEAD`, `204` and `304`; the body streams, waiting for the socket to drain.
@@ -191,6 +196,196 @@ Deno.serve({ port: 4000 }, createMarinerHandler({ dist: './dist', rootBase: 'cdn
 ```
 
 `dist` reads the dir through their Node APIs (`node:fs`, `import()` of a file URL). Mariner's tests run the handler in Node only.
+
+## Server rendering (experimental)
+
+What a renderer of [`ssr` apps](../guide/server-rendering) uses with their server modules (`{app}/server-[hash].mjs`):
+
+| Export                                       | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `installServerRuntimes()`                    | Installs the server's Lighthouse and Helm runtimes at `globalThis[Symbol.for('mariner.lighthouse')]` and `[Symbol.for('mariner.helm')]`: each app of each page view gets a graph and a Helm of its own ([Lighthouse on the server](../guide/server-rendering#lighthouse-on-the-server), [Helm on the server](../guide/server-rendering#helm-on-the-server)). `RenderScope`'s `url` and `base` are the page view's route. Call it before the first server module is imported (each module's core keeps the runtime it finds on first use); a second call does nothing. `createMarinerRenderer`, `sail serve --render` and `sail dev` call it themselves |
+| `runRender(scope, render)`                   | Runs `render` (and everything it awaits) in a page view: `scope` is a `RenderScope`, what the server modules read. Resolves with `render`'s result. An `AsyncLocalStorage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `renderIsland(scope, island, render)`        | Inside `runRender`: runs one island's `render` in the page view of `scope`. With `installServerRuntimes()`, the island's Lighthouse is a copy of its app's state before the renders: it sees its own writes, never another island's. `island` is a `PageIsland`, `{ index, app?, id? }`: its place in the page view (a later island's writes win when they are merged), its app, its id (the warnings name it)                                                                                                                                                                                                                                         |
+| `prepareRoutes({ apps, signal?, request? })` | Inside `runRender`, before the islands render: Helm's route at the scope's `url` under its `base`, and each app's `defineRoutes` loaders that match (each app on its own). `renderRedirect(app?)`, inside `renderIsland`: where the island's render navigated, else undefined. The renderers call both                                                                                                                                                                                                                                                                                                                                                 |
+| `renderScope()`                              | The scope of the render running now (an island's inside `renderIsland`), else `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `setRenderOrigin(origin)`                    | The origin the browser loads the apps from (`https://cdn.example.com`, no path): the server modules put their asset URLs on it. Set it before importing them (a module reads it once). `undefined` clears it                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `RenderScope`, `PageIsland`, `RenderGlobal`  | Types: the scope, an island of it, and `globalThis[Symbol.for('mariner.render')]` (`{ protocol: 1, scope?, run?, origin? }`), which the server modules read without importing anything                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+```ts
+type RenderScope = {
+  cargo?: Record<string, unknown> // app → its cargo: useCargo() in runtime and inline mode (null without a value)
+  state?: Record<string, Record<string, unknown>> // app → its own beacons as an earlier call of the page view left them
+  sources?: Record<string, string> // app → the URL of the server module rendering it (its __mariner_source__ export)
+  pinias?: Record<string, PagePinia[]> // filled while rendering: app → the pinias its islands rendered with
+}
+type PagePinia = { index: number; state: () => unknown } // the island's index, its stores' state
+```
+
+`sources` matters when one process holds two releases of an app (a canary, an override): each server module's definitions are kept apart, and a page view replays those of the module it renders the app with. A server module exports its URL as `__mariner_source__`. The state script the page carries (`data-mariner="lighthouse"`) is the render service's: a renderer of your own gets the graphs per page view, not the script. The same for Pinia: a Vue app's `createPinia` in a server build notes each page view's pinia on the scope (`pinias`), whose stores the render service embeds (`data-mariner="pinia"`, [vue-router and Pinia on the server](../guide/server-rendering#vue-router-and-pinia-on-the-server)).
+
+## createMarinerRenderer
+
+::: warning Experimental
+Server rendering is experimental: this API may change in a minor release.
+:::
+
+The render service in your server's process: one call per page view renders its islands with the [`ssr` apps](../guide/server-rendering)' server modules, each app's release chosen once as `sail serve` chooses it, its cargo run once. See [Rendering a page in your server](../guide/server-rendering#rendering-a-page-in-your-server-createmarinerrenderer).
+
+```ts
+function createMarinerRenderer(options?: MarinerRendererOptions): MarinerRenderer
+
+type MarinerRenderer = {
+  renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
+  renderIslandsStream: (
+    input: RenderIslandsInput,
+    options?: { signal?: AbortSignal },
+  ) => AsyncIterableIterator<RenderStreamPart>
+  close: () => void // forgets the server modules it imported
+}
+```
+
+| Option           | What it does                                                                                                                                                                                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dist`           | Where `sail build` wrote (default `dist`): it reads `{dist}/{rootBase}` through `node:fs` and imports each `cargo.mjs` and server module with `import()`, Node's modules loaded on first use                                                                           |
+| `files`          | Or the dir as `MarinerFiles`, with `serverModules` (required) and `cargo` (without it, `runtime` and `inline` cargo is `null`)                                                                                                                                         |
+| `serverModules`  | `ServerModuleLoader`: `(file, info) => Promise<ServerModule>`, how a server module (`{app}/server-[hash].mjs`) is imported                                                                                                                                             |
+| `cargo`          | `CargoLoader`, as `createMarinerHandler`'s                                                                                                                                                                                                                             |
+| `rootBase`       | The URL path the dir is served under (`sail build --rootBase`)                                                                                                                                                                                                         |
+| `origin`         | The origin the browser loads the dir from (`https://cdn.example.com`, no path): the islands' `src` and the head's URLs are on it, and it is the server modules' [render origin](#server-rendering-experimental), set before the first import. None: root-relative URLs |
+| `overrides`      | The forwarded `mariner-release` header and `mariner_release` cookie pick releases (off by default)                                                                                                                                                                     |
+| `overrideSecret` | With overrides on, only values signed with it                                                                                                                                                                                                                          |
+| `canary`         | Canaries by app, over the dir's `canary.json`                                                                                                                                                                                                                          |
+| `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000)                                                                                                                                                                                   |
+| `timeout`        | How long a call may take (ms, default `RENDER_SERVICE_TIMEOUT`, 3000): the islands not rendered by then keep their fallbacks                                                                                                                                           |
+| `onCargoRun`     | `(app, { data, ms, at, error? }) => void`, each cargo run                                                                                                                                                                                                              |
+
+```ts
+type RenderIslandsInput = {
+  islands: { app: string; props?: Record<string, unknown>; id?: string }[] // give the island's id: the app's ids include it
+  request?: {
+    url?: string // absolute: the renders' context.request, a cookie's Secure
+    headers?: Record<string, string | string[] | undefined> // cookie, mariner-release, accept-language, user-agent…
+  }
+  context?: string | string[] // the previous call's, for the same page view; the tokens of calls made in parallel, merged
+  seed?: string // a canary seed for a visitor without one (up to 64 of A-Z a-z 0-9 _ -): the same in every call of the page view
+  nonce?: string // the page's CSP nonce, on the head part's tags
+  base?: string // the page's Helm base ('/shop'; '' or none: no base): the routes match request.url's path under it
+}
+
+type RenderIslandsResult = {
+  islands: RenderedIsland[] // in the input's order
+  head: string // before </head>: each app's CSS file, cargo and Lighthouse state, then the renders' head; once per app per page view
+  context: string // for the next call of the same page view
+  cacheControl: string // the page's: no-store with per-request cargo, a canary, an override or a loader's data, else no-cache
+  cookies: string[] // Set-Cookie values: the canary seed drawn for this visitor, or the input's seed a canary used (Path=/)
+}
+
+type RenderedIsland = {
+  app: string
+  id?: string
+  html?: string // absent: the island keeps its fallback (error says why)
+  attributes: Record<string, string> // src (the release's module, pinned) and, with html, ssr: ''
+  release?: string // absent: the dir has no release records
+  ms: number
+  error?: string
+  redirect?: string // its render navigated to this URL: no html, the island renders in the browser
+}
+```
+
+A call never rejects for what an app does; a bad input rejects with a `TypeError`. The release, the cargo and the server module are the chosen release's: a release's own `_releases/{app}/{id}/cargo.mjs`, the live app's `{app}/cargo.mjs`. An `inline` app's `src` carries `?mariner_cargo=page`. A `context` keeps the releases, cargo values and each app's Lighthouse state of the calls before (a token it cannot read is ignored: the call chooses afresh); an array of tokens, from calls made in parallel, is merged (their releases, cargo and state, the apps they list, the first one's seed). `seed` is used only when a canary needs a seed and the request has none (no `mariner_seed` cookie, no seed in the context): every call of a page view sent the same seed splits every app with it, and each call whose canary used it returns the same cookie ([one call per microfrontend](../guide/server-rendering#one-call-per-microfrontend)). The `head` is grouped per app, in the order of the apps' first islands: the heads of one call per app, joined in the page's app order, are the `head` of one call for the page. The head's Lighthouse part is one `<script type="application/json" data-mariner="lighthouse" data-app="{app}">` per app whose islands wrote or read something the page needs: `{ "state": { key: value }, "seen": [[key, value], [key]] }` ([Lighthouse on the server](../guide/server-rendering#lighthouse-on-the-server)), with the app's Helm data in `seen` (`mariner:helm:data`: [Helm on the server](../guide/server-rendering#helm-on-the-server)); a later call's has only what changed.
+
+### renderIslandsStream
+
+```ts
+type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamEnd
+type RenderStreamStart = { type: 'start'; head: string } // first, before any render: each app's stylesheet and modulepreload
+type RenderStreamApp = { type: 'app'; app: string; islands: RenderedIsland[]; head: string; markup: string }
+type RenderStreamEnd = { type: 'end'; context: string; cacheControl: string; cookies: string[] }
+
+for await (const part of renderer.renderIslandsStream(input, { signal: request.signal })) {
+  if (part.type === 'start') response.write(part.head + '</head><body>…') // the early head
+  if (part.type === 'app') response.write(part.markup)
+}
+```
+
+The same call as `renderIslands`, its parts as they finish (experimental): first a `RenderStreamStart`, as soon as each app's release is chosen and its files looked at (no cargo run, no render): per app in first-island order its stylesheet (`<link rel="stylesheet" data-mariner-css>`) and `<link rel="modulepreload">` of the island's pinned `src`, with the `nonce`; nothing for an app it cannot render or the `context` lists ([the early head](../guide/server-rendering#the-early-head)). Then a `RenderStreamApp` per app of the call, in the order the apps finish (an app's `islands` and `head` as a call for that app alone gives them, without the stylesheets the start part has; `markup` their [`streamedMarkup`](#streamedmarkup)), then the `RenderStreamEnd`. Every island needs a unique `id` (a `TypeError`, thrown at once). The timeout ends the renders still running: their apps' parts come then, the islands without HTML. Leaving the loop early (`break`, `return()`) or aborting `signal` ends the renders; a failure of the call itself is thrown from the iterator. Write the page's headers first: [Streamed pages](../guide/server-rendering#streamed-pages).
+
+### streamedMarkup
+
+```ts
+import { streamedMarkup, type RenderedApp } from 'mariner-fe/server'
+
+type RenderedApp = { app: string; islands: RenderedIsland[]; head: string }
+
+// One microfrontend's call (its islands with their ids), written as its result on a streamed page
+response.write(streamedMarkup({ app: 'catalog', islands: result.islands, head: result.head }))
+```
+
+A microfrontend's result on a [streamed page](../guide/server-rendering#streamed-pages) (experimental): `<template data-mariner-result="{app}">` holding the call's `head` and a `<template data-mariner-island="{id}">` per island (its `attributes`, its `html`), then `<mariner-swap></mariner-swap>`, with which the island runtime swaps it into the islands sent with `stream` ([Islands](../guide/islands#streamed-results-stream)). An island without an `id` is left out. The head's tags carry the call's `nonce` already; the markup adds no script.
+
+### inOrderMarkup
+
+```ts
+import { inOrderMarkup, type InOrderIsland } from 'mariner-fe/server'
+
+type InOrderIsland = {
+  id: string // the call's island id
+  props?: Record<string, unknown> // written as the props attribute
+  fallback?: string // the island's content when the result has no HTML
+  attributes?: Record<string, string> // more attributes for the tag (loading, class…); the result's win
+  head?: boolean // false: leave the app's head part out (it went before its first island)
+}
+
+// In order: at the island's place in the page, once its app's part came
+response.write(inOrderMarkup(part, { id: 'catalog-1', props: { id: 'compass' }, fallback: 'Loading…', head: first }))
+```
+
+One island of an app's result ([`RenderStreamApp`](#renderislandsstream), or `{ app, islands, head }` of a call) written in place on a page streamed [in order](../guide/server-rendering#in-order) (experimental): the app's head part as `<template data-mariner-result="{app}">` and `<mariner-swap>` (unless `head: false`, or the head is empty), then `<mariner-island id name props …>` with the result's `attributes` (`src`, `ssr`) and its HTML (else `fallback`, and no `ssr`: it mounts), then a bare `<mariner-swap></mariner-swap>`, with which the island runtime begins the island before the document ends ([Islands](../guide/islands#streamed-results-stream)). No inline script.
+
+## The render endpoint
+
+::: warning Experimental
+Server rendering is experimental: the endpoint and its JSON may change in a minor release. The [Nitro module](/guide/nitro) does not answer it yet.
+:::
+
+`createMarinerRenderer` over HTTP, for a backend in any language: with `render` (`sail serve --render`), the handler answers `POST /{rootBase}/_mariner/render`. One call per page view (or one per island, [with the context](../guide/server-rendering#one-call-per-island-the-context), or one per microfrontend in parallel, [with the seed](../guide/server-rendering#one-call-per-microfrontend)); the release choice, the dir's state and the cargo modules are the handler's own (each `cargo.mjs` imported once for both), and an island's pinned `src` runs no second cargo in the browser. See [The render service over HTTP](../guide/server-rendering#the-render-service-over-http).
+
+```ts
+type MarinerRenderOptions = {
+  origin?: string // the origin the browser loads the dir from (no path): the islands' src, the head's URLs
+  timeout?: number // ms a call may take (default 3000): the islands not rendered by then keep their fallbacks
+  secret?: string // what a caller sends as Authorization: Bearer <secret>
+}
+```
+
+```http
+POST /cdn/_mariner/render HTTP/1.1
+Content-Type: application/json
+Authorization: Bearer <SAIL_RENDER_SECRET>
+
+{
+  "islands": [{ "app": "shop", "props": { "sku": "42" }, "id": "shop-1" }],
+  "request": { "url": "https://www.example.com/shop/42", "headers": { "cookie": "mariner_seed=…", "accept-language": "de" } },
+  "nonce": "r4nd0m"
+}
+```
+
+The body is a [`RenderIslandsInput`](#createmarinerrenderer), the answer a `RenderIslandsResult` (JSON, `Cache-Control` the result's `cacheControl`): put `head` before the page's `</head>`, each island's `html` inside its `<mariner-island>` with its `attributes`, each of `cookies` as a `Set-Cookie` of the page, and send `context` with the next call of the same page view.
+
+| Status | When                                                                                                                              |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `200`  | The islands: each one rendered or with its `error` (a failing app, a timeout, an app without a server module never fail the call) |
+| `400`  | The body is not JSON, not a `RenderIslandsInput` (the error names the field), or has more than `RENDER_MAX_ISLANDS` (64) islands  |
+| `401`  | With a `secret`: no `Authorization: Bearer` header, or another secret (`WWW-Authenticate: Bearer realm="mariner"`)                |
+| `404`  | Without `render`, for any method                                                                                                  |
+| `405`  | Another method than `POST` (`Allow: POST`)                                                                                        |
+| `413`  | A body larger than `RENDER_MAX_BODY` (2 MiB), by its `Content-Length` or as it is read                                            |
+
+With `Accept: application/x-ndjson` the answer is the call streamed (experimental): `200`, `Content-Type: application/x-ndjson; charset=utf-8`, `Cache-Control: no-store`, `X-Accel-Buffering: no`, one [`RenderStreamPart`](#renderislandsstream) as JSON per line, each app's as it finishes, the end line last ([One call, streamed](../guide/server-rendering#one-call-streamed-ndjson)). Each island needs its `id` (`400` otherwise); the checks before it (`400`, `401`, `405`, `413`) answer JSON as above. A failure after the first line ends the body with no end line; a caller that closes the connection aborts the renders. `sail dev` streams the same way.
+
+A problem is `{ "error": "…" }` (JSON, `no-store`). The secret is compared in constant time (hashes of both); without one, whoever reaches the server may call the endpoint (`sail serve --render` warns): keep it on a private network, or set `SAIL_RENDER_SECRET`. The endpoint sends no CORS headers (no browser page calls it) and is checked before everything else, so no app named `_mariner` can shadow it. `RENDER_MAX_ISLANDS` and `RENDER_MAX_BODY` are exported.
+
+`sail dev` answers the same path with the same JSON, checks and status codes (no `404`: it always answers, whatever `--no-ssr` says; no `401`: it has no secret), rendering the apps' sources through their Vite dev servers: each island's `src` the app's dev `navigator.js`, no `release`, the head's CSS links marked `data-mariner-dev` (the dev `importmap.js` removes them once the app mounted), `context` carrying the cargo values, `no-store` and no cookies. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
 
 ## Constants
 

@@ -486,9 +486,22 @@ Exit code 1. With the apps in agreement:
 
 `sail build` warns `lighthouse-owner` on an app it built whose definition another app's would refuse (or the other way around), `lighthouse-action` on an app it built that calls an action a definer lacks (or defines a beacon without an action another app calls), and `lighthouse-initial` on a definition whose `initial` the maps cannot carry. With [`--types`](./check#types), `sail check` also compares each beacon and event two apps both declare in `MarinerState`/`MarinerEvents` (their declarations as built), and `sail build --types` warns `breaking-type` for one typed differently.
 
+## On the Server
+
+With [server rendering](./server-rendering#lighthouse-on-the-server) (experimental), an `ssr` app's islands render with Lighthouse on the server. Your code stays the same; what differs:
+
+- **Each app renders as if it were alone on the page**, in a graph of its own per page view: its own beacons (its cargo may write them) and its island's writes. Two visitors never share a value
+- **Another app's beacon reads as its literal `initial`** (what the import map notes), else `undefined`: never that app's current value. Writing to it, or calling its actions, during a server render is dropped, with a development warning. What an island shows from another app's state appears once it runs in the browser
+- **Persisted beacons are `undefined` on the server.** A beacon with `persist` is the visitor's own state, which the server never has: during a render `get()`, `peek()` and `useLighthouse` give `undefined`, not `initial`; a write is ignored (a development warning), and the value never goes to the page. Render something that does not need it (a placeholder, a default): the island hydrates with `undefined`, as the server rendered it, then shows the visitor's stored value. `sync` does nothing on the server either
+- **Islands render against a snapshot**: an island sees its own writes, never another island's. Write state that other islands read in the app's cargo, not while rendering
+- **The page starts from the server's state**: each app's written beacons are in the page's head, and the browser's Lighthouse begins with them (logged as `server` writes), so a definition keeps them instead of its `initial`. A stored `persist` value still wins when the beacon is defined
+- **Islands hydrate with what their render read**: `useLighthouse` (Vue and React) gives a hydrating island the value its app's server render read (`serverValue(app, key)`: `{ value }`, else `undefined`), so another app's beacon and a persisted one match the server's HTML; the island shows the page's value right after. A component that mounts (no server HTML) gets the page's value at once
+- **A streamed result's state arrives late** (a [streamed page](./islands#streamed-results-stream)): the island runtime hands each result's state script to the page's Lighthouse as it arrives (its runtime's `restore`), so an island hydrates with its server values even when other apps started Lighthouse before. A beacon defined already takes the server's value, as a write
+- **Effects and events are browser work**: a module-scope `effect` runs once in the server process, outside every page view, and an `emit` during a render reaches only that render's listeners
+
 ## Size
 
-The core, as a build serves it: 10.8 kB minified, 4.5 kB gzipped (a reactive graph on [alien-signals](https://github.com/stackblitz/alien-signals)' core, bundled in, plus beacons and their actions, events, ownership, persistence, sync and the inspector), loaded once per page and cached immutably. The Vue binding adds under 1 kB to an app, the React one under 2 kB. Apps that do not use it pay nothing.
+The core, as a build serves it: 11.6 kB minified, 4.8 kB gzipped (a reactive graph on [alien-signals](https://github.com/stackblitz/alien-signals)' core, bundled in, plus beacons and their actions, events, ownership, persistence, sync, the inspector and the server's state), loaded once per page and cached immutably. The Vue binding adds under 1 kB to an app, the React one under 2 kB. Apps that do not use it pay nothing.
 
 ## Limitations
 
@@ -498,5 +511,5 @@ The core, as a build serves it: 10.8 kB minified, 4.5 kB gzipped (a reactive gra
 - **React updates one microtask later** than the write (Vue and plain subscribers at once): tests await before reading the DOM
 - **`persist` stores JSON**: a value JSON would change (`Map`, `Date`, class instances, `NaN`, cycles) is refused and reported, not silently stored differently. `sync` sends structured clones, so it takes more, but not functions or DOM nodes
 - **Ownership is attribution, not security.** Any script on the page can call `forApp('app1')`: the owner check catches mistakes between cooperating apps, it does not keep out hostile code
-- **One runtime per page, not per request**: there is no server rendering yet (see the roadmap); state lives in the browser tab
+- **On the server, each app alone**: an app's server render never sees another app's state and persisted beacons are `undefined` there: an island shows them just after it hydrates ([On the Server](#on-the-server))
 - **Events are fire-and-forget**: no request/response, no replay for a listener that subscribes late (read a beacon for state that must outlive the event)

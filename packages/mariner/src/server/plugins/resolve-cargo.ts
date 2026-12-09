@@ -29,6 +29,29 @@ export type ResolveCargoOptions = {
    * reported here, as `error`, instead of as a warning of the plugin
    */
   onRun?: (run: CargoRun) => void
+  /**
+   * Server rendering (experimental), the browser build: the apps (`ssr: true`) whose `useCargo()` reads the cargo the
+   * page embeds for them (`<script type="application/json" data-mariner="cargo" data-app>`, read once) before their
+   * mode's delivery: `runtime` imports `cargo-data.js` only without it (a dynamic import, top-level await), `inline`
+   * reads the constant. `build` apps keep the data in the code (the server module has the same). Dev (`sail dev`, any
+   * mode): the embedded cargo, else a run of the cargo (a module of its own, imported only then), so a page the preview
+   * rendered on the server runs it once, for the server render. Their Vite server's SSR environment (the preview's
+   * server render) reads the page view's value, as a server module with `runtime` cargo does
+   */
+  rendered?: string[]
+  /**
+   * Server rendering (experimental): this is an app's server build (`server-[hash].mjs`). `useCargo()` is a call there:
+   * `build` cargo the data, `runtime` and `inline` cargo the page view's value (`runRender`'s scope), `null` outside
+   * one. A call outside every function of a module reads no page view (the module runs once per process): `onWarning`
+   */
+  server?: boolean
+  /**
+   * The runs of the apps' cargo, shared by the builds of one app (its server build, then its browser build): a run
+   * there is used as it is, a run made goes there, so both builds have the same `build` data. Dev never shares them
+   */
+  runs?: Map<string, CargoResult>
+  /** A server build's finding (`ssr-cargo`: a top-level `useCargo()` with per-request cargo); else a plugin warning */
+  onWarning?: (warning: { app: string; message: string }) => void
 }
 
 /** One run of an app's cargo */
@@ -46,6 +69,11 @@ export type ResolveCargoApi = {
   hasCargo: (app: string) => boolean
   /** Its last run (dev: the last page load's); none before the first */
   lastRun: (app: string) => CargoResult | undefined
+  /**
+   * Runs the app's cargo now (dev: a preview page's server render, once per page view) and records it as its last
+   * run, watching the files it ran; undefined for an app without cargo. Never rejects: a failure is `error`
+   */
+  run: (app: string) => Promise<CargoResult | undefined>
 }
 
 /** `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform) */
@@ -67,6 +95,12 @@ const cargoModuleId = (root: string) => `${CARGO_RESOLVED_ID}?root=${encodeURICo
 /** A module's id as Vite gives it to hooks: the real path, with `/` */
 const moduleFile = (file: string) => normalizePath(realFile(file))
 
+/** The module running an app's cargo for a dev page that embeds none (an `ssr` app's: `rendered`) */
+const RUN_PARAM = 'run'
+
+/** The cargo module of a browser build with `build` cargo: the data */
+const buildCargoModule = (data: unknown) => `export default ${JSON.stringify(data)}`
+
 export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoApi> {
   // 2.x's `ssr: true` is `cargo: 'runtime'`
   if ('ssr' in options) throw new TypeError(SSR_OPTION_RENAMED('resolveCargo'))
@@ -80,19 +114,41 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
   const modeOfRoot = (root: string) => cargoModeOf(options.cargo, appByRoot.get(root))
   // Inline: each app's navigator file → its root. The navigator imports the cargo module itself, so the module
   // is in the entry chunk, next to the constant the build declares there (a lazy chunk using useCargo() too
-  // imports it from navigator.js)
+  // imports it from navigator.js). A server module has no constant
   const inlineEntries = new Map<string, string>()
-  for (const project of options.projects) {
+  for (const project of options.server ? [] : options.projects) {
     if (project.navigator && cargoByRoot.has(project.root) && modeOfRoot(project.root) === 'inline') {
       inlineEntries.set(moduleFile(path.join(project.root, project.navigator)), project.root)
     }
   }
   // Project root → the files its cargo ran last time (the cargo file and what it imports)
   const filesByRoot = new Map<string, Set<string>>()
-  // App → its cargo's last run
-  const lastRuns = new Map<string, CargoResult>()
+  // App → its cargo's last run (shared with the app's other build: `runs`)
+  const lastRuns = options.runs ?? new Map<string, CargoResult>()
+  const rendered = new Set(options.rendered)
   const appsWithCargo = new Set([...cargoByRoot.keys()].map((root) => appByRoot.get(root)))
   let mode = 'production'
+  // Dev: the server's watcher (a run outside a hook watches its files through it)
+  let serving = false
+  let watch: ((files: string[]) => void) | undefined
+  // Server rendering's code (experimental), loaded only by its builds: every other build stays as small
+  let topLevelCheck: Awaited<ReturnType<typeof import('../render/top-level').topLevelCargoCheck>> | undefined
+  const renderCode = () => import('../render/code')
+
+  /** Runs an app's cargo: its last run, its files watched (dev: a change reloads the page) */
+  const runCargo = async (root: string, cargoPath: string, app: string, warn?: (message: string) => void) => {
+    const started = performance.now()
+    const { data, files, error } = await loadCargo(cargoPath, root, mode)
+    const ms = Math.round(performance.now() - started)
+    filesByRoot.set(root, new Set(files.map(realFile)))
+    // Not fatal: the app loads without its data, and in dev the next page load tries again
+    const reason = !error ? undefined : error instanceof Error ? error.message : JSON.stringify(error)
+    const run: CargoResult = { data, ms, at: Date.now(), ...(reason !== undefined && { error: reason }) }
+    lastRuns.set(app, run)
+    if (options.onRun) options.onRun(reason === undefined ? { app, ms } : { app, ms, error: reason })
+    else if (reason !== undefined) (warn ?? console.warn)(`cargo of ${app} failed, useCargo() returns null: ${reason}`)
+    return { run, files }
+  }
 
   return {
     name: 'mariner-resolve-cargo',
@@ -100,10 +156,24 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
     api: {
       hasCargo: (app) => appsWithCargo.has(app),
       lastRun: (app) => lastRuns.get(app),
+      run: async (app) => {
+        const root = options.projects.find((project) => project.mariner === app)?.root ?? ''
+        const cargoPath = cargoByRoot.get(root)
+        if (cargoPath === undefined) return undefined
+        const { run, files } = await runCargo(root, cargoPath, app)
+        watch?.(files)
+        return run
+      },
     },
 
     configResolved(config) {
       mode = config.mode
+      serving = config.command === 'serve'
+    },
+
+    // A server build reads where its modules call useCargo(): the parser first
+    async buildStart() {
+      if (options.server) topLevelCheck ??= await (await import('../render/top-level')).topLevelCargoCheck()
     },
 
     resolveId: {
@@ -137,29 +207,43 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
         }
         if (!id.startsWith(CARGO_RESOLVED_ID)) return null
 
-        const root = new URLSearchParams(id.slice(CARGO_RESOLVED_ID.length)).get('root') ?? ''
+        const query = new URLSearchParams(id.slice(CARGO_RESOLVED_ID.length))
+        const root = query.get('root') ?? ''
         const cargoPath = cargoByRoot.get(root)
-        if (!cargoPath) return 'export default null'
+        const app = appByRoot.get(root) ?? ''
+        // A server module, or (dev) the SSR environment of an app's Vite server
+        const server = options.server || this.environment?.config.consumer === 'server'
+        if (!cargoPath) return server ? 'export default () => null' : 'export default null'
 
         const delivery = modeOfRoot(root)
+        // The page view's value, read per call (dev: the preview's server render ran the cargo for it)
+        if (server && (delivery !== 'build' || serving)) {
+          return (await renderCode()).serverCargoModule(app, 'runtime', null)
+        }
+        // Server rendering's browser modules: the page's embedded cargo first (dev: else the run module)
+        if (rendered.has(app) && !query.has(RUN_PARAM) && serving) {
+          const run = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(root)}&${RUN_PARAM}`
+          return (await renderCode()).embeddedFirstCargoModule(app, 'runtime', run)
+        }
+        if (rendered.has(app) && delivery !== 'build')
+          return (await renderCode()).embeddedFirstCargoModule(app, delivery)
         if (delivery === 'runtime') {
-          return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${appByRoot.get(root)}`)}`
+          return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${app}`)}`
         }
         // The constant navigator.js declares on its first line (null until sail serve fills it in)
         if (delivery === 'inline') return `export default ${CARGO_INLINE_NAME}`
 
-        const started = performance.now()
-        const { data, files, error } = await loadCargo(cargoPath, root, mode)
-        const ms = Math.round(performance.now() - started)
-        filesByRoot.set(root, new Set(files.map(realFile)))
+        // The app's other build ran it already: the same data in both
+        const shared = options.runs?.get(app)
+        if (shared) {
+          return server
+            ? (await renderCode()).serverCargoModule(app, 'build', shared.data)
+            : buildCargoModule(shared.data)
+        }
+
+        const { run, files } = await runCargo(root, cargoPath, app, (message) => this.warn(message))
         for (const file of files) this.addWatchFile(file)
-        const app = appByRoot.get(root) ?? ''
-        // Not fatal: the app loads without its data, and in dev the next page load tries again
-        const reason = !error ? undefined : error instanceof Error ? error.message : JSON.stringify(error)
-        lastRuns.set(app, { data, ms, at: Date.now(), ...(reason !== undefined && { error: reason }) })
-        if (options.onRun) options.onRun(reason === undefined ? { app, ms } : { app, ms, error: reason })
-        else if (reason !== undefined) this.warn(`cargo of ${app} failed, useCargo() returns null: ${reason}`)
-        return `export default ${JSON.stringify(data)}`
+        return server ? (await renderCode()).serverCargoModule(app, 'build', run.data) : buildCargoModule(run.data)
       },
     },
 
@@ -168,6 +252,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
     // Code no browser got yet is fresh: Vite loads a module's imports ahead of the browser
     // (`preTransformRequests`), and dropping that would run the cargo twice for one page load
     configureServer(server) {
+      watch = (files) => server.watcher.add(files)
       if (![...cargoByRoot.keys()].some((root) => modeOfRoot(root) === 'build')) return
       const { moduleGraph } = server.environments.client
       const served = new WeakSet<TransformResult>()
@@ -176,10 +261,11 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
       // answer from the module's cached code
       server.middlewares.use((req, res, next) => {
         const at = req.url?.indexOf(CARGO_VIRTUAL_MODULE) ?? -1
-        const root =
-          at === -1 ? null : new URLSearchParams(req.url!.slice(at + CARGO_VIRTUAL_MODULE.length)).get('root')
+        const query = at === -1 ? null : new URLSearchParams(req.url!.slice(at + CARGO_VIRTUAL_MODULE.length))
+        const root = query?.get('root') ?? null
         if (root !== null && cargoByRoot.has(root) && modeOfRoot(root) === 'build') {
-          const id = cargoModuleId(root)
+          // The cargo module, or an `ssr` app's run module
+          const id = `${cargoModuleId(root)}${query!.has(RUN_PARAM) ? `&${RUN_PARAM}` : ''}`
           const mod = moduleGraph.getModuleById(id)
           if (mod?.transformResult && served.has(mod.transformResult)) moduleGraph.invalidateModule(mod)
           res.on('finish', () => {
@@ -202,8 +288,10 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
       // again, and reload the page, which has the old data
       const { moduleGraph } = this.environment
       for (const root of roots) {
-        const mod = moduleGraph.getModuleById(cargoModuleId(root))
-        if (mod) moduleGraph.invalidateModule(mod)
+        for (const id of [cargoModuleId(root), `${cargoModuleId(root)}&${RUN_PARAM}`]) {
+          const mod = moduleGraph.getModuleById(id)
+          if (mod) moduleGraph.invalidateModule(mod)
+        }
       }
       this.environment.hot.send({ type: 'full-reload' })
       return []
@@ -219,8 +307,19 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
         const projectRoot = [...cargoByRoot.keys()].find((root) => filePath.startsWith(`${normalizePath(root)}/`))
         if (!projectRoot) return null
 
+        const delivery = modeOfRoot(projectRoot)
+        const server = options.server || this.environment?.config.consumer === 'server'
+        if (topLevelCheck && delivery !== 'build') {
+          const file = path.relative(projectRoot, filePath).split(path.sep).join('/')
+          const message = topLevelCheck(id, code, file, delivery)
+          if (message !== undefined) {
+            if (options.onWarning) options.onWarning({ app: appByRoot.get(projectRoot) ?? '', message })
+            else this.warn(message)
+          }
+        }
         const importId = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(projectRoot)}`
-        const transformed = code.replace(CARGO_CALL, CARGO_IMPORT_NAME)
+        // A server module: a call, so each render reads its own page view's value
+        const transformed = code.replace(CARGO_CALL, server ? `${CARGO_IMPORT_NAME}()` : CARGO_IMPORT_NAME)
         return { code: `import ${CARGO_IMPORT_NAME} from "${importId}";\n${transformed}`, map: null }
       },
     },

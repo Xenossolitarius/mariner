@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 // Helm on the Navigation API (a double of it: jsdom has none). The History fallback: fallback.test.ts
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as lighthouseCore from '../lighthouse/index'
 import { inspect as lighthouseInspect } from '../lighthouse/index'
+import { createRuntime as createLighthouse } from '../lighthouse/runtime'
 import type { HelmErrorDetail } from '../navigator/types'
+import { HELM_DATA } from './exports'
 import { installNavigation, type NavigationDouble, uninstallNavigation } from './navigation-double'
 import { createRuntime, LOG_SIZE } from './runtime'
 import type { NavigateDetail, PendingNavigation, Route, RouteMatch, Routes, RouteTable } from './types'
@@ -992,5 +995,55 @@ describe("what the histories use (vue-router's and React Router's): go, ask, set
     expect(shop.match(new URL('http://localhost:3000/shop/7?x=1'))).toEqual({ name: 'product', params: { id: '7' } })
     expect(shop.match('/blog/1')).toBeNull()
     expect(runtime.forApp('blog').match('/shop/7')).toBeNull()
+  })
+})
+
+describe('what the server rendered (server rendering, experimental)', () => {
+  /** A page whose state scripts gave `shop` this Helm data (`seen`), as the page's Lighthouse restores it */
+  const restoring = (data: Record<string, unknown>, base?: string) => {
+    runtime.close()
+    const graph = createLighthouse()
+    graph.restore!('shop', {}, [[HELM_DATA, data]])
+    vi.spyOn(lighthouseCore, 'serverValue').mockImplementation((app, key) => graph.serverValue!(app, key))
+    if (base !== undefined) (globalThis as { __MARINER__?: object }).__MARINER__ = { helm: { base } }
+    runtime = createRuntime({ lighthouse: (app) => graph.forApp(app) })
+  }
+
+  it("takes the app's loader data while the page is where the server rendered: no loader runs again", async () => {
+    history.replaceState(null, '', '/shop/3?tab=specs')
+    restoring({ path: '/shop/3', search: '?tab=specs', base: '', loaded: { product: 'server 3' } })
+    const loader = vi.fn(async ({ params }: { params: { id: string } }) => `browser ${params.id}`)
+    const { seen } = live('shop', { product: '/shop/:id' }, { load: { product: loader } })
+    await tasks(1)
+    expect(loader).not.toHaveBeenCalled()
+    expect(seen).toEqual([{ name: 'product', params: { id: '3' }, search: '?tab=specs', data: 'server 3' }])
+    // Another app's table gets none of it (the server rendered shop's alone)
+    const other = runtime.forApp('deals').defineRoutes({ deal: '/shop/:id' })
+    expect(other.current()).toEqual({ name: 'deal', params: { id: '3' }, search: '?tab=specs', data: undefined })
+    // Navigating away and back runs the loader as before
+    await runtime.forApp(null).navigate('/shop/4').finished
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(seen.at(-1)).toMatchObject({ params: { id: '4' }, data: 'browser 4' })
+  })
+
+  it('runs the loader where the page is not where the server rendered (another path, another search)', async () => {
+    history.replaceState(null, '', '/shop/3')
+    restoring({ path: '/shop/3', search: '?tab=specs', base: '', loaded: { product: 'server 3' } })
+    const loader = vi.fn(async () => 'browser')
+    live('shop', { product: '/shop/:id' }, { load: { product: loader } })
+    await tasks(1)
+    expect(loader).toHaveBeenCalledTimes(1)
+  })
+
+  it("takes the server's base when the page gives none, and keeps its own otherwise", async () => {
+    history.replaceState(null, '', '/store/shop/3')
+    restoring({ path: '/shop/3', search: '', base: '/store', loaded: { product: 'server 3' } })
+    const { seen } = live('shop', { product: '/shop/:id' }, { load: { product: async () => 'browser' } })
+    expect(runtime.forApp(null).base).toBe('/store')
+    expect(seen.at(-1)).toEqual({ name: 'product', params: { id: '3' }, search: '', data: 'server 3' })
+
+    restoring({ path: '/shop/3', search: '', base: '/store' }, '/other')
+    live('shop', { product: '/shop/:id' })
+    expect(runtime.forApp(null).base).toBe('/other')
   })
 })

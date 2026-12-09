@@ -1,6 +1,6 @@
 # Helm API
 
-Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue` and `mariner-fe/helm/react` (the bindings), `mariner-fe/helm/vue-router` and `mariner-fe/helm/react-router` (the histories). See the [Helm guide](../guide/helm) for how to use it.
+Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue` and `mariner-fe/helm/react` (the bindings), `mariner-fe/helm/vue-router` and `mariner-fe/helm/react-router` (the histories), and `mariner-fe/helm/react-router/server` (React Router's on the server, experimental). See the [Helm guide](../guide/helm) for how to use it.
 
 ```ts
 import {
@@ -348,6 +348,21 @@ type HelmRouterOptions = DOMRouterOpts & { app?: string | null }
 ```
 
 `createBrowserRouter`'s twin on Helm's history, for `<RouterProvider router={…} />`: the same options (`basename`, `patchRoutesOnNavigation`, `dataStrategy`, `hydrationData`, …; React Router's global hydration data is not read: a page has several apps), `elsewhereRoute()` added, initialized. Its routes are registered from the array (nested paths joined, `id`s as names; a route without an `id` is intercepted but not linked to by name), again after `patchRoutes`. The app is live while a `<RouterProvider>` renders the router. It calls React Router's `UNSAFE_createRouter` as `createBrowserRouter` does: `react-router` `~8.5.3`.
+
+With server rendering (experimental), it starts from the loaders' data the server rendered with (its `hydrationData`) while the page is at the path and search the server rendered; a `hydrationData` option wins.
+
+### On the server: `mariner-fe/helm/react-router/server`
+
+```ts
+import {
+  createHelmRouter,
+  createHelmHistory,
+  elsewhereRoute,
+  pageGuardsFirst,
+} from 'mariner-fe/helm/react-router/server'
+```
+
+The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/react-router` to (experimental): you never import it yourself. `createHelmRouter(routes, options)` makes React Router's static handler once and returns a stable `DataRouter`, the page view's static router (`createStaticRouter`) while a page view renders, whose loaders ran once for the page view (or whose data the call's `context` carried); outside a render, a router that renders nothing. `createHelmHistory` and `elsewhereRoute` are the browser entry's; `pageGuardsFirst` does nothing. See [React Router on the server](../guide/server-rendering#react-router-on-the-server).
 
 ### createHelmHistory (React Router)
 

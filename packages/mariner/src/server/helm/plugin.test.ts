@@ -80,6 +80,10 @@ describe('the per-app modules: ids and code', () => {
     ]) {
       expect(code).toContain(`export const ${name} = /* @__PURE__ */ bound("${method}")`)
     }
+    // A server module's: the app's calls name the module (a server's runtime keeps two releases' tables apart)
+    expect(helmFacade('shop', 'core', { source: true })).toContain(
+      'attributed = forApp("shop", { source: import.meta.url })',
+    )
   })
 
   it('the facade runs: each call goes to forApp(app), looked up once, on the first call', async () => {
@@ -122,6 +126,23 @@ describe('the per-app modules: ids and code', () => {
     expect(react).toContain('history.createHelmRouter(routes, { app: defaults.app, ...options })')
 
     expect(historyModule('vue-router', 'bare', { routes: {} })).toContain('const defaults = {"app":"bare"}')
+  })
+
+  it("on the server (server rendering): React Router's server entry, and a built server module as the routers' source", () => {
+    const built = historyModule('react-router', 'shop', { basename: '/s' }, { server: true, source: true })
+    expect(built).toContain('import * as history from "mariner-fe/helm/react-router/server"')
+    expect(built).toContain('export * from "mariner-fe/helm/react-router/server"')
+    expect(built).toContain(
+      'history.createHelmRouter(routes, { app: defaults.app, source: import.meta.url, ...options })',
+    )
+    // `sail dev`'s SSR environment: the server entry, no source (one version of each app)
+    const dev = historyModule('react-router', 'shop', {}, { server: true })
+    expect(dev).toContain('export * from "mariner-fe/helm/react-router/server"')
+    expect(dev).toContain('history.createHelmRouter(routes, { app: defaults.app, ...options })')
+    // vue-router's history is the browser's on the server too (its router is made per page view)
+    expect(historyModule('vue-router', 'shop', {}, { server: true, source: true })).toContain(
+      'export * from "mariner-fe/helm/vue-router"\n',
+    )
   })
 
   it("a history module runs: the app's option wins over the build's", () => {
@@ -170,6 +191,15 @@ describe('helmModules: the build', () => {
     )
     const code = await load('\0mariner-helm-history:vue-router:shop')
     expect(code).toContain('const defaults = {"app":"shop","routes":{"home":"/","product":"/p/:id"}}')
+    // A server build (its SSR environment): React Router's history module is its server entry's, with the source
+    const server = { environment: { config: { consumer: 'server' } } }
+    const serverCode = await callLoad(plugin, '\0mariner-helm-history:react-router:shop', server)
+    expect(serverCode).toContain('export * from "mariner-fe/helm/react-router/server"')
+    expect(serverCode).toContain('source: import.meta.url')
+    const client = { environment: { config: { consumer: 'client' } } }
+    expect(await callLoad(plugin, '\0mariner-helm-history:react-router:shop', client)).toContain(
+      'export * from "mariner-fe/helm/react-router"\n',
+    )
     // The core and the bindings: left to resolveShared and the normal resolver
     expect(await resolve('mariner-fe/helm', path.join(shop.root, 'navigator.ts'))).toBeNull()
     expect(await resolve('mariner-fe/helm/vue', path.join(shop.root, 'navigator.ts'))).toBeNull()
@@ -245,6 +275,12 @@ describe('helmModules and createDevRoutes: sail dev', () => {
       '\0mariner-helm-history:vue-router:live',
     )
     expect(await load('\0mariner-helm-history:vue-router:live')).toContain('"product":"/p/:id"')
+    // Its SSR environment (an `ssr` app's server renders): React Router's server entry, no source
+    const ssr = await callLoad(plugin, '\0mariner-helm-history:react-router:live', {
+      environment: { config: { consumer: 'server' } },
+    })
+    expect(ssr).toContain('export * from "mariner-fe/helm/react-router/server"')
+    expect(ssr).not.toContain('import.meta.url')
 
     // The Vite server's watcher: a change to a file the scan read
     const listeners = new Map<string, (file: string) => void>()

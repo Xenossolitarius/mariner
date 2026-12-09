@@ -7,6 +7,9 @@ import { getHmrPortBase } from './defaults'
 import { createHandler, createNavServer, createDevServer, getServerUrl, mountsNavigator, type AppRoute } from './dev'
 import type { DevServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
+import { Readable } from 'node:stream'
+import type { RenderIslandsInput, RenderIslandsResult } from '../render/call'
+import { createRenderEndpoint } from '../render/endpoint'
 
 vi.mock('vite', async (importOriginal) => {
   const { EventEmitter } = await import('node:events')
@@ -41,6 +44,12 @@ vi.mock('./https', () => ({
 
 vi.mock('../../setup/utils', () => ({
   loadMarinerConfigFile: vi.fn(),
+}))
+
+// An ssr app's SSR environment plugins (server rendering): none here, the Vite server is a stub
+vi.mock('./render-plugins', () => ({
+  devRenderPlugins: vi.fn(() => []),
+  browserOnly: vi.fn(<P>(plugin: P) => plugin),
 }))
 
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
@@ -412,6 +421,74 @@ describe('createHandler', () => {
     })
   })
 
+  describe('render endpoint (_mariner/render)', () => {
+    /** A request as node:http gives it: its body a stream */
+    const nodeReq = (url: string, method: string, body?: string) =>
+      Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body)]), {
+        url,
+        method,
+        headers: { host: 'localhost:3000', ...(body !== undefined && { 'content-type': 'application/json' }) },
+        socket: {},
+      }) as unknown as IncomingMessage
+
+    /** A response that collects what the adapter writes; `done` once it ended */
+    const nodeRes = () => {
+      let ended: () => void = () => {}
+      const done = new Promise<void>((resolve) => (ended = resolve))
+      const chunks: Buffer[] = []
+      const res = {
+        destroyed: false,
+        writableFinished: false,
+        setHeader: vi.fn(),
+        writeHead: vi.fn(),
+        write: vi.fn((chunk: Uint8Array) => chunks.push(Buffer.from(chunk))),
+        end: vi.fn(() => ended()),
+        once: vi.fn(),
+        off: vi.fn(),
+      }
+      return { res: res as unknown as ServerResponse, mock: res, done, body: () => Buffer.concat(chunks).toString() }
+    }
+
+    const handlerOf = (render = vi.fn(async (_input: RenderIslandsInput) => RESULT)) => ({
+      render,
+      handler: createHandler([mockRoute('/cdn/app1')], {
+        render: { path: '/cdn/_mariner/render', fetch: createRenderEndpoint({ render, stream: vi.fn() }) },
+      }),
+    })
+    const RESULT: RenderIslandsResult = { islands: [], head: '', context: 'c', cacheControl: 'no-store', cookies: [] }
+
+    it('answers a POST as sail serve --render does: the JSON result, no CORS (server to server)', async () => {
+      const { handler, render } = handlerOf()
+      const { res, mock, done, body } = nodeRes()
+      handler(nodeReq('/cdn/_mariner/render', 'POST', '{"islands":[{"app":"app1"}]}'), res)
+      await done
+      expect(render).toHaveBeenCalledWith({ islands: [{ app: 'app1' }] })
+      expect(mock.writeHead).toHaveBeenCalledWith(200, [
+        'Cache-Control',
+        'no-store',
+        'Content-Type',
+        'application/json; charset=utf-8',
+      ])
+      expect(JSON.parse(body())).toEqual(RESULT)
+      expect(mock.setHeader).not.toHaveBeenCalled()
+    })
+
+    it('answers other methods 405 with Allow: POST, a preflight too, and leaves other paths alone', async () => {
+      const { handler, render } = handlerOf()
+      for (const method of ['GET', 'OPTIONS']) {
+        const { res, mock, done } = nodeRes()
+        handler(nodeReq('/cdn/_mariner/render', method), res)
+        await done
+        expect(mock.writeHead, method).toHaveBeenCalledWith(405, ['Allow', 'POST'])
+        expect(mock.setHeader).not.toHaveBeenCalled()
+      }
+      const res = mockRes()
+      handler(mockReq('/cdn/_mariner/rendered', 'POST'), res)
+      expect(res.writeHead).toHaveBeenCalledWith(404)
+      expect(render).not.toHaveBeenCalled()
+    })
+  })
+
   describe('dev import map (importmap.js)', () => {
     const devClient = (render: () => string | Promise<string> = vi.fn(() => '/* client */')) => ({
       path: '/cdn/importmap.js',
@@ -730,9 +807,22 @@ describe('createDevServer', () => {
       url: 'http://localhost:3000',
       indexUrl: 'http://localhost:3000/',
       previewUrl: 'http://localhost:3000/_preview',
+      renderUrl: 'http://localhost:3000/_mariner/render',
       bases: ['/shared'],
       apps: [{ name: 'shared', base: '/shared', navigator: '/shared/navigator.js' }],
     })
+  })
+
+  it('marks the apps whose config says ssr: true (server rendering), for the ready lines', async () => {
+    const tides = makeProject('tides')
+    tides.configFile!.config = { ...tides.configFile!.config, ssr: true }
+    const ready = await createDevServer(makeOptions([makeProject('app1'), tides], { rootBase: 'cdn' }))
+
+    expect(ready.apps).toEqual([
+      { name: 'app1', base: '/cdn/app1', navigator: '/cdn/app1/navigator.js' },
+      { name: 'tides', base: '/cdn/tides', navigator: '/cdn/tides/navigator.js', ssr: true },
+    ])
+    expect(ready.renderUrl).toBe('http://localhost:3000/cdn/_mariner/render')
   })
 
   it('calls startHTTPSServer in secure mode', async () => {

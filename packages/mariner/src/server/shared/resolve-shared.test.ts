@@ -65,7 +65,8 @@ describe("resolveShared: Lighthouse's core, shared without listing it", () => {
 
     const facade = callLoad(shared, '\0mariner-lighthouse:app1') as string
     expect(facade).toContain('import { forApp } from "/_shared/mariner-fe@3/lighthouse.js"')
-    expect(facade).toContain('export { forApp } from "/_shared/mariner-fe@3/lighthouse.js"')
+    expect(facade).toContain('export { forApp, serverValue } from "/_shared/mariner-fe@3/lighthouse.js"')
+    expect(facade).not.toContain('createRuntime')
     expect(facade).toContain('forApp("app1")')
     expect(facade).toContain('export const lighthouse = /* @__PURE__ */ bound("lighthouse")')
     // The facade's own import of the URL is external
@@ -123,8 +124,14 @@ describe("resolveShared: Lighthouse's core, shared without listing it", () => {
     expect(config.optimizeDeps.exclude).toEqual(['other', 'mariner-fe/lighthouse', 'mariner-fe/helm'])
     const [deps] = config.optimizeDeps.rolldownOptions.plugins
     resolved(shared, 'serve')
-    // A pre-bundled binding imports the core by URL; the deps' code never gets a facade
+    // A pre-bundled binding imports the core by URL, root-relative (Vite caches the bundle across sessions, so no
+    // origin in it); the deps' code never gets a facade
     expect(callResolveId(deps, 'mariner-fe/lighthouse', binding, { kind: 'import-statement' })).toEqual({
+      id: '/_shared/mariner-fe@3/lighthouse.js',
+      external: true,
+    })
+    // Served, the bundle's import goes through the plugin again: the session's full URL
+    expect(callResolveId(shared, '/_shared/mariner-fe@3/lighthouse.js', binding, {})).toEqual({
       id: 'http://localhost:3000/_shared/mariner-fe@3/lighthouse.js',
       external: true,
     })
@@ -235,13 +242,17 @@ describe("resolveShared: Helm's core, shared without listing it", () => {
     }
   })
 
-  it('dev: a pre-bundled binding or history imports the core by its full URL', () => {
+  it('dev: a pre-bundled binding or history imports the core root-relative, the full URL once served', () => {
     const shared = plugin()
     type DevConfig = { optimizeDeps: { exclude: string[]; rolldownOptions: { plugins: Plugin[] } } }
     const config = (shared.config as (config: object, env: { command: string }) => DevConfig)({}, { command: 'serve' })
     const [deps] = config.optimizeDeps.rolldownOptions.plugins
     resolved(shared, 'serve')
     expect(callResolveId(deps, 'mariner-fe/helm', helmBinding, { kind: 'import-statement' })).toEqual({
+      id: '/_shared/mariner-fe@3/helm.js',
+      external: true,
+    })
+    expect(callResolveId(shared, '/_shared/mariner-fe@3/helm.js', helmBinding, {})).toEqual({
       id: 'http://localhost:3000/_shared/mariner-fe@3/helm.js',
       external: true,
     })

@@ -208,6 +208,30 @@ describe('recordReleases', () => {
     expect(exists('_releases/app1/v3/cargo.js')).toBe(false)
   })
 
+  it("keeps a build's cargo.mjs as it is named, and one built cargo live across a rollback and a promote", async () => {
+    // v1 built by an earlier mariner-fe (cargo.js), v2 by this one (cargo.mjs: the build removes cargo.js first)
+    build('one', undefined, { cargo: 'runtime' })
+    write('app1/cargo.js', 'export const cargo = () => 1\n')
+    await record('v1', {}, 0)
+    expect(read('_releases/app1/v1/cargo.js')).toBe('export const cargo = () => 1\n')
+    build('two', 'chunk-Dddddddd.js', { cargo: 'runtime' })
+    fs.rmSync(at('app1/cargo.js'))
+    write('app1/cargo.mjs', 'export const cargo = () => 2\n')
+    await record('v2', {}, 10)
+    expect(readRecord(dist, 'app1', 'v2')!.cargo).toBe(true)
+    expect(read('_releases/app1/v2/cargo.mjs')).toBe('export const cargo = () => 2\n')
+    expect(exists('_releases/app1/v2/cargo.js')).toBe(false)
+
+    // Back to v1: its cargo.js alone in the app's dir, never v2's cargo.mjs next to it (which would run first)
+    await promoteRelease({ distRoot: dist, app: 'app1', id: 'v1', now: time(20) })
+    expect(read('app1/cargo.js')).toBe('export const cargo = () => 1\n')
+    expect(exists('app1/cargo.mjs')).toBe(false)
+    // And v2 again: its cargo.mjs alone
+    await promoteRelease({ distRoot: dist, app: 'app1', id: 'v2', now: time(30) })
+    expect(read('app1/cargo.mjs')).toBe('export const cargo = () => 2\n')
+    expect(exists('app1/cargo.js')).toBe(false)
+  })
+
   it("keeps an inline release's entry copy without integrity, and puts it back at navigator.js the same", async () => {
     const one = build('one', undefined, { cargo: 'inline' })
     write('app1/cargo.js', 'export const cargo = () => 1\n')
@@ -432,8 +456,9 @@ describe('files', () => {
     await record('v1')
     const kept = readRecord(dist, 'app1', 'v1')!
     fs.rmSync(at('_releases/app1/v1/cargo.js'))
+    // Neither name: the one a build writes
     expect(releaseMissingFiles(dist, kept, 'cdn')).toEqual([
-      '_releases/app1/v1/cargo.js',
+      '_releases/app1/v1/cargo.mjs',
       '_shared/vue@3/index-Vvvvvvvv.js',
       '_shared/vue@3/mariner-package.json',
     ])

@@ -13,6 +13,8 @@ export type AppPlan = {
   /** Packages shared by URL (`shared` in mariner.config) */
   shared: string[]
   cargo: boolean
+  /** `ssr: true` (server rendering, experimental): Vue and React */
+  ssr: boolean
   /** From the app's folder to the workspace's `.mariner/mariner.d.ts`, which TypeScript apps include */
   typesPath: string
   /** Package → the range package.json declares: every package `appPackages` lists */
@@ -81,6 +83,13 @@ const marinerConfig = (plan: AppPlan) => {
     "// defineMarinerConfig() keeps the navigator's exports in a build: a plain object would build an empty module",
     'export default defineMarinerConfig({',
     `  mariner: '${plan.name}',`,
+    ...(plan.ssr
+      ? [
+          "  // Server rendering (experimental): sail build also writes its server module, sail dev's preview pages render",
+          '  // it on the server and hydrate it, and a backend asks for its HTML (POST /_mariner/render)',
+          '  ssr: true,',
+        ]
+      : []),
     ...(plugin ? [`  plugins: [${plugin[0]}()],`] : []),
     ...(plan.shared.length > 0 ? [`  shared: ${list(plan.shared)},`] : []),
     '})',
@@ -169,8 +178,10 @@ const reactComponent = (plan: AppPlan) =>
     ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
     "import { useState } from 'react'",
     '',
-    ...(plan.cargo ? [...cargoUse(plan), ''] : []),
+    ...(plan.cargo && !plan.ssr ? [...cargoUse(plan), ''] : []),
     `export function App({ title = '${plan.name}' }${plan.language === 'ts' ? ': { title?: string }' : ''}) {`,
+    // Server rendering: read while it renders, as its server module runs the module's own code once, not per page view
+    ...(plan.cargo && plan.ssr ? [...cargoUse(plan).map((line) => `  ${line}`), ''] : []),
     '  const [count, setCount] = useState(0)',
     '',
     '  return (',

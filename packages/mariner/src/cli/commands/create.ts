@@ -17,14 +17,16 @@ const command = program
   .addOption(new Option('--fleet-mode <mode>', "The new fleet's mode (default: isolated)").choices(FLEET_MODES))
   .option('--shared <packages>', 'Dependencies to share by URL (shared in mariner.config): vue,pinia', parseNames)
   .option('--cargo', 'Add a sample cargo (server data) and its useCargo()')
+  .option('--ssr', 'Render it on the server: ssr: true in its mariner.config (experimental; Vue and React)')
   .option('--dir <path>', "The app's folder (default: next to the other apps)")
 yesOption(command, 'Never prompt: the defaults for what the flags leave out (TypeScript, no fleet…)')
 
 addExamples(command, [
-  ['sail create', 'asks the name, folder, framework, language, fleet, shared dependencies, cargo'],
+  ['sail create', 'asks the name, folder, framework, language, fleet, shared dependencies, cargo, server rendering'],
   ['sail create my-app --framework vue --yes', 'a Vue + TypeScript app next to the other apps'],
   ['sail create shop --framework react --js --fleet standalone --yes', 'React in JavaScript, in a fleet'],
   ['sail create panel --framework vue --shared vue,pinia --cargo --yes', 'sharing Vue and Pinia, with a cargo'],
+  ['sail create feed --framework react --ssr --yes', 'rendered on the server (experimental)'],
   ['sail create widget --framework vanilla --new-fleet widgets --fleet-mode shared --yes', 'in a new shared fleet'],
 ]).action(async (name: string | undefined, options: CreateOptions, self: Command) => {
   // The templates and the questions are a chunk of their own: no other command loads them

@@ -26,7 +26,7 @@ type LoadedCargo = { data: unknown; files: string[]; error?: unknown }
 export const loadCargo = async (cargoPath: string, root: string, mode: string): Promise<LoadedCargo> => {
   let files = [cargoPath]
   try {
-    // The apps' env prefix, as the cargo.js a runtime or inline build bundles sees it
+    // The apps' env prefix, as the cargo.mjs a runtime or inline build bundles sees it
     const { module, dependencies } = await runnerImport<CargoModule>(cargoPath, {
       root,
       mode,

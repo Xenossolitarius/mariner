@@ -74,6 +74,11 @@ export type AppManifest = {
    * (`runtime`), in `navigator.js` per request (`inline`), or not at all (null: no `cargo.ts`)
    */
   cargo: CargoMode | null
+  /**
+   * Server rendering (experimental): the app is built with `ssr: true`. Its server module and CSS file, both in
+   * `files` (a release keeps them), relative to its dir. Absent: the app renders in the browser only
+   */
+  ssr?: AppSsr
   /** How the code reaches `_shared/`: hashed URLs (`pinned`, the default) or pointers (`--import-map`). Absent: `pointer` */
   links?: LinkMode
   /** What the link step pinned in the app's modules: each stable `_shared` URL → the hashed URL imported instead */
@@ -102,6 +107,19 @@ export type AppManifest = {
   mariner?: string
 }
 
+/**
+ * What `sail build` writes for an `ssr` app (server rendering, experimental): the server module a renderer imports
+ * (`navigator.render(props, context)`) and the CSS file the page links (`data-mariner-css="{app}"`). Servers answer 404
+ * for the server module and its map (`sail serve`, `mariner-fe/server`, the Nitro module); a static host serves them,
+ * the app's code like `navigator.js`, without the cargo function
+ */
+export type AppSsr = {
+  /** `server-[hash].mjs`: one self-contained ES module (its dependencies bundled, `node:` built-ins aside) */
+  server: string
+  /** `style-[hash].css`: the app's CSS, the same its `navigator.js` injects on a page without the link; none without CSS */
+  css: string[]
+}
+
 /** What `sail build --types` records of an app's declarations (paths relative to its dir, as `files`) */
 export type AppTypes = {
   /** `navigator-[hash].d.ts`: what the navigator exports, as `sail generate` writes it for the app */
@@ -114,7 +132,14 @@ export type AppTypes = {
   against?: { file: string; apps: string[] }
 }
 
-/** `sail serve` runs the app's cargo per request (runtime, inline): its `cargo.js` is built and released with it */
+/** A server module (or its map) in an app's dir, as a path relative to the dist dir: `{app}/server-[hash].mjs` */
+export const SERVER_MODULE_FILE = /^[^/]+\/server-[\w-]+\.mjs(?:\.map)?$/
+
+/** The files of an app's server module no browser gets: the module and its sourcemap, relative to its dir */
+export const serverOnlyFiles = (manifest: Pick<AppManifest, 'ssr'> | null | undefined) =>
+  manifest?.ssr?.server ? [manifest.ssr.server, `${manifest.ssr.server}.map`] : []
+
+/** `sail serve` runs the app's cargo per request (runtime, inline): its `cargo.mjs` is built and released with it */
 export const servesCargo = (manifest: Pick<AppManifest, 'cargo'>) =>
   manifest.cargo === 'runtime' || manifest.cargo === 'inline'
 

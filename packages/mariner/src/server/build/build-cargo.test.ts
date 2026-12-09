@@ -54,7 +54,7 @@ describe('buildCargo', () => {
     expect(build).not.toHaveBeenCalled()
   })
 
-  it('sets output entryFileNames to cargo.js', async () => {
+  it('writes one module, cargo.mjs (an ES module whatever package.json says)', async () => {
     vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
 
     await buildCargo(makeProject('app1'), '/dist/app1')
@@ -62,8 +62,9 @@ describe('buildCargo', () => {
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     const buildConfig = callArgs.build as Record<string, unknown>
     const rolldownOptions = buildConfig.rolldownOptions as Record<string, unknown>
-    const output = rolldownOptions.output as Record<string, string>
-    expect(output.entryFileNames).toBe('cargo.js')
+    const output = rolldownOptions.output as Record<string, unknown>
+    expect(output.entryFileNames).toBe('cargo.mjs')
+    expect(output.codeSplitting).toBe(false)
   })
 
   it("reports through the build's logger, with Rolldown's reporter quiet", async () => {

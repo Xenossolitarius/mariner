@@ -1,10 +1,10 @@
-import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { format } from 'node:util'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { withMarinerBuildOptions } from '../../config/build-options'
 import { appCargoMode, DEFAULT_CARGO_MODE, SSR_OPTION_RENAMED } from '../../config/cargo'
+import { rendersOnServer, withoutSsrFlag } from '../../config/ssr'
 import { FILES, MARINER_ENV_PREFIX } from '../../constants'
 import { readJsonSync } from '../../utils/json'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
@@ -13,7 +13,7 @@ import { createDevLogger, fleetSource } from '../dev/logger'
 import { appsNewerThanIsland, writeIslandRuntime } from '../island'
 import { writeBuildOverlay } from '../preview/panel-file'
 import { composeImportMap, normalizePublicUrl, writeImportMap } from '../import-map/import-map'
-import { resolveCargo } from '../plugins/resolve-cargo'
+import { type CargoResult, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { type BuildServerOptions, groupsOf, navigatorNames } from '../options'
@@ -26,6 +26,7 @@ import { initialWarnings } from '../lighthouse/warnings'
 import { helmModules } from '../helm/plugin'
 import { routeWarnings } from '../helm/warnings'
 import { findCommonRoot } from '../utils/common-root'
+import { removeBuiltCargo } from '../utils/built-cargo'
 import { CSS_INJECTION } from '../utils/csp'
 import type { LinkMode } from '../link/types'
 import { buildDistRoot, servedBase } from '../utils/paths'
@@ -46,7 +47,6 @@ import {
   type TypesReport,
   SHARED_TASK,
 } from './events'
-import { buildFleet } from './fleet'
 import { type AppManifest, navigatorOutput, servesCargo } from './navigator-output'
 import {
   appOutputStats,
@@ -93,9 +93,10 @@ export const buildNavigator = async (
   config.build.emptyOutDir = false
 
   // The app's own cargo mode wins over the build's (--cargo): apps with different needs build together
+  const app = project.mariner!
   const appsInBuild = {
     projects: [project],
-    cargo: { [project.mariner!]: appCargoMode(config.cargo, options.cargo) },
+    cargo: { [app]: appCargoMode(config.cargo, options.cargo) },
     rootBase: options.rootBase,
   }
   const shared = resolveShared({
@@ -107,17 +108,34 @@ export const buildNavigator = async (
   // Helm's per-app history modules, and the app's routes and links for its manifest (read when its code first
   // imports Helm)
   const helm = helmModules([project])
+  const logger =
+    emit && createDevLogger(app, ({ level, message }) => emit({ type: 'log', level, message }), config.logLevel)
+  const onRun = emit && ((run: { app: string; ms: number; error?: string }) => emit({ type: 'cargo', ...run }))
+
+  // Server rendering (experimental): the server module first, so an app it fails (an import of another app) keeps
+  // its live files; its cargo run is the browser build's too
+  const rendered = rendersOnServer(config)
+  const runs = new Map<string, CargoResult>()
+  // Loaded only for an `ssr` app: the build worker of every other app stays as small
+  const server =
+    rendered &&
+    (await (
+      await import('./server-module')
+    ).buildServerModule({
+      options,
+      project,
+      cargo: appsInBuild.cargo[app],
+      runs,
+      customLogger: logger,
+      onRun,
+      onWarning: ({ message }) =>
+        emit ? emit({ type: 'warning', warning: { code: 'ssr-cargo', message } }) : console.warn(message),
+    }))
+  const css = rendered ? (await import('../plugins/css-file')).cssFiles([app], () => '') : undefined
 
   await build({
-    ...config,
-    ...(emit && {
-      customLogger: createDevLogger(
-        project.mariner!,
-        ({ level, message }) => emit({ type: 'log', level, message }),
-        config.logLevel,
-      ),
-      ...QUIET_REPORTER,
-    }),
+    ...withoutSsrFlag(config),
+    ...(logger && { customLogger: logger, ...QUIET_REPORTER }),
     appType: 'custom',
     mode: options.env.mode,
     envPrefix: MARINER_ENV_PREFIX,
@@ -125,12 +143,12 @@ export const buildNavigator = async (
     root: project.root,
     plugins: [
       ...(config.plugins ?? []),
-      cssInjectedByJs(CSS_INJECTION),
+      ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       helm,
       shared,
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
-      resolveCargo({ ...appsInBuild, onRun: emit && ((run) => emit({ type: 'cargo', ...run })) }),
-      buildAssetUrls({ base: servedBase(options.rootBase, project.mariner!, normalizePublicUrl(options.publicUrl)) }),
+      resolveCargo({ ...appsInBuild, onRun, ...(rendered && { rendered: [app], runs }) }),
+      buildAssetUrls({ base: servedBase(options.rootBase, app, normalizePublicUrl(options.publicUrl)) }),
       lighthouse,
       navigatorOutput({
         ...appsInBuild,
@@ -138,6 +156,7 @@ export const buildNavigator = async (
         lighthouseUsage: lighthouse.usage,
         helmUsage: helm.usage,
         links: linkMode(options),
+        ...(server && css && { serverModules: { [app]: server }, cssFiles: css.api }),
       }),
     ],
   })
@@ -238,14 +257,14 @@ const buildIsolated = async (
         },
         onEvent: (event) => {
           if (event.type === 'log') log(event.level, event.message)
+          else if (event.type === 'warning') warnings.push(event.warning)
           else if (event.error !== undefined) warnings.push(cargoWarning(event.ms, event.error))
         },
         onOutput: (line) => log('info', line),
       },
     )
-    // Runtime and inline cargo: the serve server runs it per request
-    if (builtServingCargo(appDir)) await buildCargo(project, appDir, cargoLogger(app, log))
-    else await removeStaleCargo(appDir)
+    // Runtime and inline cargo: the serve server runs it per request (`replaceBuiltCargo`)
+    await replaceBuiltCargo(project, appDir, cargoLogger(app, log))
     warnings.push(...builtRouteWarnings(appDir))
     const report: AppBuildReport = {
       name: app,
@@ -265,7 +284,7 @@ const buildIsolated = async (
 
 /**
  * The app was built with runtime or inline cargo (its manifest says, whatever set the mode): `sail serve` runs
- * its cargo per request, from the `cargo.js` built next to it
+ * its cargo per request, from the `cargo.mjs` built next to it
  */
 const builtServingCargo = (appDir: string) => {
   const manifest = readJsonSync<AppManifest>(path.join(appDir, FILES.manifest))
@@ -281,8 +300,15 @@ const builtRouteWarnings = (appDir: string) => {
   return [...routeWarnings(manifest), ...initialWarnings(manifest)]
 }
 
-/** A `cargo.js` left in an app dir a build with `build` cargo writes again (its release keeps a copy) */
-const removeStaleCargo = (appDir: string) => fsp.rm(path.join(appDir, `${FILES.cargo}.js`), { force: true })
+/**
+ * The app's built cargo after its build: `cargo.mjs` for runtime and inline cargo, none for `build` cargo. The dir's
+ * built cargo goes first (either name: a `cargo.js` an earlier mariner-fe wrote too), so it has one at most, the
+ * build's (the release that was live keeps its own copy)
+ */
+const replaceBuiltCargo = async (project: MarinerProject, appDir: string, customLogger: Logger | undefined) => {
+  await removeBuiltCargo(appDir)
+  if (builtServingCargo(appDir)) await buildCargo(project, appDir, customLogger)
+}
 
 /** The Vite logger of a cargo build (runtime, inline): its lines are its app's */
 const cargoLogger = (app: string, log: (level: BuildLogLevel, message: string) => void): Logger =>
@@ -318,16 +344,18 @@ const buildSharedFleet = async (
   let reports: AppBuildReport[]
   let failure: string | undefined
   try {
+    // A chunk of its own: the build worker (isolated apps) never loads the fleet build or its utilities
+    const { buildFleet } = await import('./fleet')
     await buildFleet(context.options, group, {
       customLogger,
       onCargo: (run) => {
         if (run.error !== undefined) warn(cargoWarning(run.ms, run.error), run.app)
       },
+      onWarning: ({ app, message }) => warn({ code: 'ssr-cargo', message }, app),
     })
     for (const project of group.projects) {
       const appDir = path.join(context.distRoot, project.mariner!)
-      if (builtServingCargo(appDir)) await buildCargo(project, appDir, customLogger)
-      else await removeStaleCargo(appDir)
+      await replaceBuiltCargo(project, appDir, customLogger)
       appWarnings.get(project.mariner!)!.push(...builtRouteWarnings(appDir))
     }
     const ms = since(started)
@@ -675,7 +703,7 @@ const writeMap = async (context: BuildContext) => {
  * shared dependencies (skipped when an app failed: the dist dir keeps the last ones), the link step over
  * the whole dist dir (always: apps built now must link to what the dir has), and with `--import-map` the
  * import map (skipped when anything failed). An app with runtime or inline cargo (its `cargo.mode`, else
- * `--cargo`) gets its `cargo.js` built with it, for `sail serve`. An app that fails does not stop the others.
+ * `--cargo`) gets its `cargo.mjs` built with it, for `sail serve`. An app that fails does not stop the others.
  * Reports its progress to `onEvent` (without it, Vite's lines are printed) and resolves with the report,
  * `ok: false` when anything failed.
  */

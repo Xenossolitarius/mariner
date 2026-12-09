@@ -45,6 +45,12 @@ export type DevServerOptions = ServerOptions & {
    */
   types?: boolean
   /**
+   * Server rendering in the preview pages (experimental): the islands of apps built with `ssr: true` hold the app's
+   * server HTML when the page arrives, and hydrate. Default on (`sail dev --no-ssr`, `SAIL_SSR=0`: off); a page's
+   * `?ssr=0`/`?ssr=1` overrides it
+   */
+  ssr?: boolean
+  /**
    * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
    * requests, cargo runs, cross-app reloads, shared dependency builds and type generations, each with its
    * source (app, fleet, `_shared`, `mariner`). Without it, Vite logs as it does by default.

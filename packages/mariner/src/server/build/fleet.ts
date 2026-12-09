@@ -2,12 +2,14 @@ import path from 'node:path'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { appCargoMode, type CargoMode } from '../../config/cargo'
+import { rendersOnServer } from '../../config/ssr'
+import type { MarinerProject } from '../../setup'
 import { MARINER_ENV_PREFIX } from '../../constants'
 import { loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { normalizePublicUrl } from '../import-map/import-map'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
-import { type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
+import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
 import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-navigators'
 import { type BuildServerOptions, navigatorNames } from '../options'
@@ -26,6 +28,8 @@ export type FleetBuildHooks = {
   customLogger?: Logger
   /** Each app's cargo run (a failure here instead of a warning of the plugin) */
   onCargo?: (run: CargoRun) => void
+  /** An `ssr` app's server build's finding (`ssr-cargo`) */
+  onWarning?: (warning: { app: string; message: string }) => void
 }
 
 /**
@@ -40,11 +44,14 @@ export const buildFleet = async (
   // Each app's config, and the cargo mode it sets (else the build's)
   const configs = []
   const cargo: Record<string, CargoMode> = {}
+  // Server rendering (experimental): the apps with `ssr: true`
+  const rendered: MarinerProject[] = []
   for (const project of group.projects) {
     const config = (await loadMarinerConfigFile(options.env, project.root))?.config
     if (!config) continue
     configs.push(config)
     cargo[project.mariner!] = appCargoMode(config.cargo, options.cargo)
+    if (rendersOnServer(config)) rendered.push(project)
   }
   const postcssDir = findPostcssConfigDir(group.projects)
 
@@ -65,6 +72,29 @@ export const buildFleet = async (
   // Each app's history modules of Helm, and its routes and links (by its root)
   const helm = helmModules(group.projects)
 
+  // Each `ssr` app's server module, a build of its own as an isolated app's, first (an app it fails fails the fleet
+  // before its live files change); the cargo runs are the fleet build's too. The fleet's assets are in chunks/
+  const runs = new Map<string, CargoResult>()
+  const serverModules: Record<string, string> = {}
+  for (const project of rendered) {
+    // Loaded only for a fleet with an `ssr` app
+    const { buildServerModule } = await import('./server-module')
+    serverModules[project.mariner!] = await buildServerModule({
+      options,
+      project,
+      cargo: cargo[project.mariner!],
+      runs,
+      fleet: group.projects,
+      customLogger: hooks.customLogger,
+      onRun: hooks.onCargo,
+      onWarning: hooks.onWarning,
+    })
+  }
+  const css =
+    rendered.length > 0
+      ? (await import('../plugins/css-file')).cssFiles(Object.keys(serverModules), (app) => `${app}/`)
+      : undefined
+
   await build({
     appType: 'custom',
     // With a logger of its own, Rolldown's reporter must not print past it (see QUIET_REPORTER in build.ts)
@@ -76,7 +106,7 @@ export const buildFleet = async (
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
       ...mergeFleetPlugins(configs),
-      cssInjectedByJs(CSS_INJECTION),
+      ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       helm,
       shared,
       resolveVirtualNavigatorsFleet({
@@ -85,7 +115,11 @@ export const buildFleet = async (
         rootBase: options.rootBase,
       }),
       resolveFleetPublicAssets(group.projects),
-      resolveCargo({ ...appsInBuild, onRun: hooks.onCargo }),
+      resolveCargo({
+        ...appsInBuild,
+        onRun: hooks.onCargo,
+        ...(css && { rendered: Object.keys(serverModules), runs }),
+      }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),
       lighthouse,
@@ -95,6 +129,7 @@ export const buildFleet = async (
         lighthouseUsage: lighthouse.usage,
         helmUsage: helm.usage,
         links: options.importMap ? 'pointer' : 'pinned',
+        ...(css && { serverModules, cssFiles: css.api }),
       }),
     ],
     build: {

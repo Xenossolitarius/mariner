@@ -1,0 +1,59 @@
+{
+  "name": "mariner-fe/laravel",
+  "description": "Server-rendered Mariner islands in Laravel pages: one call to Mariner's render service per page view",
+  "type": "library",
+  "license": "MIT",
+  "keywords": [
+    "mariner",
+    "microfrontends",
+    "islands",
+    "server rendering",
+    "laravel"
+  ],
+  "homepage": "https://xenossolitarius.github.io/mariner/guide/laravel",
+  "require": {
+    "php": "^8.3",
+    "guzzlehttp/guzzle": "^7.8",
+    "illuminate/contracts": "^12.0|^13.0",
+    "illuminate/cookie": "^12.0|^13.0",
+    "illuminate/http": "^12.0|^13.0",
+    "illuminate/log": "^12.0|^13.0",
+    "illuminate/routing": "^12.0|^13.0",
+    "illuminate/support": "^12.0|^13.0",
+    "illuminate/view": "^12.0|^13.0"
+  },
+  "require-dev": {
+    "orchestra/testbench": "^10.0|^11.0",
+    "phpunit/phpunit": "^11.5|^12.0",
+    "squizlabs/php_codesniffer": "^4.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "Mariner\\Laravel\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Mariner\\Laravel\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Mariner\\Laravel\\MarinerServiceProvider"
+      ],
+      "aliases": {
+        "Mariner": "Mariner\\Laravel\\Facades\\Mariner"
+      }
+    }
+  },
+  "scripts": {
+    "test": "phpunit",
+    "lint": "phpcs"
+  },
+  "config": {
+    "sort-packages": true
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
+}
