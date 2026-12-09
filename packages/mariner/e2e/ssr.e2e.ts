@@ -405,3 +405,119 @@ test.describe('server rendering — calls per microfrontend', () => {
     }
   })
 })
+
+test.describe('server rendering — a plain JavaScript app (no framework)', () => {
+  test("hydrates its own HTML: the server's nodes wired, not rendered again; its embedded cargo; escaped", async ({
+    page,
+    request,
+  }) => {
+    const plainRuns = async () =>
+      ((await (await request.get(`${PAGES}/runs`)).json()) as { 'plain-ssr': number })['plain-ssr']
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const before = await plainRuns()
+    await page.goto(`${PAGES}/plain`)
+    await mounted(page)
+
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'plain-1', hydrated: true },
+        { island: 'plain-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    // The nodes the server sent are the ones the app runs on
+    const kept = () =>
+      page.evaluate(() => {
+        const marked = (window as unknown as { serverNodes: Record<string, Element> }).serverNodes
+        return Object.entries(marked).map(
+          ([id, node]) => node.isConnected && document.getElementById(id)!.firstElementChild === node,
+        )
+      })
+    expect(await kept()).toEqual([true, true])
+
+    // escapeHtml: the title is text, not markup
+    await expect(page.locator('#plain-1 h2')).toHaveText('One <b> & "x"')
+    await expect(page.locator('#plain-1 h2 b')).toHaveCount(0)
+    // One cargo run for the page view, embedded once, read by both islands: no cargo-data.js
+    expect(await plainRuns()).toBe(before + 1)
+    const cargo = (await embeddedCargo(page, 'plain-ssr')) as { note: string; run: number }
+    expect(cargo).toEqual({ note: 'plain <cargo> & co', run: before + 1 })
+    await expect(page.locator('.plain-ssr .note')).toHaveText([
+      `plain <cargo> & co run ${cargo.run}`,
+      `plain <cargo> & co run ${cargo.run}`,
+    ])
+    expect(cargoData).toEqual([])
+    // Its release's module, pinned; its CSS file linked
+    expect(requested.filter((url) => /\/plain-ssr\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    await expect(page.locator('#plain-1')).toHaveAttribute(
+      'src',
+      `${BASE}/plain-ssr/${releaseEntry('plain-ssr', 'v1')}`,
+    )
+    await expect(page.locator('#plain-1 section')).toHaveCSS('color', 'rgb(7, 8, 9)')
+
+    // Interactive, each island its own count; new props update the title and keep the count and the nodes
+    await page.locator('#plain-1 button').click()
+    await page.locator('#plain-1 button').click()
+    await expect(page.locator('#plain-1 button')).toHaveText('count 2')
+    await expect(page.locator('#plain-2 button')).toHaveText('count 0')
+    await page.locator('#plain-1').evaluate((island) => island.setAttribute('props', '{"title":"Renamed"}'))
+    await expect(page.locator('#plain-1 h2')).toHaveText('Renamed')
+    await expect(page.locator('#plain-1 button')).toHaveText('count 2')
+    expect(await kept()).toEqual([true, true])
+    expect(await events(page)).toHaveLength(2)
+  })
+})
+
+test.describe("server rendering — a call's cargo", () => {
+  test("the call's cargo in place of a run: a page app and a runtime app hydrate with it, a build app refuses it", async ({
+    page,
+    request,
+  }) => {
+    const runs = async () => (await (await request.get(`${PAGES}/runs`)).json()) as Record<string, number>
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const before = await runs()
+    const response = await page.goto(`${PAGES}/cargo`)
+    await mounted(page, 3)
+
+    // The call's values, embedded (the page's own script, escaped): no run, no cargo-data.js
+    expect(await embeddedCargo(page, 'page-ssr')).toEqual({ user: 'Ada <from the call>' })
+    expect(await embeddedCargo(page, 'vue-shop')).toEqual({ greeting: 'call cargo', run: 0 })
+    const after = await runs()
+    expect(after['vue-shop']).toBe(before['vue-shop'])
+    // page-ssr's cargo.js is sail dev's sample: never built, never run
+    expect(after['page-ssr']).toBe(0)
+    expect(requested.filter((url) => /cargo-data\.js/.test(url))).toEqual([])
+    expect(response!.headers()['cache-control']).toBe('no-store')
+
+    // Hydrated with no error: the server's nodes, the browser reading the same value
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'page', hydrated: true },
+        { island: 'shop', hydrated: true },
+        { island: 'built', hydrated: undefined },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    await expect(page.locator('#page .who')).toHaveText('Ada <from the call>')
+    await expect(page.locator('#page .who')).toHaveAttribute('data-browser', 'Ada <from the call>')
+    await expect(page.locator('#shop .greeting')).toHaveText('call cargo C')
+    await expect(page.locator('#shop .run')).toHaveText('run 0')
+
+    // Build cargo is in its code: the call's is refused, named; nothing embedded; it mounts with its own data
+    const [call] = await renderCalls(page)
+    expect(call.islands[2].error).toMatch(/^build-ssr cannot take the call's cargo: its cargo is built into its code/)
+    expect(call.islands[2].attributes).toEqual({ src: `${BASE}/build-ssr/${releaseEntry('build-ssr', 'v1')}` })
+    expect(await page.locator('script[data-mariner="cargo"][data-app="build-ssr"]').count()).toBe(0)
+    await expect(page.locator('#built .who')).toHaveText('built in')
+    await expect(page.locator('#built .who')).toHaveAttribute('data-browser', 'built in')
+  })
+})

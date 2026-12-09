@@ -1,0 +1,23 @@
+# `composer preview`: a Laravel page (Orchestra Testbench's workbench, no app of its own) rendering the playground's
+# ssr fleet through `sail dev`'s render endpoint, buoy's cargo given by Laravel with Mariner::cargo(). Start `sail dev`
+# on port 3100 first (workbench/README.md); for another port, change the two URLs below
+laravel: '@testbench'
+
+providers:
+  - Mariner\Laravel\MarinerServiceProvider
+
+env:
+  - APP_KEY="base64:54XoQqwvhAJECEXv+nS7xC33d0+lA2UbIcnvVWFASRg="
+  - APP_DEBUG=true
+  - SESSION_DRIVER=array
+  - CACHE_STORE=array
+  - MARINER_RENDER_URL=http://localhost:3100/_mariner/render
+  - MARINER_PREVIEW_DEV=http://localhost:3100
+  # A dev server's first render of an app can take seconds
+  - MARINER_RENDER_TIMEOUT=10
+
+workbench:
+  start: '/'
+  discovers:
+    web: true
+    views: true

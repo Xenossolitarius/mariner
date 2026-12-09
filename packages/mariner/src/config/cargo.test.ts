@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { appCargoMode, cargoConfigProblem, cargoModeOf, CARGO_MODES, isCargoMode } from './cargo'
+import { appCargoMode, cargoConfigProblem, cargoModeOf, CARGO_MODES, isCargoMode, takesCallCargo } from './cargo'
 
 describe('cargo modes', () => {
-  it('are build (the default), runtime and inline', () => {
-    expect(CARGO_MODES).toEqual(['build', 'runtime', 'inline'])
+  it('are build (the default), runtime, inline and page', () => {
+    expect(CARGO_MODES).toEqual(['build', 'runtime', 'inline', 'page'])
     expect(isCargoMode('inline')).toBe(true)
+    expect(isCargoMode('page')).toBe(true)
     expect(isCargoMode('ssr')).toBe(false)
     expect(isCargoMode(undefined)).toBe(false)
   })
@@ -22,7 +23,9 @@ describe('cargo modes', () => {
     expect(cargoConfigProblem({ mode: 'runtime' })).toBeUndefined()
     expect(cargoConfigProblem('inline')).toBe(`cargo must be an object such as { mode: 'inline' }, got "inline"`)
     expect(cargoConfigProblem(null)).toContain('cargo must be an object')
-    expect(cargoConfigProblem({ mode: 'ssr' })).toBe('cargo.mode must be one of build, runtime, inline, got "ssr"')
+    expect(cargoConfigProblem({ mode: 'ssr' })).toBe(
+      'cargo.mode must be one of build, runtime, inline, page, got "ssr"',
+    )
     expect(() => appCargoMode({ mode: 'ssr' }, 'build')).toThrow(TypeError)
   })
 
@@ -32,5 +35,14 @@ describe('cargo modes', () => {
     expect(cargoModeOf({ app1: 'runtime' }, 'app2')).toBe('build')
     expect(cargoModeOf(undefined, 'app1')).toBe('build')
     expect(cargoModeOf({ app1: 'runtime' }, null)).toBe('build')
+  })
+
+  it("takes a render call's cargo where the app's code reads the page view's: runtime, inline, page", () => {
+    expect(takesCallCargo('runtime')).toBe(true)
+    expect(takesCallCargo('inline')).toBe(true)
+    expect(takesCallCargo('page')).toBe(true)
+    expect(takesCallCargo('build')).toBe(false)
+    expect(takesCallCargo(null)).toBe(false)
+    expect(takesCallCargo(undefined)).toBe(false)
   })
 })

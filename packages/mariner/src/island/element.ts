@@ -759,15 +759,22 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
  * closed: it begins the islands before it that wait for the end of the document (their children are complete), moves
  * the head part into `document.head` (the Lighthouse state handed to the page's Lighthouse when one runs: else it reads
  * it when installed), and once the stylesheets loaded (or failed) gives each island its attributes and HTML (keeping its
- * JSON scripts, its props) and removes its `stream`: it begins at once, hydrating that HTML. No inline script: nothing
- * for a CSP or Trusted Types
+ * JSON scripts, its props) and removes its `stream`: it begins at once, hydrating that HTML. A bare one (a page streamed
+ * in order: after each island) begins the islands before it and removes itself. Written `hidden`, so it is no box in
+ * any layout before the runtime runs or without JavaScript. No inline script: nothing for a CSP or Trusted Types
  */
 class MarinerSwap extends ElementBase {
   connectedCallback() {
     // Before it in the document, not around it: complete
     for (const [island, begin] of waiting) if ((island.compareDocumentPosition(this) & 21) === 4) begin()
     const result = this.previousElementSibling
-    if (!(result instanceof HTMLTemplateElement)) return
+    if (!(result instanceof HTMLTemplateElement)) {
+      // A bare marker (a page streamed in order, after an island): its work done, it leaves the page, so no layout
+      // counts it. A microtask later: an island a runtime loading late upgrades right after it (`defineIsland`) still
+      // sees that the parser has passed it
+      queueMicrotask(() => this.remove())
+      return
+    }
     const islands: [HTMLTemplateElement, Element][] = []
     const loads: Promise<unknown>[] = []
     for (const part of [...result.content.children]) {

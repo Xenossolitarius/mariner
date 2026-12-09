@@ -39,6 +39,8 @@ const APPS: (Pick<CreateAnswers, 'name' | 'framework' | 'language'> & Partial<Cr
   // sail create --ssr (server rendering, experimental): a server module too, rendered below
   { name: 'vue-ssr', framework: 'vue', language: 'ts', cargo: true, ssr: true },
   { name: 'react-ssr', framework: 'react', language: 'js', cargo: true, ssr: true },
+  // A plain one: its own render (HTML as a string, escaped) and hydrate
+  { name: 'vanilla-ssr', framework: 'vanilla', language: 'ts', cargo: true, ssr: true },
 ]
 
 const gitStatus = () =>
@@ -146,7 +148,7 @@ describe('sail create, built', () => {
   })
 
   it('bakes the cargo into the apps that have one', () => {
-    for (const name of ['vue-ts', 'react-ts', 'vanilla-js', 'vue-ssr', 'react-ssr']) {
+    for (const name of ['vue-ts', 'react-ts', 'vanilla-js', 'vue-ssr', 'react-ssr', 'vanilla-ssr']) {
       const app = report.apps.find((one) => one.name === name)!
       const files = fs.readdirSync(path.join(workspace, 'dist', name), { recursive: true }) as string[]
       const code = files
@@ -159,7 +161,7 @@ describe('sail create, built', () => {
   })
 
   it('--ssr: builds a server module, which renders the app with its cargo (the renderer of the built package)', () => {
-    for (const name of ['vue-ssr', 'react-ssr']) {
+    for (const name of ['vue-ssr', 'react-ssr', 'vanilla-ssr']) {
       const app = report.apps.find((one) => one.name === name)!
       expect(app.server?.file, name).toMatch(/^server-[\w-]{8}\.mjs$/)
       expect(fs.existsSync(path.join(workspace, 'dist', name, app.server!.file)), name).toBe(true)
@@ -173,7 +175,11 @@ describe('sail create, built', () => {
 const { createMarinerRenderer } = await import(server)
 const renderer = createMarinerRenderer({ dist })
 const result = await renderer.renderIslands({
-  islands: [{ app: 'vue-ssr', props: { title: 'Vue here' } }, { app: 'react-ssr', props: { title: 'React here' } }],
+  islands: [
+    { app: 'vue-ssr', props: { title: 'Vue here' } },
+    { app: 'react-ssr', props: { title: 'React here' } },
+    { app: 'vanilla-ssr', props: { title: 'Plain <here> & "now"' } },
+  ],
 })
 await renderer.close()
 process.stdout.write(JSON.stringify(result))
@@ -191,6 +197,7 @@ process.stdout.write(JSON.stringify(result))
     for (const [island, title] of [
       [result.islands[0], 'Vue here'],
       [result.islands[1], 'React here'],
+      [result.islands[2], 'Plain &lt;here&gt; &amp; &quot;now&quot;'],
     ] as const) {
       expect(island.error, island.app).toBeUndefined()
       expect(island.html, island.app).toContain(title)
@@ -198,6 +205,10 @@ process.stdout.write(JSON.stringify(result))
       expect(island.html, island.app).toMatch(/count is (?:<!-- -->)?0/)
       expect(island.attributes, island.app).toMatchObject({ ssr: '' })
     }
+    // The plain app's own HTML, as its template writes it: escaped by escapeHtml, the button the browser wires
+    expect(result.islands[2].html).toMatch(
+      /^<section class="vanilla-ssr"><h1>Plain &lt;here&gt; &amp; &quot;now&quot;<\/h1><p>Hello from the server at [^<]+<\/p><button type="button">count is 0<\/button><\/section>$/,
+    )
   })
 
   it('leaves the repository as it was', () => {

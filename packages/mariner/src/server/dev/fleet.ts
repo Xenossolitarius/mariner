@@ -13,7 +13,7 @@ import { mergeShared } from '../shared/packages'
 import { findCommonRoot } from '../utils/common-root'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { urlBase } from '../utils/paths'
-import { getServerUrl, type AppRoute } from './dev'
+import { devCargoModes, getServerUrl, type AppRoute } from './dev'
 import { usesReactRefresh } from './dev-client'
 import { createDevLogger, fleetSource } from './logger'
 
@@ -51,6 +51,7 @@ export const createFleetNavServers = async (
   const render = ssr.length > 0 ? await import('./render-plugins') : undefined
   const cargo = resolveCargo({
     projects: group.projects,
+    cargo: devCargoModes(group.projects),
     onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
     ...(ssr.length > 0 && { rendered: ssr.map((project) => project.mariner!) }),
   })

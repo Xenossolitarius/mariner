@@ -15,8 +15,9 @@ import type { ReleaseRecord } from '../server/releases/types'
 // Server rendering (experimental, step 2: the server build and the CSS file) through the built CLI (`pnpm build`
 // first), in a workspace of its own in a temp dir (the package, Vue, React, React DOM and their Vite plugins linked
 // in): vue-shop (`ssr`, runtime cargo, an image, scoped CSS, shared Vue, sourcemaps, a top-level useCargo()),
-// vue-build (`ssr`, build cargo, no CSS), react-app (`ssr`, inline cargo, Suspense, useId, CSS), plain-app (no
-// `ssr`), lh-app (`ssr`, React, a Lighthouse beacon it bumps while rendering), routes-app (`ssr`, React, a Helm
+// vue-build (`ssr`, build cargo, no CSS), react-app (`ssr`, inline cargo, Suspense, useId, CSS), plain-ssr (`ssr`, no
+// framework: its own render with escapeHtml and hydrate, runtime cargo, CSS), page-ssr (`ssr`, no framework, cargo
+// mode page and no cargo.ts: the render call gives its cargo), plain-app (no `ssr`), lh-app (`ssr`, React, a Lighthouse beacon it bumps while rendering), routes-app (`ssr`, React, a Helm
 // `defineRoutes` table with a loader, `useHelm`), vr-app (`ssr`, Vue, a router on Helm's history and a pinia at module
 // scope, a guard redirecting, a store its islands add to), rr-app (`ssr`, React, `createHelmRouter` at module scope
 // with a loader, a redirect and a link), nav-app (`ssr`, importing another app: its build fails), and the shared fleet duo (fleet-ssr with `ssr`, an image and scoped CSS; fleet-plain without).
@@ -30,8 +31,8 @@ const repoRoot = path.resolve(pkgDir, '../..')
 const cli = path.join(pkgDir, 'bin/index.mjs')
 const ROOT_BASE = 'cdn'
 const ORIGIN = 'https://mariner.example'
-const SSR_APPS = ['vue-shop', 'vue-build', 'react-app']
-const ISOLATED = [...SSR_APPS, 'plain-app', 'lh-app', 'routes-app', 'vr-app', 'rr-app']
+const SSR_APPS = ['vue-shop', 'vue-build', 'react-app', 'plain-ssr']
+const ISOLATED = [...SSR_APPS, 'page-ssr', 'plain-app', 'lh-app', 'routes-app', 'vr-app', 'rr-app']
 
 let workspace: string
 let report: BuildReport
@@ -234,6 +235,96 @@ export default App
   )
   write('react-app/style.css', '.react-box { color: rgb(4, 5, 6); }\n')
   write('react-app/cargo.ts', "export const cargo = () => ({ greeting: 'inline cargo' })\n")
+
+  // No framework: the HTML a string, every value escaped; hydrate wires the server's nodes
+  write(
+    'plain-ssr/mariner.config.js',
+    "export default { mariner: 'plain-ssr', ssr: true, cargo: { mode: 'runtime' } }\n",
+  )
+  write(
+    'plain-ssr/navigator.js',
+    `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
+import './plain.css'
+const html = (props) => {
+  const cargo = useCargo()
+  return \`<p class="plain-ssr"><b>\${escapeHtml(props.title)}</b> \${escapeHtml(cargo?.note ?? 'no cargo')}</p>\`
+}
+const attach = (element) => {
+  const title = element.querySelector('b')
+  return { update: (next) => { title.textContent = next.title }, unmount: () => element.replaceChildren() }
+}
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    const paragraph = document.createElement('p')
+    paragraph.className = 'plain-ssr'
+    paragraph.append(document.createElement('b'), \` \${useCargo()?.note ?? 'no cargo'}\`)
+    element.replaceChildren(paragraph)
+    const app = attach(element)
+    app.update(props)
+    return app
+  },
+  render: async (props = {}) => ({ html: html(props) }),
+  hydrate: (target) => attach(resolveTarget(target)),
+})
+`,
+  )
+  write('plain-ssr/plain.css', '.plain-ssr { color: rgb(2, 4, 6); }\n')
+  write('plain-ssr/cargo.js', "export const cargo = () => ({ note: '<runtime & cargo>' })\n")
+  // plain-ssr through the built renderer: its cargo run, the head part, the pinned src
+  write(
+    'plain.mjs',
+    `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const renderer = createMarinerRenderer({ dist, rootBase: '${ROOT_BASE}', origin: '${ORIGIN}' })
+const result = await renderer.renderIslands({ islands: [{ app: 'plain-ssr', props: { title: 'A <b> & "c"' }, id: 'p1' }] })
+await renderer.close()
+process.stdout.write(JSON.stringify(result))
+`,
+  )
+
+  // Cargo from the page: no cargo.ts, the render call's value (else null), the browser reading only the embedded script
+  write('page-ssr/mariner.config.js', "export default { mariner: 'page-ssr', ssr: true, cargo: { mode: 'page' } }\n")
+  write(
+    'page-ssr/navigator.js',
+    `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
+const user = () => useCargo()?.user ?? 'no cargo'
+export const navigator = defineNavigator({
+  mount(target) {
+    const element = resolveTarget(target)
+    element.textContent = user()
+    return { update() {}, unmount: () => element.replaceChildren() }
+  },
+  render: async () => ({ html: \`<p class="page-ssr">\${escapeHtml(user())}</p>\` }),
+  hydrate: () => ({ update() {}, unmount() {} }),
+})
+`,
+  )
+  // page-ssr, plain-ssr (runtime) and vue-build (build) given cargo by the call, then page-ssr given none
+  write(
+    'page.mjs',
+    `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const runs = []
+const renderer = createMarinerRenderer({
+  dist,
+  rootBase: '${ROOT_BASE}',
+  origin: '${ORIGIN}',
+  onCargoRun: (app) => runs.push(app),
+})
+const given = await renderer.renderIslands({
+  islands: [
+    { app: 'page-ssr', id: 'g1' },
+    { app: 'plain-ssr', props: { title: 'T' }, id: 'g2' },
+    { app: 'vue-build', id: 'g3' },
+  ],
+  cargo: { 'page-ssr': { user: 'Ada <3' }, 'plain-ssr': { note: 'sent' }, 'vue-build': { items: ['x'] }, other: 1 },
+})
+const none = await renderer.renderIslands({ islands: [{ app: 'page-ssr', id: 'n1' }] })
+await renderer.close()
+process.stdout.write(JSON.stringify({ given, none, runs }))
+`,
+  )
 
   write('plain-app/mariner.config.js', "export default { mariner: 'plain-app' }\n")
   write(
@@ -837,6 +928,108 @@ describe('cargo', () => {
     }
     expect(rendered['react-app'].inside.html).toContain('react from the page')
     expect(rendered['react-app'].outside.html).toContain('no cargo')
+  })
+})
+
+describe('a plain JavaScript app (no framework)', () => {
+  it("renders its own HTML with escapeHtml under the page view's cargo, null outside one", () => {
+    const rendered = render([{ app: 'plain-ssr', props: { title: 'T <1>' }, cargo: { note: 'from <the> page' } }])
+    expect(rendered['plain-ssr'].inside.html).toBe('<p class="plain-ssr"><b>T &lt;1&gt;</b> from &lt;the&gt; page</p>')
+    expect(rendered['plain-ssr'].outside.html).toBe('<p class="plain-ssr"><b>T &lt;1&gt;</b> no cargo</p>')
+    // Its CSS a file too, the browser reading the embedded cargo first, as a framework's app
+    const css = manifestOf('plain-ssr').ssr!.css
+    expect(css).toEqual([expect.stringMatching(/^style-[\w-]{8}\.css$/)])
+    expect(read(`plain-ssr/${css[0]}`)).toContain('.plain-ssr')
+    expect(browserCode('plain-ssr')).toContain('[data-app="plain-ssr"]')
+    expect(browserCode('plain-ssr')).toContain('link[data-mariner-css="plain-ssr"]')
+  })
+
+  it('renders through the render service: its cargo run, embedded with the stylesheet, the island pinned and ssr', () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(workspace, 'plain.mjs'),
+        pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href,
+        path.join(workspace, 'dist'),
+      ],
+      { cwd: workspace, encoding: 'utf-8', timeout: 60_000, env: ENV },
+    )
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+    const view = JSON.parse(result.stdout) as RenderIslandsResult
+    const [island] = view.islands
+    expect(island.error).toBeUndefined()
+    expect(island.html).toBe(
+      '<p class="plain-ssr"><b>A &lt;b&gt; &amp; &quot;c&quot;</b> &lt;runtime &amp; cargo&gt;</p>',
+    )
+    expect(island.attributes).toEqual({
+      src: `${ORIGIN}/${ROOT_BASE}/plain-ssr/${recordOf('plain-ssr', 'v1').manifest.entry}`,
+      ssr: '',
+    })
+    expect(view.head).toContain(
+      `<link rel="stylesheet" href="${ORIGIN}/${ROOT_BASE}/plain-ssr/${manifestOf('plain-ssr').ssr!.css[0]}" data-mariner-css="plain-ssr">`,
+    )
+    expect(view.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="plain-ssr">{"note":"\\u003cruntime & cargo>"}</script>',
+    )
+    expect(view.cacheControl).toBe('no-store')
+  })
+})
+
+describe("a call's cargo (cargo mode page)", () => {
+  it('builds a page app with no cargo.ts: no cargo.mjs, its browser code reading only the embedded script', () => {
+    expect(manifestOf('page-ssr')).toMatchObject({ cargo: 'page', ssr: { server: expect.any(String) } })
+    expect(fs.readdirSync(path.join(dist(), 'page-ssr')).filter((file) => /^cargo\./.test(file))).toEqual([])
+    expect(recordOf('page-ssr', 'v1').manifest.cargo).toBe('page')
+    const code = browserCode('page-ssr')
+    expect(code).toContain('[data-app="page-ssr"]')
+    expect(code).not.toContain('cargo-data.js')
+    expect(code).not.toContain('__MARINER_CARGO__')
+    // No cargo run outside a page view: null on the server
+    expect(render([{ app: 'page-ssr', props: {} }])['page-ssr'].outside.html).toBe('<p class="page-ssr">no cargo</p>')
+  })
+
+  it("renders with the call's value: embedded, carried, no run; a build app refused; null without one", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(workspace, 'page.mjs'),
+        pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href,
+        path.join(workspace, 'dist'),
+      ],
+      { cwd: workspace, encoding: 'utf-8', timeout: 60_000, env: ENV },
+    )
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+    const { given, none, runs } = JSON.parse(result.stdout) as {
+      given: RenderIslandsResult
+      none: RenderIslandsResult
+      runs: string[]
+    }
+    // No run at all: the page app has none, the runtime app took the call's value
+    expect(runs).toEqual([])
+    const [page, plain, built] = given.islands
+    expect(page.html).toBe('<p class="page-ssr">Ada &lt;3</p>')
+    expect(page.attributes).toEqual({
+      src: `${ORIGIN}/${ROOT_BASE}/page-ssr/${recordOf('page-ssr', 'v1').manifest.entry}`,
+      ssr: '',
+    })
+    expect(plain.html).toBe('<p class="plain-ssr"><b>T</b> sent</p>')
+    expect(given.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="page-ssr">{"user":"Ada \\u003c3"}</script>',
+    )
+    expect(given.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="plain-ssr">{"note":"sent"}</script>',
+    )
+    // Build cargo is in the code: the call's cannot replace it
+    expect(built.html).toBeUndefined()
+    expect(built.error).toMatch(/^vue-build cannot take the call's cargo: its cargo is built into its code/)
+    expect(built.attributes.src).toBe(`${ORIGIN}/${ROOT_BASE}/vue-build/${recordOf('vue-build', 'v1').manifest.entry}`)
+    expect(given.head).not.toContain('data-app="vue-build"')
+    expect(given.head).not.toContain('data-app="other"')
+    expect(given.cacheControl).toBe('no-store')
+    // No value: null, nothing embedded, nothing per request
+    expect(none.islands[0].html).toBe('<p class="page-ssr">no cargo</p>')
+    expect(none.head).not.toContain('data-mariner="cargo"')
+    expect(none.cacheControl).toBe('no-cache')
   })
 })
 

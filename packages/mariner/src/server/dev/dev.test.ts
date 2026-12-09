@@ -4,7 +4,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { getHmrPortBase } from './defaults'
-import { createHandler, createNavServer, createDevServer, getServerUrl, mountsNavigator, type AppRoute } from './dev'
+import {
+  createHandler,
+  createNavServer,
+  createDevServer,
+  devCargoMode,
+  devCargoModes,
+  getServerUrl,
+  mountsNavigator,
+  type AppRoute,
+} from './dev'
 import type { DevServerOptions } from '../options'
 import type { MarinerProject } from '../../setup'
 import { Readable } from 'node:stream'
@@ -719,6 +728,41 @@ function makeOptions(projects: MarinerProject[], overrides: Partial<DevServerOpt
     ...overrides,
   }
 }
+
+describe('devCargoMode', () => {
+  it("reads an app's cargo mode from its config: page with or without a cargo.ts, the others only with one", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-dev-cargo-'))
+    const app = (name: string, cargo: unknown, file: boolean) => {
+      const project = makeProject(name)
+      project.root = path.join(root, name)
+      fs.mkdirSync(project.root)
+      if (file) fs.writeFileSync(path.join(project.root, 'cargo.ts'), 'export default () => ({})')
+      project.configFile!.config = { ...project.configFile!.config, ...(cargo !== undefined && { cargo }) } as never
+      return project
+    }
+    try {
+      const page = app('page', { mode: 'page' }, false)
+      const sample = app('sample', { mode: 'page' }, true)
+      const runtime = app('runtime', { mode: 'runtime' }, true)
+      const plain = app('plain', undefined, true)
+      const none = app('none', { mode: 'inline' }, false)
+      const broken = app('broken', { mode: 'nope' }, true)
+
+      expect(devCargoMode(page)).toBe('page')
+      expect(devCargoMode(sample)).toBe('page')
+      expect(devCargoMode(runtime)).toBe('runtime')
+      // No config mode: build, as sail build without --cargo
+      expect(devCargoMode(plain)).toBe('build')
+      expect(devCargoMode(none)).toBeNull()
+      expect(devCargoMode(broken)).toBe('build')
+      expect(devCargoMode(undefined)).toBeNull()
+      // Only page apps are given to resolveCargo: the others run as build in dev
+      expect(devCargoModes([page, sample, runtime, plain, none])).toEqual({ page: 'page', sample: 'page' })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('createNavServer', () => {
   it('creates a Vite server in middleware mode and returns AppRoute', async () => {

@@ -403,6 +403,52 @@ test.describe('server rendering in sail dev — the render endpoint', () => {
     expect(runOf(third.islands[0].html)).toBe(runOf(first.islands[0].html) + 1)
   })
 
+  test("takes a call's cargo in place of a run, carries it in the context, refuses it for an app with no cargo", async ({
+    request,
+  }) => {
+    const ran = runOf((await renderCall(request, { islands: [{ app: 'vue-shop' }] })).islands[0].html)
+    const given = await renderCall(request, {
+      islands: [
+        { app: 'vue-shop', id: 'c-1', props: { name: 'Ada' } },
+        { app: 'vue-broken', id: 'c-2' },
+      ],
+      cargo: { 'vue-shop': { greeting: 'call cargo', run: 0 }, 'vue-broken': { any: 1 } },
+    })
+    const [shop, broken] = given.islands
+    expect(shop.html).toContain('call cargo Ada')
+    expect(runOf(shop.html)).toBe(0)
+    expect(given.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="vue-shop">{"greeting":"call cargo","run":0}</script>',
+    )
+    // vue-broken has no cargo.ts: the island mounts in the browser, nothing embedded
+    expect(broken).toMatchObject({ app: 'vue-broken', attributes: { src: `${DEV}/vue-broken/navigator.js` } })
+    expect(broken.error).toMatch(/^vue-broken cannot take the call's cargo: it has no cargo; /)
+    expect(broken.html).toBeUndefined()
+    expect(given.head).not.toContain('data-app="vue-broken"')
+    // The next call of the page view: the carried value, no run
+    const next = await renderCall(request, { islands: [{ app: 'vue-shop', id: 'c-3' }], context: given.context })
+    expect(next.islands[0].html).toContain('call cargo')
+
+    // Streamed: the same value in the app's line
+    const streamed = await request.post(RENDER, {
+      headers: { accept: 'application/x-ndjson' },
+      data: {
+        islands: [{ app: 'vue-shop', id: 'c-s', props: { name: 'Bo' } }],
+        cargo: { 'vue-shop': { greeting: 'streamed cargo', run: 0 } },
+      },
+    })
+    const line = (await streamed.text())
+      .split('\n')
+      .filter(Boolean)
+      .map((text) => JSON.parse(text) as { type: string; markup?: string })
+      .find((part) => part.type === 'app')!
+    expect(line.markup).toContain('streamed cargo Bo')
+    expect(line.markup).toContain('data-app="vue-shop">{"greeting":"streamed cargo","run":0}</script>')
+
+    // None of these ran the cargo: the next page view's run is the one after
+    expect(runOf((await renderCall(request, { islands: [{ app: 'vue-shop' }] })).islands[0].html)).toBe(ran + 1)
+  })
+
   test('answers as sail serve --render does: 405 for another method, 400 for a body it cannot take', async ({
     request,
   }) => {
@@ -472,7 +518,7 @@ test.describe('server rendering in sail dev — the render endpoint', () => {
     )
     expect(shop.markup).toContain('runtime cargo Ada')
     expect(shop.markup).not.toContain('data-mariner-css')
-    expect(shop.markup).toMatch(/<\/template><mariner-swap><\/mariner-swap>$/)
+    expect(shop.markup).toMatch(/<\/template><mariner-swap hidden><\/mariner-swap>$/)
     expect(lines.find((line) => line.app === 'react-app')!.markup).toContain('r-box-s-')
     const end = lines[2]
     expect(end).toMatchObject({ cacheControl: 'no-store', cookies: [] })

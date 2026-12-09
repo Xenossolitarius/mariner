@@ -1,4 +1,5 @@
 import { FILES } from '../../constants'
+import { takesCallCargo } from '../../config/cargo'
 import { CARGO_PAGE_PARAMETER, SERVER_MODULE_SOURCE } from '../../constants/render'
 import type { AnyProps, RenderContext, RenderResult } from '../../navigator/types'
 import type { AppManifest } from '../build/manifest'
@@ -23,8 +24,10 @@ import {
   type RenderIslandsInput,
   type RenderIslandsResult,
   requestOf,
+  sentCargo,
 } from './call'
 import {
+  CARGO_NOT_TAKEN,
   cssLink,
   describeError,
   embeddedCargo,
@@ -151,7 +154,7 @@ type AppPlan =
       /** The release (undefined: the dir has no release records: the live manifest's) */
       record?: ReleaseRecord
       manifest: AppManifest
-      /** Its cargo runs per request: its value goes in the head */
+      /** Its cargo is the page view's (a run per request, the call's, the context's): its value goes in the head */
       perRequest: boolean
       cargo: unknown
       /** Its head part was given by an earlier call of the page view */
@@ -330,16 +333,27 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const { app, record, manifest, file, info, fromContext, given } = one
         const served = current.apps.get(app)!
         const fail = (error: string): AppPlan => ({ app, ok: false, error, ms: elapsed() })
-        const perRequest = manifest.cargo === 'runtime' || manifest.cargo === 'inline'
-        // The page view's cargo: the value an earlier call embedded, else a run of the release's cargo
+        const mode = manifest.cargo
+        const sent = sentCargo(input, app)
+        // A call's cargo the app's code cannot read (`build`, no cargo): its islands fall back with their `src`, so
+        // the browser mounts them with the app's own data. No cargo run, no import
+        if (sent && !takesCallCargo(mode)) {
+          const module = { error: CARGO_NOT_TAKEN(app, mode) }
+          const refused = { manifest, perRequest: false, cargo: null, given, module, ms: elapsed() }
+          return { app, ok: true, ...(record && { record }), ...refused }
+        }
+        // The page view's cargo: the call's, else the value an earlier call embedded, else a run of the release's
+        // cargo (`page`: none, the page gives it or it is null)
         const carried =
           fromContext && previous && Object.hasOwn(previous.cargo, app) ? { value: previous.cargo[app] } : undefined
+        const value = sent ?? carried
+        const perRequest = mode === 'runtime' || mode === 'inline' || (mode === 'page' && value !== undefined)
         // Another release than the live one runs its own cargo (none kept: `null`, as `sail serve` gives it)
         const other = record && record.id !== served.live ? record : undefined
         const cargo = !perRequest
           ? Promise.resolve(null)
-          : carried
-            ? Promise.resolve(carried.value)
+          : value
+            ? Promise.resolve(value.value)
             : !other
               ? runCargo(app, liveCargoFile(current, app), true)
               : other.cargo
@@ -353,10 +367,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
           },
           (error: unknown) => ({ error: describeError(error) }),
         )
-        let value: unknown
+        let data: unknown
         let loaded: Awaited<typeof module>
         try {
-          ;[value, loaded] = await within(signal, Promise.all([cargo, module]))
+          ;[data, loaded] = await within(signal, Promise.all([cargo, module]))
         } catch (error) {
           // Past the timeout without its cargo: nothing for the page, the island renders in the browser
           return fail(describeError(error))
@@ -367,7 +381,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
           ...(record && { record }),
           manifest,
           perRequest,
-          cargo: value,
+          cargo: data,
           given,
           module: loaded,
           ms: elapsed(),

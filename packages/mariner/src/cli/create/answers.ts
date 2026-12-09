@@ -36,7 +36,7 @@ export type CreateAnswers = {
   shared: string[]
   /** A sample cargo file and its use */
   cargo: boolean
-  /** `ssr: true` in its mariner.config (server rendering, experimental): Vue and React only */
+  /** `ssr: true` in its mariner.config (server rendering, experimental): any framework (a plain one with `render`) */
   ssr: boolean
 }
 

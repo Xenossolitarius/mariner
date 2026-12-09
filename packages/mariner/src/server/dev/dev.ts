@@ -3,10 +3,12 @@ import http from 'node:http'
 import type https from 'node:https'
 import path from 'node:path'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
+import { type CargoMode, cargoConfigProblem, DEFAULT_CARGO_MODE } from '../../config/cargo'
 import { withoutSsrFlag } from '../../config/ssr'
 import { FILES, MARINER_DIR, MARINER_ENV_PREFIX, PREVIEW_DIR } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { loadMarinerConfigFile } from '../../setup/utils'
+import { hasCargo } from '../cargo'
 import { exportsNavigator } from '../generate-types/combine'
 import { readIslandRuntime } from '../island'
 import { resolveCargo, type ResolveCargoApi } from '../plugins/resolve-cargo'
@@ -83,6 +85,26 @@ export type AppRoute = {
 /** The app renders on the server in the preview pages: its config says `ssr: true` */
 export const rendersInDev = (project: MarinerProject | undefined) => project?.configFile?.config?.ssr === true
 
+/**
+ * How the app gets its cargo, as its build would: its config's `cargo.mode` (else `build`, as `sail build` without
+ * `--cargo`; an invalid one too), `null` for an app without a `cargo.ts`, unless it is a `page` app (the page gives it)
+ */
+export const devCargoMode = (project: MarinerProject | undefined): CargoMode | null => {
+  if (!project) return null
+  const cargo = project.configFile?.config?.cargo
+  const mode = cargoConfigProblem(cargo) ? DEFAULT_CARGO_MODE : (cargo?.mode ?? DEFAULT_CARGO_MODE)
+  return mode === 'page' || hasCargo(project.root) ? mode : null
+}
+
+/**
+ * The cargo modes `sail dev` gives `resolveCargo`: `page` for the apps whose config says so (their `useCargo()` reads
+ * the page's embedded cargo, else their sample's run), none for the others (dev runs every other cargo per page load)
+ */
+export const devCargoModes = (projects: MarinerProject[]) =>
+  Object.fromEntries(
+    projects.flatMap((project) => (devCargoMode(project) === 'page' ? [[project.mariner!, 'page' as const]] : [])),
+  )
+
 /** The Vite dev server of one isolated app, at `/{rootBase}/{app}/` */
 export const createNavServer = async (
   options: DevServerOptions,
@@ -100,6 +122,7 @@ export const createNavServer = async (
   const render = ssr ? await import('./render-plugins') : undefined
   const cargo = resolveCargo({
     projects: [project],
+    cargo: devCargoModes([project]),
     onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
     ...(ssr && { rendered: [project.mariner!] }),
   })
@@ -581,6 +604,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       if (!route || !project?.navigator) return undefined
       return { vite: route.vite, navigator: path.join(project.root, project.navigator), cargo: route.cargo }
     },
+    cargoMode: (app) => devCargoMode(current.projects.find((project) => project.mariner === app)),
     origin: url,
     root,
     beacons: () => devBeacons.pageBeacons(),
@@ -605,7 +629,11 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     readPanel: readPreviewPanel,
     cargo: (app) => {
       const cargo = session.routes.find((route) => route.name === app)?.cargo
-      return cargo?.hasCargo(app) ? { cargo: true, run: cargo.lastRun(app) ?? null } : { cargo: false }
+      // A `page` app: from the page (its cargo.ts, when it has one, is the sample dev runs)
+      const page = devCargoMode(current.projects.find((project) => project.mariner === app)) === 'page'
+      if (cargo?.hasCargo(app))
+        return { cargo: true, ...(page && { mode: 'page' as const }), run: cargo.lastRun(app) ?? null }
+      return page ? { cargo: 'page' } : { cargo: false }
     },
     warn: (message) =>
       options.onEvent

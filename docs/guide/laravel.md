@@ -139,20 +139,20 @@ For a `200` HTML page with `ssr` islands, the middleware returns a `StreamedResp
 3. **The page up to `</head>`**, flushed, then the [early head](#the-early-head) there: each app's stylesheet and module.
 4. **The islands:**
    - **In any order:** the page up to its last `</body>`, each `ssr` island as a `stream` island that shows its fallback. Then each app's result as it arrives: its `markup`, written and flushed. The island runtime moves the app's cargo and state into `<head>`, puts the HTML in and hydrates it ([Streamed Results](./islands#streamed-results-stream)).
-   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap>` after it, which begins it at once. A result that came before its turn waits for it. No `stream` attribute.
+   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap hidden>` after it, which begins it at once and then leaves the page (`hidden`: no place in the page's layout, a grid of islands included). A result that came before its turn waits for it. No `stream` attribute.
 5. **The rest of the page:** `</body></html>`.
 
 An island streamed in order, as the browser gets it:
 
 ```html
 <!-- before catalog's first island only: its head part (cargo, state) -->
-<template data-mariner-result="catalog">…cargo, Lighthouse state…</template><mariner-swap></mariner-swap>
+<template data-mariner-result="catalog">…cargo, Lighthouse state…</template><mariner-swap hidden></mariner-swap>
 <!-- the island in its place: the result's attributes and its server HTML -->
 <mariner-island name="catalog" ssr id="catalog-1" src="https://cdn.example.com/cdn/catalog/navigator-3fa94c1e.js"
   >…HTML…</mariner-island
 >
 <!-- a bare marker: the island is complete and begins (hydrates) at once -->
-<mariner-swap></mariner-swap>
+<mariner-swap hidden></mariner-swap>
 ```
 
 Load the island runtime with `async`, in either order. A module without it runs only after the whole document is parsed, which on a streamed page is when the last result arrives:
@@ -240,6 +240,36 @@ Route::get('/shop/{product}', function (Product $product) {
 
 Otherwise, set `Cache-Control: no-store` yourself on streamed pages with islands. The seed cookie needs nothing: for a visitor without one, the middleware draws the page view's seed when the route returns a streamed HTML page and sets its cookie on the response, and the calls made while streaming send that seed. So a new visitor stays on their side of a canary on the next page.
 
+## Cargo from the backend
+
+Your controller often has an app's data already: the signed-in user, their cart, the model the page is about. Give it to the app with `Mariner::cargo()` instead of a `cargo.ts` that fetches it again:
+
+```php
+use Mariner\Laravel\Facades\Mariner;
+
+public function show(Product $product)
+{
+    Mariner::cargo('account', ['name' => auth()->user()->name, 'plan' => 'pro']);
+    Mariner::cargo(['catalog' => $product->only('id', 'name', 'price'), 'reviews' => $product->reviews]);
+
+    return view('shop.product', compact('product'));
+}
+```
+
+It takes an app's name and its data, or the data of several apps by name (a list throws an `InvalidArgumentException`, and so does data that cannot be JSON). It is kept for the request: a later call replaces an app's value for the calls not made yet, and `null` is a value. Call it before the islands render: in the controller for the middleware, before `Mariner::island()` for a streamed response.
+
+Every render call sends `cargo` with the values of the apps it has islands of: the one call of a page, each call per microfrontend, the streamed calls in both orders and `island()`'s. The service renders each app with its value in place of a run of its cargo, by the app's cargo mode ([Cargo from the backend](./server-rendering#cargo-from-the-backend)): an app in mode `page`, `runtime` or `inline` takes it (the answer is `no-store`, so the page is `no-store, private`); an app in mode `build`, or with no cargo, refuses it, and its islands mount in the browser with the data the app was built with (one warning). An app in mode `page` given nothing gets `null`.
+
+**One script per app.** The app's browser code reads its value from a `<script type="application/json" data-mariner="cargo" data-app="…">` in the page. Every app given cargo gets exactly one: the answer's head part brings it when the app rendered; otherwise the middleware writes it, for the apps the page has no `ssr` island of too (a client-only island, an island with `'ssr' => false`) and when no render service is configured or the call failed:
+
+- a buffered page: before `</head>` (else after `<body>`, else before the first island);
+- a streamed page: before `</head>` for an app without `ssr` islands; for an app with some, by the end of the body when no line of its call brought it;
+- `Mariner::island()`: before the island it returns, when the page view has no script for the app yet.
+
+The scripts carry the page's CSP nonce ([CSP nonce](#csp-nonce)) and are escaped as the service writes them (`embeddedCargo`): the JSON's `<`, U+2028 and U+2029 as JSON escapes, so the text never ends the script, the app's name HTML-escaped. A script the middleware writes changes no `Cache-Control`: the page is yours, as any page your controller fills with the visitor's data.
+
+**The data is in the page, in the clear.** Anyone who loads the page reads it, and so does every script on the page. Give an app only what its browser code may see: never a token, a secret or another visitor's data.
+
 ## Apps with routes
 
 An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Server rendering](./server-rendering#helm-on-the-server)) renders the route of the page's URL on the server. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls:
@@ -277,7 +307,7 @@ When the page has a Content Security Policy nonce through Laravel's Vite (`Vite:
 
 ## Caching
 
-The middleware never makes a page more cacheable than it was. The service answers `cacheControl: "no-store"` when the page view depends on the visitor: an app with per-request cargo (`runtime`, `inline`), a canary, or an override. The page then gets `Cache-Control: no-store, private`, since a cached copy would carry one visitor's cargo or canary side to others. With `no-cache`, the page's own `Cache-Control` stays as it is. A [streamed](#streamed-mode) page is always `no-store, private`: its headers go out before any answer.
+The middleware never makes a page more cacheable than it was. The service answers `cacheControl: "no-store"` when the page view depends on the visitor: an app with per-request cargo (`runtime`, `inline`) or cargo given with [`Mariner::cargo()`](#cargo-from-the-backend), a canary, or an override. The page then gets `Cache-Control: no-store, private`, since a cached copy would carry one visitor's cargo or canary side to others. With `no-cache`, the page's own `Cache-Control` stays as it is. A [streamed](#streamed-mode) page is always `no-store, private`: its headers go out before any answer.
 
 A cached page stays consistent: each island's `src` pins the release that rendered it, so the browser loads the code that matches the HTML. Keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). When the `cache.headers` middleware computes an `ETag`, list it before `mariner` (`->middleware(['cache.headers:etag', 'mariner'])`): the middleware listed first runs last on the response, so the `ETag` is computed from the rendered page.
 
@@ -304,6 +334,17 @@ In the layout, load `sail dev`'s `importmap.js` before the island runtime, as an
 
 What changes against `sail dev`: each island's `src` is the app's dev `navigator.js` (no release is pinned), the answer is always `no-store` (the middleware marks the page so), and the secret is ignored, so the rest of your settings stay as they are.
 
+### The package's preview page
+
+The repository has a Laravel page to try this with, no Laravel app needed: Orchestra Testbench's workbench in `integrations/laravel`. It renders the playground's `ssr` fleet (tides, logbook, buoy) through `sail dev`, and gives buoy its cargo with `Mariner::cargo()`:
+
+```bash
+node packages/mariner/bin/index.mjs dev --all --port 3100   # from the repository's root
+cd integrations/laravel && composer install && composer preview   # http://localhost:8090
+```
+
+`/` is buffered, `/stream` streamed in any order and `/in-order` in order; its form changes buoy's cargo, gives buoy its own `cargo.js` back, makes one call per app, or renders in the browser only. A table under the islands shows, per app, where its cargo came from: the script in the page or a request its code made, and whether its island hydrated. The page is `workbench/routes/web.php` and `workbench/resources/views/mariner-preview.blade.php`; `testbench.yaml` names `sail dev`'s URLs.
+
 ## Testing your app
 
 The middleware calls the service through Laravel's HTTP client, so `Http::fake()` answers for it in your tests:
@@ -322,7 +363,7 @@ In streamed mode the calls ask for NDJSON. Fake the start line, one line per app
 ```php
 Http::fake([config('mariner.url') => Http::response(
     json_encode(['type' => 'start', 'head' => '']) . "\n"
-    . json_encode(['type' => 'app', 'app' => 'catalog', 'islands' => [], 'head' => '', 'markup' => '<template data-mariner-result="catalog">…</template><mariner-swap></mariner-swap>']) . "\n"
+    . json_encode(['type' => 'app', 'app' => 'catalog', 'islands' => [], 'head' => '', 'markup' => '<template data-mariner-result="catalog">…</template><mariner-swap hidden></mariner-swap>']) . "\n"
     . json_encode(['type' => 'end', 'context' => 'c', 'cacheControl' => 'no-store', 'cookies' => []]) . "\n",
     200,
     ['Content-Type' => 'application/x-ndjson'],

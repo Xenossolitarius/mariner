@@ -51,12 +51,15 @@ export const roundMs = (ms: number) => Math.round(ms * 10) / 10
 export const cargoText = (cargo: PanelCargo) => {
   if (cargo.cargo === false) return 'No cargo'
   if (cargo.cargo === 'build') return 'In navigator.js since the build (cargo mode build)'
+  if (cargo.cargo === 'page') return 'From the page (cargo mode page): a render call gives it, or the backend embeds it'
   const where =
     cargo.mode === 'inline'
       ? 'Inline in navigator.js, per request. '
-      : cargo.mode
-        ? 'From cargo-data.js, per request. '
-        : ''
+      : cargo.mode === 'page'
+        ? 'From the page (cargo mode page); else cargo.ts, sample data in sail dev. '
+        : cargo.mode
+          ? 'From cargo-data.js, per request. '
+          : ''
   if (!cargo.run) return `${where}Not run yet`
   const time = new Date(cargo.run.at).toLocaleTimeString()
   return `${where}${cargo.run.error ? `Failed at ${time}: ${cargo.run.error}` : `Ran at ${time} in ${cargo.run.ms} ms`}`

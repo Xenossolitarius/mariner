@@ -19,7 +19,10 @@ export type ResolveCargoOptions = {
    * `build`). `build` (the default) runs the cargo when its module loads and puts the data in the code (dev:
    * on every page load); `runtime` re-exports the default of `/{rootBase}/{app}/cargo-data.js`, which `sail
    * serve` answers per request; `inline` reads the constant the build declares on the first line of the app's
-   * `navigator.js` (`navigatorOutput`), whose data `sail serve` fills in per request. Neither runs the cargo
+   * `navigator.js` (`navigatorOutput`), whose data `sail serve` fills in per request. Neither runs the cargo. `page`
+   * (server rendering, experimental): the cargo the page embeds, else `null` (a server module: the page view's value),
+   * with or without a `cargo.ts`; dev (`sail dev`) runs its `cargo.ts`, when it has one, for a page that embeds none
+   * (sample data, never built)
    */
   cargo?: CargoModes
   /** Base path the navigators are served from; runtime cargo is imported from `/{rootBase}/{app}/cargo-data.js` */
@@ -112,6 +115,8 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
   }
   const appByRoot = new Map(options.projects.map((project) => [project.root, project.mariner]))
   const modeOfRoot = (root: string) => cargoModeOf(options.cargo, appByRoot.get(root))
+  // The roots whose `useCargo()` reads the cargo module: with a cargo file, and every `page` app (the page gives it)
+  const cargoRoots = [...appByRoot.keys()].filter((root) => cargoByRoot.has(root) || modeOfRoot(root) === 'page')
   // Inline: each app's navigator file → its root. The navigator imports the cargo module itself, so the module
   // is in the entry chunk, next to the constant the build declares there (a lazy chunk using useCargo() too
   // imports it from navigator.js). A server module has no constant
@@ -213,20 +218,24 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
         const app = appByRoot.get(root) ?? ''
         // A server module, or (dev) the SSR environment of an app's Vite server
         const server = options.server || this.environment?.config.consumer === 'server'
-        if (!cargoPath) return server ? 'export default () => null' : 'export default null'
-
         const delivery = modeOfRoot(root)
-        // The page view's value, read per call (dev: the preview's server render ran the cargo for it)
-        if (server && (delivery !== 'build' || serving)) {
-          return (await renderCode()).serverCargoModule(app, 'runtime', null)
+        if (!cargoPath && delivery !== 'page') return server ? 'export default () => null' : 'export default null'
+
+        // A server module: the page view's value, read per call (dev: the preview's server render ran the cargo for
+        // it). A browser build of a `page` app (the page gives its cargo) or an `ssr` app: the page's embedded cargo
+        // first, else `null` or the mode's (dev, with a cargo file: else the run module; a `page` app's is sample data)
+        if (server || (!query.has(RUN_PARAM) && (delivery === 'page' || rendered.has(app)))) {
+          const run =
+            serving && cargoPath ? `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(root)}&${RUN_PARAM}` : ''
+          const code = (await renderCode()).cargoModuleOf(app, delivery, {
+            server,
+            serving,
+            rendered: rendered.has(app),
+            run,
+          })
+          if (code !== undefined) return code
         }
-        // Server rendering's browser modules: the page's embedded cargo first (dev: else the run module)
-        if (rendered.has(app) && !query.has(RUN_PARAM) && serving) {
-          const run = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(root)}&${RUN_PARAM}`
-          return (await renderCode()).embeddedFirstCargoModule(app, 'runtime', run)
-        }
-        if (rendered.has(app) && delivery !== 'build')
-          return (await renderCode()).embeddedFirstCargoModule(app, delivery)
+        if (!cargoPath) return 'export default null'
         if (delivery === 'runtime') {
           return `export { default } from ${JSON.stringify(`${CARGO_DATA_PREFIX}${app}`)}`
         }
@@ -234,16 +243,13 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
         if (delivery === 'inline') return `export default ${CARGO_INLINE_NAME}`
 
         // The app's other build ran it already: the same data in both
-        const shared = options.runs?.get(app)
-        if (shared) {
-          return server
-            ? (await renderCode()).serverCargoModule(app, 'build', shared.data)
-            : buildCargoModule(shared.data)
+        let ran = options.runs?.get(app)
+        if (!ran) {
+          const { run, files } = await runCargo(root, cargoPath, app, (message) => this.warn(message))
+          for (const file of files) this.addWatchFile(file)
+          ran = run
         }
-
-        const { run, files } = await runCargo(root, cargoPath, app, (message) => this.warn(message))
-        for (const file of files) this.addWatchFile(file)
-        return server ? (await renderCode()).serverCargoModule(app, 'build', run.data) : buildCargoModule(run.data)
+        return server ? (await renderCode()).serverCargoModule(app, 'build', ran.data) : buildCargoModule(ran.data)
       },
     },
 
@@ -253,7 +259,9 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
     // (`preTransformRequests`), and dropping that would run the cargo twice for one page load
     configureServer(server) {
       watch = (files) => server.watcher.add(files)
-      if (![...cargoByRoot.keys()].some((root) => modeOfRoot(root) === 'build')) return
+      // `build` cargo runs per page load in dev, and a `page` app's sample (its run module)
+      const perLoad = (root: string) => cargoByRoot.has(root) && ['build', 'page'].includes(modeOfRoot(root))
+      if (![...cargoByRoot.keys()].some(perLoad)) return
       const { moduleGraph } = server.environments.client
       const served = new WeakSet<TransformResult>()
 
@@ -263,7 +271,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
         const at = req.url?.indexOf(CARGO_VIRTUAL_MODULE) ?? -1
         const query = at === -1 ? null : new URLSearchParams(req.url!.slice(at + CARGO_VIRTUAL_MODULE.length))
         const root = query?.get('root') ?? null
-        if (root !== null && cargoByRoot.has(root) && modeOfRoot(root) === 'build') {
+        if (root !== null && perLoad(root)) {
           // The cargo module, or an `ssr` app's run module
           const id = `${cargoModuleId(root)}${query!.has(RUN_PARAM) ? `&${RUN_PARAM}` : ''}`
           const mod = moduleGraph.getModuleById(id)
@@ -304,7 +312,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
 
         // The project this file belongs to (.vue files carry query params)
         const filePath = id.split('?')[0]
-        const projectRoot = [...cargoByRoot.keys()].find((root) => filePath.startsWith(`${normalizePath(root)}/`))
+        const projectRoot = cargoRoots.find((root) => filePath.startsWith(`${normalizePath(root)}/`))
         if (!projectRoot) return null
 
         const delivery = modeOfRoot(projectRoot)

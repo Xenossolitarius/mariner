@@ -57,7 +57,7 @@ http
           app,
           islands: results,
           head,
-          markup: `<template data-mariner-result="${app}">${head}${templates}</template><mariner-swap></mariner-swap>`,
+          markup: `<template data-mariner-result="${app}">${head}${templates}</template><mariner-swap hidden></mariner-swap>`,
         }
         response.write(JSON.stringify(line) + '\n')
       }),

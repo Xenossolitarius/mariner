@@ -532,6 +532,106 @@ describe('resolveCargo', () => {
     })
   })
 
+  describe('page cargo (the page gives it)', () => {
+    const evaluate = async (code: string) =>
+      (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)) as { default: unknown }
+    const RENDER = Symbol.for('mariner.render')
+    const host = globalThis as unknown as Record<symbol, unknown>
+    const serving = (plugin: Plugin) => {
+      ;(plugin.configResolved as (config: object) => void)({ mode: 'development', command: 'serve' })
+      return plugin
+    }
+
+    it("rewrites useCargo() in a page app without a cargo.ts: the server module reads the page view's value", async () => {
+      const plugin = resolveCargo({
+        projects: [makeProject(dirs.noCargo)],
+        cargo: { 'no-cargo': 'page' },
+        server: true,
+      })
+      const result = transform(plugin, 'const a = useCargo()', path.join(dirs.noCargo, 'a.ts'))
+      expect(result.code).toContain('const a = __mariner_cargo__()')
+      const read = (await evaluate((await load(plugin, moduleId(dirs.noCargo))).code!)).default as () => unknown
+      expect(read()).toBeNull()
+      host[RENDER] = { protocol: 1, scope: () => ({ cargo: { 'no-cargo': { from: 'the call' } } }) }
+      try {
+        expect(read()).toEqual({ from: 'the call' })
+      } finally {
+        delete host[RENDER]
+      }
+      // An app of another mode without a cargo.ts: left alone, as before
+      const other = resolveCargo({ projects: [makeProject(dirs.noCargo)], cargo: 'runtime', server: true })
+      expect(callTransform(other, 'const a = useCargo()', path.join(dirs.noCargo, 'a.ts'))).toBeNull()
+    })
+
+    it("reads the page's embedded cargo only in a build, ssr or not, never running a cargo.ts (dev's sample)", async () => {
+      const onRun = vi.fn()
+      for (const rendered of [[], ['runtime']]) {
+        const plugin = resolveCargo({
+          projects: [makeProject(dirs.runtime)],
+          cargo: { runtime: 'page' },
+          rendered,
+          onRun,
+        })
+        const { code } = await load(plugin, moduleId(dirs.runtime))
+        expect(code).toContain('[data-app=\\"runtime\\"]')
+        expect(code).not.toContain('import')
+        expect(code).not.toContain('else data')
+      }
+      const bare = resolveCargo({ projects: [makeProject(dirs.noCargo)], cargo: { 'no-cargo': 'page' } })
+      expect((await load(bare, moduleId(dirs.noCargo))).code).toContain('[data-app=\\"no-cargo\\"]')
+      expect(onRun).not.toHaveBeenCalled()
+    })
+
+    it("runs a page app's cargo.ts in sail dev as sample data, for a page that embeds none; none without one", async () => {
+      const plugin = serving(resolveCargo({ projects: [makeProject(dirs.normal)], cargo: { normal: 'page' } }))
+      const { code } = await load(plugin, moduleId(dirs.normal))
+      const run = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(dirs.normal)}&run`
+      expect(code).toContain(`(await import(${JSON.stringify(run)})).default`)
+      expect((await load(plugin, `${moduleId(dirs.normal)}&run`)).code).toBe(
+        'export default {"hello":"world","num":42}',
+      )
+      expect(plugin.api!.hasCargo('normal')).toBe(true)
+      // No cargo.ts: the page's, else null
+      const bare = serving(resolveCargo({ projects: [makeProject(dirs.noCargo)], cargo: { 'no-cargo': 'page' } }))
+      const without = (await load(bare, moduleId(dirs.noCargo))).code!
+      expect(without).not.toContain('import')
+      expect((await load(bare, `${moduleId(dirs.noCargo)}&run`)).code).toBe('export default null')
+      expect(bare.api!.hasCargo('no-cargo')).toBe(false)
+      // Dev's SSR environment: the page view's value
+      const ssr = { environment: { config: { consumer: 'server' } } }
+      const read = (await evaluate((await callLoad(plugin, moduleId(dirs.normal), ssr)) as string)).default
+      expect((read as () => unknown)()).toBeNull()
+    })
+
+    it("runs a page app's sample again on every page load that requests its run module", () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.normal)], cargo: { normal: 'page' } })
+      const runModule = { transformResult: { code: 'run 1' } as object | null }
+      const moduleGraph = {
+        getModuleById: vi.fn((id: string) => (id === `${moduleId(dirs.normal)}&run` ? runModule : undefined)),
+        invalidateModule: vi.fn(),
+      }
+      const use = vi.fn()
+      ;(plugin.configureServer as (server: unknown) => void)({
+        environments: { client: { moduleGraph } },
+        middlewares: { use },
+        watcher: { add: vi.fn() },
+      })
+      const middleware = use.mock.calls[0][0] as (req: object, res: object, next: () => void) => void
+      const request = () => {
+        const finished: (() => void)[] = []
+        middleware(
+          { url: `${cargoUrl(dirs.normal)}&run&import` },
+          { on: (_: string, done: () => void) => finished.push(done) },
+          vi.fn(),
+        )
+        for (const done of finished) done()
+      }
+      request()
+      request()
+      expect(moduleGraph.invalidateModule).toHaveBeenCalledWith(runModule)
+    })
+  })
+
   describe("sail dev's server rendering (the preview pages)", () => {
     const evaluate = async (code: string) =>
       (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)) as { default: unknown }

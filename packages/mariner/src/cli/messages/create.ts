@@ -47,7 +47,7 @@ export const SHARED_QUESTION = 'Share dependencies by URL? (space selects; none:
 
 export const CARGO_QUESTION = 'Add a cargo (server data for useCargo())?'
 
-/** Vue and React only: a plain navigator writes its own render() */
+/** Any framework: a plain navigator's template has its own `render` and `hydrate` */
 export const SSR_QUESTION = 'Render on the server (ssr: true, experimental)?'
 
 // Problems with an answer
@@ -96,11 +96,6 @@ export const FLEET_JOIN_HINT = (fleets: string[]) =>
 export const FLEET_CONFIG_HINT = 'Fix fleet.config.json first (sail doctor shows what is wrong), or leave --fleet out'
 
 export const SHARED_HINT = 'Name packages: --shared vue,pinia'
-
-export const SSR_VANILLA =
-  '--ssr is for Vue and React apps: a plain navigator renders on the server with a render() of its own (defineNavigator), which no template can write for it'
-
-export const SSR_HINT = 'Pass --framework vue or --framework react with --ssr, or leave --ssr out'
 
 export const CREATE_FAILED = (message: string) => `Could not create the app: ${message}`
 

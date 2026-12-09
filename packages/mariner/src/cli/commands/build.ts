@@ -115,7 +115,7 @@ threadsOption(command)
 command.addOption(
   new Option(
     '--cargo <mode>',
-    "How each app gets its cargo: build (run once, in the code), runtime (cargo-data.js per request on sail serve) or inline (in navigator.js per request on sail serve); an app's cargo.mode in its mariner.config wins",
+    "How each app gets its cargo: build (run once, in the code), runtime (cargo-data.js per request on sail serve), inline (in navigator.js per request on sail serve) or page (from the page: a render call or the backend embeds it); an app's cargo.mode in its mariner.config wins",
   )
     .choices(CARGO_MODES)
     .default(DEFAULT_CARGO_MODE)

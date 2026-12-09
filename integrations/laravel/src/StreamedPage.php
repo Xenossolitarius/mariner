@@ -19,14 +19,22 @@ use Throwable;
  * most `mariner.stream_head_wait`, else written where the stream is when they come. Then, in any order, the rest of
  * the page up to its last `</body>` with `stream` islands and each app line's `markup` as it arrives; in order, the
  * page in segments, each island written in its place (its app's head part before its first island, the result's
- * attributes and HTML or its fallback, a bare `<mariner-swap>`) once its app's line came or its call ended. Then the
- * rest of the page, whatever the calls did.
+ * attributes and HTML or its fallback, a bare `<mariner-swap hidden>`) once its app's line came or its call ended.
+ * Then the rest of the page, whatever the calls did. The cargo scripts of the apps given cargo (`Mariner::cargo()`)
+ * that no line brought: with the start lines for an app with no island sent, else before the last `</body>`.
  *
  * @internal
  */
 final class StreamedPage
 {
     private const ATTRIBUTE = '/^[a-z][a-z0-9-]*$/';
+
+    /**
+     * The marker after an app's head part and after each island, with which the island runtime swaps it in or begins
+     * it (`SWAP_MARKER` in mariner-fe's `render/page.ts`). `hidden`: no box in the page's layout (a grid or flex
+     * container of islands) before the runtime runs or without JavaScript; the runtime removes it once done
+     */
+    public const SWAP_MARKER = '<mariner-swap hidden></mariner-swap>';
 
     private const ESCAPE = ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5;
 
@@ -65,6 +73,11 @@ final class StreamedPage
     /** @var list<string> */
     private array $redirected = [];
 
+    /** The page view (its cargo, the scripts it lacks) and the page's nonce, once sending */
+    private ?PageView $view = null;
+
+    private ?string $nonce = null;
+
     /**
      * @param list<Island> $islands the islands sent, in page order
      * @param list<array{app: string, props?: \stdClass, id: string}> $asked what is sent for each
@@ -97,6 +110,8 @@ final class StreamedPage
         ?string $seed,
         string|array|null $context,
     ): void {
+        $this->view = $view;
+        $this->nonce = $client->nonce();
         $this->writeTo($this->headAt);
         $this->headDeadline = microtime(true) + $client->headWait();
         $ends = [];
@@ -113,6 +128,7 @@ final class StreamedPage
                     line: fn (int $call, array $line) => $this->line($call, $line),
                     ended: fn (int $call, array|RenderFailed $end) => $this->end($call),
                     tick: fn () => $this->tick(),
+                    cargo: $view->cargo(),
                 );
             }
         } catch (RenderFailed $failure) {
@@ -151,6 +167,7 @@ final class StreamedPage
         }
         $app = $line['app'];
         $this->arrived[$app] = true;
+        $this->view?->noteEmbedded($line['head']);
         foreach ($line['islands'] as $island) {
             if (!is_array($island)) {
                 continue;
@@ -195,12 +212,18 @@ final class StreamedPage
         }
     }
 
-    /** The start lines that came, in the calls' order (one call's head), then the page goes on */
+    /**
+     * The start lines that came, in the calls' order (one call's head), and the cargo scripts of the apps given cargo
+     * that no call has islands of; then the page goes on
+     */
     private function writeHead(): void
     {
         $this->headDone = true;
         ksort($this->starts);
-        $this->output->write(implode("\n", array_filter($this->starts, fn (string $head): bool => $head !== '')));
+        $sent = array_values(array_unique(array_column($this->asked, 'app')));
+        $alone = array_values(array_diff(array_map('strval', array_keys($this->view?->cargo() ?? [])), $sent));
+        $this->output->write(implode("\n", array_filter($this->starts, fn (string $head): bool => $head !== ''))
+            . ($alone === [] ? '' : (string) $this->view?->cargoScripts($alone, $this->nonce)));
         if ($this->order === PageStreamer::IN_ORDER) {
             $this->writeTo($this->islands === [] ? $this->headAt : $this->islands[0]->tag->start);
             $this->advance();
@@ -234,13 +257,21 @@ final class StreamedPage
         }
     }
 
-    /** The rest of the page: the head if never written, in order the islands left (their fallbacks), the end */
+    /**
+     * The rest of the page: the head if never written, in order the islands left (their fallbacks), the cargo scripts
+     * no line brought (an app's call failed, or the service refused its cargo) before the last `</body>`, the end
+     */
     private function finish(): void
     {
         if (!$this->headDone) {
             $this->writeHead();
         }
         $this->advance();
+        $scripts = $this->view?->cargoScripts(null, $this->nonce) ?? '';
+        if ($scripts !== '') {
+            $this->writeTo($this->split);
+            $this->output->write($scripts);
+        }
         $this->writeTo(strlen($this->page->html));
     }
 
@@ -261,7 +292,7 @@ final class StreamedPage
             $head = $line['head'] ?? '';
             if ($head !== '' && $this->firstOf($app) === $i) {
                 $markup .= '<template data-mariner-result="' . htmlspecialchars($app, self::ESCAPE, 'UTF-8') . '">'
-                    . $head . '</template><mariner-swap></mariner-swap>';
+                    . $head . '</template>' . self::SWAP_MARKER;
             }
             foreach ($line['islands'] as $one) {
                 if (is_array($one) && ($one['id'] ?? null) === $this->asked[$i]['id']) {
@@ -282,8 +313,7 @@ final class StreamedPage
             $edits->replace($island->tag->end, $island->contentEnd, $this->page->scriptMarkup($island) . $html);
         }
 
-        return $markup . $edits->applyRange($this->page->html, $island->tag->start, $island->end)
-            . '<mariner-swap></mariner-swap>';
+        return $markup . $edits->applyRange($this->page->html, $island->tag->start, $island->end) . self::SWAP_MARKER;
     }
 
     /**

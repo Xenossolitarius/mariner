@@ -317,8 +317,8 @@ test.describe('a page streamed in order: each island in its place, hydrated as i
     )
     once(requests)
     expect(requests.filter((url) => /\/navigator\.js|cargo-data\.js/.test(url))).toEqual([])
-    // Each head part moved to the head, its template and marker gone; the bare markers stay
-    expect(left).toBe(2)
+    // Each head part moved to the head, its template and marker gone; each bare marker gone once it began its island
+    expect(left).toBe(0)
     expect(await page.locator('head script[data-mariner="cargo"][data-app="vue-shop"]').count()).toBe(1)
     await page.locator('#react button').first().click()
     await page.locator('#vue button').first().click()
@@ -335,6 +335,56 @@ test.describe('a page streamed in order: each island in its place, hydrated as i
     expect(found).toEqual([])
     await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
     await expect(page.locator('#broken .fallback')).toHaveCount(0)
+  })
+
+  test('in a grid of islands: no marker takes a cell, before the runtime runs (no JavaScript) or after', async ({
+    page,
+    browser,
+  }) => {
+    // Each island's cell: its column and row in the three-column grid
+    const cells = (target: Page) =>
+      target.locator('#islands > *').evaluateAll((children) => {
+        const grid = document.getElementById('islands')!.getBoundingClientRect()
+        const width = grid.width / 3
+        return children.map((child) => {
+          const box = child.getBoundingClientRect()
+          return {
+            tag: child.localName,
+            box: box.width > 0 || box.height > 0,
+            column: Math.round((box.left - grid.left) / width),
+            row: Math.round(box.top - grid.top),
+          }
+        })
+      })
+
+    // Without JavaScript the markers stay in the page: hidden, no box, the islands in the first two cells
+    const context = await browser.newContext({ javaScriptEnabled: false })
+    const still = await context.newPage()
+    await still.goto(`${PAGES}/stream?order=in&grid`)
+    await expect(still.locator('#react .react-box')).toBeVisible()
+    const before = await cells(still)
+    // A bare marker after each island (and one after each head part's template)
+    expect(before.filter(({ tag }) => tag === 'mariner-swap').length).toBeGreaterThanOrEqual(2)
+    expect(before.filter(({ tag }) => tag !== 'mariner-island').every(({ box }) => !box)).toBe(true)
+    const islandsBefore = before.filter(({ tag }) => tag === 'mariner-island')
+    expect(islandsBefore.map(({ column }) => column)).toEqual([0, 1])
+    expect(islandsBefore[0].row).toBe(islandsBefore[1].row)
+    await context.close()
+
+    // With it: every marker gone once its island began, the islands side by side, hydrated
+    const found = problems(page)
+    await page.goto(`${PAGES}/stream?order=in&grid`)
+    await mounted(page, 2)
+    const { events, left } = await recorded(page)
+    expect(mounts(events)).toEqual({ vue: 'hydrated', react: 'hydrated' })
+    expect(found).toEqual([])
+    expect(left).toBe(0)
+    const after = await cells(page)
+    expect(after.map(({ tag, column }) => [tag, column])).toEqual([
+      ['mariner-island', 0],
+      ['mariner-island', 1],
+    ])
+    expect(after[0].row).toBe(after[1].row)
   })
 
   test('without JavaScript: the HTML in place and styled', async ({ browser }) => {

@@ -11,7 +11,8 @@ use InvalidArgumentException;
 
 /**
  * Mariner's islands in Laravel: `tag()` writes an island for the middleware to render (what `@mariner` writes),
- * `island()` renders one now, for a streamed response the middleware cannot change.
+ * `island()` renders one now, for a streamed response the middleware cannot change; `cargo()` gives an app its cargo
+ * for the page view.
  */
 final class Mariner
 {
@@ -35,12 +36,38 @@ final class Mariner
     }
 
     /**
+     * Gives an app its cargo for this page view, in place of a run of its cargo (`cargo('shop', $data)`, or several:
+     * `cargo(['shop' => $data, 'cart' => $other])`): sent with every render call that has the app's islands (cargo mode
+     * `page`, `runtime` or `inline`; an app with `build` cargo or none refuses it, its islands then mount in the
+     * browser), and embedded in the page once for its browser code: by the answer's head part, else by the middleware
+     * (before `</head>`; streamed, by the end of the body for an app with `ssr` islands) or `island()`. A later call
+     * replaces an app's value for the calls not made yet. The data is in the page, readable by anyone who loads it.
+     *
+     * @param string|array<string, mixed> $app an app's name, or each app's cargo by name
+     *
+     * @throws InvalidArgumentException for no app's name, or data JSON cannot write
+     */
+    public function cargo(string|array $app, mixed $data = null): void
+    {
+        if (is_array($app) && $app !== [] && array_is_list($app)) {
+            throw new InvalidArgumentException(
+                'Mariner: cargo() takes an app\'s name and its data, or data by app name',
+            );
+        }
+        $view = $this->container->make(PageView::class);
+        foreach (is_array($app) ? $app : [$app => $data] as $name => $value) {
+            $view->giveCargo((string) $name, $value);
+        }
+    }
+
+    /**
      * The island rendered now, with one call to the render service, preceded by the head part this call gave (the
      * app's CSS link and cargo, the first time the page view has the app): for a streamed response. Each call of a
      * page view carries the context the previous one returned, so all render the same releases with the same cargo,
      * and the canary seed the page view drew for a visitor without one (its cookie set by the middleware on a streamed
      * response, whose headers are gone by the time the island renders).
-     * Without a render service, or when the call fails, the island without `ssr`, rendered in the browser.
+     * Without a render service, or when the call fails, the island without `ssr`, rendered in the browser. An app given
+     * cargo (`cargo()`) whose script the page lacks gets it before the island.
      *
      * @param array<string, mixed> $options the tag's attributes, as for tag(); `ssr` false renders nothing now;
      *     `base` the page base for this call in place of `mariner.base` (`''`: none), not an attribute
@@ -52,8 +79,11 @@ final class Mariner
         $base = isset($options['base']) && is_scalar($options['base']) ? (string) $options['base'] : null;
         unset($options['ssr'], $options['base']);
         $client = $this->container->make(RenderClient::class);
+        $view = $this->container->make(PageView::class);
         if (!$render || !$client->enabled()) {
-            return new HtmlString(IslandTag::write($app, $props, $options));
+            return new HtmlString(
+                $view->cargoScripts([$app], $client->nonce()) . IslandTag::write($app, $props, $options),
+            );
         }
 
         $one = ['app' => $app];
@@ -63,17 +93,19 @@ final class Mariner
         if (isset($options['id']) && is_scalar($options['id']) && (string) $options['id'] !== '') {
             $one['id'] = (string) $options['id'];
         }
-        $view = $this->container->make(PageView::class);
         $request = $this->container->make('request');
         try {
-            $result = $client->render([$one], $request, $view->context(), $base, $view->seed($request));
+            $result = $client->render([$one], $request, $view->context(), $base, $view->seed($request), $view->cargo());
         } catch (RenderFailed $failure) {
             Log::warning("Mariner: the render service failed, the island {$app} renders in the browser: "
                 . $failure->getMessage(), ['url' => $client->url(), 'apps' => [$app]]);
 
-            return new HtmlString(IslandTag::write($app, $props, $options));
+            return new HtmlString(
+                $view->cargoScripts([$app], $client->nonce()) . IslandTag::write($app, $props, $options),
+            );
         }
         $view->record($result);
+        $view->noteEmbedded($result->head);
 
         $answer = $result->islands[0];
         if ($answer->redirect !== null) {
@@ -88,6 +120,7 @@ final class Mariner
             unset($attributes['ssr']);
         }
 
-        return new HtmlString($result->head . IslandTag::write($app, $props, $attributes, $answer->html ?? ''));
+        return new HtmlString($result->head . $view->cargoScripts([$app], $client->nonce())
+            . IslandTag::write($app, $props, $attributes, $answer->html ?? ''));
     }
 }

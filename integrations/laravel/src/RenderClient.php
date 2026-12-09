@@ -91,6 +91,8 @@ final class RenderClient
      * @param string|list<string>|null $context the tokens the page view's earlier calls returned
      * @param string|null $base the page base (null: `mariner.base`; `''`: none)
      * @param string|null $seed the canary seed drawn for a visitor without one (the same in every call of the view)
+     * @param array<string, mixed> $cargo each app's cargo the backend gives (`Mariner::cargo()`): the call sends the
+     *     islands' apps' own
      *
      * @throws RenderFailed
      */
@@ -100,8 +102,9 @@ final class RenderClient
         string|array|null $context = null,
         ?string $base = null,
         ?string $seed = null,
+        array $cargo = [],
     ): RenderResult {
-        $body = $this->body($islands, $request, $context, $base, $seed);
+        $body = $this->body($islands, $request, $context, $base, $seed, $cargo);
         try {
             $response = $this->configure(Http::createPendingRequest())->post($this->url(), $body);
         } catch (Throwable $error) {
@@ -117,6 +120,7 @@ final class RenderClient
      *
      * @param list<list<array{app: string, props?: stdClass, id?: string}>> $calls
      * @param string|list<string>|null $context
+     * @param array<string, mixed> $cargo each app's cargo: each call sends its own islands' apps'
      *
      * @return list<RenderResult|RenderFailed>
      *
@@ -128,9 +132,10 @@ final class RenderClient
         string|array|null $context = null,
         ?string $base = null,
         ?string $seed = null,
+        array $cargo = [],
     ): array {
         $bodies = array_map(fn (array $islands): array =>
-            $this->body($islands, $request, $context, $base, $seed), $calls);
+            $this->body($islands, $request, $context, $base, $seed, $cargo), $calls);
         $failed = null;
         try {
             $responses = Http::pool(function (Pool $pool) use ($bodies): void {
@@ -169,6 +174,7 @@ final class RenderClient
      * @param (callable(int, array<string, mixed>|RenderFailed): void)|null $ended a call's end line, or its failure
      *     (it failed, its answer is no stream, it ended without its end line or ran past the timeout), once
      * @param (callable(): void)|null $tick after each turn of the loop
+     * @param array<string, mixed> $cargo each app's cargo: each call sends its own islands' apps'
      *
      * @return list<array<string, mixed>|RenderFailed> each call's end line, or its failure, in the calls' order
      *
@@ -183,9 +189,10 @@ final class RenderClient
         callable $line,
         ?callable $ended = null,
         ?callable $tick = null,
+        array $cargo = [],
     ): array {
         $bodies = array_map(fn (array $islands): array =>
-            $this->body($islands, $request, $context, $base, $seed), $calls);
+            $this->body($islands, $request, $context, $base, $seed, $cargo), $calls);
         $handler = function_exists('curl_multi_exec')
             ? new CurlMultiHandler(['select_timeout' => self::POLL])
             : Utils::chooseHandler();
@@ -398,10 +405,12 @@ final class RenderClient
     }
 
     /**
-     * What a call sends: the islands, the page's request, and the context, base, seed and nonce when there are
+     * What a call sends: the islands, the page's request, and the context, base, seed, cargo (the islands' apps') and
+     * nonce when there are
      *
      * @param list<array{app: string, props?: stdClass, id?: string}> $islands
      * @param string|list<string>|null $context
+     * @param array<string, mixed> $cargo
      *
      * @return array<string, mixed>
      *
@@ -413,6 +422,7 @@ final class RenderClient
         string|array|null $context,
         ?string $base,
         ?string $seed,
+        array $cargo = [],
     ): array {
         $body = ['islands' => $islands, 'request' => $this->requestInfo($request)];
         if (is_array($context)) {
@@ -428,6 +438,11 @@ final class RenderClient
         }
         if ($seed !== null && $seed !== '') {
             $body['seed'] = $seed;
+        }
+        // Only the apps of the call's islands: the service ignores the others
+        $given = array_intersect_key($cargo, array_flip(array_column($islands, 'app')));
+        if ($given !== []) {
+            $body['cargo'] = (object) $given;
         }
         $nonce = $this->nonce();
         if ($nonce !== null) {
@@ -552,7 +567,8 @@ final class RenderClient
     }
 
     /** The page's CSP nonce, when Laravel's Vite has one (`Vite::useCspNonce()`) */
-    private function nonce(): ?string
+    /** The page's CSP nonce (Laravel's Vite nonce), which the service puts on what it embeds */
+    public function nonce(): ?string
     {
         if (!class_exists(\Illuminate\Foundation\Vite::class)) {
             return null;

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { forApp as helmForApp } from '../../helm/index'
 import { forApp } from '../../lighthouse/index'
+import type { CargoMode } from '../../config/cargo'
 import type { AnyProps, RenderContext } from '../../navigator/types'
 import type { RenderIslandsInput } from '../render/call'
 import { renderScope } from '../render/scope'
@@ -269,6 +270,60 @@ describe('createDevRenderer: renderIslands (the render endpoint)', () => {
     // A token it cannot read: a page view of its own
     await renderer.renderIslands({ islands: [{ app: 'app1' }], context: 'not a token' })
     expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it("takes the call's cargo in place of a run or the context's, refusing it for a build app or one without cargo", async () => {
+    const { api, run } = cargoApi({ greeting: 'hi' })
+    const graph = node('/navigator.ts', [node('/App.vue', [node('/style.css')])])
+    const render = vi.fn(async (props: AnyProps) => ({
+      html: `<p>${JSON.stringify(ownCargo())} ${String(props.n)}</p>`,
+    }))
+    const modes: Record<string, CargoMode | null> = { app1: 'runtime', page: 'page', built: 'build', none: null }
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: (app) =>
+        target(async () => ({ navigator: { render } }), graph, app === 'page' ? undefined : api, `/root/${app}/`),
+      cargoMode: (app) => modes[app] ?? null,
+      origin: 'http://localhost:3000',
+      root: '/root',
+    })
+    const result = await renderer.renderIslands({
+      islands: [
+        { app: 'app1', props: { n: 1 } },
+        { app: 'page', props: { n: 2 } },
+        { app: 'built', props: { n: 3 } },
+        { app: 'none', props: { n: 4 } },
+      ],
+      cargo: { app1: { user: 'ada' }, page: [1, 2], built: 1, none: 2 },
+    })
+    expect(run).not.toHaveBeenCalled()
+    expect(result.islands.map((island) => island.html)).toEqual([
+      '<p>{"app1":{"user":"ada"}} 1</p>',
+      '<p>{"page":[1,2]} 2</p>',
+      undefined,
+      undefined,
+    ])
+    expect(result.islands[2]).toMatchObject({
+      attributes: { src: 'http://localhost:3000/root/built/navigator.js' },
+      error: expect.stringContaining("built cannot take the call's cargo: its cargo is built into its code"),
+    })
+    expect(result.islands[3].error).toContain("none cannot take the call's cargo: it has no cargo")
+    expect(result.head).toContain('data-app="app1">{"user":"ada"}</script>')
+    expect(result.head).toContain('data-app="page">[1,2]</script>')
+    expect(result.head).not.toContain('data-app="built"')
+    expect(tokenOf(result.context).cargo).toEqual({ app1: { user: 'ada' }, page: [1, 2] })
+    // The call's wins over the context's; without either, a page app without a sample renders with null
+    const next = await renderer.renderIslands({
+      islands: [{ app: 'app1', props: { n: 5 } }],
+      context: result.context,
+      cargo: { app1: { user: 'grace' } },
+    })
+    expect(next.islands[0].html).toBe('<p>{"app1":{"user":"grace"}} 5</p>')
+    const alone = await renderer.renderIslands({ islands: [{ app: 'page', props: { n: 6 } }] })
+    expect(alone.islands[0].html).toBe('<p>{} 6</p>')
+    expect(alone.head).not.toContain('data-mariner="cargo"')
+    expect(run).not.toHaveBeenCalled()
   })
 
   it("merges the tokens of a page view's parallel calls (one per app), and takes a seed (no releases: unused)", async () => {

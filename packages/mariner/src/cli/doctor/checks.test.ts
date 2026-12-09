@@ -528,6 +528,14 @@ describe('build', () => {
       status: 'ok',
       title: 'dist: no app gets its cargo per request (cargo mode build: in its code)',
     })
+    // Only page apps besides: the page gives theirs
+    built('q', 'page')
+    expect(cargoCheck(context())).toMatchObject({
+      status: 'ok',
+      title: "dist: cargo from the page: q (a render call's cargo, or the script the backend embeds; else null)",
+      details: [],
+    })
+    fs.rmSync(at('dist/q'), { recursive: true })
     built('b', 'inline', `${CARGO_INLINE_LINE}export const navigator = 1\n`)
     write('dist/b/cargo.mjs', 'export const cargo = () => 1')
     built('c', 'runtime')
@@ -537,6 +545,22 @@ describe('build', () => {
     expect(served.status).toBe('ok')
     expect(served.title).toContain('sail serve runs the cargo of b (inline), c (runtime) per request')
     expect(served.title).toContain('on a static host inline cargo is null and there is no cargo-data.js')
+    expect(served.details).toEqual([])
+
+    // Cargo from the page: the built page apps, and a page app's cargo.ts noted as dev's sample
+    built('p', 'page')
+    write('apps/p/cargo.ts', 'export default () => ({ sample: true })')
+    const page: DoctorApp = {
+      name: 'p',
+      folder: 'apps/p',
+      root: at('apps/p'),
+      configFile: 'mariner.config.ts',
+      config: { mariner: 'p', cargo: { mode: 'page' } },
+    }
+    expect(cargoCheck(context({ apps: [page] })).details).toEqual([
+      "cargo from the page: p (a render call's cargo, or the script the backend embeds; else null)",
+      'p: its cargo.ts is sample data for sail dev only (cargo mode page: never built)',
+    ])
 
     // A config whose cargo is not a mode, an inline app without its line, a runtime one without its built cargo
     built('b', 'inline')
@@ -551,7 +575,7 @@ describe('build', () => {
     const failed = cargoCheck(context({ apps: [configured] }))
     expect(failed).toMatchObject({ status: 'fail', fix: expect.stringContaining('cargo: { mode:') })
     expect(failed.details).toEqual([
-      'apps/a/mariner.config.ts: cargo.mode must be one of build, runtime, inline, got "ssr"',
+      'apps/a/mariner.config.ts: cargo.mode must be one of build, runtime, inline, page, got "ssr"',
       'b: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)',
       'c: built with runtime cargo, but its built cargo (cargo.mjs) is missing (sail serve has nothing to run)',
     ])

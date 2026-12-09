@@ -292,7 +292,15 @@ export const CARGO_FILE_MISSING = (app: string, mode: string) =>
 export const CARGO_LINE_MISSING = (app: string) =>
   `${app}: built with inline cargo, but its navigator.js does not start with the cargo line (changed after the build?)`
 
-export const CARGO_FIX = "cargo: { mode: 'build' | 'runtime' | 'inline' } in mariner.config, then sail build"
+export const CARGO_FIX = "cargo: { mode: 'build' | 'runtime' | 'inline' | 'page' } in mariner.config, then sail build"
+
+export const CARGO_FROM_PAGE = (apps: string[]) =>
+  `cargo from the page: ${apps.join(', ')} (a render call's cargo, or the script the backend embeds; else null)`
+
+export const CARGO_ONLY_FROM_PAGE = (dir: string, apps: string[]) => `${dir}: ${CARGO_FROM_PAGE(apps)}`
+
+export const CARGO_PAGE_SAMPLE = (app: string) =>
+  `${app}: its cargo.ts is sample data for sail dev only (cargo mode page: never built)`
 
 // Server rendering
 

@@ -149,8 +149,8 @@ export default defineConfig({
       dependencies: ['ssr'],
     },
     {
-      // The playground's ssr fleet (tides, logbook) as a drift guard: sail dev's preview pages (port 3000) and the
-      // production build rendered by playground/client/ssr/server.mjs (port 4904)
+      // The playground's ssr fleet (tides, logbook, buoy) as a drift guard: sail dev's preview pages (port 3000) and
+      // the production build rendered by playground/client/ssr/server.mjs (port 4904)
       name: 'ssr-playground',
       testMatch: 'ssr-playground.e2e.ts',
     },

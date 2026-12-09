@@ -654,10 +654,15 @@ const fileStart = (file: string, bytes: number) => {
   }
 }
 
+/** The app has a `cargo.ts` or `cargo.js` (a `page` app's: sample data for `sail dev`) */
+const hasCargoFile = (root: string) =>
+  ['.ts', '.js'].some((ext) => fs.existsSync(path.join(root, `${FILES.cargo}${ext}`)))
+
 /**
  * How the apps get their cargo: a config whose `cargo` is not valid (✖, the app's build fails), a runtime or
  * inline app built without its `cargo.mjs`, an inline app whose `navigator.js` lost its cargo line (✖); the
- * apps whose cargo `sail serve` runs per request are named (a static host has no cargo for them)
+ * apps whose cargo `sail serve` runs per request are named (a static host has no cargo for them), and those whose
+ * cargo the page gives (`page`: a render call's, the backend's script), a `cargo.ts` of theirs noted as dev's sample
  */
 export const cargoCheck = (context: DoctorContext): DoctorCheck => {
   const dir = relative(context, context.distRoot)
@@ -683,7 +688,17 @@ export const cargoCheck = (context: DoctorContext): DoctorCheck => {
     }
   }
   if (problems.length > 0) return check('cargo', 'build', 'fail', M.CARGO_PROBLEMS, problems, M.CARGO_FIX)
-  if (served.length === 0) return check('cargo', 'build', manifests.length > 0 ? 'ok' : 'skip', M.CARGO_NONE(dir))
+  // From the page: the built `page` apps, and the apps configured so (their cargo.ts, if any, is dev's sample)
+  const fromPage = manifests.filter((manifest) => manifest.cargo === 'page').map((manifest) => manifest.name)
+  const samples = context.apps
+    .filter((app) => (app.config?.cargo as { mode?: unknown } | undefined)?.mode === 'page' && hasCargoFile(app.root))
+    .map((app) => M.CARGO_PAGE_SAMPLE(app.name))
+  const details = [...(fromPage.length > 0 ? [M.CARGO_FROM_PAGE(fromPage)] : []), ...samples]
+  if (served.length === 0 && fromPage.length > 0) {
+    return check('cargo', 'build', 'ok', M.CARGO_ONLY_FROM_PAGE(dir, fromPage), samples)
+  }
+  if (served.length === 0)
+    return check('cargo', 'build', manifests.length > 0 ? 'ok' : 'skip', M.CARGO_NONE(dir), samples)
   return check(
     'cargo',
     'build',
@@ -692,6 +707,7 @@ export const cargoCheck = (context: DoctorContext): DoctorCheck => {
       dir,
       served.map((manifest) => `${manifest.name} (${manifest.cargo})`),
     ),
+    details,
   )
 }
 

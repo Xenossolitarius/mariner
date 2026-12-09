@@ -52,7 +52,7 @@ type MarinerUserConfig = {
 
 type SharedConfig = string[] | Record<string, string>
 type CargoConfig = { mode?: CargoMode }
-type CargoMode = 'build' | 'runtime' | 'inline'
+type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
 ```
 
 | Field     | Type           | Required | Description                                                                                    |
@@ -79,7 +79,7 @@ Every listed package is loaded from `/{rootBase}/_shared/{name}@{line}/…`, bui
 ```ts
 cargo: {
   mode: 'inline'
-} // build | runtime | inline
+} // build | runtime | inline | page
 ```
 
 How `sail build` delivers the app's [cargo](../guide/cargo) (`cargo.ts`, read with `useCargo()`):
@@ -89,8 +89,9 @@ How `sail build` delivers the app's [cargo](../guide/cargo) (`cargo.ts`, read wi
 | `build`   | Once, in the build           | Its code                                               |
 | `runtime` | Per request, on `sail serve` | `/{rootBase}/{app}/cargo-data.js`, a module it imports |
 | `inline`  | Per request, on `sail serve` | The first line of its `navigator.js`                   |
+| `page`    | Never: the page gives it     | The page's embedded cargo script, else `null`          |
 
-Set, it wins over `sail build --cargo` (`SAIL_CARGO`), which is the mode of the apps that set none (default `build`): an app whose data must be fresh stays so in any build. `sail dev` runs the cargo on every page load whatever the mode. Any other value fails the app's build (`cargo.mode must be one of build, runtime, inline, got "…"`), and `sail doctor` reports it. `CargoConfig` and `CargoMode` are exported from `mariner-fe` as types, `CARGO_MODES` as the list. See [Cargo Modes](../guide/cargo#cargo-modes).
+Set, it wins over `sail build --cargo` (`SAIL_CARGO`), which is the mode of the apps that set none (default `build`): an app whose data must be fresh stays so in any build. `sail dev` runs the cargo on every page load whatever the mode (a `page` app's `cargo.ts`, sample data that builds ignore, only for a page that embeds none; `sail dev` takes a `page` app's mode from this option only). `page` (experimental) needs no `cargo.ts`: the backend gives the data, in a [render call](../guide/server-rendering#cargo-from-the-backend) or a script it writes. Any other value fails the app's build (`cargo.mode must be one of build, runtime, inline, page, got "…"`), and `sail doctor` reports it. `CargoConfig` and `CargoMode` are exported from `mariner-fe` as types, `CARGO_MODES` as the list. See [Cargo Modes](../guide/cargo#cargo-modes).
 
 ### ssr
 

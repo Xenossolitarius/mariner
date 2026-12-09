@@ -336,12 +336,13 @@ final class StreamedModeTest extends TestCase
             [
                 "{$head}</head>",
                 '<mariner-island name="catalog" id="catalog-1" ssr props=\'{"category":"boots"}\' '
-                    . 'src="/mfe/catalog/navigator.js"><p>catalog</p></mariner-island><mariner-swap></mariner-swap>',
+                    . 'src="/mfe/catalog/navigator.js"><p>catalog</p></mariner-island>'
+                    . '<mariner-swap hidden></mariner-swap>',
                 '<template data-mariner-result="cart"><script type="application/json" data-mariner="cargo" '
-                    . 'data-app="cart">{"n":3}</script></template><mariner-swap></mariner-swap>'
+                    . 'data-app="cart">{"n":3}</script></template><mariner-swap hidden></mariner-swap>'
                     . '<mariner-island ssr name="cart" id="mariner-1" src="/mfe/cart/navigator.js">'
                     . '<script type="application/json">{"currency":"EUR"}</script><p>cart</p></mariner-island>'
-                    . '<mariner-swap></mariner-swap>',
+                    . '<mariner-swap hidden></mariner-swap>',
             ],
             self::fixture('shop'),
         ), $content);
@@ -384,13 +385,13 @@ final class StreamedModeTest extends TestCase
 
         $this->assertStringContainsString(
             '<mariner-island name="catalog" id="catalog-1" props=\'{"category":"boots"}\' '
-                . 'src="/mfe/catalog/navigator-v1.js"><p>…</p></mariner-island><mariner-swap></mariner-swap>',
+                . 'src="/mfe/catalog/navigator-v1.js"><p>…</p></mariner-island><mariner-swap hidden></mariner-swap>',
             $content,
         );
         $this->assertStringContainsString('<mariner-island name="cart" id="mariner-1">
     <script type="application/json">{"currency":"EUR"}</script>
     <p>Loading the cart…</p>
-  </mariner-island><mariner-swap></mariner-swap>', $content);
+  </mariner-island><mariner-swap hidden></mariner-swap>', $content);
         $this->assertStringNotContainsString(' ssr', $content);
         $this->assertStringEndsWith("</body>\n</html>", $content);
         Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool =>
@@ -419,10 +420,10 @@ final class StreamedModeTest extends TestCase
             ],
             [
                 '<mariner-island name="catalog" id="catalog-1" props=\'{"category":"boots"}\'><p>…</p></mariner-island>'
-                    . '<mariner-swap></mariner-swap>',
+                    . '<mariner-swap hidden></mariner-swap>',
                 '<mariner-island name="cart" id="mariner-1">',
                 '<p>Loading the cart…</p>
-  </mariner-island><mariner-swap></mariner-swap>',
+  </mariner-island><mariner-swap hidden></mariner-swap>',
             ],
             self::fixture('shop'),
         ), $content);
@@ -462,10 +463,12 @@ final class StreamedModeTest extends TestCase
         $content = $this->get('/escaped')->streamedContent();
 
         $this->assertSame('<head></head><body>'
-            . '<template data-mariner-result="a&amp;b"><meta name="state"></template><mariner-swap></mariner-swap>'
+            . '<template data-mariner-result="a&amp;b"><meta name="state"></template>'
+            . '<mariner-swap hidden></mariner-swap>'
             . '<mariner-island name="a&amp;b" id="one" ssr src="/mfe/a?x=1&amp;y=&quot;2&quot;&lt;"><p>1</p>'
-            . '</mariner-island><mariner-swap></mariner-swap><hr>'
-            . '<mariner-island name="a&amp;b" id="two" ssr><p>2</p></mariner-island><mariner-swap></mariner-swap>'
+            . '</mariner-island><mariner-swap hidden></mariner-swap><hr>'
+            . '<mariner-island name="a&amp;b" id="two" ssr><p>2</p></mariner-island>'
+            . '<mariner-swap hidden></mariner-swap>'
             . '</body>', $content);
     }
 
@@ -483,7 +486,10 @@ final class StreamedModeTest extends TestCase
 
         $inOrder = $this->get('/docs/in-order')->streamedContent();
         $this->assertStringNotContainsString(' stream', $inOrder);
-        $this->assertStringContainsString('<p>catalog</p></mariner-island><mariner-swap></mariner-swap>', $inOrder);
+        $this->assertStringContainsString(
+            '<p>catalog</p></mariner-island><mariner-swap hidden></mariner-swap>',
+            $inOrder,
+        );
         $this->assertSame('/docs', self::body(Http::recorded()->first()[0])['base']);
 
         config(['mariner.stream' => 'in-order']);
@@ -737,9 +743,9 @@ final class StreamedModeTest extends TestCase
     private static function inPlace(string $app, string $id, int $delay): string
     {
         return "<template data-mariner-result=\"{$app}\"><meta name=\"{$app}-state\"></template>"
-            . '<mariner-swap></mariner-swap>'
+            . '<mariner-swap hidden></mariner-swap>'
             . "<mariner-island name=\"{$app}\" ssr props='{\"delay\":{$delay}}' id=\"{$id}\" "
-            . "src=\"/mfe/{$app}/navigator.js\"><p>{$app}</p></mariner-island><mariner-swap></mariner-swap>";
+            . "src=\"/mfe/{$app}/navigator.js\"><p>{$app}</p></mariner-island><mariner-swap hidden></mariner-swap>";
     }
 
     /**
@@ -810,7 +816,7 @@ final class StreamedModeTest extends TestCase
     private static function markup(string $app, string $id): string
     {
         return "<template data-mariner-result=\"{$app}\"><template data-mariner-island=\"{$id}\" ssr><p>{$app}</p>"
-            . '</template></template><mariner-swap></mariner-swap>';
+            . '</template></template><mariner-swap hidden></mariner-swap>';
     }
 
     /** The shop page streamed: its `ssr` islands `stream` islands, the results before `</body>` */

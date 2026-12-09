@@ -482,6 +482,145 @@ describe('the render service (server rendering, experimental)', () => {
   })
 })
 
+/**
+ * page: cargo mode page (no cargo.mjs: the page gives it); leaf: no cargo at all (manifest `cargo: null`). Both `ssr`
+ */
+const PAGE_DIST: Record<string, string | null> = {
+  ...DIST,
+  'page/navigator.js': 'export const navigator = "page"\n',
+  'page/mariner-manifest.json': JSON.stringify(
+    manifest('page', { cargo: 'page', ...ssr('server-pg1.mjs', ['style-pg1.css']), release: { id: 'pg1', at: AT1 } }),
+  ),
+  'page/server-pg1.mjs': 'server pg1',
+  'page/style-pg1.css': 'p{}',
+  '_releases/page/pg1/release.json': record(
+    'page',
+    'pg1',
+    AT1,
+    { entry: 'navigator-ffff6666.js', cargo: 'page', ...ssr('server-pg1.mjs', ['style-pg1.css']) },
+    false,
+  ),
+  'leaf/navigator.js': 'export const navigator = "leaf"\n',
+  'leaf/mariner-manifest.json': JSON.stringify(manifest('leaf', { ...ssr('server-l1.mjs') })),
+  'leaf/server-l1.mjs': 'server l1',
+}
+const pageModules = {
+  'page/server-pg1.mjs': serverModule('page', 'pg1'),
+  'leaf/server-l1.mjs': serverModule('leaf', 'l1'),
+}
+
+describe("a call's cargo (server rendering, experimental)", () => {
+  it('replaces the run of a runtime or inline app: rendered with it, embedded, carried, no-store, no run', async () => {
+    const ran: string[] = []
+    const { service, runs } = serviceOf({ onCargoRun: (app) => ran.push(app) })
+    const result = await service.renderIslands({
+      islands: islands('shop', 'cart'),
+      cargo: { shop: { user: 'ada' }, cart: null },
+    })
+    expect(result.islands.map((island) => island.html)).toEqual([
+      '<p>shop v2 n0 {"user":"ada"} #i0</p>',
+      '<p>cart c1 n1 null #i1</p>',
+    ])
+    expect(runs).toEqual([])
+    expect(ran).toEqual([])
+    expect(result.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="shop">{"user":"ada"}</script>',
+    )
+    expect(result.head).toContain('<script type="application/json" data-mariner="cargo" data-app="cart">null</script>')
+    expect(result.cacheControl).toBe('no-store')
+    expect(decodeContext(result.context)?.cargo).toEqual({ shop: { user: 'ada' }, cart: null })
+  })
+
+  it("wins over the context's value, which wins over a run; the head part embeds an app's cargo once", async () => {
+    const { service, runs } = serviceOf()
+    const first = await service.renderIslands({ islands: islands('shop') })
+    expect(runs).toEqual(['shop live'])
+    const second = await service.renderIslands({
+      islands: islands('shop'),
+      context: first.context,
+      cargo: { shop: { user: 'grace' } },
+    })
+    expect(second.islands[0].html).toBe('<p>shop v2 n0 {"user":"grace"} #i0</p>')
+    expect(runs).toEqual(['shop live'])
+    expect(second.head).toBe('')
+    expect(decodeContext(second.context)?.cargo).toEqual({ shop: { user: 'grace' } })
+    // Without the call's: the context's
+    const third = await service.renderIslands({ islands: islands('shop'), context: second.context })
+    expect(third.islands[0].html).toBe('<p>shop v2 n0 {"user":"grace"} #i0</p>')
+    expect(runs).toEqual(['shop live'])
+  })
+
+  it("gives a page app the call's cargo, else the context's, else null: never a run, no-cache without one", async () => {
+    const { service, runs } = serviceOf({ dist: PAGE_DIST, modules: pageModules })
+    const none = await service.renderIslands({ islands: islands('page') })
+    expect(none.islands[0]).toMatchObject({
+      html: '<p>page pg1 n0 null #i0</p>',
+      attributes: { src: '/page/navigator-ffff6666.js', ssr: '' },
+      release: 'pg1',
+    })
+    expect(none.head).toBe('<link rel="stylesheet" href="/page/style-pg1.css" data-mariner-css="page">')
+    expect(none.cacheControl).toBe('no-cache')
+    expect(decodeContext(none.context)?.cargo).toEqual({})
+
+    const given = await service.renderIslands({ islands: islands('page'), cargo: { page: { user: 'ada' } } })
+    expect(given.islands[0].html).toBe('<p>page pg1 n0 {"user":"ada"} #i0</p>')
+    expect(given.head).toContain('data-app="page">{"user":"ada"}</script>')
+    expect(given.cacheControl).toBe('no-store')
+    const carried = await service.renderIslands({ islands: islands('page'), context: given.context })
+    expect(carried.islands[0].html).toBe('<p>page pg1 n0 {"user":"ada"} #i0</p>')
+    expect(carried.head).toBe('')
+    expect(carried.cacheControl).toBe('no-store')
+    expect(runs).toEqual([])
+  })
+
+  it('refuses it for a build app or one without cargo: no HTML, the src kept, no import; the others render', async () => {
+    const { service, runs, imports } = serviceOf({ dist: PAGE_DIST, modules: pageModules })
+    const result = await service.renderIslands({
+      islands: islands('bare', 'leaf', 'page'),
+      cargo: { bare: 1, leaf: 2, page: 3 },
+    })
+    expect(result.islands[0]).toEqual({
+      app: 'bare',
+      id: 'i0',
+      attributes: { src: '/bare/navigator.js' },
+      ms: expect.any(Number),
+      error:
+        "bare cannot take the call's cargo: its cargo is built into its code (cargo mode build); a call's cargo needs cargo mode page, runtime or inline",
+    })
+    expect(result.islands[1]).toMatchObject({
+      attributes: { src: '/leaf/navigator.js' },
+      error:
+        "leaf cannot take the call's cargo: it has no cargo; a call's cargo needs cargo mode page, runtime or inline",
+    })
+    expect(result.islands[1].html).toBeUndefined()
+    expect(result.islands[2].html).toBe('<p>page pg1 n2 3 #i2</p>')
+    expect(imports).toEqual(['page/server-pg1.mjs'])
+    expect(runs).toEqual([])
+    expect(result.head).not.toContain('data-app="bare"')
+    expect(result.head).not.toContain('data-app="leaf"')
+    expect(decodeContext(result.context)?.cargo).toEqual({ page: 3 })
+  })
+
+  it('leaves out the cargo of an app with no island in the call: not embedded, not carried', async () => {
+    const { service, runs } = serviceOf()
+    const result = await service.renderIslands({ islands: islands('shop'), cargo: { cart: { x: 1 } } })
+    expect(runs).toEqual(['shop live'])
+    expect(result.head).not.toContain('data-app="cart"')
+    expect(decodeContext(result.context)?.cargo).toEqual({ shop: { from: 'shop live' } })
+  })
+
+  it("streams the same: an app's part embeds the call's cargo, the start part runs nothing", async () => {
+    const { service, runs } = serviceOf()
+    const parts = []
+    for await (const part of service.renderIslandsStream({ islands: islands('shop'), cargo: { shop: 'mine' } })) {
+      parts.push(part)
+    }
+    expect(parts.map((part) => part.type)).toEqual(['start', 'app', 'end'])
+    expect(parts[1]).toMatchObject({ type: 'app', head: expect.stringContaining('data-app="shop">"mine"</script>') })
+    expect(runs).toEqual([])
+  })
+})
+
 describe('checkRenderInput', () => {
   it('takes islands with an app, an object of props and a string id, a request, a context and a nonce', () => {
     const input = {
@@ -493,6 +632,9 @@ describe('checkRenderInput', () => {
     }
     expect(checkRenderInput(input)).toBe(input)
     expect(checkRenderInput({ islands: [], base: '' })).toEqual({ islands: [], base: '' })
+    // Each app's cargo, JSON (undefined: none)
+    const cargo = { islands: [], cargo: { shop: { user: 'ada', at: [1, null] }, cart: null, none: undefined } }
+    expect(checkRenderInput(cargo)).toBe(cargo)
   })
 
   it('throws a TypeError naming what is wrong', () => {
@@ -506,6 +648,12 @@ describe('checkRenderInput', () => {
       [{ islands: [], request: { url: 1 } }, /request\.url/],
       [{ islands: [], context: 1 }, /context/],
       [{ islands: [], nonce: 1 }, /nonce/],
+      [{ islands: [], cargo: [1] }, /cargo: an object/],
+      [{ islands: [], cargo: 'x' }, /cargo: an object/],
+      [{ islands: [], cargo: { 'a/b': 1 } }, /cargo: "a\/b" is no app's name/],
+      [{ islands: [], cargo: { shop: new Date(0) } }, /cargo\.shop: JSON only \(the value is not\)/],
+      [{ islands: [], cargo: { shop: { at: [1, Infinity] } } }, /cargo\.shop: JSON only \(at\[1\] is not\)/],
+      [{ islands: [], cargo: { shop: () => 1 } }, /cargo\.shop: JSON only/],
       [{ islands: [], base: 'store' }, /base: a path starting with \//],
       [{ islands: [], base: '/store?x' }, /base/],
       [{ islands: [], base: 1 }, /base/],

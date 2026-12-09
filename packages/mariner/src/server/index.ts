@@ -50,6 +50,12 @@ export { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOption
  * of a page streamed in order
  */
 export { inOrderMarkup, type InOrderIsland, streamedMarkup } from './render/page'
+/**
+ * Server rendering (experimental): an app's cargo as the page embeds it (`<script type="application/json"
+ * data-mariner="cargo" data-app>`, JSON with `<`, U+2028 and U+2029 escaped), for a backend whose page has client-only
+ * islands of an app it gives cargo (cargo mode `page`, or an `ssr` app): the browser reads it before anything else
+ */
+export { embeddedCargo } from './render/page'
 export type { RenderedApp } from './render/call'
 /** Server rendering (experimental): a streamed call's parts (`renderIslandsStream`, the endpoint's NDJSON lines) */
 export type { RenderStreamApp, RenderStreamEnd, RenderStreamPart, RenderStreamStart } from './render/stream'

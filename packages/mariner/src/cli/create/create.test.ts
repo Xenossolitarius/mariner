@@ -191,10 +191,13 @@ describe('answersFromFlags', () => {
     expect(cliError(() => answersFromFlags('x', { fleet: 'web' }, context())).hint).toMatch(
       /^Fix fleet.config.json first/,
     )
-    // A plain navigator writes its own render(): no template for it
-    const vanilla = cliError(() => answersFromFlags('x', { framework: 'vanilla', ssr: true }, context()))
-    expect(vanilla.message).toMatch(/^--ssr is for Vue and React apps: a plain navigator renders on the server/)
-    expect(vanilla.hint).toBe('Pass --framework vue or --framework react with --ssr, or leave --ssr out')
+  })
+
+  it('--ssr for every framework: a plain navigator gets a template with its own render and hydrate', () => {
+    expect(answersFromFlags('x', { framework: 'vanilla', ssr: true }, context())).toMatchObject({
+      framework: 'vanilla',
+      ssr: true,
+    })
   })
 })
 
@@ -266,7 +269,7 @@ describe('askAnswers', () => {
     ])
   })
 
-  it('--ssr: offers Vue and React only, and does not ask about server rendering again', async () => {
+  it('--ssr: offers every framework, and does not ask about server rendering again', async () => {
     vi.mocked(clack.select).mockResolvedValueOnce('react').mockResolvedValueOnce('')
     vi.mocked(clack.multiselect).mockResolvedValueOnce([])
     vi.mocked(clack.confirm).mockResolvedValueOnce(false)
@@ -274,13 +277,17 @@ describe('askAnswers', () => {
     const asked = await askAnswers(session(), { name: 'w', language: 'ts', dir: at('w'), ssr: true }, context())
 
     expect(asked).toEqual(answers({ name: 'w', dir: at('w'), framework: 'react', ssr: true }))
-    expect(vi.mocked(clack.select).mock.calls[0][0].options.map((option) => option.value)).toEqual(['vue', 'react'])
+    expect(vi.mocked(clack.select).mock.calls[0][0].options.map((option) => option.value)).toEqual([
+      'vue',
+      'react',
+      'vanilla',
+    ])
     expect(clack.confirm).toHaveBeenCalledTimes(1)
   })
 
-  it('asks only what is missing, and nothing to share for vanilla', async () => {
+  it('asks only what is missing, and nothing to share for vanilla (server rendering asked too)', async () => {
     vi.mocked(clack.select).mockResolvedValueOnce('')
-    vi.mocked(clack.confirm).mockResolvedValueOnce(false)
+    vi.mocked(clack.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
 
     const asked = await askAnswers(
       session(),
@@ -288,7 +295,8 @@ describe('askAnswers', () => {
       context(),
     )
 
-    expect(asked).toEqual(answers({ name: 'w', dir: at('w'), framework: 'vanilla', language: 'js' }))
+    expect(asked).toEqual(answers({ name: 'w', dir: at('w'), framework: 'vanilla', language: 'js', ssr: true }))
+    expect(vi.mocked(clack.confirm).mock.calls[1][0].message).toBe('Render on the server (ssr: true, experimental)?')
     expect(clack.text).not.toHaveBeenCalled()
     expect(clack.multiselect).not.toHaveBeenCalled()
   })

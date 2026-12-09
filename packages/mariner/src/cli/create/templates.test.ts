@@ -163,6 +163,62 @@ describe('appFiles', () => {
     }
   })
 
+  it('a plain app with ssr: its HTML as a string for render, the same nodes built for mount, hydrate attaching', () => {
+    const plain = files({ framework: 'vanilla', ssr: true, cargo: true })
+    expect(Object.keys(plain)).toEqual([
+      'package.json',
+      'mariner.config.ts',
+      'navigator.ts',
+      'src/html.ts',
+      'src/app.ts',
+      'cargo.ts',
+      'tsconfig.json',
+      'src/vite-env.d.ts',
+    ])
+    expect(plain['mariner.config.ts']).toContain('  ssr: true,')
+    expect(plain['navigator.ts']).toContain(
+      [
+        'export const navigator = defineNavigator<Props>({',
+        '  // Each mount is one instance of the app: a page may mount it several times',
+        '  mount(target, props = {}) {',
+        '    const element = resolveTarget(target)',
+        '    build(element, props)',
+        '    return attach(element)',
+        '  },',
+        '  // Server rendering (experimental): the HTML for these props, on the server',
+        '  render(props = {}) {',
+        '    return Promise.resolve({ html: html(props) })',
+        '  },',
+      ].join('\n'),
+    )
+    expect(plain['navigator.ts']).toContain('  hydrate(target) {\n    return attach(resolveTarget(target))\n  },')
+    // Every value escaped; the cargo read while it renders (its server module runs module scope once per process)
+    const html = plain['src/html.ts']
+    expect(html).toContain("import { escapeHtml, useCargo } from 'mariner-fe/navigator'")
+    expect(html).toContain("`<h1>${escapeHtml(props.title ?? 'my-app')}</h1>`,")
+    expect(html).toContain("cargo ? `<p>${escapeHtml(cargo.greeting)} at ${escapeHtml(cargo.time)}</p>` : '',")
+    expect(html.indexOf('useCargo<')).toBeGreaterThan(html.indexOf('export const html'))
+    expect(html).not.toMatch(/\b(?:window|document)\b/)
+    expect(plain['navigator.ts']).not.toMatch(/\b(?:window|document)\b/)
+    // The browser builds the nodes the HTML describes (no innerHTML: Trusted Types) and starts on them
+    const app = plain['src/app.ts']
+    expect(app).toContain('export const build = (target: Element, props: Props) => {')
+    expect(app).toContain('export const attach = (target: Element) => {')
+    expect(app).not.toContain('innerHTML')
+    for (const tag of ['section', 'h1', 'p', 'button']) expect(app).toContain(`document.createElement('${tag}')`)
+
+    // JavaScript, no cargo: no types, no useCargo
+    const js = files({ framework: 'vanilla', language: 'js', ssr: true })
+    expect(Object.keys(js)).toEqual(['package.json', 'mariner.config.js', 'navigator.js', 'src/html.js', 'src/app.js'])
+    expect(js['navigator.js']).toContain('export const navigator = defineNavigator({')
+    expect(js['src/html.js']).toContain("import { escapeHtml } from 'mariner-fe/navigator'")
+    expect(js['src/html.js']).toContain('export const html = (props) => {')
+    expect(js['src/app.js']).toContain("const title = target.querySelector('h1')\n")
+    expect(Object.values(js).join('\n')).not.toContain('useCargo')
+    // Without --ssr the plain template is as it was
+    expect(files({ framework: 'vanilla', ssr: false })['navigator.ts']).not.toContain('hydrate')
+  })
+
   it("writes tsconfig.json as the playground apps have it, with the workspace's types", () => {
     const tsconfig = json(files({ cargo: true })['tsconfig.json']) as unknown as {
       compilerOptions: Record<string, unknown>

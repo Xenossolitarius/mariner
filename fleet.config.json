@@ -16,7 +16,7 @@
     "mode": "isolated"
   },
   "ssr": {
-    "apps": ["tides", "logbook"],
+    "apps": ["tides", "logbook", "buoy"],
     "mode": "isolated"
   }
 }

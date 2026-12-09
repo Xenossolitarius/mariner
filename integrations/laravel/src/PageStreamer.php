@@ -16,11 +16,12 @@ use Mariner\Laravel\Html\Page;
  * its `</head>`, then the calls' start lines there (each app's stylesheet and module, before any render; waited for at
  * most `mariner.stream_head_wait`). Then, in any order (`stream`), the rest up to `</body>` with each `ssr` island
  * turned into a `stream` island (its fallback showing, an `id` assigned where it has none) and each microfrontend's
- * result (the endpoint's NDJSON line's `markup`: a `<template data-mariner-result>` and `<mariner-swap>`) as its render
- * finishes, which the island runtime swaps in and hydrates; an island whose result never comes (a failed call, a
- * timeout) stays a `stream` island, and the island runtime mounts it when the document ends. In order (`in-order`),
- * the page top to bottom, each island in its place once its microfrontend's line came, its HTML as the parser meets
- * it, then a bare `<mariner-swap>` that begins it; a failed one with its fallback, without `ssr`. Then the rest.
+ * result (the endpoint's NDJSON line's `markup`: a `<template data-mariner-result>` and `<mariner-swap hidden>`) as
+ * its render finishes, which the island runtime swaps in and hydrates; an island whose result never comes (a failed
+ * call, a timeout) stays a `stream` island, and the island runtime mounts it when the document ends. In order
+ * (`in-order`), the page top to bottom, each island in its place once its microfrontend's line came, its HTML as the
+ * parser meets it, then a bare `<mariner-swap hidden>` that begins it; a failed one with its fallback, without `ssr`.
+ * Then the rest.
  */
 final class PageStreamer
 {

@@ -53,7 +53,7 @@ type ResolveCargoOptions = {
   onRun?: (run: CargoRun) => void
 }
 
-type CargoMode = 'build' | 'runtime' | 'inline'
+type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
 type CargoModes = CargoMode | Record<string, CargoMode> // one mode, or one per app name
 type CargoRun = { app: string; ms: number; error?: string }
 ```

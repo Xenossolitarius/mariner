@@ -6,13 +6,23 @@
  * - `build` (the default): the cargo runs once, at build time, and its data is in the app's code
  * - `runtime`: the app imports `/{rootBase}/{app}/cargo-data.js`, which `sail serve` answers per request
  * - `inline`: `sail serve` puts the data in the app's `navigator.js` per request (one request, never cached)
+ * - `page` (server rendering, experimental): the page gives the data: a render call's `cargo` (the render service embeds
+ *   it), else the cargo script the backend embeds (`<script type="application/json" data-mariner="cargo" data-app>`),
+ *   else `null`. No `cargo.ts` is needed; one is sample data for `sail dev` only (never built)
  *
- * Dev runs the cargo on every page load whatever the mode
+ * Dev runs the cargo on every page load whatever the mode (a `page` app's sample, when the page embeds none)
  */
-export type CargoMode = 'build' | 'runtime' | 'inline'
+export type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
 
 /** The modes, the default first (`sail build --cargo <mode>`, `cargo: { mode }`) */
-export const CARGO_MODES: readonly CargoMode[] = ['build', 'runtime', 'inline']
+export const CARGO_MODES: readonly CargoMode[] = ['build', 'runtime', 'inline', 'page']
+
+/**
+ * A render call's `cargo` reaches the app's code (server rendering, experimental): its cargo is the page view's value
+ * there (`runtime`, `inline`, `page`), not data built into its code (`build`) or none (an app without cargo)
+ */
+export const takesCallCargo = (mode: CargoMode | null | undefined) =>
+  mode === 'runtime' || mode === 'inline' || mode === 'page'
 
 export const DEFAULT_CARGO_MODE: CargoMode = 'build'
 

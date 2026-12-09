@@ -343,7 +343,7 @@ A backend may send the page at once, each island with its fallback, and append e
   </script>
   <template data-mariner-island="catalog-1" src="…/catalog/navigator-4d5e6f.js" ssr>…the server's HTML…</template>
 </template>
-<mariner-swap></mariner-swap>
+<mariner-swap hidden></mariner-swap>
 ```
 
 `streamedMarkup` from `mariner-fe/server` writes the result; you never write its bytes by hand. As the parser inserts `<mariner-swap>`, the runtime moves the result's head part (CSS file, cargo, Lighthouse and Pinia state) into `<head>`, hands its Lighthouse state to the page's Lighthouse if it runs already, waits for its stylesheets, then gives each island its attributes and HTML and removes `stream`. The island starts at once and hydrates that HTML as an [`ssr`](#server-rendered-html-ssr) island does. A fast microfrontend is interactive while a slow one still renders.
@@ -357,7 +357,7 @@ A backend may send the page at once, each island with its fallback, and append e
 
 Load the runtime with `async`: `<script type="module" async src="…/mariner-island.js">`. A module script without it runs only once the whole document has arrived, so nothing would swap before the last result. A runtime that loads late swaps every result already in the page first. There is no inline script: under a CSP the result's tags carry the page's nonce, and moving them is no Trusted Types sink. An older runtime ignores `stream` and mounts every island over its fallback once the document ends.
 
-A `<mariner-swap>` also starts the islands before it that wait for the end of the document (islands without `stream`): their children are complete. That is how a page streamed [in order](./server-rendering#in-order) works: each island is written in place with its server HTML and `ssr`, followed by a bare `<mariner-swap></mariner-swap>` (`inOrderMarkup` writes both), and hydrates there, before the rest of the page has arrived. An island the parser has already passed when the runtime loads (it has a next sibling) starts at once.
+A `<mariner-swap>` also starts the islands before it that wait for the end of the document (islands without `stream`): their children are complete. That is how a page streamed [in order](./server-rendering#in-order) works: each island is written in place with its server HTML and `ssr`, followed by a bare `<mariner-swap hidden></mariner-swap>` (`inOrderMarkup` writes both), and hydrates there, before the rest of the page has arrived. A bare marker leaves the page once it has started its island, and a result's marker once it has swapped the result in. Every marker is written `hidden`, so it takes no place in the page's layout, a grid or flex container of islands included, even before the runtime runs or without JavaScript. An island the parser has already passed when the runtime loads (it has a next sibling) starts at once.
 
 ## Instances
 

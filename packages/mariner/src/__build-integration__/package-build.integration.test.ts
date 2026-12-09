@@ -201,8 +201,9 @@ describe('package build — bundle sizes', () => {
 
     expect(indexSize, 'index.mjs').toBeLessThan(10 * 1024)
     expect(navSize, 'navigator should be tiny').toBeLessThan(2 * 1024)
-    // ~12 KB (11.95 KiB), most of it resolveCargo: with server rendering's branches (~1.3 KB with sail dev's preview
-    // renders; its code and the top-level check are chunks loaded only by an `ssr` app's builds)
+    // ~12 KB (11.98 KiB), most of it resolveCargo: with server rendering's branches and cargo mode page's (~1.3 KB
+    // with sail dev's preview renders; which cargo module, its code and the top-level check are chunks loaded only by
+    // the builds of an `ssr` or `page` app)
     expect(pluginsSize, 'plugins').toBeLessThan(12 * 1024)
   })
 
@@ -316,6 +317,7 @@ describe('package build — library exports', () => {
     expect(code).toContain('defineNavigator')
     expect(code).toContain('resolveTarget')
     expect(code).toContain('useCargo')
+    expect(code).toContain('escapeHtml')
     expect(code).not.toContain('createVueNavigator')
     expect(code).not.toContain('createReactNavigator')
   })
@@ -456,7 +458,7 @@ describe('package build — externals', () => {
     // No banner and no sourceMappingURL: sail build adds both (the version is stamped after the package build)
     expect(code).not.toContain('sourceMappingURL')
     expect(code.split('\n').filter(Boolean)).toHaveLength(1)
-    // ~10 KB, ~3.9 KB gzipped (the readable entry: ~17.7 KB). Server rendering's hydration (the `ssr` attribute,
+    // ~10 KB, ~3.9 KB gzipped (the readable entry: ~17.8 KB; 10,071 and 3,999 bytes with the markers leaving the page). Server rendering's hydration (the `ssr` attribute,
     // the copy of the server's HTML, `hydrate`'s phase and `info`, `mountIsland`'s `ssr`) took it from ~8.1 KB past
     // 8 KiB to ~8.7 KB (8.75 KiB); streamed pages (`<mariner-swap>`: a result's head part moved, its Lighthouse state
     // handed to `restore`, its stylesheets waited for, its islands' attributes and HTML swapped in; the `stream` wait,
@@ -1164,6 +1166,7 @@ describe('package build — type declarations', () => {
       'defineNavigator',
       'resolveTarget',
       'useCargo',
+      'escapeHtml',
     ]) {
       expect(dts, name).toMatch(new RegExp(`\\b${name}\\b`))
     }
@@ -1378,6 +1381,7 @@ describe('package build — the serve handler and the Nitro module', () => {
       'streamedMarkup',
       'inOrderMarkup',
       'InOrderIsland',
+      'embeddedCargo',
       'RenderStreamStart',
       'RenderedApp',
     ]) {
@@ -1523,7 +1527,7 @@ describe('package build — the serve handler and the Nitro module', () => {
       expect(start.at).toBeLessThan(lines[1]!.at - 300)
       expect(lines[0]!.at).toBeLessThan(lines[1]!.at - 300)
       expect(lines[0]!.line.markup).toBe(
-        '<template data-mariner-result="fast"><template data-mariner-island="f1" src="/fast/navigator.js" ssr><p>soon</p></template></template><mariner-swap></mariner-swap>',
+        '<template data-mariner-result="fast"><template data-mariner-island="f1" src="/fast/navigator.js" ssr><p>soon</p></template></template><mariner-swap hidden></mariner-swap>',
       )
       expect(lines[1]!.line.markup).toContain('<p>late</p>')
     } finally {

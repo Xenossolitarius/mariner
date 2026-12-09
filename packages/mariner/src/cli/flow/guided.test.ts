@@ -131,6 +131,7 @@ describe('guidedFlow', () => {
       'build',
       'runtime',
       'inline',
+      'page',
     ])
     expect(vi.mocked(clack.confirm).mock.calls[0][0].message).toBe(
       'Write an import map (stable pointers instead of linked code)?',

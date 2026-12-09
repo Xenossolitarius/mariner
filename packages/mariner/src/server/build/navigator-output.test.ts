@@ -446,7 +446,7 @@ describe('navigatorOutput (details)', () => {
     expect(fs.readdirSync(outDir)).toEqual(['worker.js'])
   })
 
-  it('records how cargo is delivered: build, runtime, inline, or not at all (no cargo)', async () => {
+  it('records how cargo is delivered: build, runtime, inline, page (with or without a cargo.ts), or not at all (no cargo)', async () => {
     const withCargo = project('with', { cargo: true })
     const without = project('without')
     const bundle = {
@@ -463,6 +463,9 @@ describe('navigatorOutput (details)', () => {
     expect(await run('runtime')).toEqual(['runtime', null])
     expect(await run({ with: 'inline' })).toEqual(['inline', null])
     expect(await run({ without: 'inline' })).toEqual(['build', null])
+    // The page gives the cargo: page with no cargo.ts too (a cargo.ts is dev's sample)
+    expect(await run('page')).toEqual(['page', 'page'])
+    expect(await run({ with: 'page' })).toEqual(['page', null])
   })
 })
 

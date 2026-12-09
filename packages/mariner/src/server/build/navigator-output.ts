@@ -212,7 +212,9 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
       const parser = await loadParser()
       for (const { project, chunk } of entries) {
         const name = project.mariner!
-        const cargo = hasCargo(project.root) ? cargoModeOf(options.cargo, name) : null
+        // `page` cargo needs no cargo.ts (the page gives it; one is dev's sample): the manifest says so all the same
+        const mode = cargoModeOf(options.cargo, name)
+        const cargo = mode === 'page' || hasCargo(project.root) ? mode : null
         const appDir = path.join(outDir, path.dirname(chunk.fileName))
         const entryPath = path.join(outDir, chunk.fileName)
         const relative = (fileName: string) =>

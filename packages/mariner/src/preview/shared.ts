@@ -61,13 +61,15 @@ export type PanelSsr = { on: boolean; apps: string[]; renders: Record<string, Pa
 export type PanelCargoRun = { data: unknown; ms: number; at: number; error?: string }
 
 /**
- * An app's cargo as `{base}/@cargo/{app}` answers it: none, in a build's code (cargo mode `build`), or (dev,
- * and `runtime` or `inline` builds served, which name their `mode`) its last run, `null` before the first
+ * An app's cargo as `{base}/@cargo/{app}` answers it: none, in a build's code (cargo mode `build`), from the page
+ * (cargo mode `page`: a render call's, the backend's script; no run), or (dev, and `runtime` or `inline` builds served,
+ * which name their `mode`; dev's `page` app with a sample `cargo.ts`, mode `page`) its last run, `null` before the first
  */
 export type PanelCargo =
   | { cargo: false }
   | { cargo: 'build' }
-  | { cargo: true; mode?: 'runtime' | 'inline'; run: PanelCargoRun | null }
+  | { cargo: 'page' }
+  | { cargo: true; mode?: 'runtime' | 'inline' | 'page'; run: PanelCargoRun | null }
 
 /** The dev overlay's custom element: a shadow root on the page, its own styles inside */
 export const OVERLAY_TAG = 'mariner-dev-overlay'

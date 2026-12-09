@@ -10,6 +10,7 @@ use Illuminate\Support\HtmlString;
 /**
  * @method static HtmlString tag(string $app, mixed $props = null, array<string, mixed> $options = [])
  * @method static HtmlString island(string $app, mixed $props = null, array<string, mixed> $options = [])
+ * @method static void cargo(string|array<string, mixed> $app, mixed $data = null)
  *
  * @see \Mariner\Laravel\Mariner
  */

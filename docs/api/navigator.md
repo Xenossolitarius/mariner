@@ -2,13 +2,13 @@
 
 The navigator contract (v2), its framework adapters and `useCargo`, in five entries:
 
-| Entry                               | Exports                                                                                                                                                            | Imports                                         |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
-| `mariner-fe/navigator`              | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `RenderContext`, `RenderResult`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `useCargo` | nothing                                         |
-| `mariner-fe/navigator/vue`          | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, and the contract's types                                                                         | `vue`                                           |
-| `mariner-fe/navigator/react`        | `createReactNavigator`, `ReactNavigatorOptions`, and the contract's types                                                                                          | `react`, `react-dom/client`                     |
-| `mariner-fe/navigator/vue/server`   | The same as `/vue`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                  | `vue`, `vue/server-renderer`                    |
-| `mariner-fe/navigator/react/server` | The same as `/react`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                | `react`, `react-dom/client`, `react-dom/server` |
+| Entry                               | Exports                                                                                                                                                                          | Imports                                         |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `mariner-fe/navigator`              | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `RenderContext`, `RenderResult`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `escapeHtml`, `useCargo` | nothing                                         |
+| `mariner-fe/navigator/vue`          | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, and the contract's types                                                                                       | `vue`                                           |
+| `mariner-fe/navigator/react`        | `createReactNavigator`, `ReactNavigatorOptions`, and the contract's types                                                                                                        | `react`, `react-dom/client`                     |
+| `mariner-fe/navigator/vue/server`   | The same as `/vue`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                                | `vue`, `vue/server-renderer`                    |
+| `mariner-fe/navigator/react/server` | The same as `/react`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                              | `react`, `react-dom/client`, `react-dom/server` |
 
 `mariner-fe/navigator` is bundled into every app and imports no framework. Each adapter imports its own, so a React app never resolves `vue` and a Vue app never resolves `react`. `vue` (`^3.3.0`), `react` and `react-dom` (`>=18.0.0`) are optional peer dependencies of `mariner-fe`: install the one your app uses. The `/server` entries are for a server build of an app; only they import a server renderer, so what a browser loads never does.
 
@@ -199,7 +199,7 @@ export const navigator = createReactNavigator(NavigatorApp)
 Server rendering is experimental: `render` and `hydrate` may change in a minor release.
 :::
 
-A navigator may have two more members: `render(props, context)`, run on a server, resolves to the app's HTML for those props; `hydrate(target, props)`, run in the browser on an element holding that HTML, starts the app on it instead of rendering it again, and returns the same handle as `mount`. Both are optional: a navigator without them mounts as before.
+A navigator may have two more members: `render(props, context)`, run on a server, resolves to the app's HTML for those props; `hydrate(target, props)`, run in the browser on an element holding that HTML, starts the app on it instead of rendering it again, and returns the same handle as `mount`. Both are optional: a navigator without them mounts as before. The adapters have both; a hand-written navigator writes its own, its HTML a string built with [`escapeHtml`](#escapehtml) ([Plain JavaScript apps](../guide/server-rendering#plain-javascript-apps)).
 
 ### The Server Entries
 
@@ -314,6 +314,30 @@ resolveTarget('.sidebar [data-app]') // the first match
 resolveTarget(element) // element
 resolveTarget('#missing') // throws: mariner: no element matches the mount target "#missing"
 ```
+
+## escapeHtml
+
+Text for HTML: the value with `&`, `<`, `>`, `"` and `'` replaced by `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. For a hand-written navigator's `render`, whose HTML is a string ([Plain JavaScript apps](../guide/server-rendering#plain-javascript-apps)), and for any HTML an app writes as text. From `mariner-fe/navigator`; it imports nothing and touches no DOM, so it runs on a server.
+
+```ts
+function escapeHtml(value: unknown): string
+```
+
+```ts
+import { escapeHtml } from 'mariner-fe/navigator'
+
+escapeHtml('Fish & <Chips>') // 'Fish &amp; &lt;Chips&gt;'
+escapeHtml(`"Créac'h"`) // '&quot;Créac&#39;h&quot;'
+escapeHtml(42) // '42'
+escapeHtml(null) // ''
+
+const html = `<h2 title="${escapeHtml(props.title)}">${escapeHtml(props.title)}</h2>`
+```
+
+- Any value is `String(value)` first (a number, a boolean, an object's `toString()`); `null` and `undefined` give `''`
+- Safe in an element's content and in a quoted attribute value (`"…"` or `'…'`). Not in an unquoted attribute, inside `<script>` or `<style>`, as a tag or attribute name or in an event handler attribute; and it leaves a URL a URL (`javascript:` included): check a link's scheme yourself
+- It escapes again what is already escaped (`&amp;` → `&amp;amp;`): escape each value once, where it goes into the HTML
+- The one helper Mariner gives for HTML: no template tag, no virtual DOM
 
 ## useCargo
 
@@ -430,7 +454,7 @@ The adapters and the island runtime measure what they do with `performance.measu
 ```ts
 type MarinerPage = {
   releases?: Record<string, string>
-  cargo?: Record<string, 'build' | 'runtime' | 'inline'>
+  cargo?: Record<string, 'build' | 'runtime' | 'inline' | 'page'>
   island?: { url: string; integrity?: string; version: string } // MarinerIslandRuntime
   nonce?: string // set by the page
   lighthouse?: {

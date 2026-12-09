@@ -460,6 +460,20 @@ describe('createBuildPrinter, live', () => {
     ])
   })
 
+  it('names the apps whose cargo comes from the page after the per-request ones', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
+    printer.finish(report([app('app1', { cargo: 'runtime' }), app('shop', { cargo: 'page' }), app('app3')]))
+    expect(screen().split('\n').slice(-6)).toEqual([
+      '│',
+      '◇  cargo per request on sail serve: app1 (runtime) (a static host gives inline cargo null, and has no cargo-data.js)',
+      '│',
+      "◇  cargo from the page: shop (a render call's cargo, or the script the backend embeds; else null)",
+      '│',
+      '└  Done in 1.2 s',
+    ])
+  })
+
   it('shows a failed link step', () => {
     const { printer, screen } = live()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
@@ -524,6 +538,15 @@ describe('createBuildPrinter, plain', () => {
     expect(out()).toContain(
       'cargo per request on sail serve: app1 (runtime) (a static host gives inline cargo null, and has no cargo-data.js)\nDone in',
     )
+  })
+
+  it('names the apps whose cargo comes from the page before the summary', () => {
+    const { out, printer } = plain()
+    printer.finish(report([app('shop', { cargo: 'page' }), app('app2')]))
+    expect(out()).toContain(
+      "cargo from the page: shop (a render call's cargo, or the script the backend embeds; else null)\nDone in",
+    )
+    expect(out()).not.toContain('cargo per request')
   })
 
   it('prints a stable line per app on stdout; warnings, a failure and its output on stderr', () => {

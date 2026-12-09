@@ -1,4 +1,5 @@
 import { base64url } from '../utils/sha256'
+import { jsonLoss } from './json'
 
 // Server rendering (experimental): one call of the render service, as the service in process (`createMarinerRenderer`),
 // the serve handler's endpoint and `sail dev`'s answer it: what it takes and gives, the check of what a backend sent,
@@ -39,6 +40,15 @@ export type RenderIslandsInput = {
    * microfrontend): each app's side comes from the one seed, and the backend sets one cookie
    */
   seed?: string
+  /**
+   * App → its cargo for the page view, from the backend (JSON only: a value JSON cannot give back as it is throws a
+   * `TypeError`; `undefined` is no value). It replaces the app's cargo run and the value a `context` carries: the app's
+   * renders read it with `useCargo()`, the head embeds it for the browser, the context carries it. Only an app whose
+   * cargo is the page view's takes it (cargo mode `runtime`, `inline` or `page`); a `build` app's islands, or those of
+   * an app without cargo, fail (`CARGO_NOT_TAKEN`: no HTML, their `src` kept). An app with no island in the
+   * call is left out. Give an app the same value in every call of a page view (its head part embeds it once)
+   */
+  cargo?: Record<string, unknown>
   /** The page's CSP nonce: on the head part's tags */
   nonce?: string
   /**
@@ -88,8 +98,8 @@ export type RenderIslandsResult = {
   /** Give it to the next call for the same page view */
   context: string
   /**
-   * For the page's response: `no-store` when an app has per-request cargo (`runtime`, `inline`) or a canary or an
-   * override chose a release, else `no-cache`
+   * For the page's response: `no-store` when an app has per-request cargo (`runtime`, `inline`, or a call's `cargo`)
+   * or a canary or an override chose a release, else `no-cache`
    */
   cacheControl: string
   /**
@@ -104,7 +114,7 @@ export type PageViewContext = {
   v: 1
   /** App → its release (null: the dir has no release records) */
   releases: Record<string, string | null>
-  /** App → its cargo's value (`runtime`, `inline`), as the head embedded it */
+  /** App → its cargo's value (`runtime`, `inline`, `page`), as the head embedded it */
   cargo: Record<string, unknown>
   /** The apps whose head part was given */
   apps: string[]
@@ -187,11 +197,11 @@ const isStringMap = (value: unknown) =>
 
 /**
  * Checks what a call was given (a backend's JSON): the islands (each an `app`, an object of `props`, a string `id`),
- * the request, the context, the nonce. Throws a `TypeError` naming what is wrong
+ * the request, the context, the cargo (JSON per app), the nonce. Throws a `TypeError` naming what is wrong
  */
 export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   if (!isRecord(input))
-    throw new TypeError('the render input is an object: { islands, request?, context?, seed?, nonce?, base? }')
+    throw new TypeError('the render input is an object: { islands, request?, context?, seed?, cargo?, nonce?, base? }')
   if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
   input.islands.forEach((island: unknown, i) => {
     if (!isRecord(island) || typeof island.app !== 'string' || island.app === '') {
@@ -221,6 +231,17 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   if (input.seed !== undefined && (typeof input.seed !== 'string' || !SEED_PATTERN.test(input.seed))) {
     throw new TypeError('seed: up to 64 of A-Z a-z 0-9 _ - (a canary seed, as the mariner_seed cookie holds one)')
   }
+  const cargo = input.cargo
+  if (cargo !== undefined) {
+    if (!isRecord(cargo) || Object.getPrototypeOf(cargo) !== Object.prototype) {
+      throw new TypeError("cargo: an object of each app's cargo ({ app: value })")
+    }
+    for (const [app, value] of Object.entries(cargo)) {
+      if (!APP_NAME.test(app)) throw new TypeError(`cargo: ${JSON.stringify(app)} is no app's name`)
+      const loss = value === undefined ? undefined : jsonLoss(value)
+      if (loss !== undefined) throw new TypeError(`cargo.${app}: JSON only (${loss} is not)`)
+    }
+  }
   if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
   const base = input.base
   if (base !== undefined && (typeof base !== 'string' || (base !== '' && !/^\/[^?#]*$/.test(base)))) {
@@ -228,6 +249,15 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   }
   return input as RenderIslandsInput
 }
+
+/** An app's cargo a call gives (undefined: none; `undefined` is no value) */
+export const sentCargo = (input: Pick<RenderIslandsInput, 'cargo'>, app: string) =>
+  input.cargo && Object.hasOwn(input.cargo, app) && input.cargo[app] !== undefined
+    ? { value: input.cargo[app] }
+    : undefined
+
+/** An app's name, as a call's `cargo` keys name one: no slash, whitespace, `?` or `#` */
+const APP_NAME = /^[^\s/?#]+$/
 
 /** The forwarded headers, by lower-case name (a list joined: `; ` for cookies, else `, `) */
 export const headersOf = (request: RenderRequestInfo | undefined) => {

@@ -1,4 +1,5 @@
 import { FILES } from '../../constants'
+import { type CargoMode, takesCallCargo } from '../../config/cargo'
 import type { AnyProps, RenderContext, RenderResult } from '../../navigator/types'
 import type { ResolveCargoApi } from '../plugins/resolve-cargo'
 import type { IslandRender, PreviewRenderer } from '../preview/handler'
@@ -13,9 +14,11 @@ import {
   type RenderIslandsInput,
   type RenderIslandsResult,
   requestOf,
+  sentCargo,
 } from '../render/call'
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import {
+  CARGO_NOT_TAKEN,
   cssLink,
   describeError as describe,
   embeddedCargo,
@@ -83,6 +86,12 @@ export type DevRendererOptions = {
   root?: string
   /** Default {@link RENDER_TIMEOUT} */
   timeout?: number
+  /**
+   * How the app gets its cargo, as its build would (its config's `cargo.mode`, else `build`; `null`: no cargo, a `page`
+   * app aside): a call's `cargo` reaches an app whose mode takes it (`runtime`, `inline`, `page`), the others' islands
+   * fail with `CARGO_NOT_TAKEN`. None given: every app takes it
+   */
+  cargoMode?: (app: string) => CargoMode | null
   /**
    * The beacons the running apps' source defines, as `importmap.js` notes them for the browser (`createDevBeacons`):
    * a page view's Lighthouse has them too (a handle's action methods before its definer's module loaded)
@@ -172,7 +181,8 @@ export type DevRenderer = PreviewRenderer & {
    * A backend's call, as the render endpoint takes it: the same JSON as `sail serve --render`'s. Each island's `src`
    * is the app's dev `navigator.js` (no releases, no `release`), the head part links the CSS modules on the apps'
    * Vite servers (marked `data-mariner-dev`), `context` carries the cargo values (a call with it runs no cargo for
-   * the apps it lists and leaves their head part out), `no-store`, no cookies. It renders whatever `enabled` says
+   * the apps it lists and leaves their head part out), the call's `cargo` replaces an app's run (a `build` app, or one
+   * without cargo, refuses it: `CARGO_NOT_TAKEN`), `no-store`, no cookies. It renders whatever `enabled` says
    * (`--no-ssr` is the preview pages'); never rejects for what the apps do, a bad input throws a `TypeError`
    */
   renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
@@ -427,12 +437,21 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       apps.map((app): [string, Promise<Prepared>] => {
         if (!options.target(app)) return [app, Promise.resolve({ app, ok: false, error: NOT_RUNNING(app), ms: 0 })]
         if (!options.renders(app)) return [app, Promise.resolve({ app, ok: false, error: NOT_SSR(app), ms: 0 })]
-        // An app the context lists: its cargo's value as the page embedded it, no run
-        const carried = !listed.has(app)
-          ? undefined
-          : previous && Object.hasOwn(previous.cargo, app)
-            ? { data: previous.cargo[app] }
-            : null
+        // The call's cargo, for an app whose code reads the page view's: else its islands fall back (`src` kept)
+        const sent = sentCargo(input, app)
+        const mode = options.cargoMode?.(app)
+        if (sent && options.cargoMode && !takesCallCargo(mode)) {
+          const target = options.target(app)!
+          return [app, Promise.resolve({ app, ok: false, target, error: CARGO_NOT_TAKEN(app, mode), ms: 0 })]
+        }
+        // The call's cargo, else (an app the context lists) its value as the page embedded it: no run
+        const carried = sent
+          ? { data: sent.value }
+          : !listed.has(app)
+            ? undefined
+            : previous && Object.hasOwn(previous.cargo, app)
+              ? { data: previous.cargo[app] }
+              : null
         let imported: ((ok: boolean) => void) | undefined
         if (onStart && !listed.has(app)) {
           imports.set(

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { base64url } from '../utils/sha256'
-import { checkRenderInput, decodeContext, decodeContexts, encodeContext } from './call'
+import { checkRenderInput, decodeContext, decodeContexts, encodeContext, sentCargo } from './call'
 
 const token = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)))
 const context = { v: 1, releases: {}, cargo: {}, apps: [] }
@@ -73,5 +73,17 @@ describe("calls per microfrontend: the context's tokens merged, the backend's se
     expect(() => checkRenderInput({ islands: [], seed: 'a b' })).toThrow(/seed:/)
     expect(() => checkRenderInput({ islands: [], seed: 'x'.repeat(65) })).toThrow(/seed:/)
     expect(() => checkRenderInput({ islands: [], seed: 12 })).toThrow(/seed:/)
+  })
+})
+
+describe("a call's cargo (server rendering, experimental)", () => {
+  it("gives an app's value, null included; undefined, or no key, is none", () => {
+    const input = { cargo: { shop: { user: 'ada' }, cart: null, none: undefined } }
+    expect(sentCargo(input, 'shop')).toEqual({ value: { user: 'ada' } })
+    expect(sentCargo(input, 'cart')).toEqual({ value: null })
+    expect(sentCargo(input, 'none')).toBeUndefined()
+    expect(sentCargo(input, 'other')).toBeUndefined()
+    expect(sentCargo({}, 'shop')).toBeUndefined()
+    expect(sentCargo({ cargo: { toString: 1 } }, 'valueOf')).toBeUndefined()
   })
 })

@@ -37,7 +37,7 @@ const navigatorDouble = () => {
 
 /** A result as `streamedMarkup` writes it: the head part, then each island's template */
 const result = (app: string, head: string, islands: string) =>
-  `<template data-mariner-result="${app}">${head}${islands}</template><mariner-swap></mariner-swap>`
+  `<template data-mariner-result="${app}">${head}${islands}</template><mariner-swap hidden></mariner-swap>`
 
 const SERVER_HTML = '<article><h2>Compass</h2></article>'
 
@@ -308,12 +308,12 @@ describe('a streamed page: each result swapped in and started as it arrives', ()
     expect(document.head.querySelectorAll('script[data-mariner="lighthouse"]')).toHaveLength(3)
   })
 
-  it('a stray marker (no result before it) does nothing', async () => {
+  it('a stray marker (no result before it) leaves the page and touches nothing else', async () => {
     streaming()
-    append('<p id="text">text</p><mariner-swap></mariner-swap>')
+    append('<p id="text">text</p><mariner-swap hidden></mariner-swap>')
     await settle()
     expect(document.getElementById('text')).not.toBeNull()
-    expect(document.querySelector('mariner-swap')).not.toBeNull()
+    expect(document.querySelector('mariner-swap')).toBeNull()
   })
 })
 
@@ -339,7 +339,7 @@ describe('a page streamed in order: each island in place, begun by the bare mark
     const stream = streaming()
     // As the parser adds it: the head part and the island (its children with it), then its marker
     const [before, after] = inOrderMarkup(part, { id: 'a', props: { title: 'A' } }).split(
-      /(?=<mariner-swap><\/mariner-swap>$)/,
+      /(?=<mariner-swap hidden><\/mariner-swap>$)/,
     )
     append(before!)
     await settle()
@@ -354,10 +354,10 @@ describe('a page streamed in order: each island in place, begun by the bare mark
 
     // A failed render: its fallback, no ssr; it mounts at its marker
     const failed = inOrderMarkup(part, { id: 'b', props: { title: 'B' }, fallback: '<p>loading b</p>', head: false })
-    append(failed.slice(0, failed.lastIndexOf('<mariner-swap>')))
+    append(failed.slice(0, failed.lastIndexOf('<mariner-swap')))
     await settle()
     expect(mounts).toEqual([])
-    append('<mariner-swap></mariner-swap>')
+    append('<mariner-swap hidden></mariner-swap>')
     await settle()
     expect(mounts.map((mount) => mount.element.id)).toEqual(['b'])
     expect(island('b').textContent).toBe('mounted: B')
@@ -365,7 +365,27 @@ describe('a page streamed in order: each island in place, begun by the bare mark
       ['mariner-island:mount', 'a', true],
       ['mariner-island:mount', 'b', false],
     ])
+    // Every marker gone (the head part's with its template, each bare one once it began its island): none is a box
+    // in the page's layout, a grid of islands included
+    expect(document.querySelector('mariner-swap, template')).toBeNull()
     stream.end()
+  })
+
+  it('a bare marker begins the island before it, then leaves the page', async () => {
+    const { navigator, hydrations } = navigatorDouble()
+    imports.mockResolvedValue({ navigator })
+    streaming()
+    document.body.innerHTML = '<main id="grid" style="display: grid"></main>'
+    const grid = document.getElementById('grid')!
+    for (const id of ['a', 'b'])
+      grid.insertAdjacentHTML(
+        'beforeend',
+        inOrderMarkup({ ...part, islands: [{ ...part.islands[0], id }] }, { id, head: false }),
+      )
+    expect(grid.querySelectorAll('mariner-swap[hidden]')).toHaveLength(2)
+    await settle()
+    expect(hydrations.map((one) => one.element.id)).toEqual(['a', 'b'])
+    expect([...grid.children].map((child) => child.localName)).toEqual(['mariner-island', 'mariner-island'])
   })
 
   it('an island the parser has passed already (a runtime that loaded late) begins at once', async () => {
@@ -374,7 +394,7 @@ describe('a page streamed in order: each island in place, begun by the bare mark
     streaming()
     append(
       inOrderMarkup(part, { id: 'a', props: { title: 'A' }, head: false }).replace(
-        '<mariner-swap></mariner-swap>',
+        '<mariner-swap hidden></mariner-swap>',
         '<p>next</p>',
       ),
     )

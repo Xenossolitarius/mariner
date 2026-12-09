@@ -17,7 +17,7 @@ const command = program
   .addOption(new Option('--fleet-mode <mode>', "The new fleet's mode (default: isolated)").choices(FLEET_MODES))
   .option('--shared <packages>', 'Dependencies to share by URL (shared in mariner.config): vue,pinia', parseNames)
   .option('--cargo', 'Add a sample cargo (server data) and its useCargo()')
-  .option('--ssr', 'Render it on the server: ssr: true in its mariner.config (experimental; Vue and React)')
+  .option('--ssr', 'Render it on the server: ssr: true in its mariner.config (experimental)')
   .option('--dir <path>', "The app's folder (default: next to the other apps)")
 yesOption(command, 'Never prompt: the defaults for what the flags leave out (TypeScript, no fleet…)')
 

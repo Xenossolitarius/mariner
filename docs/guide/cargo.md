@@ -111,17 +111,18 @@ const cargo2 = useCargo() // same data — same reference
 
 ### Server-Rendered Apps
 
-An app built with [`ssr: true`](./server-rendering#cargo-one-page-view-one-value) (experimental) renders on a server with one page view's cargo, which the page embeds once in its head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`). In the browser its `useCargo()` reads that script first, and takes its mode's delivery only on a page without it (`runtime` then loads `cargo-data.js` with a dynamic import). On the server, `runtime` and `inline` cargo are read when `useCargo()` is called, so call it in a component, not at a module's top level: the build warns (`ssr-cargo`) about a top-level call.
+An app built with [`ssr: true`](./server-rendering#cargo-one-page-view-one-value) (experimental) renders on a server with one page view's cargo, which the page embeds once in its head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`). In the browser its `useCargo()` reads that script first, and takes its mode's delivery only on a page without it (`runtime` then loads `cargo-data.js` with a dynamic import). On the server, `runtime`, `inline` and `page` cargo are read when `useCargo()` is called, so call it in a component, not at a module's top level: the build warns (`ssr-cargo`) about a top-level call. The backend can give the cargo itself, in the render call, instead of a run: [Cargo from the backend](./server-rendering#cargo-from-the-backend).
 
 ## Cargo Modes
 
-In `sail dev` the cargo runs on every page load. A build delivers it one of three ways, the app's **cargo mode**:
+In `sail dev` the cargo runs on every page load. A build delivers it one of four ways, the app's **cargo mode**:
 
-| Mode              | When the cargo runs                  | Where the page gets the data                               | Needs `sail serve`  |
-| ----------------- | ------------------------------------ | ---------------------------------------------------------- | ------------------- |
-| `build` (default) | Once, in `sail build`                | In the code of `navigator.js`, frozen until the next build | No: any static host |
-| `runtime`         | On every request for `cargo-data.js` | `/{app}/cargo-data.js`, a module `navigator.js` imports    | Yes                 |
-| `inline`          | On every request for `navigator.js`  | The first line of `navigator.js`, filled in per request    | Yes                 |
+| Mode              | When the cargo runs                  | Where the page gets the data                                                    | Needs `sail serve`  |
+| ----------------- | ------------------------------------ | ------------------------------------------------------------------------------- | ------------------- |
+| `build` (default) | Once, in `sail build`                | In the code of `navigator.js`, frozen until the next build                      | No: any static host |
+| `runtime`         | On every request for `cargo-data.js` | `/{app}/cargo-data.js`, a module `navigator.js` imports                         | Yes                 |
+| `inline`          | On every request for `navigator.js`  | The first line of `navigator.js`, filled in per request                         | Yes                 |
+| `page`            | Never: the page gives it             | The page's `<script type="application/json" data-mariner="cargo">`, else `null` | No: any static host |
 
 An app sets its own mode in its `mariner.config`, and `sail build --cargo <mode>` (or `SAIL_CARGO`) is the mode of the apps that set none:
 
@@ -140,9 +141,9 @@ sail build --all                  # every app without cargo.mode: build
 sail build --all --cargo runtime  # every app without cargo.mode: runtime; pricing stays inline
 ```
 
-So apps with different needs build together, and an app whose data must be fresh stays so whatever the command line says. A `cargo.mode` that is not one of the three fails that app's build (`cargo.mode must be one of build, runtime, inline, got "…"`), and [`sail doctor`](../api/cli#sail-doctor) reports it before you build. An app without a `cargo.ts` has no mode (`cargo: null` in its manifest).
+So apps with different needs build together, and an app whose data must be fresh stays so whatever the command line says. A `cargo.mode` that is not one of the four fails that app's build (`cargo.mode must be one of build, runtime, inline, page, got "…"`), and [`sail doctor`](../api/cli#sail-doctor) reports it before you build. An app without a `cargo.ts` has no mode (`cargo: null` in its manifest), unless its mode is `page`, which needs none.
 
-After a build that has `runtime` or `inline` apps, `sail build` names them: `cargo per request on sail serve: pricing (inline), app2 (runtime)`. Its `--json` report gives each app's `cargo`.
+After a build that has `runtime` or `inline` apps, `sail build` names them: `cargo per request on sail serve: pricing (inline), app2 (runtime)`; and its `page` apps: `cargo from the page: shop (…)`. Its `--json` report gives each app's `cargo`.
 
 ### Choosing a Mode
 
@@ -152,6 +153,7 @@ After a build that has `runtime` or `inline` apps, `sail build` names them: `car
 | A static host or a CDN with no server of yours                        | `build`              |
 | Fresh data on each page load, and `navigator.js` cached (revalidated) | `runtime`            |
 | Fresh data in the same request as the code, no second module          | `inline`             |
+| Data your backend already has for the page (the user, the cart)       | `page`               |
 | The import map's integrity for the app's entry module                 | `build` or `runtime` |
 
 ### What Each Mode Costs
@@ -161,12 +163,14 @@ After a build that has `runtime` or `inline` apps, `sail build` names them: `car
 | `build`   | `navigator.js`                                                               | `no-cache` + `ETag`: a `304` when unchanged        | None                      |
 | `runtime` | `navigator.js` and `cargo-data.js` (`no-store`), in parallel with the island | `no-cache` + `ETag`: a `304` when unchanged        | One cargo run             |
 | `inline`  | `navigator.js` alone                                                         | `no-store`, no `ETag`: the whole module every load | One cargo run             |
+| `page`    | `navigator.js`; the data is in the page                                      | `no-cache` + `ETag`: a `304` when unchanged        | None of Mariner's         |
 
 The app's other modules (lazy chunks, assets, `_shared/`) are content-hashed and `immutable` in every mode: only the first module differs.
 
 - **`build`**: nothing at runtime. The data is as old as the build.
 - **`runtime`**: one more request, for a small module. Without help it would start only once `navigator.js` has loaded and its imports are known (a waterfall). [`<mariner-island>`](./islands) avoids that: a build's `importmap.js` tells the page each app's mode (`window.__MARINER__.cargo`), and the island adds `<link rel="modulepreload">` for a `runtime` app's `cargo-data.js` as it starts importing `navigator.js`, with the credentials mode (`crossorigin`) and the nonce of its own script tag, so the navigator's import reuses what the preload fetched (one request, sent with the same cookies). A page that loads `navigator.js` without the island, or without `importmap.js`, gets the waterfall.
 - **`inline`**: no second request, but `navigator.js` is never cached: each page load downloads the whole module (keep its code small: what is not needed at once can be a lazy `import()`, which stays cached). No [integrity](./import-maps#with-the-map) can be claimed for a module that changes per request: the manifest and the import maps list none for an inline app's `navigator.js`.
+- **`page`**: no request and no run: the page carries the data, so it is as fresh as the page (and cached as the page is).
 
 ### Static Hosting
 
@@ -177,6 +181,7 @@ Only `build` cargo works without Mariner's handler (`sail serve`, [`mariner-fe/s
 | `build`   | Its data, as built                                                                                                             |
 | `runtime` | Nothing: `cargo-data.js` does not exist, so the import fails and `navigator.js` does not load (an `import` error on an island) |
 | `inline`  | `null`: `navigator.js` is served as built, its first line `const __MARINER_CARGO__=/*mariner:cargo*/null;`                     |
+| `page`    | What the page embeds, else `null`: Mariner's handler adds nothing either                                                       |
 
 `sail build` says so after a build with `runtime` or `inline` apps, and so does [`sail doctor`](../api/cli#sail-doctor) for a built dir. An inline release's copy of `navigator.js` (`navigator-[hash].js`, kept for [rollback](./releases)) is the same: `null` on a static host, the release's data from the handler.
 
@@ -226,9 +231,21 @@ An inline app's code stays at `navigator.js` in every build: with `--import-map`
 Each app's data is a constant of its own module (`inline`), or its own `cargo-data.js` (`runtime`): nothing is placed on `globalThis`, so data never leaks between navigators loaded on the same page.
 :::
 
+### `page`
+
+The page gives the cargo (experimental, with [server rendering](./server-rendering#cargo-from-the-backend)): the backend puts it in the render call (`cargo: { shop: … }`), which renders the app's islands with it and embeds it in the head part, or writes the script itself (the [Laravel package](./laravel#cargo-from-the-backend)'s `Mariner::cargo()` does both). The app needs no `cargo.ts`:
+
+1. `useCargo()` reads the page's `<script type="application/json" data-mariner="cargo" data-app="{app}">`, once; without one it is `null` (JSON that does not parse is `null` too, with a console error). Nothing is imported
+2. On the server (an [`ssr` app](./server-rendering)'s module) it is the render call's value, else the context's, else `null`
+3. No `cargo.mjs` is written and no data is built in: `cargo-data.js` is a `404`, and the manifest says `cargo: 'page'`
+
+The page writes the script before the app's code runs (in its head), and as JSON that never ends the script: `<`, U+2028 and U+2029 escaped (`embeddedCargo(app, data, nonce?)` from [`mariner-fe/server`](../api/server#embeddedcargo) writes it). A client-only island reads it the same way, so a page without a render service can give an app its cargo too.
+
+A `cargo.ts` next to a `page` app is **sample data for `sail dev`**: dev runs it for a page that embeds no cargo (the preview pages, a host page without the script), so the app has something to show while you work on it. Builds ignore it: it is never built, never deployed, never run. [`sail doctor`](../api/cli#sail-doctor) says so.
+
 ### Dev
 
-`sail dev` runs every app's cargo on every page load, whatever its mode: the mode decides only what a build does. Dev's `importmap.js` notes no modes, so islands preload nothing.
+`sail dev` runs every app's cargo on every page load, whatever its mode: the mode decides only what a build does. A `page` app reads the page's script first, and runs its sample `cargo.ts` only without one. Dev's `importmap.js` notes no modes, so islands preload nothing.
 
 ## How It Works Under the Hood
 

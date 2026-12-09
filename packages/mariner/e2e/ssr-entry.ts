@@ -1,10 +1,12 @@
 /**
  * E2E helper for ssr.e2e.ts and ssr-dev.e2e.ts (server rendering, experimental): a workspace of its own (in the system's
- * temp dir) with four apps built with `ssr: true`: `vue-shop` (Vue, runtime cargo counting its runs, an image, scoped
+ * temp dir) with seven apps built with `ssr: true`: `vue-shop` (Vue, runtime cargo counting its runs, an image, scoped
  * CSS, a counter), `react-app` (React, inline cargo counting its runs, Suspense, useId, CSS, a counter; it renders
- * `browser` where the server renders `server` on a page whose query names `mismatch`), `vue-broken` (Vue, throws on the
- * server) and `canary-app` (React, runtime cargo: built as release v1, then v2 with another text, code and cargo, a 50%
- * canary), and three routed apps (Helm on the server, step 5): `vue-routes` (Vue, vue-router on `createHelmHistory()` at
+ * `browser` where the server renders `server` on a page whose query names `mismatch`), `plain-ssr` (no framework: its
+ * own `render` with `escapeHtml` and `hydrate`, runtime cargo counting its runs, CSS, a counter), `vue-broken` (Vue,
+ * throws on the server), `canary-app` (React, runtime cargo: built as release v1, then v2 with another text, code and cargo, a 50%
+ * canary), `page-ssr` and `build-ssr` (no framework, the cargo's `user` in a paragraph, its browser reading marked: cargo
+ * mode page with a sample `cargo.js` counting its runs, which builds leave out; build cargo), and three routed apps (Helm on the server, step 5): `vue-routes` (Vue, vue-router on `createHelmHistory()` at
  * module scope, `/` and `/item/:id`, runtime cargo, the persisted `e2e:basket` and `e2e:stock` written from the cargo
  * while rendering), `react-routes` (React Router on `createHelmRouter`, `/orders`, `/orders/:id` with a loader counting
  * its runs, `gone` redirecting, a `HelmLink` to `vue-routes:item`) and `plain-routes` (React, `defineRoutes` with a
@@ -17,6 +19,9 @@
  * - `/ssr`: vue-shop and react-app server-rendered;
  * - `/client`: the same apps as client-only islands (no links, no embedded cargo);
  * - `/mismatch`: react-app rendered with other props than its island's;
+ * - `/plain`: two islands of plain-ssr (one title to escape);
+ * - `/cargo`: page-ssr, vue-shop and build-ssr in one call that gives each its cargo (`CALL_CARGO`): page-ssr's and
+ *   vue-shop's taken in place of a run, build-ssr's refused (it mounts in the browser with its own);
  * - `/canary` (`?seed=` sends that canary seed, else the page's cookies): canary-app, v1 or v2 by the seed;
  * - `/context`: one page view in two calls, the second with the first's `context` (vue-shop, then vue-shop and
  *   react-app);
@@ -31,12 +36,12 @@
  *   appended as it comes; `?order=in`, each island written in place (`inOrderMarkup`) once its app's line came, the page
  *   held meanwhile. `?slow={app}` holds that app's line `delay` ms (default 1500), `?missing={app}` asks nothing for it
  *   (its islands keep their fallback), `?broken` adds a vue-broken island between the two, `?csp` answers with a strict
- *   CSP (a nonce, Trusted Types); `window.swaps` records each island's result arriving (in order: the island complete,
+ *   CSP (a nonce, Trusted Types), `?grid` puts the islands in a three-column grid (`main#islands`); `window.swaps` records each island's result arriving (in order: the island complete,
  *   its marker parsed), swapped in (with its first element's color, the node marked) or none by the end, and whether
  *   Lighthouse ran when it arrived; `script#stream-timing` when the start line and each app's line came (ms after the
  *   call began);
- * - `/runs`: JSON, how many times vue-shop's and react-app's cargo and react-routes' and plain-routes' loaders ran in
- *   this process (the renderer's runs and sail serve's alike).
+ * - `/runs`: JSON, how many times vue-shop's, react-app's, plain-ssr's and page-ssr's cargo and react-routes' and plain-routes'
+ *   loaders ran in this process (the renderer's runs and sail serve's alike).
  *
  * Each page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` (`window.events`) and, before
  * the island runtime runs, the first node of each island (`window.serverNodes`); `script#render-calls` holds each
@@ -179,6 +184,109 @@ write(
 export const cargo = () => ({ greeting: 'inline cargo', run: (runs.__reactAppRuns = (runs.__reactAppRuns ?? 0) + 1) })
 `,
 )
+
+// No framework: its HTML a string on the server (every value escaped), the same nodes built by mount, hydrate wiring
+// the server's nodes without rendering them again
+write(
+  'plain-ssr/mariner.config.js',
+  "export default { mariner: 'plain-ssr', ssr: true, cargo: { mode: 'runtime' }, cacheDir: 'node_modules/.vite' }\n",
+)
+write(
+  'plain-ssr/navigator.js',
+  `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
+import './plain.css'
+
+const note = (cargo) => (cargo ? cargo.note + ' run ' + cargo.run : 'no cargo')
+
+/** On the server: the HTML as a string */
+const html = (props) =>
+  '<section class="plain-ssr">' +
+  '<h2>' + escapeHtml(props.title ?? 'plain') + '</h2>' +
+  '<p class="note">' + escapeHtml(note(useCargo())) + '</p>' +
+  '<button type="button">count 0</button>' +
+  '</section>'
+
+/** In the browser, on mount's nodes or the server's: the button counts, update shows the title */
+const attach = (element) => {
+  const title = element.querySelector('h2')
+  const button = element.querySelector('button')
+  let count = 0
+  button.addEventListener('click', () => (button.textContent = 'count ' + ++count))
+  return {
+    update: (next) => (title.textContent = next.title ?? 'plain'),
+    unmount: () => element.replaceChildren(),
+  }
+}
+
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    const section = document.createElement('section')
+    section.className = 'plain-ssr'
+    const paragraph = document.createElement('p')
+    paragraph.className = 'note'
+    paragraph.textContent = note(useCargo())
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'count 0'
+    section.append(document.createElement('h2'), paragraph, button)
+    element.replaceChildren(section)
+    const app = attach(element)
+    app.update(props)
+    return app
+  },
+  render: async (props = {}) => ({ html: html(props) }),
+  hydrate: (target) => attach(resolveTarget(target)),
+})
+`,
+)
+write('plain-ssr/plain.css', '.plain-ssr { color: rgb(7, 8, 9); }\n')
+write(
+  'plain-ssr/cargo.js',
+  `export const cargo = () => ({ note: 'plain <cargo> & co', run: (globalThis.__plainSsrRuns = (globalThis.__plainSsrRuns ?? 0) + 1) })
+`,
+)
+
+// The cargo's `user` in a paragraph: on the server a string, in the browser marked with what it read (`data-browser`)
+const WHO_NAVIGATOR = `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
+
+const user = () => useCargo()?.user ?? 'no cargo'
+
+export const navigator = defineNavigator({
+  mount(target) {
+    const element = resolveTarget(target)
+    const paragraph = document.createElement('p')
+    paragraph.className = 'who'
+    paragraph.textContent = user()
+    paragraph.dataset.browser = user()
+    element.replaceChildren(paragraph)
+    return { update() {}, unmount: () => element.replaceChildren() }
+  },
+  render: async () => ({ html: '<p class="who">' + escapeHtml(user()) + '</p>' }),
+  hydrate(target) {
+    const element = resolveTarget(target)
+    element.querySelector('.who').dataset.browser = user()
+    return { update() {}, unmount: () => element.replaceChildren() }
+  },
+})
+`
+// Cargo from the page: its cargo.js is sample data for sail dev, never built (its runs counted: none)
+write(
+  'page-ssr/mariner.config.js',
+  "export default { mariner: 'page-ssr', ssr: true, cargo: { mode: 'page' }, cacheDir: 'node_modules/.vite' }\n",
+)
+write('page-ssr/navigator.js', WHO_NAVIGATOR)
+write(
+  'page-ssr/cargo.js',
+  `export const cargo = () => ({ user: 'sample ' + (globalThis.__pageSsrRuns = (globalThis.__pageSsrRuns ?? 0) + 1) })\n`,
+)
+// Build cargo: in its code, so a call's cargo is refused
+write(
+  'build-ssr/mariner.config.js',
+  "export default { mariner: 'build-ssr', ssr: true, cargo: { mode: 'build' }, cacheDir: 'node_modules/.vite' }\n",
+)
+write('build-ssr/navigator.js', WHO_NAVIGATOR)
+write('build-ssr/cargo.js', "export const cargo = () => ({ user: 'built in' })\n")
 
 write(
   'vue-broken/mariner.config.js',
@@ -517,7 +625,12 @@ const callsScript = (results: RenderIslandsResult[]) =>
  * One page view rendered by the service, in one call per part (each with the `context` the call before returned):
  * each island rendered with its `rendered` props (else its own), the parts' head parts in the head
  */
-const servicePage = async (parts: PageIsland[][], request: RenderRequestInfo, base?: string) => {
+const servicePage = async (
+  parts: PageIsland[][],
+  request: RenderRequestInfo,
+  base?: string,
+  cargo?: Record<string, unknown>,
+) => {
   const results: RenderIslandsResult[] = []
   for (const islands of parts) {
     const context = results.at(-1)?.context
@@ -527,6 +640,7 @@ const servicePage = async (parts: PageIsland[][], request: RenderRequestInfo, ba
         request,
         ...(base !== undefined && { base }),
         ...(context && { context }),
+        ...(cargo && { cargo }),
       }),
     )
   }
@@ -637,6 +751,8 @@ type StreamOptions = {
   nonce?: string
   /** In order: each island written in its place once its app's part came */
   inOrder: boolean
+  /** The islands in a grid container (`main#islands`, three columns): a marker left in it would take a cell */
+  grid?: boolean
 }
 
 /** How long a streamed page waits for the start line before it ends its `<head>` (a later one goes where the stream is) */
@@ -679,7 +795,7 @@ const streamPage = async (
   islands: PageIsland[],
   request: RenderRequestInfo,
   response: http.ServerResponse,
-  { base, slow, delay, missing, nonce, inOrder }: StreamOptions,
+  { base, slow, delay, missing, nonce, inOrder, grid }: StreamOptions,
 ) => {
   const cookie = typeof request.headers?.cookie === 'string' ? request.headers.cookie : ''
   const seed = /(?:^|;\s*)mariner_seed=/.test(cookie) ? undefined : newSeed()
@@ -758,6 +874,10 @@ const streamPage = async (
   response.write(`${early ?? ''}</head><body>`)
   if (early === null) void start.then((head) => head && response.write(head))
   const fallback = (app: string) => `<p class="fallback">loading ${app}</p>`
+  const [open, close] = grid
+    ? ['<main id="islands" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))">', '</main>']
+    : ['', '']
+  response.write(open)
   if (inOrder) {
     const seen = new Set<string>()
     for (const island of islands) {
@@ -772,6 +892,7 @@ const streamPage = async (
       )
       seen.add(island.app)
     }
+    response.write(close)
   } else {
     response.write(
       islands
@@ -779,7 +900,7 @@ const streamPage = async (
           (island) =>
             `<mariner-island id="${island.id}" name="${island.app}" stream props='${attribute(island.props)}'>${fallback(island.app)}</mariner-island>`,
         )
-        .join(''),
+        .join('') + close,
     )
     await Promise.all(
       [...parts.values()].map(({ part }) => part.then((one) => one.markup && response.write(one.markup))),
@@ -793,6 +914,22 @@ const ISLANDS: PageIsland[] = [
   { id: 'vue', app: 'vue-shop', props: { name: 'N' } },
   { id: 'react', app: 'react-app', props: { title: 'T' } },
 ]
+/** plain-ssr's page: two islands, the first title one to escape */
+const PLAIN_ISLANDS: PageIsland[] = [
+  { id: 'plain-1', app: 'plain-ssr', props: { title: 'One <b> & "x"' } },
+  { id: 'plain-2', app: 'plain-ssr', props: { title: 'Two' } },
+]
+/** The cargo page's islands and the cargo its call gives: each app's (build-ssr's refused) */
+const CARGO_ISLANDS: PageIsland[] = [
+  { id: 'page', app: 'page-ssr', props: {} },
+  { id: 'shop', app: 'vue-shop', props: { name: 'C' } },
+  { id: 'built', app: 'build-ssr', props: {} },
+]
+const CALL_CARGO = {
+  'page-ssr': { user: 'Ada <from the call>' },
+  'vue-shop': { greeting: 'call cargo', run: 0 },
+  'build-ssr': { user: 'refused' },
+}
 /** A streamed page's islands with a vue-broken one between (it throws on the server: it mounts in the browser) */
 const BROKEN_ISLANDS: PageIsland[] = [ISLANDS[0]!, { id: 'broken', app: 'vue-broken', props: {} }, ISLANDS[1]!]
 
@@ -815,6 +952,8 @@ const runs = globalThis as {
   __reactAppRuns?: number
   __reactRoutesRuns?: number
   __plainRoutesRuns?: number
+  __plainSsrRuns?: number
+  __pageSsrRuns?: number
 }
 
 const pagesServer = http.createServer((request, response) => {
@@ -840,6 +979,7 @@ const pagesServer = http.createServer((request, response) => {
       delay: Number(option('delay') ?? 1500),
       missing: option('missing'),
       ...(url.searchParams.has('csp') && { nonce: 'e2e-stream' }),
+      grid: url.searchParams.has('grid'),
     }).catch((error: unknown) => {
       console.error(error)
       response.destroy()
@@ -854,6 +994,10 @@ const pagesServer = http.createServer((request, response) => {
     switch (url.pathname) {
       case '/ssr':
         return perApp ? appCallsPage(ISLANDS, forwarded) : servicePage([ISLANDS], forwarded)
+      case '/plain':
+        return perApp ? appCallsPage(PLAIN_ISLANDS, forwarded) : servicePage([PLAIN_ISLANDS], forwarded)
+      case '/cargo':
+        return servicePage([CARGO_ISLANDS], forwarded, undefined, CALL_CARGO)
       case '/mismatch':
         return servicePage(
           [[{ id: 'react', app: 'react-app', props: { title: 'client' }, rendered: { title: 'server' } }]],
@@ -899,6 +1043,8 @@ const pagesServer = http.createServer((request, response) => {
         'react-app': runs.__reactAppRuns ?? 0,
         'react-routes': runs.__reactRoutesRuns ?? 0,
         'plain-routes': runs.__plainRoutesRuns ?? 0,
+        'plain-ssr': runs.__plainSsrRuns ?? 0,
+        'page-ssr': runs.__pageSsrRuns ?? 0,
       }),
     )
     return

@@ -142,7 +142,7 @@ export const navigator = defineNavigator<Props>({
 })
 ```
 
-`defineNavigator` returns the object unchanged and only types it: `defineNavigator<Props>({ … })` types the props, and `defineNavigator({ mount(target, props) { … } })` keeps the object's own type (members beyond `mount` included). This is what `sail create --framework vanilla` writes.
+`defineNavigator` returns the object unchanged and only types it: `defineNavigator<Props>({ … })` types the props, and `defineNavigator({ mount(target, props) { … } })` keeps the object's own type (members beyond `mount` included). This is what `sail create --framework vanilla` writes; with `--ssr` its navigator also has `render` and `hydrate` ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
 
 ## Typing Props
 
@@ -327,7 +327,7 @@ Server rendering is experimental: what is here may change in a minor release.
 
 A server-rendered app is in two halves. On the server, `render(props)` resolves to the app's HTML for those props; the page sends that HTML inside the app's element. In the browser, `hydrate(target, props)` starts the app on that HTML: the framework adopts the nodes it finds instead of rendering them again, so the visitor sees the app before its code has loaded, and nothing flickers when it has.
 
-The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`). `render` is in their server entries, `mariner-fe/navigator/vue/server` and `mariner-fe/navigator/react/server`: the same `createVueNavigator` and `createReactNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer` or `react-dom/server`.
+The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`). `render` is in their server entries, `mariner-fe/navigator/vue/server` and `mariner-fe/navigator/react/server`: the same `createVueNavigator` and `createReactNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer` or `react-dom/server`. A hand-written navigator writes both itself: `render` returns the app's HTML as a string, every value through [`escapeHtml`](../api/navigator#escapehtml), and `hydrate` wires up the nodes it finds ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
 
 ```ts
 // On the server, the app's server module (ssr: true in its mariner.config; sail build writes it as

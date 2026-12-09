@@ -13,7 +13,7 @@ export type AppPlan = {
   /** Packages shared by URL (`shared` in mariner.config) */
   shared: string[]
   cargo: boolean
-  /** `ssr: true` (server rendering, experimental): Vue and React */
+  /** `ssr: true` (server rendering, experimental): a plain app gets its own `render` and `hydrate` */
   ssr: boolean
   /** From the app's folder to the workspace's `.mariner/mariner.d.ts`, which TypeScript apps include */
   typesPath: string
@@ -258,6 +258,115 @@ const vanillaApp = (plan: AppPlan) => {
   ].join('\n')
 }
 
+/*
+ * A plain app rendered on the server (`--framework vanilla --ssr`): `src/html` is the HTML as a string (what `render`
+ * gives on the server, where there is no window or document), `src/app` builds the same nodes in the browser for
+ * `mount` (no HTML parsed, which a strict CSP's Trusted Types would refuse) and starts the app on its nodes, which
+ * `hydrate` does on the server's HTML without rendering it again
+ */
+const vanillaSsrNavigator = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    "import { defineNavigator, resolveTarget } from 'mariner-fe/navigator'",
+    "import { attach, build } from './src/app'",
+    `import { html${ts ? ', type Props' : ''} } from './src/html'`,
+    '',
+    ...(ts ? ['export type { Props }', ''] : []),
+    ...mountHint(plan),
+    `export const navigator = defineNavigator${ts ? '<Props>' : ''}({`,
+    '  // Each mount is one instance of the app: a page may mount it several times',
+    '  mount(target, props = {}) {',
+    '    const element = resolveTarget(target)',
+    '    build(element, props)',
+    '    return attach(element)',
+    '  },',
+    '  // Server rendering (experimental): the HTML for these props, on the server',
+    '  render(props = {}) {',
+    '    return Promise.resolve({ html: html(props) })',
+    '  },',
+    "  // In the browser, on an element holding render()'s HTML: its nodes kept, the button wired, nothing rendered again",
+    '  hydrate(target) {',
+    '    return attach(resolveTarget(target))',
+    '  },',
+    '})',
+    '',
+  ].join('\n')
+}
+
+const vanillaSsrHtml = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    `import { escapeHtml${plan.cargo ? ', useCargo' : ''} } from 'mariner-fe/navigator'`,
+    '',
+    ...(ts ? ['export type Props = { title?: string }', ''] : []),
+    '/** The HTML of the app for these props, as a string: render() gives it on the server, where there is no DOM */',
+    `export const html = (props${ts ? ': Props' : ''}) => {`,
+    // Read while it renders: its server module runs the module's own code once, not per page view
+    ...(plan.cargo ? [...cargoUse(plan).map((line) => `  ${line}`), ''] : []),
+    '  // A template string escapes nothing: escapeHtml() for every value',
+    '  return [',
+    `    '<section class="${plan.name}">',`,
+    `    \`<h1>\${escapeHtml(props.title ?? '${plan.name}')}</h1>\`,`,
+    ...(plan.cargo ? ["    cargo ? `<p>${escapeHtml(cargo.greeting)} at ${escapeHtml(cargo.time)}</p>` : '',"] : []),
+    `    '<button type="button">count is 0</button>',`,
+    "    '</section>',",
+    "  ].join('')",
+    '}',
+    '',
+  ].join('\n')
+}
+
+const vanillaSsrApp = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
+    ...(ts ? ["import type { Props } from './html'"] : []),
+    ...(plan.cargo || ts ? [''] : []),
+    '/** The nodes html() describes, built in the browser for mount(): no HTML parsed, which Trusted Types allow */',
+    `export const build = (target${ts ? ': Element' : ''}, props${ts ? ': Props' : ''}) => {`,
+    ...(plan.cargo ? [...cargoUse(plan).map((line) => `  ${line}`), ''] : []),
+    "  const section = document.createElement('section')",
+    `  section.className = '${plan.name}'`,
+    "  const title = document.createElement('h1')",
+    `  title.textContent = props.title ?? '${plan.name}'`,
+    '  section.append(title)',
+    ...(plan.cargo
+      ? [
+          '  if (cargo) {',
+          "    const greeting = document.createElement('p')",
+          '    greeting.textContent = `${cargo.greeting} at ${cargo.time}`',
+          '    section.append(greeting)',
+          '  }',
+        ]
+      : []),
+    "  const button = document.createElement('button')",
+    "  button.type = 'button'",
+    "  button.textContent = 'count is 0'",
+    '  section.append(button)',
+    '  target.replaceChildren(section)',
+    '}',
+    '',
+    "/** Starts the app on its nodes (mount()'s, or the server's when it hydrates): the button counts */",
+    `export const attach = (target${ts ? ': Element' : ''}) => {`,
+    `  const title = target.querySelector('h1')${ts ? '!' : ''}`,
+    `  const button = target.querySelector('button')${ts ? '!' : ''}`,
+    '  let count = 0',
+    "  button.addEventListener('click', () => {",
+    '    count++',
+    '    button.textContent = `count is ${count}`',
+    '  })',
+    '  return {',
+    '    // New props: the title changes, the count stays',
+    `    update: (next${ts ? ': Props' : ''}) => {`,
+    `      title.textContent = next.title ?? '${plan.name}'`,
+    '    },',
+    '    unmount: () => target.replaceChildren(),',
+    '  }',
+    '}',
+    '',
+  ].join('\n')
+}
+
 const tsconfig = (plan: AppPlan) =>
   `${JSON.stringify(
     {
@@ -313,6 +422,12 @@ export const appFiles = (plan: AppPlan, extra: string[] = []): TemplateFile[] =>
       files.push({ path: `src/App.${ts ? 'tsx' : 'jsx'}`, content: reactComponent(plan) })
       break
     case 'vanilla':
+      if (plan.ssr) {
+        files.push({ path: `navigator.${ext}`, content: vanillaSsrNavigator(plan) })
+        files.push({ path: `src/html.${ext}`, content: vanillaSsrHtml(plan) })
+        files.push({ path: `src/app.${ext}`, content: vanillaSsrApp(plan) })
+        break
+      }
       files.push({ path: `navigator.${ext}`, content: vanillaNavigator(plan) })
       files.push({ path: `src/app.${ext}`, content: vanillaApp(plan) })
       break

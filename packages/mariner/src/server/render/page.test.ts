@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RenderedApp } from './call'
-import { embeddedState, inOrderMarkup, lighthouseParts, modulePreload, streamedMarkup } from './page'
+import { embeddedCargo, embeddedState, inOrderMarkup, lighthouseParts, modulePreload, streamedMarkup } from './page'
 
 describe("a page view's Lighthouse in the page (server rendering, experimental)", () => {
   it("embeds an app's state as JSON that never ends the script: its writes, what it saw, the nonce", () => {
@@ -53,10 +53,10 @@ describe("a microfrontend's result on a streamed page (server rendering, experim
       `<template data-mariner-result="shop">${head}` +
         '<template data-mariner-island="shop-1" src="/shop/navigator-1.js?a=&#34;b&#34;" ssr><p>1 & 2</p></template>' +
         '<template data-mariner-island="shop-&#34;2&#34;" src="/shop/navigator-1.js"></template>' +
-        '</template><mariner-swap></mariner-swap>',
+        '</template><mariner-swap hidden></mariner-swap>',
     )
     expect(streamedMarkup({ app: 'a<b', head: '', islands: [] })).toBe(
-      '<template data-mariner-result="a&#60;b"></template><mariner-swap></mariner-swap>',
+      '<template data-mariner-result="a&#60;b"></template><mariner-swap hidden></mariner-swap>',
     )
   })
 })
@@ -74,9 +74,9 @@ describe('an island of a page streamed in order (server rendering, experimental)
 
   it("writes the app's head part before its first island, the island in place with its result, a bare marker after", () => {
     expect(inOrderMarkup(part, { id: 'one', props: { title: 'it\'s "1"' }, fallback: '<p>loading</p>' })).toBe(
-      `<template data-mariner-result="shop">${head}</template><mariner-swap></mariner-swap>` +
+      `<template data-mariner-result="shop">${head}</template><mariner-swap hidden></mariner-swap>` +
         '<mariner-island id="one" name="shop" props="{&#34;title&#34;:&#34;it&#39;s \\&#34;1\\&#34;&#34;}" src="/shop/navigator-1.js" ssr><p>one</p></mariner-island>' +
-        '<mariner-swap></mariner-swap>',
+        '<mariner-swap hidden></mariner-swap>',
     )
   })
 
@@ -89,14 +89,27 @@ describe('an island of a page streamed in order (server rendering, experimental)
         attributes: { class: 'x', src: 'no' },
       }),
     ).toBe(
-      '<mariner-island id="two" name="shop" class="x" src="/shop/navigator-1.js"><p>loading</p></mariner-island><mariner-swap></mariner-swap>',
+      '<mariner-island id="two" name="shop" class="x" src="/shop/navigator-1.js"><p>loading</p></mariner-island><mariner-swap hidden></mariner-swap>',
     )
   })
 
   it('an island the part does not have, or a part with no head: the plain island and the marker', () => {
     expect(inOrderMarkup({ app: 'cart', head: '', islands: [] }, { id: 'c', props: {} })).toBe(
-      '<mariner-island id="c" name="cart" props="{}"></mariner-island><mariner-swap></mariner-swap>',
+      '<mariner-island id="c" name="cart" props="{}"></mariner-island><mariner-swap hidden></mariner-swap>',
     )
+  })
+})
+
+describe('embeddedCargo (server rendering, experimental)', () => {
+  it("writes an app's cargo as JSON that never ends the script, the name and the nonce escaped", () => {
+    expect(embeddedCargo('shop', { note: '</script>\u2028\u2029' }, 'n"1')).toBe(
+      '<script type="application/json" data-mariner="cargo" data-app="shop" nonce="n&#34;1">{"note":"\\u003c/script>\\u2028\\u2029"}</script>',
+    )
+    expect(embeddedCargo('a"b', null)).toBe(
+      '<script type="application/json" data-mariner="cargo" data-app="a&#34;b">null</script>',
+    )
+    expect(embeddedCargo('shop', undefined)).toContain('>null</script>')
+    expect(embeddedCargo('shop', 1n)).toContain('>null</script>')
   })
 })
 

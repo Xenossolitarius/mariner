@@ -28,7 +28,8 @@ import { pathToFileURL } from 'node:url'
 // 3. inline: navigator.js starts with the inline cargo line, cargo.mjs built separately; the serve handler puts
 //    the request's data in navigator.js
 // 4. Mixed modes through the built CLI (`pnpm build` first), in a workspace of its own in a temp dir: each app's
-//    `cargo.mode`, else --cargo; an invalid mode fails its app; --import-map with an inline app
+//    `cargo.mode`, else --cargo; an invalid mode fails its app; --import-map with an inline app; page apps (with a
+//    cargo.ts, dev's sample, and without): no data, no cargo.mjs, the browser code reading only the embedded script
 //
 // Each under its own `it-cargo-*` root base in the repo's dist/ (removed before and after).
 
@@ -325,6 +326,10 @@ describe('cargo — mixed modes (sail build)', () => {
     app('runtime-app', '')
     app('build-app', ", cargo: { mode: 'build' }")
     app('plain-app', '', false)
+    // Cargo from the page: page-app's cargo.js is dev's sample (never built), page-bare has none
+    app('page-app', ", cargo: { mode: 'page' }")
+    write('page-bare/mariner.config.js', "export default { mariner: 'page-bare', cargo: { mode: 'page' } }\n")
+    write('page-bare/navigator.js', NAVIGATOR)
     linked = build(['--all', '--cargo', 'runtime', '--rootBase', 'it-cargo-mixed'])
     mapped = build(['--all', '--import-map', '--rootBase', 'it-cargo-map'], { SAIL_CARGO: 'inline' })
   }, 240_000)
@@ -337,7 +342,14 @@ describe('cargo — mixed modes (sail build)', () => {
     expect(linked.status, linked.stderr).toBe(0)
     expect(linked.report.cargo).toBe('runtime')
     const modes = Object.fromEntries(linked.report.apps.map((one) => [one.name, one.cargo]))
-    expect(modes).toEqual({ 'build-app': 'build', 'inline-app': 'inline', 'plain-app': null, 'runtime-app': 'runtime' })
+    expect(modes).toEqual({
+      'build-app': 'build',
+      'inline-app': 'inline',
+      'page-app': 'page',
+      'page-bare': 'page',
+      'plain-app': null,
+      'runtime-app': 'runtime',
+    })
     for (const [name, mode] of Object.entries(modes)) {
       expect(manifestOf(path.join(outOf('it-cargo-mixed'), name)).cargo).toBe(mode)
     }
@@ -352,17 +364,36 @@ describe('cargo — mixed modes (sail build)', () => {
     expect(code('inline-app').startsWith(CARGO_INLINE_LINE)).toBe(true)
     expect(code('inline-app')).not.toContain('cargo of')
     expect(code('inline-app')).not.toContain('cargo-data.js')
+    // page: the embedded script alone (else null), no data, no import, with or without a cargo.ts (dev's sample)
+    for (const name of ['page-app', 'page-bare']) {
+      expect(code(name)).toContain(`[data-app="${name}"]`)
+      expect(code(name)).not.toContain('cargo of')
+      expect(code(name)).not.toContain('cargo-data.js')
+      expect(code(name)).not.toContain('__MARINER_CARGO__')
+    }
 
-    const cargoFiles = ['build-app', 'inline-app', 'plain-app', 'runtime-app'].filter((name) =>
-      realFs.existsSync(path.join(dir, name, 'cargo.mjs')),
-    )
+    const all = ['build-app', 'inline-app', 'page-app', 'page-bare', 'plain-app', 'runtime-app']
+    const cargoFiles = all.filter((name) => realFs.existsSync(path.join(dir, name, 'cargo.mjs')))
     expect(cargoFiles).toEqual(['inline-app', 'runtime-app'])
     // Built as cargo.mjs alone (an ES module whatever package.json says), never cargo.js
-    expect(
-      ['build-app', 'inline-app', 'plain-app', 'runtime-app'].some((name) =>
-        realFs.existsSync(path.join(dir, name, 'cargo.js')),
-      ),
-    ).toBe(false)
+    expect(all.some((name) => realFs.existsSync(path.join(dir, name, 'cargo.js')))).toBe(false)
+  })
+
+  it('the built handler gives a page app no cargo-data.js and its navigator.js as built (revalidated)', async () => {
+    const server = (await import(pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href)) as {
+      createMarinerHandler: (options: MarinerHandlerOptions) => MarinerHandler
+    }
+    const handler = server.createMarinerHandler({ dist: path.join(workspace, 'dist'), rootBase: 'it-cargo-mixed' })
+    try {
+      const data = await handler(new Request('http://localhost/it-cargo-mixed/page-app/cargo-data.js'))
+      expect(data.status).toBe(404)
+      const code = await handler(new Request('http://localhost/it-cargo-mixed/page-app/navigator.js'))
+      expect(code.status).toBe(200)
+      expect(code.headers.get('cache-control')).toBe('no-cache')
+      expect(await code.text()).not.toContain('cargo of')
+    } finally {
+      handler.close()
+    }
   })
 
   it('the releases keep the cargo of the apps sail serve runs it for', () => {
@@ -371,6 +402,7 @@ describe('cargo — mixed modes (sail build)', () => {
       ['inline-app', true],
       ['runtime-app', true],
       ['build-app', false],
+      ['page-app', false],
     ] as const) {
       const id = linked.report.releases!.apps.find((one) => one.name === name)!.id
       const recordDir = path.join(dir, '_releases', name, id)
@@ -446,6 +478,7 @@ describe('cargo — mixed modes (sail build)', () => {
     // The config's build mode still wins; plain-app has no cargo
     expect(manifestOf(path.join(dir, 'build-app')).cargo).toBe('build')
     expect(manifestOf(path.join(dir, 'runtime-app')).cargo).toBe('inline')
+    expect(manifestOf(path.join(dir, 'page-app')).cargo).toBe('page')
     expect(manifestOf(path.join(dir, 'plain-app'))).toMatchObject({ cargo: null, pointer: 'navigator.js' })
 
     const map = JSON.parse(realFs.readFileSync(path.join(dir, 'importmap.json'), 'utf-8')) as {
@@ -465,7 +498,7 @@ describe('cargo — mixed modes (sail build)', () => {
       expect(bad.status).toBe(1)
       const failed = bad.report.apps.find((one) => one.name === 'bad-app')!
       expect(failed.status).toBe('failed')
-      expect(failed.error).toContain('cargo.mode must be one of build, runtime, inline, got "ssr"')
+      expect(failed.error).toContain('cargo.mode must be one of build, runtime, inline, page, got "ssr"')
     } finally {
       realFs.rmSync(path.join(workspace, 'bad-app'), { recursive: true, force: true })
     }

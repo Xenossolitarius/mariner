@@ -852,7 +852,7 @@ describe('createHandler: the render endpoint (server rendering, experimental)', 
     expect(lines[0].markup).toContain(
       '<template data-mariner-island="i1" src="/app1/navigator-1111aaaa.js" ssr><p>a {"from":"app1 live"} #i1</p></template>',
     )
-    expect(lines[0].markup.endsWith('<mariner-swap></mariner-swap>')).toBe(true)
+    expect(lines[0].markup.endsWith('<mariner-swap hidden></mariner-swap>')).toBe(true)
     expect(lines[1]).toMatchObject({ cacheControl: 'no-store', cookies: [], context: expect.any(String) })
     expect(runs).toEqual(['app1 live'])
     // Every island needs its id: 400 before any render

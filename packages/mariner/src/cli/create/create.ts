@@ -44,9 +44,7 @@ import {
   NOT_IN_WORKSPACE,
   SHARED_HINT,
   SHARED_QUESTION,
-  SSR_HINT,
   SSR_QUESTION,
-  SSR_VANILLA,
 } from '../messages/create'
 import { saveChoices, readChoices } from '../prompt/choices'
 import { formatCommandLine } from '../prompt/command-line'
@@ -167,10 +165,7 @@ export const answersFromFlags = (
     given.shared = options.shared
   }
   if (options.cargo) given.cargo = true
-  if (options.ssr) {
-    if (options.framework === 'vanilla') throw new CliError(SSR_VANILLA, SSR_HINT)
-    given.ssr = true
-  }
+  if (options.ssr) given.ssr = true
   return given
 }
 
@@ -277,12 +272,10 @@ export const askAnswers = async (
     },
     framework: async () => {
       if (given.framework) return given.framework
-      // --ssr: Vue and React only (a plain navigator writes its own render())
-      const options = FRAMEWORK_OPTIONS.filter((option) => !given.ssr || option.value !== 'vanilla')
       return session.select<Framework>({
         message: FRAMEWORK_QUESTION,
-        options: [...options],
-        initialValue: remembered(session.remembered.framework, options) ?? 'vue',
+        options: [...FRAMEWORK_OPTIONS],
+        initialValue: remembered(session.remembered.framework, FRAMEWORK_OPTIONS) ?? 'vue',
       })
     },
     language: async () =>
@@ -304,9 +297,7 @@ export const askAnswers = async (
       })
     },
     cargo: async () => given.cargo ?? session.confirm({ message: CARGO_QUESTION, initialValue: false }),
-    ssr: async ({ results }) =>
-      given.ssr ??
-      (results.framework === 'vanilla' ? false : session.confirm({ message: SSR_QUESTION, initialValue: false })),
+    ssr: async () => given.ssr ?? session.confirm({ message: SSR_QUESTION, initialValue: false }),
   })
 }
 

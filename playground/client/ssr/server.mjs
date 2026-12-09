@@ -3,8 +3,8 @@
  * rendering is experimental), as a backend does it with Mariner's render service in its own process
  * (`createMarinerRenderer`, the Server rendering guide's "Rendering a page in your server"):
  *
- * 1. `sail build -n tides,logbook --rootBase ssr` from `playground/` (the built CLI: build mariner-fe first), into
- *    `playground/dist/ssr`; `--no-build` serves what is there.
+ * 1. `sail build -n tides,logbook,buoy --rootBase ssr` from `playground/` (the built CLI: build mariner-fe first),
+ *    into `playground/dist/ssr`; `--no-build` serves what is there.
  * 2. One server on port 8082 (`--port <n>`): `/` is `index.html` with its islands rendered by the render service in
  *    one call per page view (each app's release chosen once, its cargo run once, every island rendered by that
  *    release's server module; each island's `src` pinned to that release's module, logbook's (inline cargo) with
@@ -34,7 +34,7 @@ const here = import.meta.dirname
 const playground = path.resolve(here, '../..')
 const cli = path.resolve(playground, '../packages/mariner/bin/index.mjs')
 const ROOT_BASE = 'ssr'
-const APPS = ['tides', 'logbook']
+const APPS = ['tides', 'logbook', 'buoy']
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1]) || 8082
 const origin = `http://localhost:${port}`

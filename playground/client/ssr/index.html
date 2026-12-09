@@ -179,12 +179,15 @@
       finishes (here logbook's is held back 1.5 s with <code>slow=logbook:1500</code>), and the island hydrates it as it
       arrives. <em>In order</em> writes the page top to bottom, each island's HTML in its place as it comes: tides
       hydrates while logbook still holds the rest of the page. Both put each app's stylesheet and module in the head
-      before any island renders. <em>Browser only</em> is the same page with client-only islands, to compare.
+      before any island renders. <em>Browser only</em> is the same page with client-only islands, to compare. Tides is
+      Vue, logbook React, and buoy plain JavaScript: its <code>render</code> returns its HTML as a string and its
+      <code>hydrate</code> wires up the server's nodes as they are.
     </p>
 
     <main class="islands">
       <mariner-island id="tides" name="tides" props="{}"></mariner-island>
       <mariner-island id="logbook" name="logbook" props="{}"></mariner-island>
+      <mariner-island id="buoy" name="buoy" props="{}"></mariner-island>
     </main>
 
     <section class="inspector" aria-labelledby="inspector-title">

@@ -6,8 +6,12 @@ namespace Mariner\Laravel\Tests;
 
 use Illuminate\Support\Facades\Http;
 use Mariner\Laravel\MarinerServiceProvider;
+use Orchestra\Testbench\Attributes\WithEnv;
 use Orchestra\Testbench\TestCase as Testbench;
 
+// Testbench's default URL, whatever .env its skeleton holds: `composer preview` (testbench serve) writes one, APP_URL
+// with its port, for as long as it runs
+#[WithEnv('APP_URL', 'http://localhost')]
 abstract class TestCase extends Testbench
 {
     protected const URL = 'https://mariner.test/mfe/_mariner/render';

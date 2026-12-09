@@ -344,6 +344,24 @@ describe('startPreviewPanel', () => {
       ),
     )
     expect(JSON.parse(root.querySelector('[data-app="app1"] pre.cargo')!.textContent!)).toEqual({ user: 'Grace' })
+
+    // Cargo from the page: a build's says so (no run); sail dev's sample says it is one
+    fetch.mockImplementation(async () => Response.json({ cargo: 'page' }))
+    click(root, '[data-app="app1"] [data-action="cargo"]')
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toBe(
+        'From the page (cargo mode page): a render call gives it, or the backend embeds it',
+      ),
+    )
+    fetch.mockImplementation(async () =>
+      Response.json({ cargo: true, mode: 'page', run: { data: { sample: true }, ms: 3, at: Date.now() } }),
+    )
+    click(root, '[data-app="app1"] [data-action="cargo"]')
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-app="app1"] .cargo-details .state')!.textContent).toMatch(
+        /^From the page \(cargo mode page\); else cargo\.ts, sample data in sail dev\. Ran at .* in 3 ms$/,
+      ),
+    )
   })
 
   it('remembers being collapsed for the session', () => {

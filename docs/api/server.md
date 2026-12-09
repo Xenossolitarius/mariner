@@ -213,7 +213,7 @@ What a renderer of [`ssr` apps](../guide/server-rendering) uses with their serve
 
 ```ts
 type RenderScope = {
-  cargo?: Record<string, unknown> // app → its cargo: useCargo() in runtime and inline mode (null without a value)
+  cargo?: Record<string, unknown> // app → its cargo: useCargo() in runtime, inline and page mode (null without a value)
   state?: Record<string, Record<string, unknown>> // app → its own beacons as an earlier call of the page view left them
   sources?: Record<string, string> // app → the URL of the server module rendering it (its __mariner_source__ export)
   pinias?: Record<string, PagePinia[]> // filled while rendering: app → the pinias its islands rendered with
@@ -257,7 +257,7 @@ type MarinerRenderer = {
 | `canary`         | Canaries by app, over the dir's `canary.json`                                                                                                                                                                                                                          |
 | `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000)                                                                                                                                                                                   |
 | `timeout`        | How long a call may take (ms, default `RENDER_SERVICE_TIMEOUT`, 3000): the islands not rendered by then keep their fallbacks                                                                                                                                           |
-| `onCargoRun`     | `(app, { data, ms, at, error? }) => void`, each cargo run                                                                                                                                                                                                              |
+| `onCargoRun`     | `(app, { data, ms, at, error? }) => void`, each cargo run (none for an app the call or the context gives its cargo)                                                                                                                                                    |
 
 ```ts
 type RenderIslandsInput = {
@@ -270,13 +270,14 @@ type RenderIslandsInput = {
   seed?: string // a canary seed for a visitor without one (up to 64 of A-Z a-z 0-9 _ -): the same in every call of the page view
   nonce?: string // the page's CSP nonce, on the head part's tags
   base?: string // the page's Helm base ('/shop'; '' or none: no base): the routes match request.url's path under it
+  cargo?: Record<string, unknown> // app → its cargo for the page view, from the backend (JSON only): in place of a run
 }
 
 type RenderIslandsResult = {
   islands: RenderedIsland[] // in the input's order
   head: string // before </head>: each app's CSS file, cargo and Lighthouse state, then the renders' head; once per app per page view
   context: string // for the next call of the same page view
-  cacheControl: string // the page's: no-store with per-request cargo, a canary, an override or a loader's data, else no-cache
+  cacheControl: string // the page's: no-store with per-request cargo, a call's cargo, a canary, an override or a loader's data, else no-cache
   cookies: string[] // Set-Cookie values: the canary seed drawn for this visitor, or the input's seed a canary used (Path=/)
 }
 
@@ -293,6 +294,8 @@ type RenderedIsland = {
 ```
 
 A call never rejects for what an app does; a bad input rejects with a `TypeError`. The release, the cargo and the server module are the chosen release's: a release's own `_releases/{app}/{id}/cargo.mjs`, the live app's `{app}/cargo.mjs`. An `inline` app's `src` carries `?mariner_cargo=page`. A `context` keeps the releases, cargo values and each app's Lighthouse state of the calls before (a token it cannot read is ignored: the call chooses afresh); an array of tokens, from calls made in parallel, is merged (their releases, cargo and state, the apps they list, the first one's seed). `seed` is used only when a canary needs a seed and the request has none (no `mariner_seed` cookie, no seed in the context): every call of a page view sent the same seed splits every app with it, and each call whose canary used it returns the same cookie ([one call per microfrontend](../guide/server-rendering#one-call-per-microfrontend)). The `head` is grouped per app, in the order of the apps' first islands: the heads of one call per app, joined in the page's app order, are the `head` of one call for the page. The head's Lighthouse part is one `<script type="application/json" data-mariner="lighthouse" data-app="{app}">` per app whose islands wrote or read something the page needs: `{ "state": { key: value }, "seen": [[key, value], [key]] }` ([Lighthouse on the server](../guide/server-rendering#lighthouse-on-the-server)), with the app's Helm data in `seen` (`mariner:helm:data`: [Helm on the server](../guide/server-rendering#helm-on-the-server)); a later call's has only what changed.
+
+`cargo` gives apps their cargo from the backend ([Cargo from the backend](../guide/server-rendering#cargo-from-the-backend)): an app's value, else the `context`'s, else a run. An app in cargo mode `runtime`, `inline` or `page` renders with it, its head part embeds it (`data-mariner="cargo"`), the `context` carries it and the call is `no-store`; an app in mode `build`, or without cargo, refuses it: its islands come back with an `error`, no `html`, their `src`, and nothing embedded. A `page` app given none renders with the context's value, else `null`. A key for an app the call has no island of, or cannot render, is ignored. `cargo` must be a plain object whose keys are apps' names and whose values JSON gives back as they are (no function, `NaN`, `Date`, class instance or cycle; `undefined` is no value): else a `TypeError` naming the app and the path.
 
 ### renderIslandsStream
 
@@ -321,7 +324,7 @@ type RenderedApp = { app: string; islands: RenderedIsland[]; head: string }
 response.write(streamedMarkup({ app: 'catalog', islands: result.islands, head: result.head }))
 ```
 
-A microfrontend's result on a [streamed page](../guide/server-rendering#streamed-pages) (experimental): `<template data-mariner-result="{app}">` holding the call's `head` and a `<template data-mariner-island="{id}">` per island (its `attributes`, its `html`), then `<mariner-swap></mariner-swap>`, with which the island runtime swaps it into the islands sent with `stream` ([Islands](../guide/islands#streamed-results-stream)). An island without an `id` is left out. The head's tags carry the call's `nonce` already; the markup adds no script.
+A microfrontend's result on a [streamed page](../guide/server-rendering#streamed-pages) (experimental): `<template data-mariner-result="{app}">` holding the call's `head` and a `<template data-mariner-island="{id}">` per island (its `attributes`, its `html`), then `<mariner-swap hidden></mariner-swap>`, with which the island runtime swaps it into the islands sent with `stream` ([Islands](../guide/islands#streamed-results-stream)). An island without an `id` is left out. The head's tags carry the call's `nonce` already; the markup adds no script.
 
 ### inOrderMarkup
 
@@ -340,7 +343,18 @@ type InOrderIsland = {
 response.write(inOrderMarkup(part, { id: 'catalog-1', props: { id: 'compass' }, fallback: 'Loading…', head: first }))
 ```
 
-One island of an app's result ([`RenderStreamApp`](#renderislandsstream), or `{ app, islands, head }` of a call) written in place on a page streamed [in order](../guide/server-rendering#in-order) (experimental): the app's head part as `<template data-mariner-result="{app}">` and `<mariner-swap>` (unless `head: false`, or the head is empty), then `<mariner-island id name props …>` with the result's `attributes` (`src`, `ssr`) and its HTML (else `fallback`, and no `ssr`: it mounts), then a bare `<mariner-swap></mariner-swap>`, with which the island runtime begins the island before the document ends ([Islands](../guide/islands#streamed-results-stream)). No inline script.
+One island of an app's result ([`RenderStreamApp`](#renderislandsstream), or `{ app, islands, head }` of a call) written in place on a page streamed [in order](../guide/server-rendering#in-order) (experimental): the app's head part as `<template data-mariner-result="{app}">` and `<mariner-swap>` (unless `head: false`, or the head is empty), then `<mariner-island id name props …>` with the result's `attributes` (`src`, `ssr`) and its HTML (else `fallback`, and no `ssr`: it mounts), then a bare `<mariner-swap hidden></mariner-swap>`, with which the island runtime begins the island before the document ends and which then leaves the page ([Islands](../guide/islands#streamed-results-stream)). Every marker is `hidden`: no place in the page's layout. No inline script.
+
+### embeddedCargo
+
+```ts
+import { embeddedCargo } from 'mariner-fe/server'
+
+embeddedCargo('account', { name: 'Ada' }, nonce)
+// <script type="application/json" data-mariner="cargo" data-app="account" nonce="…">{"name":"Ada"}</script>
+```
+
+An app's cargo as the script its browser code reads first (experimental): what the render service's head part embeds for an app given its cargo, for a page whose backend writes it itself (a client-only island of a `page` app, a call that failed: [Client-only islands and the embedded script](../guide/server-rendering#client-only-islands-and-the-embedded-script)). The JSON's `<`, U+2028 and U+2029 are escaped (the text never ends the script), the app's name and the nonce HTML-escaped; a value JSON has no text for is `null`. Put it in the head, before the app's code loads, and once per app: the browser reads the first.
 
 ## The render endpoint
 
@@ -372,20 +386,20 @@ Authorization: Bearer <SAIL_RENDER_SECRET>
 
 The body is a [`RenderIslandsInput`](#createmarinerrenderer), the answer a `RenderIslandsResult` (JSON, `Cache-Control` the result's `cacheControl`): put `head` before the page's `</head>`, each island's `html` inside its `<mariner-island>` with its `attributes`, each of `cookies` as a `Set-Cookie` of the page, and send `context` with the next call of the same page view.
 
-| Status | When                                                                                                                              |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `200`  | The islands: each one rendered or with its `error` (a failing app, a timeout, an app without a server module never fail the call) |
-| `400`  | The body is not JSON, not a `RenderIslandsInput` (the error names the field), or has more than `RENDER_MAX_ISLANDS` (64) islands  |
-| `401`  | With a `secret`: no `Authorization: Bearer` header, or another secret (`WWW-Authenticate: Bearer realm="mariner"`)                |
-| `404`  | Without `render`, for any method                                                                                                  |
-| `405`  | Another method than `POST` (`Allow: POST`)                                                                                        |
-| `413`  | A body larger than `RENDER_MAX_BODY` (2 MiB), by its `Content-Length` or as it is read                                            |
+| Status | When                                                                                                                                                                        |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`  | The islands: each one rendered or with its `error` (a failing app, a timeout, an app without a server module never fail the call)                                           |
+| `400`  | The body is not JSON, not a `RenderIslandsInput` (the error names the field: a `cargo` value JSON cannot give back too), or has more than `RENDER_MAX_ISLANDS` (64) islands |
+| `401`  | With a `secret`: no `Authorization: Bearer` header, or another secret (`WWW-Authenticate: Bearer realm="mariner"`)                                                          |
+| `404`  | Without `render`, for any method                                                                                                                                            |
+| `405`  | Another method than `POST` (`Allow: POST`)                                                                                                                                  |
+| `413`  | A body larger than `RENDER_MAX_BODY` (2 MiB), by its `Content-Length` or as it is read                                                                                      |
 
 With `Accept: application/x-ndjson` the answer is the call streamed (experimental): `200`, `Content-Type: application/x-ndjson; charset=utf-8`, `Cache-Control: no-store`, `X-Accel-Buffering: no`, one [`RenderStreamPart`](#renderislandsstream) as JSON per line, each app's as it finishes, the end line last ([One call, streamed](../guide/server-rendering#one-call-streamed-ndjson)). Each island needs its `id` (`400` otherwise); the checks before it (`400`, `401`, `405`, `413`) answer JSON as above. A failure after the first line ends the body with no end line; a caller that closes the connection aborts the renders. `sail dev` streams the same way.
 
 A problem is `{ "error": "…" }` (JSON, `no-store`). The secret is compared in constant time (hashes of both); without one, whoever reaches the server may call the endpoint (`sail serve --render` warns): keep it on a private network, or set `SAIL_RENDER_SECRET`. The endpoint sends no CORS headers (no browser page calls it) and is checked before everything else, so no app named `_mariner` can shadow it. `RENDER_MAX_ISLANDS` and `RENDER_MAX_BODY` are exported.
 
-`sail dev` answers the same path with the same JSON, checks and status codes (no `404`: it always answers, whatever `--no-ssr` says; no `401`: it has no secret), rendering the apps' sources through their Vite dev servers: each island's `src` the app's dev `navigator.js`, no `release`, the head's CSS links marked `data-mariner-dev` (the dev `importmap.js` removes them once the app mounted), `context` carrying the cargo values, `no-store` and no cookies. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
+`sail dev` answers the same path with the same JSON, checks and status codes (no `404`: it always answers, whatever `--no-ssr` says; no `401`: it has no secret), rendering the apps' sources through their Vite dev servers: each island's `src` the app's dev `navigator.js`, no `release`, the head's CSS links marked `data-mariner-dev` (the dev `importmap.js` removes them once the app mounted), `context` carrying the cargo values, a call's `cargo` by each app's `cargo.mode` in its `mariner.config` (a `page` app given none: the context's, else a run of its sample `cargo.ts`, else `null`), `no-store` and no cookies. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
 
 ## Constants
 

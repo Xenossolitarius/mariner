@@ -65,7 +65,7 @@ describe('streamParts', () => {
     expect(start).toEqual({ type: 'start', head: '<link rel="modulepreload" href="/a.js">' })
     expect(first).toMatchObject({ type: 'app', ...part('slow-first') })
     expect(first?.type === 'app' && first.markup).toBe(
-      '<template data-mariner-result="slow-first"><link data-app="slow-first"><template data-mariner-island="slow-first-1" src="/slow-first/navigator.js" ssr><p>slow-first</p></template></template><mariner-swap></mariner-swap>',
+      '<template data-mariner-result="slow-first"><link data-app="slow-first"><template data-mariner-island="slow-first-1" src="/slow-first/navigator.js" ssr><p>slow-first</p></template></template><mariner-swap hidden></mariner-swap>',
     )
     expect(parts.at(-1)).toEqual({ type: 'end', context: 'ctx', cacheControl: 'no-store', cookies: RESULT.cookies })
   })

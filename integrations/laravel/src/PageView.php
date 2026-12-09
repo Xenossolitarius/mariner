@@ -6,14 +6,16 @@ namespace Mariner\Laravel;
 
 use Illuminate\Http\Request;
 use InvalidArgumentException;
+use JsonException;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
  * One page view's render state, scoped to the request: the context tokens the render service returned last (so every
  * call of the view renders with the same releases and cargo, and gives each app's head part once; one per call made in
- * parallel), the canary seed drawn for a visitor without one, and what the page's response still needs: the cookies
- * the service set and whether it must not be stored.
+ * parallel), the canary seed drawn for a visitor without one, the cargo the backend gives the apps
+ * (`Mariner::cargo()`) and the apps whose cargo script the page has, and what the page's response still needs: the
+ * cookies the service set and whether it must not be stored.
  */
 final class PageView
 {
@@ -22,6 +24,16 @@ final class PageView
 
     /** Its lifetime in seconds, as the service sets it (30 days) */
     public const SEED_MAX_AGE = 2592000;
+
+    /** How a cargo value is read as JSON (as the props are) */
+    private const JSON = JSON_UNESCAPED_UNICODE
+        | JSON_UNESCAPED_SLASHES
+        | JSON_PRESERVE_ZERO_FRACTION
+        | JSON_INVALID_UTF8_SUBSTITUTE
+        | JSON_THROW_ON_ERROR;
+
+    /** An embedded cargo script, as the render service writes it: its app */
+    private const CARGO_SCRIPT = '/<script\b[^>]*?\sdata-mariner="cargo"[^>]*?\sdata-app="([^"]*)"/i';
 
     /** @var list<string> */
     public array $contexts = [];
@@ -32,6 +44,12 @@ final class PageView
     private array $cookies = [];
 
     private ?string $seed = null;
+
+    /** @var array<string, mixed> each app's cargo (`Mariner::cargo()`), as JSON reads it back */
+    private array $cargo = [];
+
+    /** @var array<string, true> the apps whose cargo script the page has: an answer's head brought it, or Mariner wrote it */
+    private array $embedded = [];
 
     /**
      * What a call sends as its `context`: nothing before the first call, the token of the one before, or the tokens of
@@ -114,6 +132,86 @@ final class PageView
         }
     }
 
+    /**
+     * The cargo of an app for this page view, in place of what its cargo would run (cargo mode `page`, `runtime` or
+     * `inline`): sent with each call that has its islands, and embedded in the page once. A later one replaces it for
+     * the calls not made yet. Null is a value (the app's cargo is null).
+     *
+     * @throws InvalidArgumentException for no app's name, or a value JSON cannot write
+     */
+    public function giveCargo(string $app, mixed $data): void
+    {
+        if (preg_match('/^[^\s\/?#]+$/', $app) !== 1) {
+            throw new InvalidArgumentException("Mariner: \"{$app}\" is no app's name");
+        }
+        try {
+            $this->cargo[$app] = json_decode(json_encode($data, self::JSON), false, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $error) {
+            throw new InvalidArgumentException(
+                "Mariner: the cargo of {$app} must encode as JSON ({$error->getMessage()})",
+            );
+        }
+    }
+
+    /**
+     * Each app's cargo, by app (`Mariner::cargo()`)
+     *
+     * @return array<string, mixed>
+     */
+    public function cargo(): array
+    {
+        return $this->cargo;
+    }
+
+    /** Notes the apps whose cargo script a head part holds (the render service embedded it) */
+    public function noteEmbedded(string $head): void
+    {
+        if ($head === '' || preg_match_all(self::CARGO_SCRIPT, $head, $found) === 0) {
+            return;
+        }
+        foreach ($found[1] as $app) {
+            $this->embedded[html_entity_decode($app, ENT_QUOTES | ENT_HTML5, 'UTF-8')] = true;
+        }
+    }
+
+    /**
+     * The cargo scripts the page still lacks, of the apps given cargo (or of `$apps` among them), as the render service
+     * writes them (`embeddedCargo`): noted as in the page from now on
+     *
+     * @param list<string>|null $apps
+     */
+    public function cargoScripts(?array $apps = null, ?string $nonce = null): string
+    {
+        $scripts = '';
+        foreach ($this->cargo as $app => $data) {
+            $app = (string) $app;
+            if (isset($this->embedded[$app]) || ($apps !== null && !in_array($app, $apps, true))) {
+                continue;
+            }
+            $this->embedded[$app] = true;
+            $scripts .= self::cargoScript($app, $data, $nonce);
+        }
+
+        return $scripts;
+    }
+
+    /**
+     * `<script type="application/json" data-mariner="cargo" data-app="{app}">`: an app's cargo as its browser code
+     * reads it, its JSON never ending the script (`<`, U+2028 and U+2029 escaped)
+     */
+    public static function cargoScript(string $app, mixed $data, ?string $nonce = null): string
+    {
+        $json = str_replace(
+            ['<', "\u{2028}", "\u{2029}"],
+            ['\\u003c', '\\u2028', '\\u2029'],
+            json_encode($data, self::JSON),
+        );
+        $nonce = $nonce === null || $nonce === '' ? '' : ' nonce="' . self::escape($nonce) . '"';
+
+        return '<script type="application/json" data-mariner="cargo" data-app="' . self::escape($app) . "\"{$nonce}>"
+            . $json . '</script>';
+    }
+
     /** @return list<Cookie> */
     public function cookies(): array
     {
@@ -133,6 +231,11 @@ final class PageView
         if ($this->noStore) {
             $response->headers->set('Cache-Control', 'no-store, private');
         }
+    }
+
+    private static function escape(string $value): string
+    {
+        return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
     }
 
     /** The request has a seed cookie (in its bag, or in the Cookie header the service gets) */

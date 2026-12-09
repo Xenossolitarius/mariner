@@ -384,6 +384,8 @@ describe('preview pages (--preview)', () => {
   it('show the last run of a cargo served per request (none before one), and say which apps have none', async () => {
     write(path.join(dist, 'built-cargo/navigator.js'), 'export const navigator = {}')
     write(path.join(dist, 'built-cargo/mariner-manifest.json'), JSON.stringify({ files: [], cargo: 'build' }))
+    write(path.join(dist, 'page-cargo/navigator.js'), 'export const navigator = {}')
+    write(path.join(dist, 'page-cargo/mariner-manifest.json'), JSON.stringify({ files: [], cargo: 'page' }))
     const handler = previewHandler(withPreview())
     const cargo = async (app: string) => JSON.parse((await previewRequest(handler, `/_preview/@cargo/${app}`)).body)
 
@@ -396,8 +398,12 @@ describe('preview pages (--preview)', () => {
     await handler(new Request('http://localhost/broken/cargo-data.js'))
     expect((await cargo('broken')).run).toMatchObject({ data: null, error: 'db down' })
     expect(await cargo('built-cargo')).toEqual({ cargo: 'build' })
+    // The page gives it: no run, no cargo-data.js
+    expect(await cargo('page-cargo')).toEqual({ cargo: 'page' })
+    expect((await handler(new Request('http://localhost/page-cargo/cargo-data.js'))).status).toBe(404)
     expect(await cargo('app2')).toEqual({ cargo: false })
     fs.rmSync(path.join(dist, 'built-cargo'), { recursive: true })
+    fs.rmSync(path.join(dist, 'page-cargo'), { recursive: true })
   })
 
   it('leave an app whose manifest lists no navigator export out of the page of every app', async () => {

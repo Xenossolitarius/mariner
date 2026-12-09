@@ -23,7 +23,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * streamed mode (`mariner.stream`, or the parameters `stream` and `in-order`) the page goes out as its islands render
  * (`PageStreamer`): in any order, the page at once and each microfrontend's result as it renders; in order, the page
  * top to bottom, each island in its place once its result came. Its parameters: `stream`, `in-order` or `buffered`,
- * and the page base of its routes (`mariner:/shop`, `mariner:/shop,in-order`), in place of `mariner.base`.
+ * and the page base of its routes (`mariner:/shop`, `mariner:/shop,in-order`), in place of `mariner.base`. Every app
+ * given cargo (`Mariner::cargo()`) gets one cargo script in the page: the answer's, else the middleware's (before
+ * `</head>`; streamed, there for an app with no `ssr` island, else by the end of the body).
  */
 final class RenderIslands
 {
@@ -61,7 +63,10 @@ final class RenderIslands
                     return $streamed;
                 }
             }
-            $html = $this->renderer->render((string) $response->getContent(), $request, $base);
+            $content = (string) $response->getContent();
+            $html = $this->renderer->render($content, $request, $base);
+            // The cargo the backend gave (`Mariner::cargo()`) whose script no answer brought: before `</head>`
+            $html = $this->renderer->embedCargo($html ?? $content) ?? $html;
             if ($html !== null) {
                 $this->replaceContent($response, $html);
             }

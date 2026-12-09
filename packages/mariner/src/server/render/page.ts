@@ -20,6 +20,13 @@ export const NO_RENDER = (app: string) =>
 
 export const RENDER_TIMED_OUT = (ms: number) => `the server render took longer than ${ms} ms`
 
+/**
+ * A call's `cargo` for an app whose code cannot read it: its cargo is built into its code (`build`), or it has none
+ * (`null`). Its islands fall back (no HTML, their `src` kept): the browser mounts them with the app's own data
+ */
+export const CARGO_NOT_TAKEN = (app: string, mode: string | null | undefined) =>
+  `${app} cannot take the call's cargo: ${mode === 'build' ? 'its cargo is built into its code (cargo mode build)' : 'it has no cargo'}; a call's cargo needs cargo mode page, runtime or inline`
+
 /** A render navigated elsewhere (Helm on the server): the island falls back, the browser renders it */
 export const REDIRECTED = (url: string) => `redirected to ${url}: the island renders in the browser`
 
@@ -147,9 +154,16 @@ const attributesOf = (attributes: Record<string, string>) =>
     .map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${escapeHtml(value)}"`))
     .join('')
 
+/**
+ * The marker after a streamed result or an in-order island, with which the island runtime swaps it in or begins it.
+ * `hidden`: no box in any layout (a grid or flex container of islands) before the runtime runs or without JavaScript;
+ * the runtime removes it once its work is done
+ */
+export const SWAP_MARKER = '<mariner-swap hidden></mariner-swap>'
+
 /** An app's head part as the island runtime moves it into `document.head`: its template, then the marker */
 const headTemplate = (app: string, content: string) =>
-  `<template data-mariner-result="${escapeHtml(app)}">${content}</template><mariner-swap></mariner-swap>`
+  `<template data-mariner-result="${escapeHtml(app)}">${content}</template>${SWAP_MARKER}`
 
 /**
  * One microfrontend's result on a streamed page in any order (experimental), written after the page's islands (their
@@ -191,7 +205,7 @@ export type InOrderIsland = {
  * and a `<mariner-swap>`: the island runtime moves it into `document.head` and hands its Lighthouse state to the page's
  * runtime; nothing when `head` is false or the part has none), then the island's tag with its result (`id`, `name`,
  * `props`, the attributes, `src` and `ssr`, its server HTML; without HTML, the fallback: it mounts), then a bare
- * `<mariner-swap></mariner-swap>`: its children complete, the island begins (hydrates) before the document ends. The
+ * `<mariner-swap hidden></mariner-swap>`: its children complete, the island begins (hydrates) before the document ends. The
  * HTML is in the page as it arrives: visible without JavaScript. No inline script
  */
 export const inOrderMarkup = (part: RenderedApp, island: InOrderIsland) => {
@@ -204,5 +218,5 @@ export const inOrderMarkup = (part: RenderedApp, island: InOrderIsland) => {
     ...rendered?.attributes,
   }
   const head = island.head !== false && part.head ? headTemplate(part.app, part.head) : ''
-  return `${head}<mariner-island${attributesOf(attributes)}>${rendered?.html ?? island.fallback ?? ''}</mariner-island><mariner-swap></mariner-swap>`
+  return `${head}<mariner-island${attributesOf(attributes)}>${rendered?.html ?? island.fallback ?? ''}</mariner-island>${SWAP_MARKER}`
 }

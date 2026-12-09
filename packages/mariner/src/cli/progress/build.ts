@@ -15,6 +15,7 @@ import {
 } from '../../server/build/events'
 import {
   BUILD_DONE,
+  CARGO_FROM_PAGE,
   CARGO_PER_REQUEST,
   BUILD_FAILED,
   BUILDING,
@@ -361,6 +362,8 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       list.stop()
       const served = servedCargo(report)
       if (served.length > 0) output.write(`${bar}\n${s('green', S_STEP_SUBMIT)}  ${CARGO_PER_REQUEST(served)}\n`)
+      const fromPage = pageCargo(report)
+      if (fromPage.length > 0) output.write(`${bar}\n${s('green', S_STEP_SUBMIT)}  ${CARGO_FROM_PAGE(fromPage)}\n`)
       const { failed, apps, warnings } = report.totals
       const summary = report.ok
         ? BUILD_DONE(report.ms, warnings)
@@ -487,6 +490,8 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       sayHeld(report.apps)
       const served = servedCargo(report)
       if (served.length > 0) say(CARGO_PER_REQUEST(served))
+      const fromPage = pageCargo(report)
+      if (fromPage.length > 0) say(CARGO_FROM_PAGE(fromPage))
       const { failed, apps, warnings } = report.totals
       if (report.ok) say(BUILD_DONE(report.ms, warnings))
       else complain(BUILD_FAILED(failed, apps, report.ms, warnings))
@@ -500,6 +505,10 @@ const servedCargo = (report: BuildReport) =>
   report.apps
     .filter((app) => app.status === 'built' && (app.cargo === 'runtime' || app.cargo === 'inline'))
     .map((app) => `${app.name} (${app.cargo})`)
+
+/** The apps built whose cargo the page gives (`page`): no `sail serve` run, a render call's or the backend's */
+const pageCargo = (report: BuildReport) =>
+  report.apps.filter((app) => app.status === 'built' && app.cargo === 'page').map((app) => app.name)
 
 export const createBuildPrinter = (options: BuildPrinterOptions): BuildPrinter =>
   options.live ? liveBuildPrinter(options) : plainBuildPrinter(options)

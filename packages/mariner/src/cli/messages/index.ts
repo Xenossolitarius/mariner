@@ -43,11 +43,16 @@ export const CARGO_OPTIONS = [
   { value: 'build', label: 'build', hint: 'runs once in the build, in the code (any static host)' },
   { value: 'runtime', label: 'runtime', hint: 'cargo-data.js per request on sail serve' },
   { value: 'inline', label: 'inline', hint: 'in navigator.js per request on sail serve' },
+  { value: 'page', label: 'page', hint: 'from the page: a render call or the backend embeds it' },
 ]
 
 /** After a build: the apps whose cargo `sail serve` runs per request (`app1 (inline)`) */
 export const CARGO_PER_REQUEST = (apps: string[]) =>
   `cargo per request on sail serve: ${apps.join(', ')} (a static host gives inline cargo null, and has no cargo-data.js)`
+
+/** After a build: the apps whose cargo the page gives (`page`) */
+export const CARGO_FROM_PAGE = (apps: string[]) =>
+  `cargo from the page: ${apps.join(', ')} (a render call's cargo, or the script the backend embeds; else null)`
 
 /** `sail build --ssr`: the old name of runtime cargo */
 export const SSR_RENAMED = 'sail build --ssr is now sail build --cargo runtime.'

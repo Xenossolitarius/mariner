@@ -64,13 +64,14 @@ final class PageRenderer
         }
         $groups = $this->client->callsPerApp() ? array_values($groups) : [array_keys($asked)];
         $seed = $this->view->seed($request);
+        $cargo = $this->view->cargo();
         $calls = array_map(fn (array $indexes): array =>
             array_map(fn (int $i): array => $asked[$i], $indexes), $groups);
         try {
             $outcomes = count($calls) === 1
                 ? [$this->outcome(fn (): RenderResult =>
-                    $this->client->render($calls[0], $request, $this->view->context(), $base, $seed))]
-                : $this->client->renderEach($calls, $request, $this->view->context(), $base, $seed);
+                    $this->client->render($calls[0], $request, $this->view->context(), $base, $seed, $cargo))]
+                : $this->client->renderEach($calls, $request, $this->view->context(), $base, $seed, $cargo);
         } catch (RenderFailed $failure) {
             $outcomes = array_fill(0, count($calls), $failure);
         }
@@ -118,6 +119,9 @@ final class PageRenderer
             }
         }
         $this->view->record(...$results);
+        foreach ($results as $result) {
+            $this->view->noteEmbedded($result->head);
+        }
         if ($failed !== []) {
             Log::warning('Mariner: islands the render service could not render, left to the browser: '
                 . implode('; ', $failed));
@@ -136,6 +140,26 @@ final class PageRenderer
         }
 
         return $edits->apply($html);
+    }
+
+    /**
+     * The page with the cargo scripts it lacks before its `</head>` (else after `<body>`, else before its first island,
+     * else at its start): one per app given cargo (`Mariner::cargo()`) whose script no answer's head brought; null
+     * when it lacks none
+     */
+    public function embedCargo(string $html): ?string
+    {
+        if ($this->view->cargo() === []) {
+            return null;
+        }
+        $scripts = $this->view->cargoScripts(null, $this->client->nonce());
+        if ($scripts === '') {
+            return null;
+        }
+        $page = Page::parse($html);
+        $at = $page->headEnd ?? $page->bodyStart ?? ($page->islands[0] ?? null)?->tag->start ?? 0;
+
+        return substr($html, 0, $at) . $scripts . substr($html, $at);
     }
 
     /**

@@ -53,14 +53,15 @@ describe('sail build --cargo', () => {
     return command.opts() as { cargo?: string }
   }
 
-  it('takes build, runtime or inline; build by default, SAIL_CARGO as its env var', () => {
+  it('takes build, runtime, inline or page; build by default, SAIL_CARGO as its env var', () => {
     expect(parsed([]).cargo).toBe('build')
     expect(parsed(['--cargo', 'inline']).cargo).toBe('inline')
     expect(parsed(['--cargo', 'runtime']).cargo).toBe('runtime')
+    expect(parsed(['--cargo', 'page']).cargo).toBe('page')
     const option = program.commands
       .find((candidate) => candidate.name() === 'build')!
       .options.find((candidate) => candidate.long === '--cargo')!
-    expect(option.argChoices).toEqual(['build', 'runtime', 'inline'])
+    expect(option.argChoices).toEqual(['build', 'runtime', 'inline', 'page'])
     expect(option.envVar).toBe('SAIL_CARGO')
   })
 

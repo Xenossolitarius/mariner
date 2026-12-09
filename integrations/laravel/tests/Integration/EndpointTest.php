@@ -110,7 +110,7 @@ final class EndpointTest extends TestCase
                 "{$app}'s server HTML",
             );
         }
-        $this->assertSame(count($apps), substr_count($html, '<mariner-swap></mariner-swap>'));
+        $this->assertSame(count($apps), substr_count($html, '<mariner-swap hidden></mariner-swap>'));
         $this->assertStringEndsWith('</body></html>', $html);
         self::assertEarlyHead($html, $apps);
     }
@@ -150,7 +150,7 @@ final class EndpointTest extends TestCase
             );
             $content = substr($html, $island->tag->end, $island->contentEnd - $island->tag->end);
             $this->assertNotSame('', trim($content), "{$app}'s server HTML");
-            $this->assertStringStartsWith('<mariner-swap></mariner-swap>', substr($html, $island->end));
+            $this->assertStringStartsWith('<mariner-swap hidden></mariner-swap>', substr($html, $island->end));
             // Its head part (its cargo, its state) between the island before it and itself
             $template = strpos($html, "<template data-mariner-result=\"{$app}\">", $previous);
             $this->assertNotFalse($template, "{$app}'s head part");

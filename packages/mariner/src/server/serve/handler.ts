@@ -198,6 +198,7 @@ const previewCargo = (
   const mode = manifest?.cargo
   if (mode === 'runtime' || mode === 'inline') return { cargo: true, mode, run: run ?? null }
   if (mode === 'build') return { cargo: 'build' }
+  if (mode === 'page') return { cargo: 'page' }
   return cargoFile ? { cargo: true, run: run ?? null } : { cargo: false }
 }
 
@@ -690,9 +691,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const carried = choice?.why === 'override' || (choice?.why === 'canary' && hadSeed)
       const fromRelease = carried && choice?.id !== served?.live && !!record?.cargo
       const file = fromRelease ? releaseCargoFile(served, app, choice!.id) : liveCargoFile(current, app)
-      // Only for runtime cargo (or a build whose manifest names no mode): inline and build cargo have none
+      // Only for runtime cargo (or a build whose manifest names no mode): inline, build and page cargo have none
       const mode = (fromRelease ? record?.manifest : served?.manifest)?.cargo
-      if (mode !== 'inline' && mode !== 'build' && (await files.stat(file))) {
+      if (mode !== 'inline' && mode !== 'build' && mode !== 'page' && (await files.stat(file))) {
         const run = await runRequestCargo(app, file, fromRelease ? releaseCargo : liveCargo)
         return perRequest(bytesOf(`export default ${run.literal};\n`), app, CARGO_DATA_READS, run.failed)
       }
