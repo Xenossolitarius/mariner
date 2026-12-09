@@ -4,11 +4,17 @@
 // buoy's cargo given here with Mariner::cargo() in place of its own cargo.js, and Harbor's promo, built without ssr, a
 // client-only island beside them. `/` buffered, `/stream` streamed in any order, `/in-order` streamed in order;
 // `?calls=app` one call per microfrontend, `?backend=0` buoy's own cargo, `?ssr=0` the islands without `ssr` (no render
-// call: each app's browser code finds its cargo itself)
+// call: each app's browser code finds its cargo itself).
+//
+// Two ways to run it: Laravel calling `sail dev`'s render endpoint (MARINER_RENDER_URL, `sail dev` on 3100), or
+// `sail dev --proxy http://localhost:8090 --rootBase mariner` in front of it (its `Mariner-Proxy` header: the
+// middleware renders nothing, the page loads sail dev's scripts from the proxy's own origin under its root base,
+// MARINER_PREVIEW_ROOT, default `/mariner`)
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Mariner\Laravel\Facades\Mariner;
+use Mariner\Laravel\RenderClient;
 
 $page = static function (Request $request, string $mode) {
     if ($request->query('calls') === 'app') {
@@ -42,6 +48,10 @@ $page = static function (Request $request, string $mode) {
         'note' => $note,
         'calls' => config('mariner.calls'),
         'dev' => rtrim((string) env('MARINER_PREVIEW_DEV', 'http://localhost:3100'), '/'),
+        // Mariner in front (`sail dev --proxy`): its scripts on the page's own origin, under its root base
+        'proxied' => app(RenderClient::class)->proxied($request),
+        'root' => rtrim('/' . trim((string) env('MARINER_PREVIEW_ROOT', 'mariner'), '/'), '/'),
+        'front' => (string) $request->headers->get('X-Forwarded-Host', ''),
     ]);
 };
 

@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mariner in Laravel · {{ $mode }}</title>
   {{-- sail dev's import map first (React Fast Refresh, the dev CSS links removed once an app mounted), then the
-       island runtime, async: a streamed page's results swap in before the document ends --}}
-  <script src="{{ $dev }}/importmap.js"></script>
-  <script type="module" async src="{{ $dev }}/mariner-island.js"></script>
+       island runtime, async: a streamed page's results swap in before the document ends. Behind `sail dev --proxy`
+       both come from the page's own origin, under the proxy's root base --}}
+  @php($scripts = $proxied ? $root : $dev)
+  <script src="{{ $scripts }}/importmap.js"></script>
+  <script type="module" async src="{{ $scripts }}/mariner-island.js"></script>
   <style>
     body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f4f6f8; color: #1d2733; }
     header, main, section { max-width: 1100px; margin: 0 auto; padding: 16px 24px; }
@@ -41,9 +43,17 @@
   <header>
     <h1>Mariner in a Laravel page</h1>
     <p class="muted">
-      Testbench's workbench (<code>composer preview</code>). The <code>mariner</code> middleware sends the page's
-      <code>ssr</code> islands to <code>sail dev</code>'s render endpoint ({{ $dev }}/_mariner/render) and puts the
-      server's HTML in place; the island runtime then hydrates it.
+      @if ($proxied)
+        Testbench's workbench (<code>composer preview</code>) with Mariner in front: <code>sail dev --proxy</code>
+        @if ($front !== '') on <code>{{ $front }}</code> @endif sends each request on to Laravel with its
+        <code>Mariner-Proxy</code> header, so the <code>mariner</code> middleware renders nothing: it answers with the
+        <code>ssr</code> islands as they are, the cargo scripts and <code>Mariner-Stream</code>. <code>sail dev</code>
+        renders the islands through the apps' Vite servers as the page passes; the island runtime then hydrates them.
+      @else
+        Testbench's workbench (<code>composer preview</code>). The <code>mariner</code> middleware sends the page's
+        <code>ssr</code> islands to <code>sail dev</code>'s render endpoint ({{ $dev }}/_mariner/render) and puts the
+        server's HTML in place; the island runtime then hydrates it.
+      @endif
     </p>
     @php($query = request()->query())
     <nav>
@@ -53,13 +63,18 @@
     </nav>
     <p class="muted">
       @if ($mode === 'buffered')
-        Buffered: Laravel waits for the render calls, then sends the whole page with each island's HTML in place.
+        Buffered: {{ $proxied ? 'Mariner' : 'Laravel' }} waits for the render calls, then sends the whole page with
+        each island's HTML in place.
       @elseif ($mode === 'stream')
         Streamed in any order: the page goes out at once with each island's fallback; each app's HTML follows at the
         end of the body as its render finishes, and the island runtime swaps it in.
       @else
         Streamed in order: the page goes out top to bottom, each island written in its place once its app's HTML
         came (what follows a slow island waits for it); readable without JavaScript.
+      @endif
+      @if ($proxied)
+        Laravel answers the whole page with <code>Mariner-Stream: {{ ['buffered' => 'buffered', 'stream' => 'any-order', 'in-order' => 'in-order'][$mode] }}</code>
+        (the route's <code>mariner:{{ $mode }}</code>); Mariner sends it that way.
       @endif
     </p>
     <form method="get">
@@ -82,8 +97,15 @@
       </div>
       <div class="field">
         <label class="check"><input type="checkbox" name="calls" value="app" @checked($calls === 'app')> One call per app</label>
-        <small><code>mariner.calls = app</code>: one render call per microfrontend, in parallel, each with only its own
-          app's cargo. The page comes out the same.</small>
+        <small>
+          @if ($proxied)
+            Behind Mariner, Laravel makes no render call, so this does nothing here: Mariner makes one call for a
+            buffered page and one per microfrontend for a streamed one.
+          @else
+            <code>mariner.calls = app</code>: one render call per microfrontend, in parallel, each with only its own
+            app's cargo. The page comes out the same.
+          @endif
+        </small>
       </div>
       <div class="field">
         <label class="check"><input type="checkbox" name="ssr" value="0" @checked(! $ssr)> Browser only</label>
@@ -117,6 +139,10 @@
         page view), or with the value a call gave; Laravel writes it itself for an app given
         <code>Mariner::cargo()</code> that no answer covered. A server-rendered app's code (and a <code>page</code>
         app's) reads it first: it hydrates with the very data the server rendered with, and fetches nothing.
+        @if ($proxied)
+          Behind Mariner, Laravel writes the script of every app given <code>Mariner::cargo()</code>; Mariner sends it
+          as that app's cargo in its call and writes no second one.
+        @endif
       </div>
       <div>
         <h3>Fetched by the app</h3>

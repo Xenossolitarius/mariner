@@ -25,7 +25,10 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * top to bottom, each island in its place once its result came. Its parameters: `stream`, `in-order` or `buffered`,
  * and the page base of its routes (`mariner:/shop`, `mariner:/shop,in-order`), in place of `mariner.base`. Every app
  * given cargo (`Mariner::cargo()`) gets one cargo script in the page: the answer's, else the middleware's (before
- * `</head>`; streamed, there for an app with no `ssr` island, else by the end of the body).
+ * `</head>`; streamed, there for an app with no `ssr` island, else by the end of the body). In proxy mode (Mariner in
+ * front of the site, `sail serve --proxy`: the request's `Mariner-Proxy` header, or `mariner.proxy`) it renders
+ * nothing and streams nothing: the page keeps its `ssr` islands and gets its cargo scripts, and the response tells
+ * Mariner the mode (`Mariner-Stream`) and the base (`Mariner-Base`) it would have used.
  */
 final class RenderIslands
 {
@@ -42,16 +45,23 @@ final class RenderIslands
     {
         $base = null;
         $stream = $this->client->streamOrder();
+        // The route's own choice (`buffered` too), else the config's: what proxy mode tells Mariner
+        $chosen = $stream;
         foreach ($options as $option) {
             match (strtolower(trim($option))) {
-                'stream', PageStreamer::ANY_ORDER => $stream = PageStreamer::ANY_ORDER,
-                PageStreamer::IN_ORDER => $stream = PageStreamer::IN_ORDER,
-                'buffered' => $stream = null,
+                'stream', PageStreamer::ANY_ORDER => $chosen = $stream = PageStreamer::ANY_ORDER,
+                PageStreamer::IN_ORDER => $chosen = $stream = PageStreamer::IN_ORDER,
+                'buffered' => [$stream, $chosen] = [null, 'buffered'],
                 default => $base ??= $option,
             };
         }
         $response = $next($request);
         if (!$response instanceof Response) {
+            return $response;
+        }
+        if ($this->client->proxied($request)) {
+            $this->forProxy($request, $response, $chosen, $base);
+
             return $response;
         }
         if ($this->renders($request, $response)) {
@@ -81,6 +91,30 @@ final class RenderIslands
         $this->view->applyTo($response);
 
         return $response;
+    }
+
+    /**
+     * Proxy mode: Mariner in front renders the page, so its `ssr` islands stay as they are; it gets the cargo scripts
+     * (Mariner reads them as the page view's cargo) and the mode and base, unless the response set them itself
+     */
+    private function forProxy(Request $request, Response $response, ?string $stream, ?string $base): void
+    {
+        if (!$this->isPage($response)) {
+            return;
+        }
+        if ($this->renders($request, $response)) {
+            $html = $this->renderer->embedCargo((string) $response->getContent());
+            if ($html !== null) {
+                $this->replaceContent($response, $html);
+            }
+        }
+        $base = trim((string) ($base ?? $this->client->configuredBase()));
+        if ($stream !== null && !$response->headers->has(RenderClient::STREAM_HEADER)) {
+            $response->headers->set(RenderClient::STREAM_HEADER, $stream);
+        }
+        if ($base !== '' && !$response->headers->has(RenderClient::BASE_HEADER)) {
+            $response->headers->set(RenderClient::BASE_HEADER, $base);
+        }
     }
 
     /**

@@ -74,6 +74,19 @@ return [
     'base' => env('MARINER_BASE'),
 
     /*
+    | Proxy mode: Mariner stands in front of this site (`sail serve --proxy`)
+    | and renders the pages' ssr islands itself. The middleware then makes no
+    | render calls and does not stream: it leaves the islands' `ssr`, writes
+    | the cargo scripts (Mariner::cargo()) and tells Mariner how to send the
+    | page (`Mariner-Stream`, from `stream` or the route's parameter) and its
+    | base (`Mariner-Base`); Mariner::island() writes the bare tag. On for a
+    | request Mariner sent (its `Mariner-Proxy` header) whatever this says;
+    | `true` for every request.
+    */
+
+    'proxy' => env('MARINER_PROXY', false),
+
+    /*
     | The page request's headers sent along: the release choice reads
     | `cookie` (mariner_seed, mariner_release) and `mariner-release`, and the
     | apps' render() gets them all in its request.

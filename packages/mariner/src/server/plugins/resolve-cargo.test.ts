@@ -398,6 +398,26 @@ describe('resolveCargo', () => {
       expect(result).toBeNull()
     })
 
+    it("leaves a definition and a member's call alone: Vue's getter of the import in a JavaScript <script setup>", () => {
+      const plugin = resolveCargo({ projects: [makeProject(dirs.normal)] })
+      const code = [
+        'const cargo = useCargo()',
+        'const __returned__ = { cargo, get useCargo() { return useCargo } }',
+        'function useCargo () { return 1 }',
+        'other.useCargo()',
+        'if (useCargo()) {}',
+      ].join('\n')
+      const result = transform(plugin, code, path.join(dirs.normal, 'App.vue'))
+
+      expect(result.code.split('\n').slice(1)).toEqual([
+        'const cargo = __mariner_cargo__',
+        'const __returned__ = { cargo, get useCargo() { return useCargo } }',
+        'function useCargo () { return 1 }',
+        'other.useCargo()',
+        'if (__mariner_cargo__) {}',
+      ])
+    })
+
     it('preserves surrounding code', () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.normal)] })
       const code = 'import { useCargo } from "mariner-fe/navigator"\nconst data = useCargo()\nconsole.log(data)'

@@ -1,0 +1,90 @@
+// Mariner in front of the page (server rendering, experimental): the proxy's options as `createMarinerHandler({ proxy })`
+// and `sail serve --proxy` take them, checked, and the headers it speaks with the origin. Import-free but for types:
+// the serve handler imports it statically, the proxy itself is a part loaded on first use
+
+/**
+ * How a page with `ssr` islands goes out: `buffered`, read whole (up to `maxBody`), its islands rendered in one call,
+ * then sent; `in-order`, streamed as it comes, each `ssr` island held until its app rendered it (what follows waits),
+ * then written in place; `any-order`, streamed as it comes with each `ssr` island a `stream` island showing its
+ * fallback, each app's result written before the page's last `</body>` as its render ends
+ */
+export type ProxyMode = 'buffered' | 'in-order' | 'any-order'
+
+export const PROXY_MODES: readonly ProxyMode[] = ['buffered', 'in-order', 'any-order']
+
+/** Mariner in front of the page (`sail serve --proxy`, server rendering, experimental) */
+export type MarinerProxyOptions = {
+  /**
+   * The site's server (`http://localhost:8000`: an origin, no path): every request outside `/{rootBase}/` goes there,
+   * its pages come back with their `ssr` islands rendered
+   */
+  origin: string
+  /** The page's mode when the origin's `Mariner-Stream` header names none: `buffered` (default), `in-order`, `any-order` */
+  mode?: ProxyMode
+  /**
+   * The pages' Helm base (`/shop`; `''`: none) when the origin's `Mariner-Base` header gives none: the apps' routes
+   * match the page URL's path under it
+   */
+  base?: string
+  /** How long a page's renders may take, in ms (default: the render endpoint's `timeout`, else 3000) */
+  timeout?: number
+  /** The largest page a buffered render reads, in bytes (default 4 MiB): a larger one goes out as it came */
+  maxBody?: number
+  /** How the origin is fetched (default: the global `fetch`): a Workers service binding's, a test's */
+  fetch?: (request: Request) => Promise<Response>
+}
+
+/** The proxy's options, checked: the origin without a trailing slash, the mode, base and body limit settled */
+export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody'>> &
+  Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & { origin: string }
+
+/** The request header the proxy sends the origin: the page is Mariner's to render (`1`) */
+export const PROXY_HEADER = 'mariner-proxy'
+/** The origin's answer: how this page goes out (`buffered`, `in-order`, `any-order`; `false`, `true` as Laravel's) */
+export const STREAM_HEADER = 'mariner-stream'
+/** The origin's answer: this page's Helm base */
+export const BASE_HEADER = 'mariner-base'
+
+/** A buffered page's largest size, in bytes */
+export const PROXY_MAX_BODY = 4 * 1024 * 1024
+
+/** A page base as the render service takes it: `''`, or a path starting with `/` (no query or hash) */
+export const isPageBase = (base: string) => base === '' || /^\/[^?#]*$/.test(base)
+
+/** The proxy's options (a string: the origin), checked; a `TypeError` names what is wrong */
+export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySettings => {
+  const options = typeof proxy === 'string' ? { origin: proxy } : proxy
+  let url: URL
+  try {
+    url = new URL(options.origin)
+  } catch {
+    throw new TypeError(`proxy.origin: the site's origin, such as http://localhost:8000, got "${options.origin}"`)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new TypeError(`proxy.origin: an http or https origin, got "${options.origin}"`)
+  }
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw new TypeError(`proxy.origin: an origin has no path (each request keeps its own), got "${options.origin}"`)
+  }
+  const mode = options.mode ?? 'buffered'
+  if (!PROXY_MODES.includes(mode)) {
+    throw new TypeError(`proxy.mode: buffered, in-order or any-order, got "${String(mode)}"`)
+  }
+  if (options.base !== undefined && (typeof options.base !== 'string' || !isPageBase(options.base))) {
+    throw new TypeError("proxy.base: a path starting with / (no query or hash), or ''")
+  }
+  for (const name of ['timeout', 'maxBody'] as const) {
+    const value = options[name]
+    if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
+      throw new TypeError(`proxy.${name}: a positive number`)
+    }
+  }
+  return {
+    origin: url.origin,
+    mode,
+    maxBody: options.maxBody ?? PROXY_MAX_BODY,
+    ...(options.base !== undefined && { base: options.base }),
+    ...(options.timeout !== undefined && { timeout: options.timeout }),
+    ...(options.fetch && { fetch: options.fetch }),
+  }
+}

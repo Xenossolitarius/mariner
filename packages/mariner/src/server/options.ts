@@ -5,6 +5,7 @@ import type { ResolvedFleetGroup } from '../setup/types'
 import type { BuildEventListener } from './build/events'
 import type { DevEventListener } from './dev/events'
 import type { GenerateEventListener } from './generate-types/events'
+import type { MarinerProxyOptions } from './proxy/options'
 
 /** The apps a server command runs */
 export type AppSelection = {
@@ -50,6 +51,13 @@ export type DevServerOptions = ServerOptions & {
    * `?ssr=0`/`?ssr=1` overrides it
    */
   ssr?: boolean
+  /**
+   * Mariner in front of the site (server rendering, experimental; `sail dev --proxy`): every path outside
+   * `/{rootBase}/` goes to the site's server (an origin, or the options `createMarinerHandler`'s `proxy` takes), its
+   * pages' `ssr` islands rendered through the apps' Vite servers, as the render endpoint renders them (no releases, the
+   * CSS links marked dev). Needs a `rootBase`
+   */
+  proxy?: string | MarinerProxyOptions
   /**
    * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
    * requests, cargo runs, cross-app reloads, shared dependency builds and type generations, each with its

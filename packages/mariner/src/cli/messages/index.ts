@@ -2,7 +2,7 @@ import path from 'node:path'
 import type { SharedPackageReport, TypesReport } from '../../server/build/events'
 import type { MarinerProject } from '../../setup'
 import { formatDuration, joinParts, plural } from '../progress/format'
-import { isInteractive, renderBox, style } from '../ui'
+import { style } from '../ui'
 
 export const MARINER_DESCRIPTION = 'Sail - Mariner CLI tool for building Micro Frontends'
 
@@ -152,8 +152,6 @@ export const NO_FREE_PORT = (port: number) => `Port ${port} and the ports after 
 
 export const STARTING_DEV_SERVER = 'Starting dev server...'
 
-export const STARTING_SERVE = 'Starting production server...'
-
 export const INVALID_PUBLIC_URL_HINT =
   'Pass an origin: --public-url https://cdn.example.com (a path goes in --rootBase)'
 
@@ -162,79 +160,6 @@ export const NO_BUILD = (dir: string) => `No build in ${dir}`
 export const NO_BUILD_HINT = 'Run sail build first, or pass --dist (and --rootBase) where the build is'
 
 export const NO_BUILT_NAVIGATORS = (dir: string) => `No built navigators in ${dir}`
-
-const readyBox = (
-  title: string,
-  color: 'green' | 'cyan',
-  url: string,
-  navigators: string[],
-  preview?: string,
-  notes: string[] = [],
-) => {
-  if (!isInteractive()) {
-    return [
-      `${title}: ${url}`,
-      ...navigators.map((navigator) => `  ${navigator}`),
-      ...(preview ? [`  preview: ${preview}`] : []),
-      ...notes.map((note) => `  ${note}`),
-    ].join('\n')
-  }
-  const apps = navigators.map((navigator) => `  ${style('green', '➜')} ${style('bold', navigator)}`).join('\n')
-  const previews = preview ? `\n\n${style('dim', 'Preview pages:')}\n  ${style('green', '➜')} ${preview}` : ''
-  const noted = notes.length > 0 ? `\n\n${notes.map((note) => style('yellow', note)).join('\n')}` : ''
-  return renderBox(
-    `${style(['green', 'bold'], url)}\n\n${style('dim', 'Navigators:')}\n${apps}${previews}${noted}`,
-    ` ${title} `,
-    {
-      titleAlign: 'center',
-      rounded: true,
-      contentPadding: 2,
-      formatBorder: (text) => style(color, text),
-    },
-  )
-}
-
-/**
- * `preview`: the preview pages' URL (`sail serve --preview`); `overrides`: `--overrides`, signed with a secret or not;
- * `render`: `--render`'s endpoint, and whether callers need the secret
- */
-export const SERVE_READY = (
-  url: string,
-  navigators: string[],
-  preview?: string,
-  overrides?: 'on' | 'signed',
-  render?: { endpoint: string; secret: boolean },
-) =>
-  readyBox('Mariner Serve', 'cyan', url, navigators, preview, [
-    ...(overrides ? [OVERRIDES_ON(overrides)] : []),
-    ...(render ? [RENDER_ON(render.endpoint, render.secret)] : []),
-  ])
-
-/** `sail serve --render`: where a backend asks for its islands (server rendering, experimental) */
-export const RENDER_ON = (endpoint: string, secret: boolean) =>
-  `render: POST ${endpoint} (experimental; ${secret ? 'Authorization: Bearer SAIL_RENDER_SECRET' : 'no secret: anyone who reaches this server can call it'})`
-
-/** `sail serve --render` without `SAIL_RENDER_SECRET` */
-export const RENDER_NO_SECRET =
-  'SAIL_RENDER_SECRET is not set: anyone who reaches this server can call its render endpoint. Set it and send Authorization: Bearer <secret> from the backend, or keep the server where only the backend reaches it'
-
-/** `SAIL_RENDER_SECRET` without `--render` */
-export const RENDER_SECRET_UNUSED =
-  'SAIL_RENDER_SECRET is set, but the render endpoint is off: pass --render to answer it'
-
-/** `--render-origin` or `--render-timeout` (or their variables) without `--render` */
-export const RENDER_OPTIONS_UNUSED = (options: string[]) =>
-  `${options.join(' and ')} ${options.length > 1 ? 'apply' : 'applies'} to the render endpoint, which is off: pass --render`
-
-/** `sail serve --overrides`: what testers can do */
-export const OVERRIDES_ON = (kind: 'on' | 'signed') =>
-  kind === 'signed'
-    ? 'overrides: signed only (Mariner-Release header, /_mariner/override; sail releases sign)'
-    : 'overrides: on (Mariner-Release header, /_mariner/override, ?mariner=): anyone can pick any release here'
-
-/** `SAIL_OVERRIDE_SECRET` without `--overrides` */
-export const OVERRIDE_SECRET_UNUSED =
-  'SAIL_OVERRIDE_SECRET is set, but overrides are off: pass --overrides to take signed overrides'
 
 // Build and type generation progress
 

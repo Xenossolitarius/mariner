@@ -363,7 +363,8 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
       const fail = (error: unknown) => report(error, app, 'sync', { key: beacon.key })
       let channel: BroadcastChannel
       try {
-        channel = new BroadcastChannel(options.channel ?? `mariner-lighthouse:${beacon.key}`)
+        // A property of globalThis: a server build's Node polyfills (unenv's, for Workers) replace the bare name
+        channel = new globalThis.BroadcastChannel(options.channel ?? `mariner-lighthouse:${beacon.key}`)
       } catch (error) {
         return fail(error)
       }

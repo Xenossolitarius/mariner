@@ -49,6 +49,12 @@ export type RenderIslandsInput = {
    * call is left out. Give an app the same value in every call of a page view (its head part embeds it once)
    */
   cargo?: Record<string, unknown>
+  /**
+   * The apps whose cargo the page already embeds (`<script type="application/json" data-mariner="cargo" data-app>`, the
+   * backend's or the page's own): their head part leaves the cargo script out, so the page has one per app. Give their
+   * value in `cargo` (Mariner in front of the page reads it from the page's script)
+   */
+  embedded?: string[]
   /** The page's CSP nonce: on the head part's tags */
   nonce?: string
   /**
@@ -201,7 +207,9 @@ const isStringMap = (value: unknown) =>
  */
 export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   if (!isRecord(input))
-    throw new TypeError('the render input is an object: { islands, request?, context?, seed?, cargo?, nonce?, base? }')
+    throw new TypeError(
+      'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base? }',
+    )
   if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
   input.islands.forEach((island: unknown, i) => {
     if (!isRecord(island) || typeof island.app !== 'string' || island.app === '') {
@@ -241,6 +249,13 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
       const loss = value === undefined ? undefined : jsonLoss(value)
       if (loss !== undefined) throw new TypeError(`cargo.${app}: JSON only (${loss} is not)`)
     }
+  }
+  const embedded = input.embedded
+  if (
+    embedded !== undefined &&
+    !(Array.isArray(embedded) && embedded.every((app) => typeof app === 'string' && APP_NAME.test(app)))
+  ) {
+    throw new TypeError('embedded: an array of app names (the apps whose cargo script the page has)')
   }
   if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
   const base = input.base

@@ -2,11 +2,14 @@ import { program, type Command } from 'commander'
 import { DEV_SERVER_DEFAULTS } from '../../server/dev/defaults'
 import { SERVER_SOURCE, SHARED_SOURCE } from '../../server/dev/events'
 import type { AppSelection } from '../../server/options'
+import type { ProxyMode } from '../../server/proxy/options'
+import { CliError } from '../errors'
 import { createLivePrinter } from '../live/log'
 import { STARTING_DEV_SERVER } from '../messages'
 import { createSession, handOver } from '../prompt/session'
 import { configure } from '../steps/configure'
 import { resolvePort } from '../steps/port'
+import { ui } from '../ui'
 import { addExamples } from './help'
 import {
   commandEnv,
@@ -16,6 +19,7 @@ import {
   openOption,
   originOption,
   portOption,
+  proxyOptions,
   selectionOptions,
   yesOption,
   type SelectionOptions,
@@ -32,6 +36,10 @@ export type DevCommandOptions = SelectionOptions & {
   /** `--no-ssr`: false */
   ssr?: boolean
   open?: string | boolean
+  /** `--proxy <origin>` (experimental): Mariner in front of the site, with `--proxy-mode` and `--proxy-base` */
+  proxy?: string
+  proxyMode?: ProxyMode
+  proxyBase?: string
 }
 
 /** Every label the dev console may print: the apps, the shared fleets, `_shared` and the server's own */
@@ -46,6 +54,16 @@ const typeScriptApps = (apps: AppSelection) =>
   apps.projects.filter((project) => !project.isJs).map((project) => project.mariner!)
 
 export const dev = async (options: DevCommandOptions, command: Command) => {
+  // The proxy hands the site every path outside the root: the root cannot be the whole site
+  if (options.proxy ? !options.rootBase : options.proxyMode || options.proxyBase !== undefined) {
+    const { OPTIONS_UNUSED, PROXY_NEEDS_ROOT_BASE } = await import('../messages/serve')
+    if (options.proxy) throw new CliError(PROXY_NEEDS_ROOT_BASE)
+    const unused = [
+      ...(options.proxyMode ? ['--proxy-mode'] : []),
+      ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
+    ]
+    ui.warn(OPTIONS_UNUSED(unused, 'the proxy', '--proxy <origin>'))
+  }
   const session = createSession(command, options)
   const env = commandEnv('dev', options.mode)
   let apps = await configure(env, options, session)
@@ -71,6 +89,13 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     types: options.types !== false,
     // The flag, else SAIL_SSR (a negated flag takes no value from the environment)
     ssr: options.ssr !== false && !envTurnsOff(process.env[ENV.ssr]),
+    ...(options.proxy && {
+      proxy: {
+        origin: options.proxy,
+        ...(options.proxyMode && { mode: options.proxyMode }),
+        ...(options.proxyBase !== undefined && { base: options.proxyBase }),
+      },
+    }),
     onEvent: printer.event,
   })
 
@@ -105,6 +130,7 @@ selectionOptions(command)
 portOption(command, DEV_SERVER_DEFAULTS.port)
 hostnameOption(command, DEV_SERVER_DEFAULTS.hostname)
 originOption(command)
+proxyOptions(command)
 command
   .option('--https', 'Serve over HTTPS with a self-signed certificate')
   .option('-d, --debug', 'Log every request the dev server answers (l toggles it)')
@@ -122,5 +148,9 @@ addExamples(command, [
   ['sail dev -n app1,app2 -p 3001', 'two apps on port 3001'],
   ['sail dev --all --hostname 0.0.0.0', 'reachable from other devices, at the network address'],
   ['sail dev --all --open http://localhost:5500/', 'and open your host page in the browser'],
+  [
+    'sail dev --all --rootBase mfe --proxy http://localhost:8000',
+    "in front of your site: its pages' ssr islands rendered",
+  ],
   ['sail dev --yes', 'the apps picked last time, without prompts'],
 ]).action(dev)

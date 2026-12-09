@@ -28,6 +28,15 @@ final class RenderClient
 {
     public const USER_AGENT = 'mariner-fe/laravel';
 
+    /** The request header Mariner sends when it stands in front of the site (`sail serve --proxy`) */
+    public const PROXY_HEADER = 'Mariner-Proxy';
+
+    /** The answer's header telling Mariner in front how to send the page (`buffered`, `in-order`, `any-order`) */
+    public const STREAM_HEADER = 'Mariner-Stream';
+
+    /** The answer's header telling Mariner in front the page's Helm base */
+    public const BASE_HEADER = 'Mariner-Base';
+
     /**
      * The render endpoint's streamed answer: a start line (the early head), one JSON line per microfrontend as it
      * finishes, then an end line
@@ -39,6 +48,25 @@ final class RenderClient
 
     public function __construct(private readonly Repository $config)
     {
+    }
+
+    /**
+     * Whether Mariner renders this page itself, standing in front of the site (`sail serve --proxy`): the request
+     * carries its `Mariner-Proxy` header, or `mariner.proxy` (`MARINER_PROXY`) is on
+     */
+    public function proxied(Request $request): bool
+    {
+        if (trim((string) $request->headers->get(self::PROXY_HEADER)) !== '') {
+            return true;
+        }
+
+        return filter_var($this->config->get('mariner.proxy', false), FILTER_VALIDATE_BOOL);
+    }
+
+    /** The page base the config gives (`mariner.base`), as written; `''` for none */
+    public function configuredBase(): string
+    {
+        return trim((string) ($this->config->get('mariner.base') ?? ''));
     }
 
     /** Whether a render service is configured (`MARINER_RENDER_URL`) */

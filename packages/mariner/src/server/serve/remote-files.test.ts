@@ -198,4 +198,20 @@ describe('originFiles', () => {
     expect(await files.stat('_releases/app1/v1/cargo.mjs')).toEqual({ size: 0, etag: 'server' })
     expect(origin.requests).toEqual([])
   })
+
+  it("never reads an ssr app's server module or its map from the origin: there when the server has its own", async () => {
+    const origin = originOf({
+      'shop/server-Ss00Ss00.mjs': 'export const navigator = {}',
+      'shop/server-Ss00Ss00.mjs.map': '{}',
+    })
+    const files = originFiles({ url: 'https://origin.test/cdn/', fetch: origin.fetch }, undefined, true)
+    expect(await files.read('shop/server-Ss00Ss00.mjs')).toBeNull()
+    expect(await files.read('shop/server-Ss00Ss00.mjs.map')).toBeNull()
+    expect(await files.stat('shop/server-Ss00Ss00.mjs')).toEqual({ size: 0, etag: 'server' })
+    expect(await files.stat('shop/server-Ss00Ss00.mjs.map')).toBeNull()
+    // Without server modules of its own: none
+    const without = originFiles({ url: 'https://origin.test/cdn/', fetch: origin.fetch }, undefined)
+    expect(await without.stat('shop/server-Ss00Ss00.mjs')).toBeNull()
+    expect(origin.requests).toEqual([])
+  })
 })

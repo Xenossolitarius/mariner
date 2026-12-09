@@ -1,0 +1,586 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { contentTag } from '../utils/sha256'
+import { renderScope } from '../render/scope'
+import { type BundledFile, bundledFiles } from '../serve/files'
+import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
+import type { RenderIslandsInput } from '../render/call'
+import type { RenderService } from '../render/service'
+import { proxySettings } from './options'
+import { createProxy, strictestCache } from './proxy'
+
+// Mariner in front of the page: the handler over a bundled dist dir, the site's server a fetch function of the test's
+
+const manifest = (app: string, cargo: string | null) => ({
+  version: 1,
+  name: app,
+  entry: 'navigator.js',
+  exports: ['navigator'],
+  files: ['server-Ss11Ss11.mjs', 'style-Cc22Cc22.css'],
+  integrity: {},
+  navigators: [],
+  shared: {},
+  cargo,
+  links: 'pinned',
+  ssr: { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] },
+})
+
+/** shop: runtime cargo; tags: cargo mode page; both rendered by the test's server module */
+const DIST: Record<string, string> = {
+  'shop/navigator.js': 'export const navigator = "shop"\n',
+  'shop/mariner-manifest.json': JSON.stringify(manifest('shop', 'runtime')),
+  'shop/cargo.mjs': 'export const cargo = () => ({})\n',
+  'shop/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+  'shop/style-Cc22Cc22.css': '.shop{}',
+  'tags/navigator.js': 'export const navigator = "tags"\n',
+  'tags/mariner-manifest.json': JSON.stringify(manifest('tags', 'page')),
+  'tags/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+  'tags/style-Cc22Cc22.css': '.tags{}',
+}
+
+const table = (files: Record<string, string>): Record<string, BundledFile> =>
+  Object.fromEntries(
+    Object.entries(files).map(([file, text]) => [
+      file,
+      { size: text.length, etag: contentTag(text), load: async () => ({ default: text }) },
+    ]),
+  )
+
+/** What a render waits for (by the island's props `wait`), released by the test */
+const gates = new Map<string, Promise<void>>()
+
+const navigatorOf = (app: string) => ({
+  navigator: {
+    render: async (props: Record<string, unknown>, context: { id?: string }) => {
+      if (typeof props.wait === 'string') await gates.get(props.wait)
+      if (props.fail) throw new Error(`${app} failed on purpose`)
+      const scope = renderScope()
+      return {
+        html: `<p class="${app}">${String(props.name)} cargo=${JSON.stringify(scope?.cargo?.[app] ?? null)} base=${scope?.base ?? '-'} #${context.id ?? ''}</p>`,
+      }
+    },
+  },
+})
+
+type Origin = (request: Request) => Response | Promise<Response>
+
+const proxied = (origin: Origin, options: Partial<MarinerHandlerOptions> = {}, proxy: Record<string, unknown> = {}) => {
+  const asked: Request[] = []
+  const runs: string[] = []
+  const handler = createHandler(
+    {
+      files: bundledFiles(table(DIST)),
+      cargo: async (file) => ({
+        cargo: () => {
+          runs.push(file)
+          return { from: 'run' }
+        },
+      }),
+      serverModules: async (file) => navigatorOf(file.split('/')[0]!),
+      rootBase: 'mfe',
+      releaseTtl: 0,
+      proxy: {
+        origin: 'http://site.test',
+        fetch: async (request) => {
+          asked.push(request)
+          return origin(request)
+        },
+        ...proxy,
+      },
+      ...options,
+    },
+    { render: () => import('../render/handler-part'), proxy: () => import('./handler-part') },
+  )
+  const get = (path: string, init: RequestInit = {}) => handler(new Request(`http://localhost${path}`, init))
+  return { handler, get, asked, runs }
+}
+
+const html = (body: string, headers: Record<string, string> = {}) =>
+  new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers } })
+
+const PAGE = `<!doctype html><html><head><title>Shop</title></head><body>
+<h1>Shop</h1>
+<mariner-island ssr name="shop" props='{"name":"Bob"}' id="one"><p>loading</p></mariner-island>
+<mariner-island ssr name="shop"><script type="application/json">{"name":"Al"}</script>loading</mariner-island>
+<mariner-island name="shop" props='{"name":"client"}'>client only</mariner-island>
+</body></html>`
+
+/** A page cut every 7 bytes (in a tag, an attribute, a character) */
+const chunked = (text: string) =>
+  new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      const bytes = new TextEncoder().encode(text)
+      for (let at = 0; at < bytes.length; at += 7) controller.enqueue(bytes.slice(at, at + 7))
+      controller.close()
+    },
+  })
+
+/** A page the test sends as it goes: `write` a part, `end` it */
+const controlled = () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({ start: (given) => (controller = given) })
+  const encoder = new TextEncoder()
+  return { stream, write: (text: string) => controller.enqueue(encoder.encode(text)), end: () => controller.close() }
+}
+
+/** A response's text as it arrives: `text` so far, `until(part)` once it holds it, `done` at its end */
+const receiving = (response: Response) => {
+  const state = { text: '', done: false }
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  const finished = (async () => {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      state.text += decoder.decode(value, { stream: true })
+    }
+    state.done = true
+  })()
+  const until = async (part: string) => {
+    while (!state.text.includes(part)) {
+      if (state.done) throw new Error(`the response ended without ${part}: ${state.text}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+  return { state, until, finished }
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  gates.clear()
+})
+
+describe('the proxy: what passes through', () => {
+  it("forwards every request outside the root as it came, with the proxy's headers; answers the root itself", async () => {
+    const { get, asked } = proxied((request) =>
+      Response.json(
+        { path: new URL(request.url).pathname, body: request.body ? 'yes' : 'no' },
+        {
+          headers: {
+            'Mariner-Stream': 'in-order',
+            'Mariner-Base': '/x',
+            'X-Own': 'kept',
+            Connection: 'x-drop',
+            'X-Drop': '1',
+          },
+        },
+      ),
+    )
+    const response = await get('/api/cart?id=1', {
+      method: 'POST',
+      body: 'a=1',
+      headers: {
+        Cookie: 'sid=1',
+        'Accept-Encoding': 'gzip',
+        Connection: 'keep-alive, x-hop',
+        'X-Hop': '1',
+        Host: 'shop.test',
+      },
+    })
+    expect(await response.json()).toEqual({ path: '/api/cart', body: 'yes' })
+    expect(response.headers.get('x-own')).toBe('kept')
+    for (const name of ['mariner-stream', 'mariner-base', 'connection', 'x-drop'])
+      expect(response.headers.get(name)).toBeNull()
+    const [request] = asked
+    expect(request!.url).toBe('http://site.test/api/cart?id=1')
+    expect(request!.method).toBe('POST')
+    expect(request!.redirect).toBe('manual')
+    expect(request!.headers.get('cookie')).toBe('sid=1')
+    expect(request!.headers.get('accept-encoding')).toBe('identity')
+    expect(request!.headers.get('mariner-proxy')).toBe('1')
+    expect(request!.headers.get('x-forwarded-host')).toBe('localhost')
+    expect(request!.headers.get('x-forwarded-proto')).toBe('http')
+    expect(request!.headers.get('x-hop')).toBeNull()
+
+    // Mariner's own paths never reach the site
+    expect(await (await get('/mfe/shop/navigator.js')).text()).toBe('export const navigator = "shop"\n')
+    expect((await get('/mfe')).status).toBe(404)
+    expect(asked).toHaveLength(1)
+    // `/mfex` is the site's
+    await get('/mfex')
+    expect(asked).toHaveLength(2)
+  })
+
+  it('passes redirects, errors, HTML of other methods and non-HTML through untouched; 502 when the site is down', async () => {
+    const { get, handler } = proxied((request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/old') return new Response(null, { status: 302, headers: { Location: '/new' } })
+      if (path === '/missing') return html(PAGE.replace('Shop', 'Not found'), { 'X-Status': '404' }).clone()
+      return new Response(PAGE, { headers: { 'Content-Type': 'text/plain' } })
+    })
+    const redirect = await get('/old')
+    expect(redirect.status).toBe(302)
+    expect(redirect.headers.get('location')).toBe('/new')
+    expect(await (await get('/plain')).text()).toBe(PAGE)
+    expect(await (await get('/plain', { method: 'HEAD' })).text()).toBe('')
+
+    const failing = proxied(() => {
+      throw new Error('ECONNREFUSED')
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect((await failing.get('/')).status).toBe(502)
+    expect(error).toHaveBeenCalled()
+    handler.close()
+  })
+
+  it('leaves a 404 page, a page in another charset and one past maxBody as they came', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { get } = proxied(
+      (request) => {
+        const path = new URL(request.url).pathname
+        if (path === '/missing') return new Response(PAGE, { status: 404, headers: { 'Content-Type': 'text/html' } })
+        if (path === '/latin')
+          return new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=iso-8859-1' } })
+        return html(PAGE + ' '.repeat(2000), { ETag: '"big"' })
+      },
+      {},
+      { maxBody: 1000 },
+    )
+    const missing = await get('/missing')
+    expect(missing.status).toBe(404)
+    expect(await missing.text()).toBe(PAGE)
+    expect(await (await get('/latin')).text()).toBe(PAGE)
+    const big = await get('/big')
+    expect(await big.text()).toBe(PAGE + ' '.repeat(2000))
+    expect(big.headers.get('etag')).toBe('"big"')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('maxBody'))
+  })
+})
+
+describe('the proxy: buffered pages', () => {
+  it("renders the page's ssr islands in one call: HTML and attributes in place, the head, the strictest caching", async () => {
+    const { get, runs } = proxied(() =>
+      html(PAGE, {
+        'Cache-Control': 'public, max-age=60',
+        ETag: '"page"',
+        'Content-Length': String(PAGE.length),
+        Vary: 'Accept-Language',
+      }),
+    )
+    const response = await get('/shop', { headers: { 'Accept-Language': 'de' } })
+    const page = await response.text()
+    expect(page).toContain('<link rel="stylesheet" href="/mfe/shop/style-Cc22Cc22.css" data-mariner-css="shop">')
+    expect(page).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="shop">{"from":"run"}</script>',
+    )
+    expect(page.indexOf('data-mariner-css')).toBeLessThan(page.indexOf('</head>'))
+    expect(page).toContain(
+      '<mariner-island ssr name="shop" props=\'{"name":"Bob"}\' id="one" src="/mfe/shop/navigator.js"><p class="shop">Bob cargo={"from":"run"} base=- #one</p></mariner-island>',
+    )
+    // The props script stays, the fallback goes
+    expect(page).toContain(
+      '<mariner-island ssr name="shop" src="/mfe/shop/navigator.js"><script type="application/json">{"name":"Al"}</script><p class="shop">Al cargo={"from":"run"} base=- #</p></mariner-island>',
+    )
+    expect(page).toContain('<mariner-island name="shop" props=\'{"name":"client"}\'>client only</mariner-island>')
+    expect(runs).toEqual(['shop/cargo.mjs'])
+    // Runtime cargo: the page is the request's
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('etag')).toBeNull()
+    expect(response.headers.get('content-length')).toBeNull()
+    expect(response.headers.get('vary')).toBe('Accept-Language')
+  })
+
+  it("takes the page's embedded cargo for the call (no run, no second script) and the origin's Mariner-Base", async () => {
+    const cargo = '<script type="application/json" data-mariner="cargo" data-app="tags">{"tag":"<b>"}</script>'
+    const page = `<html><head>${cargo}</head><body><mariner-island ssr name="tags" props='{"name":"T"}'></mariner-island></body></html>`
+    const { get, runs } = proxied(() => html(page, { 'Mariner-Base': '/docs' }))
+    const out = await (await get('/docs/a')).text()
+    expect(out).toContain('<p class="tags">T cargo={"tag":"<b>"} base=/docs #</p>')
+    expect(out.match(/data-mariner="cargo"/g)).toHaveLength(1)
+    expect(runs).toEqual([])
+  })
+
+  it('a page with nothing to render goes out as it came, byte for byte, its validators kept', async () => {
+    const page = '<html><body><mariner-island name="shop">client</mariner-island>  é</body></html>'
+    const { get } = proxied(() => html(page, { ETag: '"same"', 'Cache-Control': 'public, max-age=60' }))
+    const response = await get('/')
+    expect(await response.text()).toBe(page)
+    expect(response.headers.get('etag')).toBe('"same"')
+    expect(response.headers.get('cache-control')).toBe('public, max-age=60')
+  })
+
+  it('an island that cannot render loses ssr and keeps its fallback; the others render; props-from is followed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const page = `<head></head><body>
+<mariner-island ssr name="gone">fallback a</mariner-island>
+<mariner-island ssr name="shop" props='{"fail":true}'>fallback b</mariner-island>
+<mariner-island ssr name="shop" props="nope">fallback c</mariner-island>
+<mariner-island ssr name="shop" props-from="p">fallback d</mariner-island>
+<script type="application/json" id="p">{"name":"from"}</script></body>`
+    const { get } = proxied(() => html(page))
+    const out = await (await get('/')).text()
+    expect(out).toContain('<mariner-island name="gone">fallback a</mariner-island>')
+    expect(out).toContain(
+      '<mariner-island name="shop" props=\'{"fail":true}\' src="/mfe/shop/navigator.js">fallback b</mariner-island>',
+    )
+    expect(out).toContain('<mariner-island name="shop" props="nope">fallback c</mariner-island>')
+    expect(out).toContain('<p class="shop">from cargo={"from":"run"} base=- #</p></mariner-island>')
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/islands left to the browser: .*the props attribute is not JSON/),
+    )
+  })
+
+  it("puts the head after <body> when the page has no </head>; the nonce of the page's policy on it", async () => {
+    const page = '<body class="x"><mariner-island ssr name="shop"></mariner-island></body>'
+    const { get } = proxied(() =>
+      html(page, { 'Content-Security-Policy': "script-src 'nonce-abc123' 'strict-dynamic'; style-src 'nonce-abc123'" }),
+    )
+    const out = await (await get('/')).text()
+    expect(out).toMatch(/^<body class="x"><link rel="stylesheet" [^>]* nonce="abc123">/)
+  })
+})
+
+describe('the proxy: pages streamed in order', () => {
+  it('sends what precedes an island at once and each island in place once rendered, with its head part and marker', async () => {
+    let release!: () => void
+    gates.set('g', new Promise<void>((resolve) => (release = resolve)))
+    const page = `<html><head><title>t</title></head><body><h1>Top</h1>
+<mariner-island ssr name="shop" props='{"name":"A","wait":"g"}'>a</mariner-island>
+<p>between</p>
+<mariner-island ssr name="shop" props='{"name":"B"}' id="b">b</mariner-island>
+<mariner-island ssr name="gone">g</mariner-island>
+<footer>end</footer></body></html>`
+    const { get } = proxied(() => html(page, { 'Mariner-Stream': 'in-order', 'Cache-Control': 'public, max-age=60' }))
+    const response = await get('/')
+    expect(response.headers.get('cache-control')).toBe('no-store, private')
+    expect(response.headers.get('x-accel-buffering')).toBe('no')
+    expect(response.headers.get('mariner-stream')).toBeNull()
+    const seedCookie = response.headers.getSetCookie().find((cookie) => cookie.startsWith('mariner_seed='))
+    expect(seedCookie).toMatch(/^mariner_seed=[\w-]+; Max-Age=2592000; Path=\/; SameSite=Lax; HttpOnly$/)
+
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let received = ''
+    // Up to the first island, then the start part (its stylesheet and module), before its render ended
+    while (!received.includes('modulepreload')) received += decoder.decode((await reader.read()).value)
+    expect(received).toContain('<h1>Top</h1>')
+    expect(received).not.toContain('<p class="shop">')
+    release()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += decoder.decode(value)
+    }
+    expect(received).toContain('<link rel="stylesheet" href="/mfe/shop/style-Cc22Cc22.css" data-mariner-css="shop">')
+    expect(received).toContain(
+      '<link rel="modulepreload" href="/mfe/shop/navigator.js"><template data-mariner-result="shop">',
+    )
+    expect(received).toMatch(
+      /<template data-mariner-result="shop"><script type="application\/json" data-mariner="cargo" data-app="shop">\{"from":"run"\}<\/script><\/template><mariner-swap hidden><\/mariner-swap><mariner-island ssr name="shop" props='\{"name":"A","wait":"g"\}' id="mariner-1" src="\/mfe\/shop\/navigator.js"><p class="shop">A cargo=\{"from":"run"\} base=- #mariner-1<\/p><\/mariner-island><mariner-swap hidden><\/mariner-swap>\n<p>between<\/p>/,
+    )
+    // The second island came in the next call, carrying the context: no second cargo or stylesheet
+    expect(received).toContain(
+      `<mariner-island ssr name="shop" props='{"name":"B"}' id="b" src="/mfe/shop/navigator.js"><p class="shop">B cargo={"from":"run"} base=- #b</p></mariner-island><mariner-swap hidden></mariner-swap>`,
+    )
+    expect(received.match(/data-mariner-css/g)).toHaveLength(1)
+    expect(received.match(/data-mariner="cargo"/g)).toHaveLength(1)
+    // An app it cannot render: its fallback, no ssr (the id the call needed kept), its marker
+    expect(received).toContain(
+      '<mariner-island name="gone" id="mariner-2">g</mariner-island><mariner-swap hidden></mariner-swap>',
+    )
+    expect(received).toContain('<footer>end</footer></body></html>')
+  })
+
+  it('takes the seed cookie the visitor has; props-from islands and a page cut anywhere', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const page = `<html><head></head><body><mariner-island ssr name="shop" props-from="p">x</mariner-island><mariner-island ssr name="tags" props='{"name":"T"}'>t</mariner-island><script type="application/json" id="p">{}</script></body></html>`
+    const { get } = proxied(
+      () => new Response(chunked(page), { headers: { 'Content-Type': 'text/html', 'Mariner-Stream': 'in-order' } }),
+    )
+    const response = await get('/', { headers: { Cookie: 'mariner_seed=abc' } })
+    expect(response.headers.getSetCookie()).toEqual([])
+    const out = await response.text()
+    // The start part (its stylesheet and module) before the island it is for
+    expect(out).toContain(
+      '<mariner-island name="shop" props-from="p">x</mariner-island><link rel="stylesheet" href="/mfe/tags/style-Cc22Cc22.css" data-mariner-css="tags">\n<link rel="modulepreload" href="/mfe/tags/navigator.js"><mariner-island ssr name="tags"',
+    )
+    expect(out).toContain('<p class="tags">T cargo=null base=- #mariner-1</p>')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('props-from is read in buffered mode only'))
+  })
+
+  it("streams in order when the options say so, the page's own Mariner-Stream: buffered winning", async () => {
+    const page = '<body><mariner-island ssr name="shop" props=\'{"name":"S"}\'></mariner-island></body>'
+    const { get } = proxied(
+      (request) => html(page, new URL(request.url).pathname === '/b' ? { 'Mariner-Stream': 'buffered' } : {}),
+      {},
+      { mode: 'in-order', base: '/opt' },
+    )
+    const streamed = await get('/s')
+    expect(streamed.headers.get('cache-control')).toBe('no-store, private')
+    expect(await streamed.text()).toContain('base=/opt #mariner-1</p></mariner-island><mariner-swap hidden>')
+    const buffered = await get('/b')
+    expect(buffered.headers.get('cache-control')).toBe('no-store')
+    expect(await buffered.text()).not.toContain('mariner-swap')
+  })
+})
+
+describe('the proxy: pages streamed in any order', () => {
+  it('sends each ssr island at once as a stream island, and each result before the last </body> as it ends', async () => {
+    let release!: () => void
+    gates.set('g', new Promise<void>((resolve) => (release = resolve)))
+    const origin = controlled()
+    origin.write(`<html><head><title>t</title></head><body><h1>Top</h1>
+<table><tr><td><mariner-island ssr name="shop" props='{"name":"A","wait":"g"}'>a</mariner-island></td></tr></table>
+<ul><li><mariner-island ssr="" name="tags" props='{"name":"T"}' id="t">t</mariner-island></li></ul>
+<p>after</p>`)
+    const { get } = proxied(
+      () =>
+        new Response(origin.stream, {
+          headers: { 'Content-Type': 'text/html', 'Mariner-Stream': 'any-order', 'Cache-Control': 'public' },
+        }),
+    )
+    const response = await get('/')
+    expect(response.headers.get('cache-control')).toBe('no-store, private')
+    expect(response.headers.get('x-accel-buffering')).toBe('no')
+    expect(response.headers.get('mariner-stream')).toBeNull()
+    expect(response.headers.getSetCookie().some((cookie) => cookie.startsWith('mariner_seed='))).toBe(true)
+    const received = receiving(response)
+    await received.until('<p>after</p>')
+    // Each island at once, its app's early head (stylesheet and module) before it, `ssr` now `stream`, an id given
+    expect(received.state.text).toContain(
+      `<td><link rel="stylesheet" href="/mfe/shop/style-Cc22Cc22.css" data-mariner-css="shop">\n<link rel="modulepreload" href="/mfe/shop/navigator.js"><mariner-island stream name="shop" props='{"name":"A","wait":"g"}' id="mariner-1">a</mariner-island></td>`,
+    )
+    expect(received.state.text).toContain(
+      `<li><link rel="stylesheet" href="/mfe/tags/style-Cc22Cc22.css" data-mariner-css="tags">\n<link rel="modulepreload" href="/mfe/tags/navigator.js"><mariner-island stream name="tags" props='{"name":"T"}' id="t">t</mariner-island></li>`,
+    )
+    // tags rendered, but no result goes out before the page's body ended: never mid-page
+    await pause(30)
+    expect(received.state.text).not.toContain('data-mariner-result')
+    origin.write('</body>')
+    await pause(30)
+    expect(received.state.text).not.toContain('data-mariner-result')
+    origin.write('</html>')
+    origin.end()
+    await received.until('<mariner-swap hidden></mariner-swap>')
+    expect(received.state.text).toContain(
+      '<p>after</p><template data-mariner-result="tags"><template data-mariner-island="t" src="/mfe/tags/navigator.js" ssr><p class="tags">T cargo=null base=- #t</p></template></template><mariner-swap hidden></mariner-swap>',
+    )
+    // shop's render still runs: the end of the page waits for it
+    expect(received.state.text).not.toContain('</body>')
+    release()
+    await received.finished
+    expect(received.state.text).toMatch(
+      /<mariner-swap hidden><\/mariner-swap><template data-mariner-result="shop"><script type="application\/json" data-mariner="cargo" data-app="shop">\{"from":"run"\}<\/script><template data-mariner-island="mariner-1" src="\/mfe\/shop\/navigator.js" ssr><p class="shop">A cargo=\{"from":"run"\} base=- #mariner-1<\/p><\/template><\/template><mariner-swap hidden><\/mariner-swap><\/body><\/html>$/,
+    )
+    expect(received.state.text.match(/data-mariner-css/g)).toHaveLength(2)
+  })
+
+  it('puts the results after an island past a </body>, at the end of a page without one; a page cut anywhere', async () => {
+    const past = `<body><mariner-island ssr name="shop" props='{"name":"S"}'>s</mariner-island></body>
+<mariner-island ssr name="tags" props='{"name":"T"}'>t</mariner-island><p>tail</p>`
+    const open = `<p>x</p><mariner-island ssr name="shop" props='{"name":"S"}' id="mariner-1">s</mariner-island><mariner-island ssr name="shop" props='{"name":"U"}'>u</mariner-island><p>tail</p>`
+    const { get } = proxied(
+      (request) =>
+        new Response(chunked(new URL(request.url).pathname === '/past' ? past : open), {
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      {},
+      { mode: 'any-order' },
+    )
+    const pastOut = await (await get('/past')).text()
+    expect(pastOut).toContain('</body>\n<link rel="stylesheet" href="/mfe/tags/style-Cc22Cc22.css"')
+    expect(pastOut).toMatch(
+      /<mariner-island stream name="tags" props='\{"name":"T"\}' id="mariner-2">t<\/mariner-island><p>tail<\/p>(<template data-mariner-result="(shop|tags)">.*?<mariner-swap hidden><\/mariner-swap>){2}$/,
+    )
+    const openOut = await (await get('/open')).text()
+    // The page's own mariner-1 skipped; the second island of shop goes in a call after the first, with its context
+    expect(openOut).toContain(
+      `<mariner-island stream name="shop" props='{"name":"U"}' id="mariner-2">u</mariner-island>`,
+    )
+    expect(openOut).toMatch(/<p>tail<\/p><template data-mariner-result="shop">.*<mariner-swap hidden><\/mariner-swap>$/)
+    expect(openOut).toContain('<p class="shop">S cargo={"from":"run"} base=- #mariner-1</p>')
+    expect(openOut).toContain('<p class="shop">U cargo={"from":"run"} base=- #mariner-2</p>')
+    expect(openOut.match(/data-mariner="cargo"/g)).toHaveLength(1)
+  })
+
+  it('islands that fail: no HTML in their result, those it cannot send mount at once; Mariner-Stream: true', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const page = `<body><mariner-island ssr name="shop" props='{"name":"F","fail":true}'>f</mariner-island><mariner-island ssr name="gone">g</mariner-island><mariner-island ssr name="shop" props='{bad'>b</mariner-island><mariner-island ssr name="tags" id="d" props='{"name":"1"}'>1</mariner-island><mariner-island ssr name="tags" id="d">2</mariner-island></body>`
+    const { get } = proxied(() => html(page, { 'Mariner-Stream': 'true' }))
+    const out = await (await get('/')).text()
+    // Its render failed: the result gives the pinned src and no HTML (the island mounts over its fallback at the swap)
+    expect(out).toContain(
+      `<mariner-island stream name="shop" props='{"name":"F","fail":true}' id="mariner-1">f</mariner-island>`,
+    )
+    expect(out).toContain('<template data-mariner-island="mariner-1" src="/mfe/shop/navigator.js"></template>')
+    // An app it cannot render: a result with nothing in it
+    expect(out).toContain('<mariner-island stream name="gone" id="mariner-2">g</mariner-island>')
+    expect(out).toContain('<template data-mariner-island="mariner-2"></template>')
+    // Islands it cannot send: neither ssr nor stream, as the page wrote them
+    expect(out).toContain(`<mariner-island name="shop" props='{bad'>b</mariner-island>`)
+    expect(out).toContain('<mariner-island name="tags" id="d">2</mariner-island>')
+    expect(out).toMatch(/<mariner-swap hidden><\/mariner-swap><\/body>$/)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('islands left to the browser'))
+    const line = warn.mock.calls.map(([text]) => String(text)).find((text) => text.includes('left to the browser'))!
+    expect(line).toContain('shop: shop failed on purpose')
+    expect(line).toContain("is the page's twice")
+  })
+
+  it('a call that fails before its early head: its islands mount at once; after it: they wait for the runtime', async () => {
+    const error = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const service = {
+      renderIslands: async () => {
+        throw new Error('unused')
+      },
+      renderIslandsStream: async function* (input: RenderIslandsInput) {
+        if (input.islands[0]!.app === 'early') throw new Error('no service')
+        yield { type: 'start' as const, head: '' }
+        throw new Error('lost')
+      },
+      close: async () => {},
+    }
+    const proxy = createProxy({
+      settings: proxySettings({
+        origin: 'http://site.test',
+        mode: 'any-order',
+        fetch: async () =>
+          html(
+            '<body><mariner-island ssr name="early">e</mariner-island><mariner-island ssr name="late">l</mariner-island></body>',
+          ),
+      }),
+      service: async () => service as unknown as RenderService,
+      overrides: false,
+    })
+    const out = await (await proxy(new Request('http://localhost/'))).text()
+    expect(out).toBe(
+      '<body><mariner-island name="early">e</mariner-island><mariner-island stream name="late" id="mariner-2">l</mariner-island></body>',
+    )
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/early \(no service\).*late \(lost\)|late \(lost\).*early \(no service\)/),
+    )
+  })
+})
+
+describe('the proxy: its options', () => {
+  it('needs a rootBase, an origin without a path, a known mode and the render part', () => {
+    const files = bundledFiles(table(DIST))
+    const serverModules = async () => ({})
+    const parts = { render: () => import('../render/handler-part'), proxy: () => import('./handler-part') }
+    expect(() => createHandler({ files, serverModules, proxy: 'http://site.test' }, parts)).toThrow('needs a rootBase')
+    expect(() => createHandler({ files, serverModules, rootBase: 'm', proxy: 'http://site.test/app' }, parts)).toThrow(
+      'an origin has no path',
+    )
+    expect(() => createHandler({ files, serverModules, rootBase: 'm', proxy: 'ftp://site.test' }, parts)).toThrow(
+      'an http or https origin',
+    )
+    expect(() =>
+      createHandler(
+        { files, serverModules, rootBase: 'm', proxy: { origin: 'http://a.test', mode: 'sideways' as 'in-order' } },
+        parts,
+      ),
+    ).toThrow('proxy.mode')
+    expect(() => createHandler({ files, serverModules, rootBase: 'm', proxy: 'http://a.test' }, {})).toThrow(
+      'needs createMarinerHandler',
+    )
+    expect(() => createHandler({ files, rootBase: 'm', proxy: 'http://a.test' }, parts)).toThrow('needs serverModules')
+  })
+
+  it('takes the stricter Cache-Control', () => {
+    expect(strictestCache(null, 'no-cache')).toBe('no-cache')
+    expect(strictestCache('public, max-age=60', 'no-cache')).toBe('no-cache')
+    expect(strictestCache('private, max-age=60', 'no-store')).toBe('no-store, private')
+    expect(strictestCache('no-store', 'no-cache')).toBe('no-store')
+    expect(strictestCache('private, no-cache', 'no-cache')).toBe('private, no-cache')
+  })
+})

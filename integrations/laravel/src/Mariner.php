@@ -107,7 +107,8 @@ final class Mariner
      *
      * @param array<string|int, mixed>|string $options the tag's attributes and mode, as for tag(); `'client'` (`ssr`
      *     false) renders nothing now; `base` the page base for this call in place of `mariner.base` (`''`: none), not
-     *     an attribute
+     *     an attribute. In proxy mode (`RenderClient::proxied()`) no call: the tag with `ssr`, which Mariner in front
+     *     renders
      */
     public function island(string $app, mixed $props = null, array|string $options = []): HtmlString
     {
@@ -118,6 +119,13 @@ final class Mariner
         unset($options['ssr'], $options['base']);
         $client = $this->container->make(RenderClient::class);
         $view = $this->container->make(PageView::class);
+        $request = $this->container->make('request');
+        // Proxy mode: Mariner in front renders it from the bare tag (and reads the cargo script before it)
+        if ($render && $client->proxied($request)) {
+            $tag = IslandTag::write($app, $props, ['ssr' => true] + $options);
+
+            return new HtmlString($view->cargoScripts([$app], $client->nonce()) . $tag);
+        }
         if (!$render || !$client->enabled()) {
             return new HtmlString(
                 $view->cargoScripts([$app], $client->nonce()) . IslandTag::write($app, $props, $options),
@@ -131,7 +139,6 @@ final class Mariner
         if (isset($options['id']) && is_scalar($options['id']) && (string) $options['id'] !== '') {
             $one['id'] = (string) $options['id'];
         }
-        $request = $this->container->make('request');
         try {
             $result = $client->render([$one], $request, $view->context(), $base, $view->seed($request), $view->cargo());
         } catch (RenderFailed $failure) {

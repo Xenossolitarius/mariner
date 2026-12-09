@@ -9,6 +9,8 @@
 - **Deployment anywhere Nitro deploys**: a Node server, Bun, Deno, Cloudflare Workers and the other Nitro presets. The dist dir and every cargo go into the server build, so the server reads no files at run time.
 - **Route rules** over Mariner's URLs: a cache for `cargo-data.js`, headers per app, redirects, proxies, CORS.
 
+It also does what [`sail serve --render`](./server-rendering#the-render-service-over-http) and [`sail serve --proxy`](./proxy) do (server rendering, experimental): the [render endpoint](#the-render-endpoint) for a backend, and [Mariner in front of the page](#mariner-in-front-of-the-page), the site's pages sent on with their islands rendered. The apps' server modules go into the server build, so this runs on Workers too.
+
 Or, with [`origin`](#an-origin-instead-of-the-files), the server reads the dist dir from the static host it was uploaded to, and only chooses the releases in front of it.
 
 Everything else is what `sail serve` answers, from the same code: cache headers, `ETag` and `304`, `Vary`, CORS, releases, canaries, overrides (signed too), `runtime` and `inline` cargo, the island runtime, `importmap.js`, and `_releases/` never served.
@@ -55,6 +57,9 @@ The module's options are `sail serve`'s, under the same names as the handler's (
 | `origin`         | (none)                                                  | none                                | The dist dir on a static host, read at run time ([below](#an-origin-instead-of-the-files)): `https://static.example.com/cdn/`                                                                                |
 | `originHeaders`  | (none)                                                  | none                                | Headers for every request to the origin, written into the build. A secret: `SAIL_ORIGIN_AUTHORIZATION` in the server's environment, sent as `Authorization`                                                  |
 | `releaseTtl`     | (1 s)                                                   | `1000` with `origin`                | With `origin`: how long the release history and the origin's files that may change are used before they are read again, in ms                                                                                |
+| `render`         | `--render`                                              | `false`                             | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render`: `true` or `{ origin, timeout, secret }`. The secret left out is `SAIL_RENDER_SECRET`, read at run time                      |
+| `proxy`          | `--proxy`                                               | none                                | [Mariner in front of the page](#mariner-in-front-of-the-page): the site's origin, or `{ origin, mode, base, timeout, maxBody }`. Needs a `rootBase`                                                          |
+| `serverModules`  | (every one in the dir)                                  | `'all'`                             | With `render` or `proxy`: which [server modules](#the-server-modules-in-the-build) go into the server build, `'all'` (every kept release's) or `'live'` (the live and canary releases')                      |
 
 ```ts
 mariner({
@@ -91,6 +96,58 @@ With `origin` the server build holds no files: the handler reads them from the s
 The server never imports code from the origin. The cargo modules (runtime and inline cargo, each release's too) come from the local `{dist}/{rootBase}` when the server is built, as without `origin`: build the server where the build is, and rebuild it when the cargo changes. Without a local dir the module warns, and runtime and inline cargo answer `null`. Apps with `build` cargo need nothing.
 
 A private bucket: give its credentials in the server's environment, `SAIL_ORIGIN_AUTHORIZATION` (sent as `Authorization` on every request to the origin, read at run time), or headers that are not secret in `originHeaders`. A file the origin refuses (`401`, `403`) counts as missing, and the server warns once.
+
+## Server Rendering
+
+::: warning Experimental
+Server rendering is experimental, in `sail serve` and here: see [Server Rendering](./server-rendering) and [Mariner in Front of the Site](./proxy).
+:::
+
+With `render` or `proxy`, the module puts the `ssr` apps' server modules into the server build, and the handler renders their islands in the server's process, as `sail serve --render` and `sail serve --proxy` do: one page view, each app's release chosen once (canaries, overrides), its cargo run once, the head part (CSS, cargo, state) once per app.
+
+### The Render Endpoint
+
+```ts
+mariner({ dist: './dist', rootBase: 'cdn', render: true })
+```
+
+`POST /{rootBase}/_mariner/render` answers a backend's call (JSON, or NDJSON streamed with `Accept: application/x-ndjson`) as [`sail serve --render`](./server-rendering#the-render-service-over-http) does, with the same checks and answers. Set `SAIL_RENDER_SECRET` in the server's environment: the backend sends it as `Authorization: Bearer …`. Without one the endpoint answers anyone, and the server warns once. A `secret` in the options is written into the server build: prefer the environment. Mariner's CORS middleware leaves the endpoint alone (a backend calls it, not a browser).
+
+`origin` is the URL the islands' `src` start with (the module's own origin when they load from it: leave it out for root-relative URLs); `timeout` is the render's, 3000 ms by default.
+
+### Mariner in Front of the Page
+
+```ts
+mariner({ dist: './dist', rootBase: 'cdn', proxy: 'https://backend.internal' })
+```
+
+With `proxy` the module mounts its handler on every path: Nitro's own routes first, Mariner's URLs under `/{rootBase}/`, and every other path the site's. The site's HTML pages come back with their `ssr` islands rendered, buffered, in order or in any order as its `Mariner-Stream` header says, at the base its `Mariner-Base` header gives; anything else (JSON, redirects, errors, files, other methods) passes through untouched. What the proxy sends and keeps is [Mariner in Front of the Site](./proxy)'s, the same code. The Laravel package's proxy mode (`MARINER_PROXY=true`) writes its pages for it.
+
+The options are `sail serve --proxy`'s: `{ origin, mode: 'buffered' | 'in-order' | 'any-order', base, timeout, maxBody }` (not `fetch`: the proxy uses the runtime's own). The site's origin is a server the Nitro server reaches; the client's address goes to it as `X-Forwarded-For` where Nitro's runtime knows it (Node presets).
+
+**Route rules over the site's paths.** They apply as Nitro applies them (redirects, headers, proxies of their own), with two to avoid, which the module warns about when it builds:
+
+- A `headers` rule that sets a storable `Cache-Control` on the site's pages: it replaces the page's (`no-store` for a page view with per-request cargo, a canary or an override), so a cache would give one visitor's page to others.
+- A cache rule that does not key the `mariner_seed` cookie (and with `overrides` the `mariner_release` cookie and the `Mariner-Release` header): under a cache rule the handler gets only what the rule keys, so a canary's side is drawn again on every page view, and overrides never apply there. A page whose islands Mariner renders is never stored anyway (`no-cache` at least, `Set-Cookie` with a new seed): such a rule keeps the site's other answers only.
+
+### The Server Modules in the Build
+
+The module writes a virtual module, `#mariner/server-modules`, with one lazy `import()` per server module, which Nitro bundles as chunks of their own: a server module is imported on its first render and kept, and nothing reads the file system. The handler never serves them (`404`, as in `sail serve`).
+
+Which ones go in (`serverModules`):
+
+- `'all'` (default): every server module the dir's live apps and kept releases name, so an override, a rollback, a promotion or a canary change on the dir renders without a new server build (with `origin` the uploaded dir changes, and the module is already in the build).
+- `'live'`: only the live releases' and the canaries' (the module's `canary` option over the dir's `canary.json`). A release whose module is not in the build fails to render, naming the option; its islands keep their fallbacks and mount in the browser.
+
+Each server module bundles its framework (Vue's or React's server renderer), so they are large next to the browser files: past 10 MiB of them the build warns. `sail link --prune` keeps fewer releases; `'live'` keeps one or two per app.
+
+With [`origin`](#an-origin-instead-of-the-files), the files come from the static host and the server modules from the local `{dist}/{rootBase}`, as the cargo modules do: the server never imports code from the origin. Build the server where the build is.
+
+### On Workers
+
+The render scope is an `AsyncLocalStorage`: `globalThis.AsyncLocalStorage` where the runtime has one, else `node:async_hooks`. On Cloudflare Workers that is Node compatibility (`nodejs_compat`), which Nitro's `cloudflare-*` presets turn on (`cloudflare.nodeCompat`, on by default; `wrangler.json` gets the flag for compatibility dates up to 2026-08-04, after which Workers has it by default). The module warns when `cloudflare.nodeCompat` is `false`: every render would fail and the islands would mount in the browser. Nothing else of Node is needed: the server modules are built for a web worker target.
+
+Nitro installs what a preset's polyfills need when they are missing (`unenv` for an older compatibility date), and in CI it does so without asking, which rewrites the project's `node_modules`. Set `deps: { install: false }` in the Nitro config to have it fail instead.
 
 ## Cache Rules and Mariner's Headers
 
@@ -180,13 +237,13 @@ routeRules: {
 
 ## Presets
 
-| Preset              | Builds    | Runs                                                                                                                          |
-| ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `node` (default)    | Yes       | Yes: Mariner's integration and E2E tests run `.output/server/index.mjs`                                                       |
-| `cloudflare-module` | Yes       | Its Worker module answers in Mariner's tests, run in Node with `cloudflare:workers` stubbed; not yet in `workerd` or deployed |
-| `deno-server`       | Yes       | Not run by Mariner's tests                                                                                                    |
-| `bun`               | Yes       | Not run by Mariner's tests                                                                                                    |
-| Others              | Not tried | Should work wherever Nitro's fetch handler does: the module needs no file system                                              |
+| Preset              | Builds    | Runs                                                                                                                                                              |
+| ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node` (default)    | Yes       | Yes: Mariner's integration and E2E tests run `.output/server/index.mjs`, the proxy and the render endpoint too                                                    |
+| `cloudflare-module` | Yes       | Its Worker module answers in Mariner's tests, run in Node with `cloudflare:workers` stubbed (a proxied page's islands rendered); not yet in `workerd` or deployed |
+| `deno-server`       | Yes       | Built with the proxy; not run by Mariner's tests                                                                                                                  |
+| `bun`               | Yes       | Not run by Mariner's tests                                                                                                                                        |
+| Others              | Not tried | Should work wherever Nitro's fetch handler does: the module needs no file system                                                                                  |
 
 `preview: true` applies on Node-compatible presets (`node`, `bun`, `deno-server`); on the others the module warns and leaves the preview pages out.
 
@@ -196,4 +253,6 @@ routeRules: {
 - A change to the dist dir needs a new server build: the server never reads the dir again (with `origin`, only a change to the cargo does).
 - As in `sail serve`, no `cargo.mjs` is ever served, an app's or a release's (`404`; nor the `cargo.js` of a dir an earlier mariner-fe built): it is server code, which the handler runs and a browser never gets. Still keep secrets in the server's environment rather than the cargo's source: the dist dir is a deploy artifact.
 - Nitro's dev server (`nitro dev`) is not tested: build the server (`sail dev` is the development server for the apps).
-- No server rendering yet (experimental in `sail serve`): the module does not answer the [render endpoint](./server-rendering#the-render-service-over-http) (`sail serve --render`'s `POST /{rootBase}/_mariner/render`: a request there is a `404`), and its preview pages render the islands of `ssr` apps in the browser. It would have to bundle the apps' server modules; it leaves them out of the server build.
+- Server rendering is experimental. Without `render` or `proxy` the server build holds no server module: the render endpoint is a `404`, and the preview pages render the islands of `ssr` apps in the browser (with either, they render them on the server, as `sail serve --preview` does).
+- The proxy caches no rendered page or microfrontend: every page view renders its islands again.
+- The server modules are the build's: a new release of an `ssr` app needs a new server build, with `origin` too (only `sail rollback`, `sail promote` and canaries among the bundled releases take effect without one).

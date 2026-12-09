@@ -149,6 +149,27 @@ export default defineConfig({
       dependencies: ['ssr'],
     },
     {
+      // Mariner in front of the page (e2e/proxy-entry.ts): the built CLI's sail serve --proxy (port 4911) over the ssr
+      // project's build, in front of a Laravel-like site (port 4912): buffered and in-order pages rendered as they
+      // pass, the page's cargo, the seed cookie, Mariner-Base, a failed island, what passes through untouched
+      name: 'proxy',
+      testMatch: 'proxy.e2e.ts',
+    },
+    {
+      // sail dev --proxy (e2e/proxy-dev-entry.ts, port 4931) on a workspace of its own, in front of a site of its own
+      // (port 4932): the site's islands rendered through the apps' Vite servers, buffered and streamed both ways,
+      // hydrated with no mismatch, the embedded cargo, HMR on the site's page
+      name: 'proxy-dev',
+      testMatch: 'proxy-dev.e2e.ts',
+    },
+    {
+      // mariner-fe/nitro's proxy: a Nitro node server (e2e/nitro-proxy-entry.ts, port 4921) with the server modules in
+      // its build, over the ssr project's build, in front of a site of its own (port 4922): buffered and in-order
+      // pages hydrated with no mismatch, what passes through
+      name: 'nitro-proxy',
+      testMatch: 'nitro-proxy.e2e.ts',
+    },
+    {
       // The playground's ssr fleet (tides, logbook, buoy) as a drift guard: sail dev's preview pages (port 3000) and
       // the production build rendered by playground/client/ssr/server.mjs (port 4904)
       name: 'ssr-playground',
@@ -254,6 +275,34 @@ export default defineConfig({
       port: 4901,
       reuseExistingServer: true,
       timeout: 180000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // sail serve --proxy in front of a site of its own (4912), over the ssr build above: after it, as it waits for 4901
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/proxy-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4911,
+      reuseExistingServer: true,
+      timeout: 240000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // sail dev --proxy on a workspace of its own (4931) in front of a site of its own: ready once a page rendered
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/proxy-dev-entry.ts')}`,
+      cwd: monorepoRoot,
+      url: 'http://localhost:4932/ready',
+      reuseExistingServer: true,
+      timeout: 180000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // A Nitro project around the ssr build above, its module proxying a site of its own (4922), built and run on
+      // 4921: after it, as it waits for 4901; SIGTERM removes the project
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/nitro-proxy-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4921,
+      reuseExistingServer: true,
+      timeout: 300000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {

@@ -18,4 +18,5 @@ export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHan
     disk: onDisk,
     preview: () => import('./preview-fetch'),
     render: () => import('../render/handler-part'),
+    proxy: () => import('../proxy/handler-part'),
   })

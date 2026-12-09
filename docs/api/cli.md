@@ -125,6 +125,9 @@ Options with an `Env` entry take their default from a `SAIL_*` environment varia
 | `SAIL_SSR`            | `--no-ssr`         | dev (`0`, `false`, `off` or `no`: off)                                             |
 | `SAIL_RENDER_ORIGIN`  | `--render-origin`  | serve                                                                              |
 | `SAIL_RENDER_TIMEOUT` | `--render-timeout` | serve                                                                              |
+| `SAIL_PROXY`          | `--proxy`          | dev, serve                                                                         |
+| `SAIL_PROXY_MODE`     | `--proxy-mode`     | dev, serve                                                                         |
+| `SAIL_PROXY_BASE`     | `--proxy-base`     | dev, serve                                                                         |
 
 ```bash
 SAIL_PORT=4000 SAIL_FLEET=shared-vue sail dev --all
@@ -283,22 +286,25 @@ Start the development server.
 sail dev [options]
 ```
 
-| Option                    | Description                              | Env              | Default       |
-| ------------------------- | ---------------------------------------- | ---------------- | ------------- |
-| `-p, --port <port>`       | Server port (a busy one: see below)      | `SAIL_PORT`      | `3000`        |
-| `-h, --hostname <host>`   | Server hostname                          | `SAIL_HOSTNAME`  | `localhost`   |
-| `--origin <url>`          | Where browsers reach it (see below)      | `SAIL_ORIGIN`    | —             |
-| `--https`                 | Serve over HTTPS with a self-signed cert | —                | `false`       |
-| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)          | `SAIL_MODE`      | `development` |
-| `-a, --all`               | Run every app                            | —                | —             |
-| `-n, --navigator <names>` | Run these apps (`app1,app2`)             | —                | —             |
-| `-f, --fleet [fleet]`     | Run a fleet's apps                       | `SAIL_FLEET`     | —             |
-| `-b, --rootBase <base>`   | Base path prefix for serving             | `SAIL_ROOT_BASE` | `''`          |
-| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles) | —                | `false`       |
-| `-o, --open [url]`        | Open a page in the browser once ready    | `SAIL_OPEN`      | —             |
-| `--no-types`              | Do not regenerate types on file changes  | —                | types on      |
-| `--no-ssr`                | Preview pages render in the browser only | `SAIL_SSR=0`     | ssr on        |
-| `-y, --yes`               | Never prompt                             | —                | —             |
+| Option                    | Description                              | Env               | Default       |
+| ------------------------- | ---------------------------------------- | ----------------- | ------------- |
+| `-p, --port <port>`       | Server port (a busy one: see below)      | `SAIL_PORT`       | `3000`        |
+| `-h, --hostname <host>`   | Server hostname                          | `SAIL_HOSTNAME`   | `localhost`   |
+| `--origin <url>`          | Where browsers reach it (see below)      | `SAIL_ORIGIN`     | —             |
+| `--https`                 | Serve over HTTPS with a self-signed cert | —                 | `false`       |
+| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)          | `SAIL_MODE`       | `development` |
+| `-a, --all`               | Run every app                            | —                 | —             |
+| `-n, --navigator <names>` | Run these apps (`app1,app2`)             | —                 | —             |
+| `-f, --fleet [fleet]`     | Run a fleet's apps                       | `SAIL_FLEET`      | —             |
+| `-b, --rootBase <base>`   | Base path prefix for serving             | `SAIL_ROOT_BASE`  | `''`          |
+| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles) | —                 | `false`       |
+| `-o, --open [url]`        | Open a page in the browser once ready    | `SAIL_OPEN`       | —             |
+| `--no-types`              | Do not regenerate types on file changes  | —                 | types on      |
+| `--no-ssr`                | Preview pages render in the browser only | `SAIL_SSR=0`      | ssr on        |
+| `--proxy <origin>`        | Stand in front of the site (see below)   | `SAIL_PROXY`      | off           |
+| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default | `SAIL_PROXY_MODE` | `buffered`    |
+| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base     | `SAIL_PROXY_BASE` | none          |
+| `-y, --yes`               | Never prompt                             | —                 | —             |
 
 A port in use is checked before the servers start: in a terminal, `sail dev` offers the next free one; with `--yes` it takes it; otherwise it fails and names a free port to pass.
 
@@ -307,6 +313,12 @@ Imports of other apps and shared packages are full URLs on the dev server's orig
 `--no-ssr` (experimental [server rendering](../guide/server-rendering#in-the-dev-preview-pages)): the [preview pages](../guide/preview#server-rendering) render the islands of apps built with `ssr: true` on the server by default; with it they render in the browser only. A page's `?ssr=1` still renders it on the server, `?ssr=0` turns it off for a page.
 
 The render endpoint (experimental): `sail dev` answers `POST /{rootBase}/_mariner/render` as [`sail serve --render`](#render-endpoint) does, with the same JSON, from the apps' sources, so a backend's helper works against the dev server: each island's `src` is the app's dev `navigator.js`, no releases, no secret (`SAIL_RENDER_SECRET` is not read), `no-store`. `--no-ssr` does not turn it off. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
+
+`--proxy <origin>` (experimental, off by default) puts the dev server in front of the site as [`sail serve --proxy`](#proxy) does: every path outside `/{rootBase}/` goes to `<origin>`, and the `ssr` islands of its HTML pages are rendered through the apps' Vite servers, from their sources: buffered, in order or in any order (`buffered`, `in-order`, `any-order`: the page's `Mariner-Stream` header, else `--proxy-mode`). No releases (the islands' `src` is the dev `navigator.js`, no seed cookie), the CSS links marked dev, Vite's client and HMR on the site's pages. It needs `--rootBase` (exit code 1 without it) and warns when `--proxy-mode` or `--proxy-base` is given without it. See [In development: `sail dev --proxy`](../guide/proxy#in-development-sail-dev-proxy).
+
+```bash
+sail dev --all --rootBase mfe --proxy http://localhost:8000
+```
 
 ### Ready Output and Shortcuts
 
@@ -322,6 +334,8 @@ Mariner Dev: http://localhost:3000
   _preview  /_preview
   _render   POST /_mariner/render
 ```
+
+With `--proxy` the last line names the site: `_proxy    http://localhost:8000 outside /mfe/ (buffered)`.
 
 A restart (`r`) names an app whose config gained or lost `ssr: true` (`tides: renders on the server now (ssr: true): …`), and an app added with it (`added tides (isolated, ssr) /tides/navigator.js`).
 
@@ -544,19 +558,22 @@ Start a production server for built navigators, with cache headers and per-reque
 sail serve [options]
 ```
 
-| Option                  | Description                                                                                                                                                       | Env                   | Default     |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------- |
-| `-p, --port <port>`     | Server port (a busy one: as in `sail dev`)                                                                                                                        | `SAIL_PORT`           | `3000`      |
-| `-h, --hostname <host>` | Server hostname                                                                                                                                                   | `SAIL_HOSTNAME`       | `localhost` |
-| `-b, --rootBase <base>` | Base path for serving                                                                                                                                             | `SAIL_ROOT_BASE`      | `''`        |
-| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`)                                                                                                          | `SAIL_DIST`           | `dist`      |
-| `--preview`             | Also serve the apps' preview pages                                                                                                                                | —                     | `false`     |
-| `--overrides`           | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only            | —                     | `false`     |
-| `--release-index`       | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`    | —                     | `false`     |
-| `--render`              | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET` | —                     | `false`     |
-| `--render-origin <url>` | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                  | `SAIL_RENDER_ORIGIN`  | none        |
-| `--render-timeout <ms>` | With `--render`: how long a call may take; the islands not rendered by then keep their fallbacks                                                                  | `SAIL_RENDER_TIMEOUT` | `3000`      |
-| `-y, --yes`             | Never prompt (take the next free port)                                                                                                                            | —                     | —           |
+| Option                  | Description                                                                                                                                                                 | Env                   | Default     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------- |
+| `-p, --port <port>`     | Server port (a busy one: as in `sail dev`)                                                                                                                                  | `SAIL_PORT`           | `3000`      |
+| `-h, --hostname <host>` | Server hostname                                                                                                                                                             | `SAIL_HOSTNAME`       | `localhost` |
+| `-b, --rootBase <base>` | Base path for serving                                                                                                                                                       | `SAIL_ROOT_BASE`      | `''`        |
+| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`)                                                                                                                    | `SAIL_DIST`           | `dist`      |
+| `--preview`             | Also serve the apps' preview pages                                                                                                                                          | —                     | `false`     |
+| `--overrides`           | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only                      | —                     | `false`     |
+| `--release-index`       | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`              | —                     | `false`     |
+| `--render`              | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET`           | —                     | `false`     |
+| `--render-origin <url>` | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                            | `SAIL_RENDER_ORIGIN`  | none        |
+| `--render-timeout <ms>` | With `--render` or `--proxy`: how long a call (a proxied page's renders) may take; the islands not rendered by then keep their fallbacks                                    | `SAIL_RENDER_TIMEOUT` | `3000`      |
+| `--proxy <origin>`      | Stand [in front of the site](#proxy) at `<origin>` (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase` | `SAIL_PROXY`          | off         |
+| `--proxy-mode <mode>`   | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                   | `SAIL_PROXY_MODE`     | `buffered`  |
+| `--proxy-base <path>`   | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                               | `SAIL_PROXY_BASE`     | none        |
+| `-y, --yes`             | Never prompt (take the next free port)                                                                                                                                      | —                     | —           |
 
 ### Preview Pages
 
@@ -574,7 +591,17 @@ The islands of apps built with [`ssr: true`](../guide/server-rendering) (experim
 SAIL_RENDER_SECRET=… sail serve --render --render-origin https://cdn.example.com --render-timeout 2000
 ```
 
-With `SAIL_RENDER_SECRET` set, a call without `Authorization: Bearer <secret>` is a `401`. Without it `sail serve` warns: anyone who reaches the server can call the endpoint, so keep it where only your backend reaches it. It also warns when `SAIL_RENDER_SECRET`, `--render-origin` or `--render-timeout` is given without `--render` (they change nothing then).
+With `SAIL_RENDER_SECRET` set, a call without `Authorization: Bearer <secret>` is a `401`. Without it `sail serve` warns: anyone who reaches the server can call the endpoint, so keep it where only your backend reaches it. It also warns when `SAIL_RENDER_SECRET`, `--render-origin` or `--render-timeout` is given without `--render` (they change nothing then; `--render-timeout` applies to `--proxy` too).
+
+### Proxy
+
+`--proxy <origin>` (experimental, off by default) puts Mariner in front of the site: the paths under `/{rootBase}/` are the build's, every other request goes to `<origin>` (method, body, headers; `X-Forwarded-*`, `Mariner-Proxy: 1`; redirects not followed), and a `200` HTML page that comes back has its `<mariner-island … ssr>` islands rendered with the build's server modules before it goes on: read whole (`buffered`), streamed in order (`in-order`) or in any order (`any-order`), from the page's `Mariner-Stream` header or `--proxy-mode`. Anything else passes through untouched. The ready output names it: `proxy: http://localhost:8000 answers every path outside /mfe/, its pages' ssr islands rendered here (buffered; experimental)`. See [Mariner in Front of the Site](../guide/proxy).
+
+```bash
+sail serve --rootBase mfe --proxy http://localhost:8000 --proxy-mode in-order --proxy-base /shop
+```
+
+Without `--rootBase` it exits with code 1: the root would be the whole site. It warns when `--proxy-mode` or `--proxy-base` is given without `--proxy`. `--render` may be on too (one render service for both); `--render-origin` then sets the islands' `src` origin for both.
 
 ### Prerequisites
 

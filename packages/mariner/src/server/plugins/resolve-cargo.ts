@@ -79,8 +79,12 @@ export type ResolveCargoApi = {
   run: (app: string) => Promise<CargoResult | undefined>
 }
 
-/** `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform) */
-const CARGO_CALL = /useCargo\s*(?:<[^>]*>\s*)?\(\s*\)/g
+/**
+ * `useCargo()` and `useCargo<Type>()` (type arguments are stripped later, by the TS transform). Not a member's
+ * (`cargo.useCargo()`) nor a definition (`get useCargo() {`: Vue's development `<script setup>` returns a JavaScript
+ * component's imports as getters; `function useCargo() {`)
+ */
+const CARGO_CALL = /(?<![\w$.])useCargo\s*(?:<[^>]*>\s*)?\(\s*\)(?!\s*\{)/g
 const CARGO_IMPORT_NAME = '__mariner_cargo__'
 
 /** A file's real path (Vite reports what cargo imports by it), or the path itself once it is deleted */

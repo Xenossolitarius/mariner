@@ -24,7 +24,6 @@ import {
   SELECT_FLEET,
   RUN_SINGLE_NAVIGATOR,
   WORKING_IN,
-  SERVE_READY,
   SHARED_BUILT,
   REQUEST_LINE,
   CARGO_FAILED,
@@ -39,6 +38,7 @@ import {
   LINKED_DIST,
   ALREADY_LINKED,
 } from './index'
+import { SERVE_READY } from './serve'
 import { DEV_READY, SHORTCUTS_HELP, SHORTCUTS_HINT } from './dev'
 import { isInteractive } from '../ui/terminal'
 import { stripVTControlCharacters } from 'node:util'
@@ -230,6 +230,15 @@ describe('CLI messages', () => {
         `render: POST ${endpoint}`,
       )
     })
+
+    it("with --proxy: the site behind it, the root that stays Mariner's, the mode, last", () => {
+      vi.mocked(isInteractive).mockReturnValue(false)
+      const proxy = { origin: 'http://localhost:8000', mode: 'in-order', root: '/mfe' }
+      expect(SERVE_READY('http://localhost:3000', [], undefined, undefined, undefined, proxy).split('\n')).toEqual([
+        'Mariner Serve: http://localhost:3000',
+        "  proxy: http://localhost:8000 answers every path outside /mfe/, its pages' ssr islands rendered here (in-order; experimental)",
+      ])
+    })
   })
 
   describe('DEV_READY', () => {
@@ -318,6 +327,23 @@ describe('CLI messages', () => {
         '_shared   vue@3',
         '_render   POST /cdn/_mariner/render',
       ])
+    })
+
+    it('with --proxy: the site last, what it answers and the mode', () => {
+      const proxy = { origin: 'http://localhost:8090', root: '/cdn', mode: 'any-order' }
+      vi.mocked(isInteractive).mockReturnValue(false)
+      expect(DEV_READY('http://localhost:3000', apps, [], undefined, undefined, proxy)).toBe(
+        [
+          'Mariner Dev: http://localhost:3000',
+          '  app1    fleet shared-vue  /app1/navigator.js',
+          '  app3    isolated          /app3/navigator.js',
+          '  _proxy  http://localhost:8090 outside /cdn/ (any-order)',
+        ].join('\n'),
+      )
+      vi.mocked(isInteractive).mockReturnValue(true)
+      expect(
+        stripVTControlCharacters(DEV_READY('http://localhost:3000', apps, [], undefined, undefined, proxy)),
+      ).toContain('_proxy   http://localhost:8090 outside /cdn/ · any-order')
     })
   })
 

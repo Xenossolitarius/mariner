@@ -17,6 +17,12 @@ export const PREVIEW_LABEL = '_preview'
 /** The render endpoint (server rendering, experimental), in the ready box when an `ssr` app runs */
 export const RENDER_LABEL = '_render'
 
+/** Mariner in front of the site (`--proxy`, server rendering, experimental), in the ready box */
+export const PROXY_LABEL = '_proxy'
+
+/** `sail dev --proxy`: the site's origin, the root it leaves to Mariner, the pages' mode when the site names none */
+export type DevProxyLine = { origin: string; root: string; mode: string }
+
 const modeOf = (app: Pick<DevApp, 'fleet'>) => (app.fleet ? `fleet ${app.fleet}` : 'isolated')
 
 /** Every cell but a row's last padded to its column's width (a row's last cell may span the rest) */
@@ -30,10 +36,18 @@ const aligned = (rows: string[][]) => {
  * `sail dev` is ready. In a terminal, a box titled with the dev server's URL: per app its name (in its
  * label color), mode (isolated, or its shared fleet), `ssr` for an app that renders on the server (a column only
  * when one does) and navigator URL, then the shared packages served, the preview pages' path and, when an `ssr` app
- * runs, the render endpoint (`render`: its URL). Otherwise plain lines: `Mariner Dev: url`, an aligned line per app,
- * the shared packages, the previews and the render endpoint.
+ * runs, the render endpoint (`render`: its URL), and with `--proxy` the site behind it (`proxy`). Otherwise plain
+ * lines: `Mariner Dev: url`, an aligned line per app, the shared packages, the previews, the render endpoint and the
+ * proxy.
  */
-export const DEV_READY = (url: string, apps: DevApp[], shared: string[] = [], preview?: string, render?: string) => {
+export const DEV_READY = (
+  url: string,
+  apps: DevApp[],
+  shared: string[] = [],
+  preview?: string,
+  render?: string,
+  proxy?: DevProxyLine,
+) => {
   const interactive = isInteractive()
   const path = (full?: string) => (full?.startsWith(url) ? full.slice(url.length) : full)
   const previewPath = path(preview)
@@ -45,6 +59,14 @@ export const DEV_READY = (url: string, apps: DevApp[], shared: string[] = [], pr
       ? [[PREVIEW_LABEL, `${previewPath}${interactive ? style('dim', '/{app}') : ''}`]]
       : []),
     ...(render && ssr ? [[RENDER_LABEL, `${interactive ? style('dim', 'POST') : 'POST'} ${path(render)}`]] : []),
+    ...(proxy
+      ? [
+          [
+            PROXY_LABEL,
+            `${proxy.origin} ${interactive ? style('dim', `outside ${proxy.root}/ · ${proxy.mode}`) : `outside ${proxy.root}/ (${proxy.mode})`}`,
+          ],
+        ]
+      : []),
   ])
   if (!interactive) return [`Mariner Dev: ${url}`, ...rows.map((row) => `  ${row.join('  ')}`)].join('\n')
 

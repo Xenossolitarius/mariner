@@ -15,6 +15,7 @@ import { resolveCargo, type ResolveCargoApi } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
 import { type AppSelection, type DevServerOptions, groupsOf, navigatorNames } from '../options'
 import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
+import { type ProxyMode, proxySettings } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { type FetchHandler, toNodeListener } from '../serve/node-adapter'
 import { readOverlay, readPreviewPanel } from '../preview/panel-file'
@@ -205,6 +206,11 @@ export type HandlerOptions = {
    * CORS: server to server, it sends none)
    */
   render?: { path: string; fetch: FetchHandler }
+  /**
+   * Mariner in front of the site (server rendering, experimental; `sail dev --proxy`): every request whose path is
+   * outside `root` (`/{rootBase}`; an undecodable one too) goes to `fetch`, first, without Mariner's CORS: the site's
+   */
+  proxy?: { root: string; fetch: FetchHandler }
   /** Where `request` events go, while `requestLog()` is true */
   onEvent?: DevEventListener
   requestLog?: () => boolean
@@ -215,8 +221,18 @@ const DEV_CHOICE = JSON.stringify({ version: 1, entries: {}, releases: {} })
 
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
-  const { sharedDev, index, island, overlay, devClient, choice, preview, render, onEvent, requestLog } = options
+  const { sharedDev, index, island, overlay, devClient, choice, preview, render, proxy, onEvent, requestLog } = options
   const renderEndpoint = render && toNodeListener(render.fetch)
+  const proxyListener = proxy && toNodeListener(proxy.fetch)
+  /** The site's path (`--proxy`): outside the root */
+  const forSite = (url: string) => {
+    try {
+      const pathname = decodeURIComponent(url.split(/[?#]/)[0]!)
+      return pathname !== proxy!.root && !pathname.startsWith(`${proxy!.root}/`)
+    } catch {
+      return true
+    }
+  }
   // mariner-fe's own browser modules: before the apps, though none can take their URLs (app names have no dots)
   const builtFiles = [island, overlay].filter((file) => file !== undefined)
   // Requests a shared fleet's Vite makes below its own mount (/@vite/, /node_modules/, app files, …)
@@ -243,6 +259,13 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
     if (render && renderEndpoint && url.split('?')[0] === render.path) {
       answeredBy(SERVER_SOURCE)
       renderEndpoint(req, res)
+      return
+    }
+
+    // The site's own paths (`--proxy`): its server answers them, its pages rendered here
+    if (proxy && proxyListener && forSite(url)) {
+      answeredBy(SERVER_SOURCE)
+      proxyListener(req, res)
       return
     }
 
@@ -525,6 +548,11 @@ export type DevServer = {
    * page's islands of `ssr` apps, answered always (`--no-ssr` is the preview pages')
    */
   renderUrl: string
+  /**
+   * Mariner in front of the site (`--proxy`, experimental): the site's origin, which answers every path outside
+   * `/{rootBase}/` at `url`, and the pages' mode when the site's `Mariner-Stream` says none
+   */
+  proxy?: { origin: string; mode: ProxyMode }
   /** The apps' URL prefixes (after a restart, the apps it runs then) */
   readonly bases: string[]
   /** The apps, with their navigator URLs and modes (after a restart, the apps it runs then) */
@@ -560,6 +588,13 @@ export type DevServer = {
 export const createDevServer = async (options: DevServerOptions): Promise<DevServer> => {
   const { port, hostname, secure, origin: url } = getServerUrl(options)
   const root = urlBase(options.rootBase)
+  // Mariner in front of the site: checked before anything starts
+  const proxy = options.proxy === undefined ? null : proxySettings(options.proxy)
+  if (proxy && !root) {
+    throw new TypeError(
+      "[mariner] The proxy needs a rootBase: the paths under /{rootBase}/ are Mariner's, all others the site's",
+    )
+  }
   const indexPaths = root ? [`${root}/`, root] : ['/']
   const islandPath = `${root}/${FILES.island}`
   const clientPath = devClientPath(root)
@@ -611,9 +646,23 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     routes: () => session.devRoutes.pageRoutes(),
   })
   const renderEndpoint = createRenderEndpoint({
-    render: renderer.renderIslands,
+    render: (input) => renderer.renderIslands(input),
     stream: (input, signal) => renderer.renderIslandsStream(input, { signal }),
   })
+  // Mariner in front of the site (`--proxy`): its pages rendered by the same renderer, no releases. Loaded on first use
+  let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
+  const proxyFetch: FetchHandler = async (request, context) =>
+    (
+      await (proxying ??= import('../proxy/proxy').then(({ createProxy }) =>
+        createProxy({
+          settings: proxy!,
+          service: async () => renderer,
+          ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
+          overrides: false,
+          releases: false,
+        }),
+      ))
+    )(request, context?.address)
 
   // The preview pages: one for every start (their watchers and open event streams outlive a restart)
   const preview = createPreviewHandler({
@@ -669,6 +718,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       overlay: { path: `${root}/${FILES.overlay}`, read: readOverlay },
       choice: { path: `${root}/${MARINER_DIR}/choice` },
       render: { path: `${root}/${MARINER_DIR}/render`, fetch: renderEndpoint },
+      ...(proxy && { proxy: { root, fetch: proxyFetch } }),
       devClient: {
         path: clientPath,
         // The apps' routes and beacons as their source declares them now (read again after a change), per request
@@ -734,6 +784,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     indexUrl: `${url}${root}/`,
     previewUrl: `${url}${previewBase(root)}`,
     renderUrl: `${url}${root}/${MARINER_DIR}/render`,
+    ...(proxy && { proxy: { origin: proxy.origin, mode: proxy.mode } }),
     get bases() {
       return session.routes.map((route) => route.base)
     },

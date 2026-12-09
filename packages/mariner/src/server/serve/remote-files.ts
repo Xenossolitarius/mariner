@@ -1,5 +1,6 @@
 import { FILES } from '../../constants'
 import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
+import { SERVER_MODULE_FILE } from '../build/manifest'
 import { namesOnlyMapApps } from '../import-map/scripts'
 import type { ReleaseIndex } from '../releases/types'
 import { contentTag } from '../utils/sha256'
@@ -240,15 +241,23 @@ export type MarinerOrigin = string | ({ url: string } & RemoteFilesOptions)
 /**
  * The files of an origin for the handler, the code it runs aside: a built cargo is never read from the origin
  * (the handler would import code a static host serves), only from the cargo modules the server has (`cargo`,
- * the Nitro module bundles them), each there for as long as the server runs
+ * the Nitro module bundles them), each there for as long as the server runs. Nor an `ssr` app's server module
+ * (`{app}/server-[hash].mjs`) or its map: with `serverModules` (the server's own, which the Nitro module bundles) one
+ * is there (`SERVER_CARGO`'s tag; its import fails when the server lacks it), without none is
  */
-export const originFiles = (origin: MarinerOrigin, cargo: CargoLoader | undefined): MarinerFiles => {
+export const originFiles = (
+  origin: MarinerOrigin,
+  cargo: CargoLoader | undefined,
+  serverModules = false,
+): MarinerFiles => {
   const { url, ...options } = typeof origin === 'string' ? { url: origin } : origin
   const remote = remoteFiles(url, options)
+  const ownCode = (file: string) => CARGO_FILE.test(file) || SERVER_MODULE_FILE.test(file)
   return {
     ...remote,
-    read: (file) => (CARGO_FILE.test(file) ? Promise.resolve(null) : remote.read(file)),
+    read: (file) => (ownCode(file) ? Promise.resolve(null) : remote.read(file)),
     stat: async (file) => {
+      if (SERVER_MODULE_FILE.test(file)) return serverModules && !file.endsWith('.map') ? SERVER_CARGO : null
       if (!CARGO_FILE.test(file)) return remote.stat(file)
       if (!cargo) return null
       try {

@@ -185,17 +185,20 @@ export type DevRenderer = PreviewRenderer & {
    * without cargo, refuses it: `CARGO_NOT_TAKEN`), `no-store`, no cookies. It renders whatever `enabled` says
    * (`--no-ssr` is the preview pages'); never rejects for what the apps do, a bad input throws a `TypeError`
    */
-  renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
+  renderIslands: (input: RenderIslandsInput, options?: DevCallOptions) => Promise<RenderIslandsResult>
   /**
    * The same call streamed, as the render endpoint's NDJSON answer gives it: the start part once every app's navigator
    * is imported (its CSS modules, its `navigator.js` preloaded), each app's part as it finishes (its islands, its head
    * part without the CSS, its `markup`), then the end part; every island needs its `id` (a `TypeError` otherwise)
    */
-  renderIslandsStream: (
-    input: RenderIslandsInput,
-    options?: { signal?: AbortSignal },
-  ) => AsyncIterableIterator<RenderStreamPart>
+  renderIslandsStream: (input: RenderIslandsInput, options?: DevCallOptions) => AsyncIterableIterator<RenderStreamPart>
 }
+
+/**
+ * A call's options (`sail dev --proxy`'s, as the render service takes them): the caller's abort, and a timeout in
+ * place of the renderer's
+ */
+export type DevCallOptions = { signal?: AbortSignal; timeout?: number }
 
 /** The positions of an app's islands in a call */
 const positionsOf = (islands: readonly { app: string }[], app: string) =>
@@ -283,11 +286,17 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     islands: ViewIsland[],
     preparing: Map<string, Promise<Prepared>>,
     signal: AbortSignal,
-    page: { request?: Request; url?: string; base?: string; state?: Record<string, Record<string, unknown>> } = {},
+    page: {
+      request?: Request
+      url?: string
+      base?: string
+      state?: Record<string, Record<string, unknown>>
+      timeout?: number
+    } = {},
     done?: (part: AppDone) => void,
   ): Promise<{ renders: ViewRender[]; state: PageState; prepared: Map<string, Prepared> }> => {
     const { request, url, base, state } = page
-    const timedOut = () => (signal.aborted ? RENDER_TIMED_OUT(timeout) : undefined)
+    const timedOut = () => (signal.aborted ? RENDER_TIMED_OUT(page.timeout ?? timeout) : undefined)
     // Each app's cargo as its preparation gives it (the object made up front: the scoped runtimes hold it)
     const scope: RenderScope = {
       cargo: {},
@@ -421,12 +430,13 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       onStart,
       onApp,
       signal: outer,
-    }: { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void; signal?: AbortSignal } = {},
+      timeout: ms = timeout,
+    }: DevCallOptions & { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void } = {},
   ): Promise<RenderIslandsResult> => {
     const input = checkRenderInput(call)
     const previous = decodeContexts(input.context)
     const listed = new Set(previous?.apps ?? [])
-    const signal = outer ? AbortSignal.any([AbortSignal.timeout(timeout), outer]) : AbortSignal.timeout(timeout)
+    const signal = outer ? AbortSignal.any([AbortSignal.timeout(ms), outer]) : AbortSignal.timeout(ms)
     const apps = [...new Set(input.islands.map((island) => island.app))]
     const nonce = input.nonce ?? ''
     const base = `${options.origin}${options.root ?? ''}`
@@ -515,7 +525,8 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
               nonce,
             ),
           )
-        if (one.cargo) head.push(embeddedCargo(app, one.cargo.data, nonce))
+        // The page's own cargo script (`embedded`): not a second one
+        if (one.cargo && !input.embedded?.includes(app)) head.push(embeddedCargo(app, one.cargo.data, nonce))
       }
       head.push(...lighthouseParts(Object.hasOwn(state, app) ? { [app]: state[app]! } : {}, [app], nonce).head)
       for (const render of renders) if (render.head) head.push(render.head)
@@ -550,6 +561,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         ...(input.request?.url && { url: input.request.url }),
         ...(input.base !== undefined && { base: input.base }),
         ...(previous?.state && { state: previous.state }),
+        timeout: ms,
       },
       partOf,
     )
@@ -580,11 +592,14 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     }
   }
 
-  const renderIslands = (call: RenderIslandsInput) => renderCall(call)
+  const renderIslands = (call: RenderIslandsInput, options: DevCallOptions = {}) => renderCall(call, options)
 
-  const renderIslandsStream = (call: RenderIslandsInput, { signal }: { signal?: AbortSignal } = {}) => {
+  const renderIslandsStream = (call: RenderIslandsInput, { signal, timeout: ms }: DevCallOptions = {}) => {
     const checked = checkStreamInput(call)
-    return streamParts((hooks, inner) => renderCall(checked, { ...hooks, signal: inner }), signal)
+    return streamParts(
+      (hooks, inner) => renderCall(checked, { ...hooks, signal: inner, ...(ms !== undefined && { timeout: ms }) }),
+      signal,
+    )
   }
 
   return { enabled: options.enabled, renders: options.renders, render, renderIslands, renderIslandsStream }

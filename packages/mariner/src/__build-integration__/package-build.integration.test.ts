@@ -148,6 +148,9 @@ describe('package build — file structure', () => {
     // What the module's virtual modules import into a server build, by path
     expect(fileExists('nitro/runtime.mjs')).toBe(true)
     expect(fileExists('nitro/preview.mjs')).toBe(true)
+    // With render or proxy (server rendering, experimental), lazily
+    expect(fileExists('nitro/render.mjs')).toBe(true)
+    expect(fileExists('nitro/proxy.mjs')).toBe(true)
   })
 
   it('produces CLI bundle', () => {
@@ -223,7 +226,8 @@ describe('package build — bundle sizes', () => {
     const size = firstParty.reduce((sum, file) => sum + fileSize(file), 0)
     console.log(`    📄 CLI first-party code at startup: ${formatKB(size)} (${firstParty.join(', ')})`)
     // ~91 KB: cli/index.mjs, plus the UI, messages, prompts and discovery's parts Rolldown puts in chunks
-    // it shares with the lazy ones
+    // it shares with the lazy ones. ~117,500 bytes now: the serve action and its messages are a lazy chunk (with
+    // `--proxy` it was 122,533); `sail dev --proxy`'s flags and example added ~1 KB
     expect(size).toBeLessThan(120 * 1024)
 
     const lazy = {
@@ -232,6 +236,8 @@ describe('package build — bundle sizes', () => {
       'shell completion': chunkWith('completionTree'),
       'sail create': chunkWith('readCreateContext'),
       'sail doctor': chunkWith('readDoctorWorkspace'),
+      // The action and its messages (the ready box, the render and proxy lines)
+      'sail serve': chunkWith('PROXY_NEEDS_ROOT_BASE'),
     }
     const { dynamic } = relativeImports('cli/index.mjs')
     for (const [what, chunk] of Object.entries(lazy)) {
@@ -1341,7 +1347,14 @@ describe('package build — the serve handler and the Nitro module', () => {
   const CLI_PACKAGES = ['commander', '@clack/prompts', '@bomb.sh/tab', 'semver', 'selfsigned', 'vite', 'rolldown']
 
   it('mariner-fe/server and mariner-fe/nitro carry no CLI code', () => {
-    for (const entry of ['server/index.mjs', 'nitro/index.mjs', 'nitro/runtime.mjs', 'nitro/preview.mjs']) {
+    for (const entry of [
+      'server/index.mjs',
+      'nitro/index.mjs',
+      'nitro/runtime.mjs',
+      'nitro/preview.mjs',
+      'nitro/render.mjs',
+      'nitro/proxy.mjs',
+    ]) {
       const graph = fullGraph(entry)
       expect(graph.filter(cliCode), entry).toEqual([])
       const packages = new Set(graph.flatMap(packageImports))
@@ -1370,6 +1383,26 @@ describe('package build — the serve handler and the Nitro module', () => {
     }
   })
 
+  it("the Nitro module's render service and proxy import nothing of Node but the render scope's node:async_hooks, lazily", () => {
+    for (const entry of ['nitro/render.mjs', 'nitro/proxy.mjs']) {
+      const graph = fullGraph(entry)
+      console.log(
+        `    📄 ${entry} with what it may load: ${formatKB(graph.reduce((sum, file) => sum + fileSize(file), 0))}`,
+      )
+      // The scoped runtimes' cores, mariner-fe's own (the server build bundles them)
+      const packages = new Set(graph.flatMap(packageImports))
+      expect([...packages].filter((name) => name !== 'mariner-fe/lighthouse' && name !== 'mariner-fe/helm')).toEqual([])
+      // A Workers bundle takes it with nodejs_compat (Nitro's cloudflare presets), else globalThis.AsyncLocalStorage
+      const lazyNode = graph.flatMap((file) =>
+        [...fileContent(file).matchAll(/import\(\s*["'](node:[^"']+)["']\s*\)/g)].map((match) => match[1]),
+      )
+      expect([...new Set(lazyNode)], entry).toEqual(entry === 'nitro/render.mjs' ? ['node:async_hooks'] : [])
+      for (const file of graph) expect(fileContent(file), `${entry}: ${file}`).not.toMatch(/["']node:(?!async_hooks)/)
+    }
+    // The proxy never loads the render service itself: the handler hands it the service
+    expect(fullGraph('nitro/proxy.mjs')).not.toContain('nitro/render.mjs')
+  })
+
   it('exports the handler and the Nitro module, with nitro an optional peer at the version it was built with', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
     expect(pkg.exports['./server']).toEqual({ types: './dist/server/index.d.mts', import: './dist/server/index.mjs' })
@@ -1393,6 +1426,10 @@ describe('package build — the serve handler and the Nitro module', () => {
       'embeddedCargo',
       'RenderStreamStart',
       'RenderedApp',
+      'MarinerProxyOptions',
+      'ProxyMode',
+      'PROXY_MODES',
+      'RenderCallOptions',
     ]) {
       expect(fileContent('server/index.d.mts'), name).toContain(name)
     }

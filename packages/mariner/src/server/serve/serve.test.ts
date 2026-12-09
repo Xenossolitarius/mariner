@@ -458,6 +458,7 @@ describe('createServeServer', () => {
           previewTemplate: '/site/host.html',
           releaseIndex: true,
           render: { origin: 'https://cdn.example.com', timeout: 1500, secret: 'r3nder' },
+          proxy: { origin: 'http://localhost:8000', mode: 'in-order', base: '/shop', timeout: 1500 },
         }),
       ),
     ).toEqual({
@@ -469,6 +470,7 @@ describe('createServeServer', () => {
       releaseIndex: true,
       preview: { template: '/site/host.html' },
       render: { origin: 'https://cdn.example.com', timeout: 1500, secret: 'r3nder' },
+      proxy: { origin: 'http://localhost:8000', mode: 'in-order', base: '/shop', timeout: 1500 },
     })
     expect(serveHandlerOptions(options({ preview: true })).preview).toEqual({})
   })

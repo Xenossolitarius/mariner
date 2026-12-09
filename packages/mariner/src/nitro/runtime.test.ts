@@ -2,7 +2,14 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { signOverride } from '../server/releases/signing'
 import type { BundledFile } from '../server/serve/files'
 import { contentTag } from '../server/utils/sha256'
-import { cacheKeyOf, createMarinerMiddleware, createMarinerRoute, type NitroEventLike } from './runtime'
+import {
+  bundledServerModules,
+  cacheKeyOf,
+  createMarinerMiddleware,
+  createMarinerRoute,
+  type MarinerRouteOptions,
+  type NitroEventLike,
+} from './runtime'
 
 // What the Nitro module mounts, with h3's event faked: the route handler and the middleware in front
 
@@ -164,7 +171,161 @@ describe('createMarinerRoute', () => {
   })
 })
 
+/** An ssr app (`shop`) the route renders with a server module of the test's: the props' name and the page base */
+const SSR_MANIFEST = JSON.stringify({
+  version: 1,
+  name: 'shop',
+  entry: 'navigator.js',
+  exports: ['navigator'],
+  files: ['server-Ss00Ss00.mjs'],
+  integrity: {},
+  navigators: [],
+  shared: {},
+  cargo: null,
+  links: 'pinned',
+  ssr: { server: 'server-Ss00Ss00.mjs', css: [] },
+})
+const SSR_FILES: Record<string, BundledFile> = {
+  'shop/navigator.js': text('export const navigator = {}\n'),
+  'shop/mariner-manifest.json': text(SSR_MANIFEST),
+  // Listed by its tag, no content: the bundled module is imported
+  'shop/server-Ss00Ss00.mjs': { size: 10, etag: 'server01' },
+}
+const imported: string[] = []
+const SERVER_MODULES = {
+  'shop/server-Ss00Ss00.mjs': async () => {
+    imported.push('shop')
+    return {
+      navigator: {
+        render: async (props: { name?: string }) => ({ html: `<p>${props.name ?? 'nobody'}</p>` }),
+      },
+    }
+  },
+}
+const rendering = (options: Partial<MarinerRouteOptions> = {}) =>
+  createMarinerRoute({
+    rootBase: 'cdn',
+    files: SSR_FILES,
+    cargo: {},
+    serverModules: SERVER_MODULES,
+    loadRender: () => import('../server/render/handler-part'),
+    ...options,
+  })
+const renderCall = (body: unknown, headers: Record<string, string> = {}) =>
+  new Request('http://localhost/cdn/_mariner/render', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  })
+
+describe('bundledServerModules', () => {
+  it('imports a bundled server module; one the build left out is an error naming why', async () => {
+    const load = bundledServerModules(SERVER_MODULES)
+    expect(await (await load('shop/server-Ss00Ss00.mjs', { size: 1, etag: 'x' })).navigator?.render?.({}, {})).toEqual({
+      html: '<p>nobody</p>',
+    })
+    await expect(load('shop/server-Other000.mjs', { size: 1, etag: 'x' })).rejects.toThrow(
+      'shop/server-Other000.mjs is not in the server build (build the server again)',
+    )
+    await expect(bundledServerModules({}, 'live')('a/server-A.mjs', { size: 1, etag: 'x' })).rejects.toThrow(
+      "serverModules: 'live' bundles the live and canary releases' only",
+    )
+  })
+})
+
+describe('createMarinerRoute, rendering', () => {
+  afterEach(() => {
+    delete process.env.SAIL_RENDER_SECRET
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('answers the render endpoint with the bundled server modules, the secret from the environment', async () => {
+    process.env.SAIL_RENDER_SECRET = 'nitro-secret'
+    const route = rendering({ render: true })
+    const call = { islands: [{ app: 'shop', props: { name: 'Ada' } }] }
+    expect((await route(eventOf(renderCall(call)))).status).toBe(401)
+    const answer = await route(eventOf(renderCall(call, { Authorization: 'Bearer nitro-secret' })))
+    expect(answer.status).toBe(200)
+    const result = (await answer.json()) as { islands: { html?: string; attributes: Record<string, string> }[] }
+    expect(result.islands[0]).toMatchObject({
+      html: '<p>Ada</p>',
+      attributes: { src: '/cdn/shop/navigator.js', ssr: '' },
+    })
+    // Never served: the server module is the server's
+    expect((await route(eventOf(new Request('http://localhost/cdn/shop/server-Ss00Ss00.mjs')))).status).toBe(404)
+  })
+
+  it('says once when the render endpoint has no secret; the option`s secret is used before the environment`s', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const route = rendering({ render: { secret: 'baked' } })
+    expect((await route(eventOf(renderCall({ islands: [] }, { Authorization: 'Bearer baked' })))).status).toBe(200)
+    expect(warn).not.toHaveBeenCalled()
+    const open = rendering({ render: true })
+    expect((await open(eventOf(renderCall({ islands: [{ app: 'shop' }] })))).status).toBe(200)
+    expect(warn.mock.calls.flat().join('\n')).toContain('SAIL_RENDER_SECRET is not set')
+  })
+
+  it("proxies the site's paths with the request h3 gives it (a cache rule's, narrowed), Mariner's with the one kept", async () => {
+    const asked: Request[] = []
+    vi.stubGlobal('fetch', async (request: Request) => {
+      asked.push(request)
+      return new Response(
+        '<html><head></head><body><mariner-island ssr name="shop" props=\'{"name":"Bo"}\'>…</mariner-island></body></html>',
+        {
+          headers: { 'Content-Type': 'text/html' },
+        },
+      )
+    })
+    const route = rendering({ proxy: 'http://site.test', loadProxy: () => import('../server/proxy/handler-part') })
+    // As a cache rule hands it over: only what it keys (no session cookie)
+    const original = new Request('http://localhost/shop/1', { headers: { Cookie: 'session=s; mariner_seed=abc' } })
+    const narrowed = Object.assign(
+      new Request('http://localhost/shop/1', { headers: { Cookie: 'mariner_seed=abc' } }),
+      {
+        ip: '203.0.113.9',
+      },
+    )
+    const page = await route(eventOf(narrowed, { marinerRequest: original }))
+    expect(await page.text()).toContain('<p>Bo</p>')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.url).toBe('http://site.test/shop/1')
+    expect(asked[0]!.headers.get('cookie')).toBe('mariner_seed=abc')
+    expect(asked[0]!.headers.get('x-forwarded-for')).toBe('203.0.113.9')
+    expect(asked[0]!.headers.get('mariner-proxy')).toBe('1')
+    // Mariner's own URLs: the request as it came in, never the site
+    const own = await route(
+      eventOf(new Request('http://localhost/cdn/shop/navigator.js'), {
+        marinerRequest: new Request('http://localhost/cdn/shop/navigator.js'),
+      }),
+    )
+    expect(await own.text()).toBe('export const navigator = {}\n')
+    expect(asked).toHaveLength(1)
+    expect(imported).toContain('shop')
+  })
+})
+
 describe('createMarinerMiddleware', () => {
+  it('leaves the render endpoint alone: no preflight, no CORS, nothing kept', async () => {
+    const middleware = createMarinerMiddleware({ renderPath: '/cdn/_mariner/render' })
+    const preflight = new Request('http://localhost/cdn/_mariner/render', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.test', 'Access-Control-Request-Method': 'POST' },
+    })
+    const event = eventOf(preflight)
+    const answer = (await middleware(event, () => new Response(null, { status: 405 }))) as Response
+    expect(answer.status).toBe(405)
+    expect(answer.headers.get('access-control-allow-origin')).toBeNull()
+    expect(event.context.marinerRequest).toBeUndefined()
+    expect(event.res.errHeaders.get('access-control-allow-origin')).toBeNull()
+    // Every other path of Mariner's as before
+    const other = (await middleware(
+      eventOf(new Request('http://localhost/cdn/shop/navigator.js', { headers: { Origin: 'https://host.test' } })),
+      () => new Response('x'),
+    )) as Response
+    expect(other.headers.get('access-control-allow-origin')).toBe('https://host.test')
+  })
+
   it('answers a preflight', async () => {
     const middleware = createMarinerMiddleware()
     const request = new Request('http://localhost/app1/navigator.js', {

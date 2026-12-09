@@ -3,18 +3,25 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Nitro, NitroModule } from 'nitro/types'
 import { FILES } from '../constants'
+import { MARINER_DIR } from '../constants'
 import { type AppManifest, SERVER_MODULE_FILE, serverOnlyFiles } from '../server/build/manifest'
+import { type MarinerProxyOptions, proxySettings } from '../server/proxy/options'
+import { RELEASE_COOKIE, RELEASE_HEADER, SEED_COOKIE } from '../server/releases/choice'
 import type { CanaryConfig, ReleaseRecord } from '../server/releases/types'
+import { renderOrigin } from '../server/render/page'
 import { previewPanelFile } from '../server/preview/panel-file'
 import { isBuiltCargoName } from '../server/serve/cargo-file'
+import type { MarinerRenderOptions } from '../server/serve/handler'
 import { urlBase } from '../server/utils/url'
 import { marinerPackage } from '../utils/package-root'
-import type { CacheRuleLike, MarinerRouteOptions } from './runtime'
+import { type CacheRuleLike, cacheKeyOf, type MarinerRouteOptions } from './runtime'
 
 // `mariner-fe/nitro` (experimental): a Nitro 3 module that serves a `sail build` dist dir with Mariner's
 // handler, on any Nitro preset. The dir's files and every cargo go into the server build (no file system at
 // run time: Workers too), or with `origin` only the cargo, the files read from a static host at run time; and
-// Nitro's route rules (cache, headers, redirect, proxy) apply to Mariner's URLs
+// Nitro's route rules (cache, headers, redirect, proxy) apply to Mariner's URLs. With `render` or `proxy` (server
+// rendering, experimental) the `ssr` apps' server modules go in too: the render endpoint, and Mariner in front of the
+// site's pages
 
 export type MarinerNitroOptions = {
   /** Where `sail build` wrote, against Nitro's `rootDir` (`sail serve --dist`); default `dist` */
@@ -36,7 +43,7 @@ export type MarinerNitroOptions = {
   /**
    * `sail serve --preview`: the preview pages at `/{rootBase}/_preview/…`, with the host template (default
    * `mariner.host.html` in Nitro's `rootDir`). Node presets only: they read the template from disk. The islands of
-   * `ssr` apps mount in the browser: the module bundles no server modules (no server rendering, no render endpoint)
+   * `ssr` apps mount in the browser, unless `render` or `proxy` bundles the server modules: then they are rendered
    */
   preview?: boolean | { template?: string }
   /** Mariner's CORS on its URLs (default on). Off: no CORS headers from Mariner (a `cors` route rule answers) */
@@ -47,8 +54,9 @@ export type MarinerNitroOptions = {
    * The dist dir on another server, read over fetch at run time: a static host, a bucket, a CDN
    * (`{dist}/{rootBase}` as uploaded: `https://static.example.com/cdn/`). The server chooses the releases in
    * front of it (at the edge); the files and the release history come from the origin, read again every
-   * `releaseTtl`. The server build bundles only the cargo modules of the local dist dir (when there is one):
-   * a server never imports code from the origin, so runtime and inline cargo run from those
+   * `releaseTtl`. The server build bundles only the cargo modules of the local dist dir (when there is one), and with
+   * `render` or `proxy` its server modules: a server never imports code from the origin, so runtime and inline cargo
+   * run from those, and a release the local dir lacks is not rendered (its islands mount in the browser)
    */
   origin?: string
   /**
@@ -61,6 +69,27 @@ export type MarinerNitroOptions = {
    * are read again, in ms. Default 1000 (without `origin` the files are the build's, read once)
    */
   releaseTtl?: number
+  /**
+   * `sail serve --render` (server rendering, experimental): the render endpoint, `POST /{rootBase}/_mariner/render`,
+   * for a backend's server. `true`, or `{ origin, timeout, secret }`. The secret, when not here (where it would be
+   * written into the server build), is `SAIL_RENDER_SECRET` from the server's environment, read at run time
+   */
+  render?: boolean | MarinerRenderOptions
+  /**
+   * `sail serve --proxy` (Mariner in front of the page, server rendering, experimental): the site's origin
+   * (`http://localhost:8000`), or `{ origin, mode, base, timeout, maxBody }`. The handler is mounted on every path
+   * (a `rootBase` is needed): Nitro's own routes and public files first, then Mariner's URLs under `/{rootBase}/`, and
+   * every other path the site's, its HTML pages sent on with their `ssr` islands rendered
+   */
+  proxy?: string | Omit<MarinerProxyOptions, 'fetch'>
+  /**
+   * Which `ssr` server modules go into the server build with `render` or `proxy`: `all` (default) every one the
+   * dir's live apps and kept releases name, so an override, a rollback or a promotion renders without building the
+   * server again; `live` only the live releases' and the canaries'. A release whose module is not in the build is not
+   * rendered: its islands mount in the browser. Past 10 MiB of them the build says so (`sail link --prune` keeps fewer
+   * releases)
+   */
+  serverModules?: 'all' | 'live'
 }
 
 /**
@@ -70,7 +99,12 @@ export type MarinerNitroOptions = {
 export type ScannedDist = {
   files: { path: string; size: number; etag: string; content: 'text' | 'bytes' | null }[]
   cargo: string[]
+  /** The server modules that go into the build (with `render` or `proxy`), by path, with their sizes */
+  serverModules?: { path: string; size: number }[]
 }
+
+/** How many bytes of server modules the build bundles before it says so */
+export const SERVER_MODULES_WARNING_SIZE = 10 * 1024 * 1024
 
 const TEXT = new Set(['.js', '.mjs', '.json', '.map', '.css', '.html', '.txt', '.svg'])
 
@@ -85,41 +119,68 @@ const readJsonFile = <T>(file: string): T | null => {
 
 /**
  * The server modules (`ssr`) of the dir's apps and releases, which the handler never serves: those the manifests and
- * records list, and any other `{app}/server-*.mjs` (and map) no manifest lists as a browser's file (a build's leftover)
+ * records list, and any other `{app}/server-*.mjs` (and map) no manifest lists as a browser's file (a build's leftover).
+ * `named`: the modules (no maps) the manifests and records name, `live` those of the live releases and the canaries'
+ * (`canary`: the module's options, over the dir's `canary.json`)
  */
-const serverModulesOf = (distDir: string) => {
+const serverModulesOf = (distDir: string, canary?: Record<string, CanaryConfig | null>) => {
   const serverOnly = new Set<string>()
   const listed = new Set<string>()
-  const add = (app: string, manifest: AppManifest | undefined | null) => {
+  const named = new Set<string>()
+  const live = new Set<string>()
+  const add = (app: string, manifest: AppManifest | undefined | null, isLive: boolean) => {
     if (!manifest?.files) return
     for (const file of manifest.files) listed.add(path.posix.join(app, file))
     for (const file of serverOnlyFiles(manifest)) serverOnly.add(path.posix.join(app, file))
+    const server = manifest.ssr?.server && path.posix.join(app, manifest.ssr.server)
+    if (server && SERVER_MODULE_FILE.test(server) && !server.endsWith('.map')) {
+      named.add(server)
+      if (isLive) live.add(server)
+    }
   }
   for (const app of fs.readdirSync(distDir)) {
     if (app === FILES.releasesDir) continue
-    add(app, readJsonFile<AppManifest>(path.join(distDir, app, FILES.manifest)))
+    add(app, readJsonFile<AppManifest>(path.join(distDir, app, FILES.manifest)), true)
   }
   const releases = path.join(distDir, FILES.releasesDir)
   for (const app of fs.existsSync(releases) ? fs.readdirSync(releases) : []) {
     const dir = path.join(releases, app)
     if (!fs.statSync(dir).isDirectory()) continue
+    const chosen =
+      canary && Object.hasOwn(canary, app) ? canary[app] : readJsonFile<CanaryConfig>(path.join(dir, FILES.canary))
     for (const id of fs.readdirSync(dir)) {
-      add(app, readJsonFile<ReleaseRecord>(path.join(dir, id, FILES.releaseRecord))?.manifest)
+      if (!fs.statSync(path.join(dir, id)).isDirectory()) continue
+      const record = readJsonFile<ReleaseRecord>(path.join(dir, id, FILES.releaseRecord))
+      add(app, record?.manifest, chosen?.release === id)
     }
   }
-  return (file: string) => serverOnly.has(file) || (SERVER_MODULE_FILE.test(file) && !listed.has(file))
+  return {
+    isServerOnly: (file: string) => serverOnly.has(file) || (SERVER_MODULE_FILE.test(file) && !listed.has(file)),
+    named,
+    live,
+  }
+}
+
+/** What `scanDist` reads besides the files and cargo */
+export type ScanOptions = {
+  /** The server modules to bundle (`render` or `proxy`): every one the dir names, or the live and canary releases' */
+  serverModules?: 'all' | 'live'
+  /** The module's canaries, over the dir's `canary.json` (for `live`) */
+  canary?: Record<string, CanaryConfig | null>
 }
 
 /**
  * Every file of the dist dir the handler may need: what it serves (the release records' dir aside), the
  * release records and canaries (it reads them), and every built cargo (each app's and each release's, `cargo.mjs`,
  * or `cargo.js` of an earlier build) as code; a release's is listed by its tag too (the handler checks it is there),
- * with no content. Not the apps'
- * server modules (`ssr`), which the handler never serves
+ * with no content. Not the apps' server modules (`ssr`), which the handler never serves, unless `serverModules` says
+ * which go into the build: then every one the dir names is listed by its tag (the render service checks it is there),
+ * with no content, and those bundled are in `serverModules`
  */
-export const scanDist = (distDir: string): ScannedDist => {
-  const scanned: ScannedDist = { files: [], cargo: [] }
-  const serverModule = serverModulesOf(distDir)
+export const scanDist = (distDir: string, options: ScanOptions = {}): ScannedDist => {
+  const scanned: ScannedDist = { files: [], cargo: [], ...(options.serverModules && { serverModules: [] }) }
+  const servers = serverModulesOf(distDir, options.canary)
+  const bundled = options.serverModules === 'live' ? servers.live : servers.named
   const walk = (dir: string, prefix: string) => {
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name)
@@ -130,7 +191,13 @@ export const scanDist = (distDir: string): ScannedDist => {
         continue
       }
       if (!stat.isFile() || /[?#\\]/.test(file)) continue
-      if (serverModule(file)) continue
+      if (servers.isServerOnly(file)) {
+        if (!options.serverModules || !servers.named.has(file)) continue
+        const etag = createHash('sha256').update(fs.readFileSync(full)).digest('base64url').slice(0, 8)
+        scanned.files.push({ path: file, size: stat.size, etag, content: null })
+        if (bundled.has(file)) scanned.serverModules!.push({ path: file, size: stat.size })
+        continue
+      }
       const releases = file.startsWith(`${FILES.releasesDir}/`)
       const cargo = isBuiltCargoName(name) && (releases || (prefix !== '' && !prefix.includes('/')))
       if (cargo) scanned.cargo.push(file)
@@ -170,7 +237,37 @@ export const cargoModule = (distDir: string, scanned: ScannedDist) =>
     '',
   ].join('\n')
 
-/** The options the route handler is made with (the files and the cargo come from their own modules) */
+/**
+ * The virtual module of the server modules: path → a lazy import of it (Nitro bundles each as a chunk of its own,
+ * imported on the first render of its app)
+ */
+export const serverModulesModule = (distDir: string, scanned: ScannedDist) =>
+  [
+    'export const serverModules = {',
+    ...(scanned.serverModules ?? []).map(
+      (file) => `  ${JSON.stringify(file.path)}: () => import(${JSON.stringify(path.join(distDir, file.path))}),`,
+    ),
+    '}',
+    '',
+  ].join('\n')
+
+/** The size of the server modules a scan bundles, said past `SERVER_MODULES_WARNING_SIZE`; null under it */
+export const serverModulesSizeWarning = (scanned: ScannedDist, scope: 'all' | 'live') => {
+  const modules = scanned.serverModules ?? []
+  const size = modules.reduce((total, file) => total + file.size, 0)
+  if (size <= SERVER_MODULES_WARNING_SIZE) return null
+  const mib = (size / 1024 / 1024).toFixed(1)
+  const fewer =
+    scope === 'all'
+      ? ": every kept release's. serverModules: 'live' bundles the live and canary releases' only, and sail link --prune keeps fewer releases"
+      : ''
+  return `[mariner] The server build bundles ${modules.length} server modules (${mib} MiB before compression)${fewer}. A Workers bundle is limited (3 MiB compressed on the free plan, 10 MiB on a paid one)`
+}
+
+/** Whether the server renders (`render` or `proxy`): the server modules go into the build */
+const renders = (options: MarinerNitroOptions) => !!options.render || options.proxy !== undefined
+
+/** The options the route handler is made with (the files, the cargo and the server modules come from their modules) */
 export const routeOptions = (
   options: MarinerNitroOptions,
   {
@@ -178,7 +275,7 @@ export const routeOptions = (
     node,
     cacheDefaults,
   }: { rootDir: string; node: boolean; cacheDefaults?: CacheRuleLike & Record<string, unknown> },
-): Omit<MarinerRouteOptions, 'files' | 'cargo' | 'loadPreview'> => {
+): Omit<MarinerRouteOptions, 'files' | 'cargo' | 'loadPreview' | 'serverModules' | 'loadRender' | 'loadProxy'> => {
   const preview = options.preview && node ? (options.preview === true ? {} : options.preview) : null
   const defaults = Object.fromEntries(
     (['varies', 'allowCookies', 'allowQuery', 'allowAuthorization'] as const)
@@ -203,6 +300,9 @@ export const routeOptions = (
       },
     }),
     ...(Object.keys(defaults).length > 0 && { cacheDefaults: defaults }),
+    ...(options.render && { render: options.render }),
+    ...(options.proxy !== undefined && { proxy: options.proxy }),
+    ...(renders(options) && { serverModulesScope: options.serverModules ?? 'all' }),
   }
 }
 
@@ -210,36 +310,73 @@ export const routeOptions = (
 const revalidates = (value: unknown) =>
   typeof value === 'string' && /(?:^|,)\s*no-(?:store|cache)\s*(?:,|$)/i.test(value)
 
+/** A route rule's cache options: its `cache` (an object), or `swr` (Nitro's shorthand for one); null for none */
+const cacheRuleOf = (rule: { cache?: unknown; swr?: unknown }): CacheRuleLike | null => {
+  if (rule.cache && typeof rule.cache === 'object') return rule.cache as CacheRuleLike
+  return rule.swr !== undefined && rule.swr !== false ? {} : null
+}
+
 /**
  * What the route rules over Mariner's URLs do that they should not (said when the server is built): a
  * `headers` rule's `Cache-Control` that lets a cache keep a response (h3 sets it last, over Mariner's; one
  * that revalidates, such as `private, no-cache`, is safe), a `cors` rule with Mariner's CORS on (both would
- * answer)
+ * answer). With `proxy`, over the site's paths: a `headers` rule's `Cache-Control` that lets a cache keep a page (it
+ * replaces the page's `no-store`), and a cache rule that does not key the release cookies (under it the site and the
+ * render get only what it keys: a canary's side drawn again on every page view, no override)
  */
 export const routeRuleWarnings = (
   routeRules: Record<string, unknown> | undefined,
-  { rootBase, cors }: { rootBase?: string; cors?: boolean },
+  {
+    rootBase,
+    cors,
+    proxy,
+    overrides,
+    cacheDefaults,
+  }: { rootBase?: string; cors?: boolean; proxy?: boolean; overrides?: boolean; cacheDefaults?: CacheRuleLike },
 ): string[] => {
   const base = urlBase(rootBase)
-  const covers = (pattern: string) => !base || pattern === '/**' || pattern === base || pattern.startsWith(`${base}/`)
+  const ours = (pattern: string) => pattern === base || pattern.startsWith(`${base}/`)
+  const covers = (pattern: string) => !base || pattern === '/**' || ours(pattern)
+  const coversSite = (pattern: string) => !!proxy && !!base && !ours(pattern)
   const warnings: string[] = []
   for (const [pattern, rule] of Object.entries(routeRules ?? {})) {
-    if (!covers(pattern) || !rule || typeof rule !== 'object') continue
+    if (!rule || typeof rule !== 'object') continue
     const { headers, cors: corsRule } = rule as { headers?: unknown; cors?: unknown }
-    if (
-      headers &&
+    const setsCache =
+      !!headers &&
       typeof headers === 'object' &&
       Object.entries(headers).some(([name, value]) => name.toLowerCase() === 'cache-control' && !revalidates(value))
-    ) {
+    if (covers(pattern)) {
+      if (setsCache) {
+        warnings.push(
+          `[mariner] Route rule ${pattern} sets Cache-Control: it replaces Mariner's (navigator.js and the import map revalidated on every load, per-request cargo no-store), so a release, a rollback or a canary waits for it to expire. Leave Cache-Control to Mariner (a cache rule's applies where Mariner leaves it one), or make it revalidate (private, no-cache)`,
+        )
+      }
+      if (corsRule && cors !== false) {
+        warnings.push(
+          `[mariner] Route rule ${pattern} answers CORS, and so does Mariner: set cors: false in mariner()'s options to leave it to the rule`,
+        )
+      }
+    }
+    if (!coversSite(pattern)) continue
+    if (setsCache) {
       warnings.push(
-        `[mariner] Route rule ${pattern} sets Cache-Control: it replaces Mariner's (navigator.js and the import map revalidated on every load, per-request cargo no-store), so a release, a rollback or a canary waits for it to expire. Leave Cache-Control to Mariner (a cache rule's applies where Mariner leaves it one), or make it revalidate (private, no-cache)`,
+        `[mariner] Route rule ${pattern} sets Cache-Control on the pages Mariner proxies: it replaces the page's (no-store for a page view with per-request cargo, a canary or an override), so a cache keeps one visitor's page for the others. Leave Cache-Control to the site and Mariner, or make it revalidate (private, no-cache)`,
       )
     }
-    if (corsRule && cors !== false) {
-      warnings.push(
-        `[mariner] Route rule ${pattern} answers CORS, and so does Mariner: set cors: false in mariner()'s options to leave it to the rule`,
-      )
-    }
+    const cache = cacheRuleOf(rule as { cache?: unknown; swr?: unknown })
+    if (!cache) continue
+    const key = cacheKeyOf({ ...cacheDefaults, ...cache })
+    const cookie = (name: string) => key.cookies === true || key.cookies.includes(name)
+    const missing = [
+      ...(cookie(SEED_COOKIE) ? [] : [`the ${SEED_COOKIE} cookie`]),
+      ...(overrides && !cookie(RELEASE_COOKIE) ? [`the ${RELEASE_COOKIE} cookie`] : []),
+      ...(overrides && !key.headers.includes(RELEASE_HEADER) ? [`the ${RELEASE_HEADER} header`] : []),
+    ]
+    if (missing.length === 0) continue
+    warnings.push(
+      `[mariner] Route rule ${pattern} caches the pages Mariner proxies without keying ${missing.join(', ')}: under it the site and the render get only what the rule keys, so a canary's side is drawn again on every page view${overrides ? ' and overrides never apply there' : ''}. Name ${[SEED_COOKIE, ...(overrides ? [RELEASE_COOKIE] : [])].join(' and ')} in allowCookies${overrides ? ` and ${RELEASE_HEADER} in varies` : ''}. A page whose islands Mariner renders is never stored (it is no-cache at least): the rule keeps the site's other answers`,
+    )
   }
   return warnings
 }
@@ -251,73 +388,148 @@ export const routeRuleWarnings = (
 const VIRTUAL = {
   files: '#mariner/files',
   cargo: '#mariner/cargo',
+  serverModules: '#mariner/server-modules',
   handler: '#mariner/handler',
   middleware: '#mariner/middleware',
 }
 
-/** A module of mariner-fe's own `dist/nitro/` the virtual modules import: `runtime.mjs`, `preview.mjs` */
+/**
+ * A module of mariner-fe's own `dist/nitro/` the virtual modules import: `runtime.mjs`, and lazily `preview.mjs`,
+ * `render.mjs`, `proxy.mjs`
+ */
 const nitroFile = (name: string) => path.join(marinerPackage().root, 'dist', 'nitro', `${name}.mjs`)
+
+/** The options' `proxy`, checked when the server is built (its own `TypeError` otherwise comes on the first request) */
+const checkProxy = (proxy: MarinerNitroOptions['proxy'], rootBase: string | undefined) => {
+  if (proxy === undefined) return
+  if (typeof proxy === 'object' && proxy !== null && 'fetch' in proxy) {
+    throw new TypeError('[mariner] proxy.fetch cannot go into the server build: the proxy fetches the site with fetch')
+  }
+  try {
+    proxySettings(proxy)
+  } catch (error) {
+    throw new TypeError(`[mariner] ${(error as Error).message}`, { cause: error })
+  }
+  if (!rootBase) {
+    throw new TypeError(
+      "[mariner] The proxy needs a rootBase: the paths under /{rootBase}/ are Mariner's, all others the site's",
+    )
+  }
+}
+
+/** A lazy import of one of mariner-fe's `dist/nitro/` modules, as the virtual module writes it */
+const lazy = (name: string) => `() => import(${JSON.stringify(nitroFile(name))})`
 
 /**
  * The Nitro module: `modules: [mariner({ dist: './dist', rootBase: 'cdn' })]`. Mounts Mariner's handler on
- * `/{rootBase}/**` (every path without a rootBase), with a middleware in front for CORS and the request as it
- * came in, and bundles the dist dir into the server build (read again at each build: `sail build` first)
+ * `/{rootBase}/**` (every path without a rootBase; with `proxy`, every path), with a middleware in front of
+ * `/{rootBase}/**` for CORS and the request as it came in, and bundles the dist dir into the server build (read again
+ * at each build: `sail build` first)
  */
 export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
   name: 'mariner',
   setup: (nitro: Nitro) => {
     const distDir = path.resolve(nitro.options.rootDir, options.dist ?? 'dist', options.rootBase ?? '')
-    const route = options.rootBase ? `${urlBase(options.rootBase)}/**` : '/**'
+    const base = urlBase(options.rootBase)
+    const route = options.rootBase ? `${base}/**` : '/**'
     const runtime = JSON.stringify(nitroFile('runtime'))
+    const rendering = renders(options)
+    const scope = options.serverModules ?? 'all'
+    checkProxy(options.proxy, options.rootBase)
+    if (options.serverModules !== undefined && scope !== 'all' && scope !== 'live') {
+      throw new TypeError(`[mariner] serverModules: all or live, got "${String(options.serverModules)}"`)
+    }
+    if (options.render && typeof options.render === 'object') renderOrigin(options.render.origin)
     if (options.preview && !nitro.options.node) {
       nitro.logger.warn('[mariner] preview needs a Node preset (it reads the host template from disk): left out')
     }
-    for (const warning of routeRuleWarnings(nitro.options.routeRules, options)) nitro.logger.warn(warning)
-    // Read when the server is built (a build after `sail build` takes the new files)
+    // Workers: the render scope's AsyncLocalStorage is node:async_hooks (`nodejs_compat`, which Nitro's cloudflare
+    // presets turn on unless told not to)
+    const cloudflare = (nitro.options as { cloudflare?: { nodeCompat?: boolean } }).cloudflare
+    if (rendering && String(nitro.options.preset).startsWith('cloudflare') && cloudflare?.nodeCompat === false) {
+      nitro.logger.warn(
+        "[mariner] render and proxy need Node's AsyncLocalStorage on Workers (node:async_hooks): cloudflare.nodeCompat is off, so every render fails and the islands mount in the browser. Turn it on (the nodejs_compat flag)",
+      )
+    }
+    const cacheDefaults = nitro.options.cache?.defaults as CacheRuleLike & Record<string, unknown>
+    for (const warning of routeRuleWarnings(nitro.options.routeRules, {
+      ...options,
+      proxy: options.proxy !== undefined,
+      cacheDefaults,
+    })) {
+      nitro.logger.warn(warning)
+    }
+    const scanOptions = rendering ? { serverModules: scope, ...(options.canary && { canary: options.canary }) } : {}
+    // Read when the server is built (a build after `sail build` takes the new files), once for all the virtual modules
+    let scanned: ScannedDist | undefined
     const scan = () => {
+      if (scanned) return scanned
       if (!fs.existsSync(distDir)) {
         throw new Error(`[mariner] No build at ${distDir}: run sail build first (or set dist and rootBase)`)
       }
-      return scanDist(distDir)
+      scanned = scanDist(distDir, scanOptions)
+      const warning = serverModulesSizeWarning(scanned, scope)
+      if (warning) nitro.logger.warn(warning)
+      return scanned
     }
-    // With an origin, only the cargo of the local dist dir goes in (none without one: the files are the origin's)
-    const scanCargo = (): ScannedDist => {
-      if (fs.existsSync(distDir)) return { files: [], cargo: scanDist(distDir).cargo }
+    // With an origin, only the cargo and the server modules of the local dist dir go in (none without one: the files
+    // are the origin's)
+    let scannedLocal: ScannedDist | undefined
+    const scanLocal = (): ScannedDist => {
+      if (scannedLocal) return scannedLocal
+      if (fs.existsSync(distDir)) {
+        const { cargo, serverModules } = scan()
+        return (scannedLocal = { files: [], cargo, ...(serverModules && { serverModules }) })
+      }
       nitro.logger.warn(
-        `[mariner] No build at ${distDir}: the server has no cargo modules, so runtime and inline cargo of the origin's apps are null`,
+        `[mariner] No build at ${distDir}: the server has no cargo modules, so runtime and inline cargo of the origin's apps are null${rendering ? ', and no server modules: no island is rendered' : ''}`,
       )
-      return { files: [], cargo: [] }
+      return (scannedLocal = { files: [], cargo: [], ...(rendering && { serverModules: [] }) })
     }
+    // Each build reads the dir again
+    nitro.hooks.hook('build:before', () => {
+      scanned = undefined
+      scannedLocal = undefined
+    })
+    const dir = () => (options.origin ? scanLocal() : scan())
 
-    nitro.options.virtual[VIRTUAL.files] = () =>
-      filesModule(distDir, options.origin ? { files: [], cargo: [] } : scan())
-    nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, options.origin ? scanCargo() : scan())
+    nitro.options.virtual[VIRTUAL.files] = () => filesModule(distDir, options.origin ? scanLocal() : scan())
+    nitro.options.virtual[VIRTUAL.cargo] = () => cargoModule(distDir, dir())
+    if (rendering) nitro.options.virtual[VIRTUAL.serverModules] = () => serverModulesModule(distDir, dir())
     nitro.options.virtual[VIRTUAL.handler] = () => {
-      const route = routeOptions(options, {
-        rootDir: nitro.options.rootDir,
-        node: nitro.options.node,
-        cacheDefaults: nitro.options.cache?.defaults as CacheRuleLike & Record<string, unknown>,
-      })
-      // The preview pages' module only where they run (a Node preset): no other build has it
-      const loadPreview = route.preview ? `, loadPreview: () => import(${JSON.stringify(nitroFile('preview'))})` : ''
+      const route = routeOptions(options, { rootDir: nitro.options.rootDir, node: nitro.options.node, cacheDefaults })
+      // The preview pages' module only where they run (a Node preset): no other build has it. The render service's
+      // and the proxy's only where they are asked for
+      const loads = [
+        ...(route.preview ? [`loadPreview: ${lazy('preview')}`] : []),
+        ...(rendering ? [`serverModules`, `loadRender: ${lazy('render')}`] : []),
+        ...(options.proxy !== undefined ? [`loadProxy: ${lazy('proxy')}`] : []),
+      ]
       return [
         `import { createMarinerRoute } from ${runtime}`,
         `import { files } from ${JSON.stringify(VIRTUAL.files)}`,
         `import { cargo } from ${JSON.stringify(VIRTUAL.cargo)}`,
-        `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${loadPreview} })`,
+        ...(rendering ? [`import { serverModules } from ${JSON.stringify(VIRTUAL.serverModules)}`] : []),
+        `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${loads.map((load) => `, ${load}`).join('')} })`,
         '',
       ].join('\n')
+    }
+    // The render endpoint is a backend's call: no CORS, its answers its own
+    const middleware = {
+      cors: options.cors !== false,
+      ...(options.render && { renderPath: `${base}/${MARINER_DIR}/render` }),
     }
     nitro.options.virtual[VIRTUAL.middleware] = () =>
       [
         `import { createMarinerMiddleware } from ${runtime}`,
-        `export default createMarinerMiddleware(${JSON.stringify({ cors: options.cors !== false })})`,
+        `export default createMarinerMiddleware(${JSON.stringify(middleware)})`,
         '',
       ].join('\n')
 
     nitro.options.handlers.push(
       { route, handler: VIRTUAL.middleware, middleware: true },
-      { route, handler: VIRTUAL.handler },
+      // With the proxy, every path: Mariner's under the root, the site's elsewhere (Nitro's own routes match first)
+      { route: options.proxy !== undefined ? '/**' : route, handler: VIRTUAL.handler },
     )
   },
 })

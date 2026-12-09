@@ -3,6 +3,7 @@ import { CARGO_PAGE_PARAMETER } from '../../constants/render'
 import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import type { PanelCargo, PanelCargoRun } from '../../preview/shared'
 import { type AppManifest, codeAtNavigator, createPointerSource, SERVER_MODULE_FILE } from '../build/manifest'
+import { type MarinerProxyOptions, proxySettings } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { renderOrigin } from '../render/page'
 import type { RenderService, ServerModuleLoader } from '../render/service'
@@ -155,9 +156,16 @@ export type MarinerHandlerOptions = {
   render?: boolean | MarinerRenderOptions
   /**
    * How an `ssr` app's server module (`{app}/server-[hash].mjs`) is imported, with `files` or `origin` (with `dist`:
-   * Node's `import()` of the file): the render endpoint needs it, and the preview pages render with it
+   * Node's `import()` of the file): the render endpoint and the proxy need it, and the preview pages render with it
    */
   serverModules?: ServerModuleLoader
+  /**
+   * Mariner in front of the page (`sail serve --proxy`, server rendering, experimental; off by default): every request
+   * outside `/{rootBase}/` (a `rootBase` is needed) goes to the site's server, its HTML pages come back with their
+   * `ssr` islands rendered by the render service in this process. The site's origin (`http://localhost:8000`), or
+   * its options
+   */
+  proxy?: string | MarinerProxyOptions
 }
 
 /**
@@ -178,6 +186,8 @@ export type MarinerCacheKey = {
 export type MarinerHandlerContext = {
   /** A cache in front keys this response by these (see `MarinerCacheKey`); absent: none */
   cached?: MarinerCacheKey
+  /** The client's IP address: the proxy's `X-Forwarded-For` (`toNodeListener` gives the socket's) */
+  address?: string
 }
 
 export type MarinerHandler = {
@@ -254,10 +264,14 @@ export type HandlerParts = {
   preview?: () => Promise<{ createPreviewFetch: (options: PreviewFetchOptions) => PreviewFetch }>
   /** The render service (the endpoint, the preview pages' server render): its module, loaded when first used */
   render?: () => Promise<RenderPart>
+  /** Mariner in front of the page (`proxy`): its module, loaded when first used */
+  proxy?: () => Promise<ProxyPart>
 }
 
 /** The render service's module, as the handler loads it */
 type RenderPart = typeof import('../render/handler-part')
+/** The proxy's module, as the handler loads it */
+type ProxyPart = typeof import('../proxy/handler-part')
 
 const noCargo: CargoLoader = () => Promise.reject(new Error('the handler was given files without a cargo loader'))
 
@@ -283,7 +297,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     throw new Error('[mariner] A dist dir on disk needs createMarinerHandler (mariner-fe/server): else give files')
   }
   const disk = options.files || options.origin ? null : parts.disk!(options.dist ?? 'dist', options.rootBase ?? '')
-  const files = options.origin ? originFiles(options.origin, options.cargo) : (options.files ?? disk!.files)
+  const files = options.origin
+    ? originFiles(options.origin, options.cargo, options.serverModules !== undefined)
+    : (options.files ?? disk!.files)
   const load = options.cargo ?? disk?.cargo ?? noCargo
   const root = urlBase(options.rootBase)
   const overrides = options.overrides === true
@@ -388,9 +404,22 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   }
   // A bad origin fails now, not on the first call
   if (renderOptions) renderOrigin(renderOptions.origin)
+  // Mariner in front of the page: the site's server behind every path outside the root, its pages rendered here
+  const proxy = options.proxy === undefined ? null : proxySettings(options.proxy)
+  if (proxy && !root) {
+    throw new TypeError(
+      "[mariner] The proxy needs a rootBase: the paths under /{rootBase}/ are Mariner's, all others the site's",
+    )
+  }
+  if (proxy && (!loadRender || !parts.proxy)) {
+    throw new Error('[mariner] The proxy needs createMarinerHandler (mariner-fe/server)')
+  }
+  if (proxy && !serverModules) {
+    throw new TypeError('[mariner] The proxy needs serverModules with files or origin: how to import a server module')
+  }
   let rendering: Promise<{ service: RenderService; part: RenderPart }> | undefined
   const renderService =
-    serverModules && loadRender && (renderOptions || previewOptions)
+    serverModules && loadRender && (renderOptions || previewOptions || proxy)
       ? () =>
           (rendering ??= loadRender().then((part) => ({
             part,
@@ -483,6 +512,27 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         })
       : () => Promise.resolve(new Response(null, { status: 404 }))
 
+  /** The proxy, made on first use */
+  let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
+  const proxyHandler = () =>
+    (proxying ??= parts.proxy!().then(({ createProxy }) =>
+      createProxy({
+        settings: proxy!,
+        service: async () => (await renderService!()).service,
+        ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
+        overrides,
+      }),
+    ))
+  /** The request is the site's: outside the root (an unreadable path too: the site answers it) */
+  const forSite = (request: Request) => {
+    try {
+      const pathname = decodeURIComponent(new URL(request.url).pathname)
+      return pathname !== root && !pathname.startsWith(`${root}/`)
+    } catch {
+      return true
+    }
+  }
+
   /** The request is for the render endpoint's path (any method: it answers them all, without CORS) */
   const atRenderPath = (request: Request) => {
     try {
@@ -492,8 +542,11 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     }
   }
 
-  const answer = async (request: Request, cached: MarinerCacheKey | undefined): Promise<Response> => {
+  const answer = async (request: Request, context: MarinerHandlerContext | undefined): Promise<Response> => {
     if (atRenderPath(request)) return renderEndpoint(request)
+    // The site's own paths: its server answers them (any method, no CORS of Mariner's)
+    if (proxy && forSite(request)) return (await proxyHandler())(request, context?.address)
+    const cached = context?.cached
     const head = request.method === 'HEAD'
     const headers = new Headers()
     // CORS: the origin back (with credentials) when there is one; under a cache that does not key Origin, `*`
@@ -824,7 +877,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
 
   const handler = async (request: Request, context?: MarinerHandlerContext) => {
     try {
-      return await answer(request, context?.cached)
+      return await answer(request, context)
     } catch (error) {
       console.error(`[mariner] ${request.method} ${request.url}:`, error)
       return new Response(null, { status: 500 })

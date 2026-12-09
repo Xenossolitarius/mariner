@@ -496,6 +496,25 @@ describe('createHandler', () => {
       expect(res.writeHead).toHaveBeenCalledWith(404)
       expect(render).not.toHaveBeenCalled()
     })
+
+    it("with --proxy: every path outside the root is the site's (before CORS), the root's are Mariner's", async () => {
+      const site = vi.fn(async (request: Request) => new Response(`site ${new URL(request.url).pathname}`))
+      const route = mockRoute('/cdn/app1')
+      const handler = createHandler([route], { proxy: { root: '/cdn', fetch: site } })
+      for (const url of ['/', '/shop/1?x=2', '/cdnx', '/%E0%A4%A']) {
+        const { res, mock, done, body } = nodeRes()
+        handler(nodeReq(url, 'GET'), res)
+        await done
+        expect(body(), url).toBe(`site ${url.split('?')[0]}`)
+        expect(mock.setHeader, url).not.toHaveBeenCalled()
+      }
+      expect(site).toHaveBeenCalledTimes(4)
+      const res = mockRes()
+      handler(mockReq('/cdn/app1/navigator.js'), res)
+      expect(route.vite.middlewares).toHaveBeenCalled()
+      handler(mockReq('/cdn/nothing'), mockRes())
+      expect(site).toHaveBeenCalledTimes(4)
+    })
   })
 
   describe('dev import map (importmap.js)', () => {

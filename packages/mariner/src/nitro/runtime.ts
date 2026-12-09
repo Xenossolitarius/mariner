@@ -1,3 +1,6 @@
+import { MARINER_DIR } from '../constants'
+import type { MarinerProxyOptions } from '../server/proxy/options'
+import type { ServerModule, ServerModuleLoader } from '../server/render/service'
 import type { CargoLoader, CargoModule } from '../server/serve/cargo-cache'
 import { bundledFiles, type BundledFile } from '../server/serve/files'
 import {
@@ -7,13 +10,16 @@ import {
   type MarinerHandler,
   type MarinerHandlerOptions,
   type MarinerPreviewOptions,
+  type MarinerRenderOptions,
 } from '../server/serve/handler'
 import type { CanaryConfig } from '../server/releases/types'
+import { urlBase } from '../server/utils/url'
 
 // What the Nitro module mounts, at run time: the route handler and the middleware in front of it. The module
-// (index.ts) writes virtual modules that import these with the dist dir's files and cargo bundled in. Imports
-// nothing of Nitro, h3 or Node, not even lazily: it runs on every preset, Workers included (the preview pages,
-// Node presets only, come in through `loadPreview`, which only a Node preset's virtual module gives)
+// (index.ts) writes virtual modules that import these with the dist dir's files, cargo and server modules bundled in.
+// Imports nothing of Nitro, h3 or Node, not even lazily: it runs on every preset, Workers included. What only some
+// servers need comes in through the lazy imports the virtual module gives: the preview pages (`loadPreview`, Node
+// presets only), the render service and the proxy (`loadRender`, `loadProxy`, with `render` or `proxy`)
 
 /** What Mariner reads of an h3 event (Nitro's) */
 export type NitroEventLike = {
@@ -78,6 +84,22 @@ export type MarinerRouteOptions = {
   cacheDefaults?: CacheRuleLike
   /** The preview pages' module (`dist/nitro/preview.mjs`): Node presets with `preview` only */
   loadPreview?: HandlerParts['preview']
+  /**
+   * The `ssr` apps' server modules (`{app}/server-[hash].mjs` → a lazy import of it, bundled), with `render` or
+   * `proxy`: what the render service imports. `scope`: which releases' the module bundled (said when one is missing)
+   */
+  serverModules?: Record<string, () => Promise<unknown>>
+  serverModulesScope?: 'all' | 'live'
+  /** The render endpoint (`sail serve --render`); its secret, when not here, from `renderSecretEnv` at run time */
+  render?: boolean | MarinerRenderOptions
+  /** The environment variable the render secret is read from at run time (default `SAIL_RENDER_SECRET`) */
+  renderSecretEnv?: string
+  /** Mariner in front of the page (`sail serve --proxy`): the site's origin, or the options (no `fetch`) */
+  proxy?: string | Omit<MarinerProxyOptions, 'fetch'>
+  /** The render service's module (`dist/nitro/render.mjs`), with `render` or `proxy` */
+  loadRender?: HandlerParts['render']
+  /** The proxy's module (`dist/nitro/proxy.mjs`), with `proxy` */
+  loadProxy?: HandlerParts['proxy']
 }
 
 /** The environment of the process (Node, Bun, Deno's compat, Workers with `nodejs_compat`); empty where there is none */
@@ -92,17 +114,58 @@ const bundledCargo =
   }
 
 /**
+ * A server module loader over the bundled ones: each imported once (the module system keeps it), one the build left
+ * out an error the render service reports (the islands fall back to the browser)
+ */
+export const bundledServerModules =
+  (table: Record<string, () => Promise<unknown>>, scope: 'all' | 'live' = 'all'): ServerModuleLoader =>
+  async (file) => {
+    if (!Object.hasOwn(table, file)) {
+      throw new Error(
+        scope === 'live'
+          ? `${file} is not in the server build: serverModules: 'live' bundles the live and canary releases' only (build the server again, or bundle them all)`
+          : `${file} is not in the server build (build the server again)`,
+      )
+    }
+    return (await table[file]()) as ServerModule
+  }
+
+/** Whether a request is for Mariner's own URLs (`/{rootBase}/…`): any other path is the site's, with `proxy` */
+const underRoot = (root: string, request: Request) => {
+  try {
+    const pathname = decodeURIComponent(new URL(request.url).pathname)
+    return pathname === root || pathname.startsWith(`${root}/`)
+  } catch {
+    return false
+  }
+}
+
+/** Said once per process */
+let warnedSecret = false
+
+/**
  * The route handler: Mariner's handler over the bundled dist dir, given the request as it came in (the
  * middleware kept it: a cache rule hands the handler a request narrowed to what it keys) and what the
- * matched cache rule keys. CORS is the middleware's
+ * matched cache rule keys. CORS is the middleware's. With `proxy` it answers every path: a site's path gets the
+ * request as h3 gives the handler (under a cache rule, narrowed to what the rule keys: the site and the render see
+ * only that, so what the cache stores depends on nothing else)
  */
 export const createMarinerRoute = (options: MarinerRouteOptions) => {
   let handler: MarinerHandler | undefined
+  const root = urlBase(options.rootBase)
   const handlerOptions = (): MarinerHandlerOptions => {
     const env = environment()
     const secret = options.overrideSecret ?? env[options.overrideSecretEnv ?? 'SAIL_OVERRIDE_SECRET']
     const authorization = env[options.originAuthorizationEnv ?? 'SAIL_ORIGIN_AUTHORIZATION']
     const ttl = options.releaseTtl ?? 1000
+    const render = options.render ? (options.render === true ? {} : options.render) : null
+    const renderSecret = render ? (render.secret ?? env[options.renderSecretEnv ?? 'SAIL_RENDER_SECRET']) : undefined
+    if (render && !renderSecret && !warnedSecret) {
+      warnedSecret = true
+      console.warn(
+        `[mariner] SAIL_RENDER_SECRET is not set: anyone who reaches this server can call its render endpoint (${root}/${MARINER_DIR}/render). Set it in the server's environment and send Authorization: Bearer <secret> from the backend`,
+      )
+    }
     return {
       ...(options.origin
         ? {
@@ -122,18 +185,40 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
       ...(options.canary && { canary: options.canary }),
       ...(options.releaseIndex && { releaseIndex: true }),
       ...(options.preview && { preview: options.preview }),
+      ...(options.serverModules && {
+        serverModules: bundledServerModules(options.serverModules, options.serverModulesScope),
+      }),
+      ...(render && { render: { ...render, ...(renderSecret && { secret: renderSecret }) } }),
+      ...(options.proxy !== undefined && { proxy: options.proxy }),
       cors: false,
     }
   }
+  const parts: HandlerParts = {
+    ...(options.loadPreview && { preview: options.loadPreview }),
+    ...(options.loadRender && { render: options.loadRender }),
+    ...(options.loadProxy && { proxy: options.loadProxy }),
+  }
   return (event: NitroEventLike) => {
-    handler ??= createHandler(handlerOptions(), options.loadPreview ? { preview: options.loadPreview } : {})
-    const request = event.context.marinerRequest ?? event.req
+    handler ??= createHandler(handlerOptions(), parts)
+    const ours = options.proxy === undefined || underRoot(root, event.req)
+    const request = ours ? (event.context.marinerRequest ?? event.req) : event.req
     const rule = event.context.routeRules?.cache
     const cached =
       rule && typeof rule === 'object'
         ? cacheKeyOf({ ...options.cacheDefaults, ...(rule as CacheRuleLike) })
         : undefined
-    return handler(request, cached ? { cached } : undefined)
+    // The client's address (srvx's `ip`, Node presets), the proxy's `X-Forwarded-For`
+    const address = ours ? undefined : (event.req as Request & { ip?: string }).ip
+    return handler(request, cached || address ? { ...(cached && { cached }), ...(address && { address }) } : undefined)
+  }
+}
+
+/** Whether a request's decoded path is `path` */
+const atPath = (request: Request, path: string) => {
+  try {
+    return decodeURIComponent(new URL(request.url).pathname) === path
+  } catch {
+    return false
   }
 }
 
@@ -184,12 +269,14 @@ const keepOwnHeaders = (event: NitroEventLike, headers: Headers) => {
  * The middleware in front of Mariner's routes, before any cache rule: it keeps the request as it came in
  * (for the handler), keeps Mariner's `Cache-Control` and `Vary` over what route rules would put in their
  * place, and answers CORS as `sail serve` does, on every response, cached or not (a cache rule stores no CORS
- * headers): preflights, the origin back with credentials, `Vary: Origin`
+ * headers): preflights, the origin back with credentials, `Vary: Origin`. Not the render endpoint
+ * (`renderPath`: a backend's call, no CORS, its answers its own)
  */
 export const createMarinerMiddleware =
-  ({ cors = true }: { cors?: boolean } = {}) =>
+  ({ cors = true, renderPath }: { cors?: boolean; renderPath?: string } = {}) =>
   async (event: NitroEventLike, next: () => unknown) => {
     const request = event.req
+    if (renderPath !== undefined && atPath(request, renderPath)) return next()
     event.context.marinerRequest = request
     const origin = request.headers.get('origin')
     if (cors && request.method === 'OPTIONS') {

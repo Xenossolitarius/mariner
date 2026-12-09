@@ -18,6 +18,8 @@ export {
   type MarinerPreviewOptions,
   type MarinerRenderOptions,
 } from './serve/handler'
+/** Mariner in front of the page (experimental): `createMarinerHandler({ proxy })`, `sail serve --proxy` */
+export { PROXY_MAX_BODY, PROXY_MODES, type MarinerProxyOptions, type ProxyMode } from './proxy/options'
 export { bundledFiles, type BundledFile, type MarinerFileInfo, type MarinerFiles } from './serve/files'
 export { remoteFiles, type MarinerOrigin, type RemoteFilesOptions } from './serve/remote-files'
 export type { CargoLoader, CargoModule } from './serve/cargo-cache'
@@ -65,6 +67,7 @@ export {
   type RenderIslandInput,
   type RenderIslandsInput,
   type RenderIslandsResult,
+  type RenderCallOptions,
   type RenderRequestInfo,
   type RenderStreamOptions,
   type ServerModule,

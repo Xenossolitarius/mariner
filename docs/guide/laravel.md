@@ -65,6 +65,7 @@ MARINER_BASE=/shop             # the page base of apps with routes, when the pag
 MARINER_CALLS=page             # page: one call per page view, the default; app: one per microfrontend
 MARINER_STREAM=false           # true (in any order) or in-order: streamed mode on every route with the middleware
 MARINER_STREAM_HEAD_WAIT=1     # seconds a streamed page waits for each app's stylesheet and module, the default
+MARINER_PROXY=false            # true: Mariner stands in front of the site and renders the islands (proxy mode)
 ```
 
 | Key                | From                       | Default                                                      | What it is                                                                                                  |
@@ -76,6 +77,7 @@ MARINER_STREAM_HEAD_WAIT=1     # seconds a streamed page waits for each app's st
 | `calls`            | `MARINER_CALLS`            | `page`                                                       | `page`: one call per page view; `app`: one per microfrontend ([below](#one-call-per-microfrontend))         |
 | `stream`           | `MARINER_STREAM`           | `false`                                                      | Streamed mode on every route with the middleware: `true` in any order, `in-order` ([below](#streamed-mode)) |
 | `stream_head_wait` | `MARINER_STREAM_HEAD_WAIT` | `1`                                                          | Seconds a streamed page waits for the [early head](#the-early-head) before going on                         |
+| `proxy`            | `MARINER_PROXY`            | `false`                                                      | [Proxy mode](#proxy-mode) on every request, not only those Mariner sends                                    |
 | `forward_headers`  |                            | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The page request's headers sent along ([below](#what-is-forwarded))                                         |
 | `forward_cookies`  |                            | `null`                                                       | The cookies of the forwarded `Cookie` header: `null` all of them, or a list of names                        |
 
@@ -312,6 +314,19 @@ The middleware never makes a page more cacheable than it was. The service answer
 
 A cached page stays consistent: each island's `src` pins the release that rendered it, so the browser loads the code that matches the HTML. Keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). When the `cache.headers` middleware computes an `ETag`, list it before `mariner` (`->middleware(['cache.headers:etag', 'mariner'])`): the middleware listed first runs last on the response, so the `ETag` is computed from the rendered page.
 
+## Proxy mode
+
+With [Mariner in front of the site](./proxy) (`sail serve --proxy http://laravel.internal --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the package renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the middleware and the helper change what they do:
+
+- **The middleware** makes no call and does not stream. The page keeps its `ssr` islands as Blade wrote them, and gets the cargo scripts of [`Mariner::cargo()`](#cargo-from-the-backend) before `</head>`, which Mariner takes as the page view's cargo
+- **The response** tells Mariner how to send the page, from the route's parameters and the config, unless it set them itself: `Mariner-Stream` (`buffered`, `in-order` or `any-order`) and `Mariner-Base` (`mariner:/shop`, else `MARINER_BASE`). So `->middleware('mariner:/shop,in-order')` is streamed in order behind Mariner too
+- **`Mariner::island()`** writes the island's tag with `ssr` and its fallback, after the app's cargo script when the page has none yet, for Mariner to render
+- **No seed and no `no-store`**: Mariner draws the canary seed and decides the page's `Cache-Control`
+
+`MARINER_RENDER_URL` may stay set: a request that did not come through Mariner (a health check, a test) still renders through the service.
+
+In development, `sail dev --proxy` stands in front the same way, rendering the apps from their sources ([below](#mariner-in-front-in-development)).
+
 ## In development
 
 `sail dev` answers the same endpoint ([The endpoint in `sail dev`](./server-rendering#the-endpoint-in-sail-dev)). Point the package at it while you develop: your Laravel pages then render the apps from their sources, and an edit shows on the next page load.
@@ -335,6 +350,24 @@ In the layout, load `sail dev`'s `importmap.js` before the island runtime, as an
 
 What changes against `sail dev`: each island's `src` is the app's dev `navigator.js` (no release is pinned), the answer is always `no-store` (the middleware marks the page so), and the secret is ignored, so the rest of your settings stay as they are.
 
+### Mariner in front in development
+
+`sail dev --proxy` puts the dev server in front of your Laravel app, as `sail serve --proxy` does in production ([Mariner in Front of the Site](./proxy#in-development-sail-dev-proxy)): open the dev server's port instead of Laravel's. Every path outside `/{rootBase}/` goes to Laravel with `Mariner-Proxy: 1`, so the package runs in [proxy mode](#proxy-mode) with no setting, and `sail dev` renders the islands through the apps' Vite servers, buffered or streamed as the route's `Mariner-Stream` says:
+
+```bash
+php artisan serve --port 8000
+npx sail dev --proxy http://localhost:8000 --rootBase cdn --port 3000   # open http://localhost:3000
+```
+
+The page and `sail dev`'s files are then on one origin: load the dev import map and the island runtime root-relative, under the root base. Vite's client and HMR work on the page as on a preview page.
+
+```blade
+@env('local')
+  <script src="/cdn/importmap.js"></script>
+  <script type="module" async src="/cdn/mariner-island.js"></script>
+@endenv
+```
+
 ### The package's preview page
 
 The repository has a Laravel page to try this with, no Laravel app needed: Orchestra Testbench's workbench in `integrations/laravel`. It renders the playground's `ssr` fleet (tides, logbook, buoy) through `sail dev` and gives buoy its cargo with `Mariner::cargo()`. Next to them, Harbor's `promo` is built without `ssr`: the middleware leaves its island out of every call, and the browser mounts it. To run it:
@@ -345,6 +378,15 @@ cd integrations/laravel && composer install && composer preview   # http://local
 ```
 
 `/` is buffered, `/stream` streamed in any order and `/in-order` in order; its form changes buoy's cargo, gives buoy its own `cargo.js` back, makes one call per app, or renders in the browser only. A table under the islands shows, per app, where its cargo came from: the script in the page or a request its code made, and whether its island hydrated. The page is `workbench/routes/web.php` and `workbench/resources/views/mariner-preview.blade.php`; `testbench.yaml` names `sail dev`'s URLs.
+
+To try [Mariner in front](#mariner-in-front-in-development) instead, start `sail dev` with `--proxy` and open its port:
+
+```bash
+cd integrations/laravel && composer preview                                                    # Laravel on 8090
+node packages/mariner/bin/index.mjs dev --all --proxy http://localhost:8090 --rootBase mariner --port 3200   # from the root
+```
+
+`http://localhost:3200/` is the same page with `sail dev` in front: Laravel answers each mode's page whole, with the cargo scripts and `Mariner-Stream`, and `sail dev` renders, streams and serves the scripts, which the page then loads from `/mariner/` on its own origin (`MARINER_PREVIEW_ROOT` for another root base). The page's texts say which way it runs.
 
 ## Testing your app
 

@@ -161,8 +161,11 @@ const attributesOf = (attributes: Record<string, string>) =>
  */
 export const SWAP_MARKER = '<mariner-swap hidden></mariner-swap>'
 
-/** An app's head part as the island runtime moves it into `document.head`: its template, then the marker */
-const headTemplate = (app: string, content: string) =>
+/**
+ * An app's head part as the island runtime moves it into `document.head`: its template, then the marker (Mariner in
+ * front of the page writes it before an app's first island of a part, as `inOrderMarkup` does)
+ */
+export const headTemplate = (app: string, content: string) =>
   `<template data-mariner-result="${escapeHtml(app)}">${content}</template>${SWAP_MARKER}`
 
 /**

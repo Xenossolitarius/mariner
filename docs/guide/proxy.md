@@ -1,0 +1,166 @@
+# Mariner in Front of the Site
+
+::: warning Experimental
+This is the roadmap's delivery 2 (step 7), and it may change in a minor release. Done: `sail serve --proxy`, `createMarinerHandler({ proxy })` and the Nitro module's `proxy`, buffered pages and pages streamed in order and in any order, `sail dev --proxy`, and the Laravel package's proxy mode. Not yet: caching.
+:::
+
+With the [render service](./server-rendering#the-render-service-over-http), your backend calls Mariner while it builds a page. With the proxy it does not call anything: Mariner stands in front of the site, passes every request on to it, and renders the `ssr` islands of the HTML pages that come back. The site writes island tags as it would for client-only islands, with `ssr`, and needs no helper, no secret and no second request.
+
+```bash
+sail build --all --rootBase mfe
+sail serve --rootBase mfe --proxy http://localhost:8000
+```
+
+The paths under `/mfe/` are Mariner's: it answers them as [`sail serve`](./serve-mode) does (the apps' modules, `importmap.js`, the island runtime, cargo). Every other path goes to the site at `http://localhost:8000`. The proxy needs a `--rootBase`, so that the two never share a path.
+
+Mariner renders the page in its own process, with the build's server modules, the request's URL, cookies and headers: the release choice (a canary's seed, an override with `--overrides`), the cargo, Lighthouse and Helm are those of [server rendering](./server-rendering), one page view per request. It never renders the whole document: the site keeps the page, and Mariner fills its islands.
+
+## What passes through
+
+Mariner forwards a request with its method, its body (streamed) and its headers, without the ones that belong to one connection (`Connection`, `Keep-Alive`, `Transfer-Encoding`, …) and `Host`. It adds:
+
+| Header                                  | Value                                                                                    |
+| --------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `X-Forwarded-Host`, `X-Forwarded-Proto` | The host and scheme the browser asked for, unless something in front of Mariner set them |
+| `X-Forwarded-For`                       | The client's address, after the list it came with                                        |
+| `Accept-Encoding: identity`             | Mariner reads the page, so it asks for it uncompressed                                   |
+| `Mariner-Proxy: 1`                      | The page is Mariner's to render: a backend that renders islands itself leaves them to it |
+
+Redirects are not followed: a `302` goes to the browser as the site sent it. Mariner reads only a `200` answer to a `GET` whose type is `text/html` in UTF-8 (or with no charset). Everything else passes through untouched: JSON, files, a `404` page, a `HEAD`, a `POST`'s answer. A page with no `ssr` island goes out byte for byte as it came.
+
+## What the site writes
+
+The islands are the tags of the [Islands guide](./islands), with `ssr` and their fallback:
+
+```html
+<mariner-island name="shop" ssr props='{"category":"tea"}'>
+  <p>Loading the shop…</p>
+</mariner-island>
+```
+
+- **Props**: the `props` attribute, else a direct `<script type="application/json">` child. `props-from` works in a buffered page; in a streamed one the island is left to the browser (its script may come later in the page)
+- **Left alone**: an island without `ssr`, one inside a `<template>`, one a backend rendered already (`data-mariner-rendered`) or streams itself (`stream`)
+- **Cargo**: an app's [embedded cargo script](./server-rendering#client-only-islands-and-the-embedded-script) (`<script type="application/json" data-mariner="cargo" data-app="shop">`, the first per app outside the islands) is the page view's cargo for that app, as [a call's cargo](./server-rendering#cargo-from-the-backend) is: no run, and no second script in the page
+- **The nonce**: Mariner reads it from the page's `Content-Security-Policy` header and puts it on what it adds
+
+Two response headers tell Mariner how to send the page. It reads them and removes them:
+
+| Header           | Value                                                                                                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Mariner-Stream` | `buffered`, `in-order` or `any-order` (below; `false` is `buffered`, `true` `any-order`). Another value is ignored with a warning. None: `--proxy-mode`                                    |
+| `Mariner-Base`   | The page's [Helm base](./helm) (`/shop`; empty: none): the apps' routes match the page URL's path under it. None: `--proxy-base`. The browser needs it too: `window.__MARINER__.helm.base` |
+
+## Buffered pages
+
+The default. Mariner reads the page whole (up to 4 MiB: a larger one goes out as it came), renders its islands in one call and sends the page:
+
+- Each island gets the result's attributes (its release's pinned `src`, `ssr`) and its HTML. One that could not render keeps its fallback and loses `ssr`, so it mounts in the browser; when the whole call fails, all of them do
+- The head part (each app's CSS file, its cargo script unless the page has one, its Lighthouse state) goes before `</head>`, else after `<body>`, else before the first island
+- `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. `Content-Length` and `ETag` are dropped (the body changed), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
+
+## Pages streamed in order
+
+With `Mariner-Stream: in-order` (or `--proxy-mode in-order`), the page goes out as it comes from the site, and each `ssr` island is held until its app has rendered it; what follows the island waits for it. Each island is written as [`inOrderMarkup`](./server-rendering#in-order) writes it: the app's head part before its first island, the island with its HTML, then a hidden `<mariner-swap>` that begins it before the document ends.
+
+- Renders start as each island's end tag passes, in parallel across apps: one call in flight per app, an app's later islands batched into its next call, every call with the page view's context and seed (each app's release and cargo chosen once)
+- Before the first island still waiting, Mariner writes the early head: each app's stylesheet and a `modulepreload` of its module, known before any render
+- The headers go out before the first byte: `Cache-Control: no-store, private`, `X-Accel-Buffering: no`, and the seed cookie for every visitor without one
+- An island with no `id` gets one (`mariner-1`, …); an island that could not render gets its fallback without `ssr` and its marker, and mounts in the browser
+- Load the island runtime `async` (`<script type="module" async src="/mfe/mariner-island.js">`): a module script without it runs only once the page ended
+
+A failure while streaming (the site's body breaks, or Mariner's own) sends the rest of the page as the site sent it.
+
+## Pages streamed in any order
+
+With `Mariner-Stream: any-order` (or `--proxy-mode any-order`), nothing in the page waits for a render. Each `ssr` island goes out as a [`stream` island](./islands#streamed-results-stream) with its fallback, and each app's HTML follows at the end of the body, as [`streamedMarkup`](./server-rendering#streamed-pages) writes it, once its render ends. A slow app holds only its own islands: for dashboards, pages of independent widgets, a slow app below the fold.
+
+- Each island is written as it passes, once its app's early head came (each app's stylesheet and a `modulepreload` of its module, written just before the island, known before any render); an island with no `id` gets one (`mariner-1`, …, never one the page uses)
+- Renders start as each island's end tag passes, as in order: one call in flight per app, every call with the page view's context and seed
+- The results go before the page's last `</body>`: Mariner sends the page up to there as it comes, holds that `</body>` until the site's body has ended (it cannot know earlier that it is the last), then writes each app's `<template data-mariner-result>` and `<mariner-swap>` as its render ends, and the rest of the page after the last one. A page without `</body>` gets them at its end
+- The headers are those of a page streamed in order: `no-store, private`, `X-Accel-Buffering: no`, the seed cookie
+- An app whose render fails or never comes leaves its islands as they are: the island runtime mounts them over their fallbacks when the document ends. A call that fails before its early head writes its islands with their fallbacks and without `ssr`, so they mount at once
+- Load the island runtime `async`, as in order: the results swap in while the page is still arriving
+
+## In development: `sail dev --proxy`
+
+`sail dev` stands in front of the site the same way, rendering the apps from their sources:
+
+```bash
+sail dev --rootBase mfe --proxy http://localhost:8000
+```
+
+Open the dev server's URL: every path outside `/mfe/` is the site's, and its pages' `ssr` islands render through the apps' Vite servers, buffered, in order or in any order as above. What differs from `sail serve --proxy`:
+
+- No releases: each island's `src` is the app's dev `navigator.js`; no canary, override or seed cookie
+- The CSS links point at the apps' Vite servers, marked `data-mariner-dev`: `importmap.js` removes an app's once it has mounted, so Vite's CSS HMR takes over
+- An app's cargo runs once per page view (a `page` app's sample cargo), unless the page embeds its script
+- The page and the dev server share one origin: load `/mfe/importmap.js` and `/mfe/mariner-island.js` root-relative. Vite's client connects as on a preview page, so a component's edit applies in place on the site's page
+- A page's renders may take the dev renderer's 5 s (an app's first server render takes the longest)
+
+The flags are `sail serve`'s, below (`--proxy`, `--proxy-mode`, `--proxy-base` and their variables); `--rootBase` is required. The ready lines name it: `_proxy    http://localhost:8000 outside /mfe/ (buffered)`.
+
+## Options
+
+`sail serve` (and `sail dev`, but for `--render-timeout`):
+
+| Flag                    | Variable              | Default    |                                                                                                    |
+| ----------------------- | --------------------- | ---------- | -------------------------------------------------------------------------------------------------- |
+| `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path). Needs `--rootBase`                           |
+| `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order` |
+| `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                 |
+| `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser         |
+
+`--render` may be on too: a backend can still call the render endpoint, and both share one render service. Its `--render-origin` applies to both (the islands' `src`; without it they are root-relative, on the proxy's own origin).
+
+In your own server, `createMarinerHandler` from `mariner-fe/server` takes the same as `proxy`: the origin as a string, or `MarinerProxyOptions`:
+
+```ts
+import { createMarinerHandler, toNodeListener } from 'mariner-fe/server'
+import http from 'node:http'
+
+const handler = createMarinerHandler({
+  dist: 'dist',
+  rootBase: 'mfe',
+  proxy: { origin: 'http://localhost:8000', mode: 'in-order', base: '/shop', timeout: 2000 },
+})
+http.createServer(toNodeListener(handler)).listen(3000)
+```
+
+| Option    | Default                          |                                                                                                    |
+| --------- | -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `origin`  | (required)                       | The site's origin                                                                                  |
+| `mode`    | `buffered`                       | `buffered`, `in-order` or `any-order` (`ProxyMode`), when the page's `Mariner-Stream` says nothing |
+| `base`    | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                         |
+| `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                            |
+| `maxBody` | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                           |
+| `fetch`   | the global `fetch`               | How the site is fetched (a Workers service binding's, a test's)                                    |
+
+`toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
+
+## Nitro
+
+The [Nitro module](./nitro#mariner-in-front-of-the-page) takes the same as `proxy` (all but `fetch`), and bundles the apps' server modules into the server build, so the proxy runs on any Nitro preset, Cloudflare Workers included (with `nodejs_compat`, which Nitro's presets turn on):
+
+```ts
+// nitro.config.ts
+import { defineConfig } from 'nitro'
+import { mariner } from 'mariner-fe/nitro'
+
+export default defineConfig({
+  modules: [mariner({ dist: './dist', rootBase: 'mfe', proxy: 'https://backend.internal' })],
+})
+```
+
+It mounts on every path; Nitro's route rules still apply to the site's pages, and the module warns about the two that would break them (a storable `Cache-Control`, a cache that does not key the release cookies).
+
+## Laravel
+
+The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that carries `Mariner-Proxy` (or with `MARINER_PROXY=true`), its middleware renders nothing and streams nothing. It leaves the islands' `ssr`, writes the cargo scripts of `Mariner::cargo()`, and sends `Mariner-Stream` and `Mariner-Base` from the route's parameters and its config, so a route that says `mariner:/shop,in-order` streams in order behind Mariner too, and `mariner:stream` in any order. In development, `sail dev --proxy` in front of `php artisan serve` does the same ([Mariner in front in development](./laravel#mariner-in-front-in-development)).
+
+## Limits
+
+- No rendered page or microfrontend is cached: each page view renders its islands. Caching per microfrontend is planned ([roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md))
+- WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
+- A page in another charset than UTF-8 passes through without its islands rendered
+- In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written
+- A buffered page is read whole: a page that streams on purpose should say `Mariner-Stream: in-order`

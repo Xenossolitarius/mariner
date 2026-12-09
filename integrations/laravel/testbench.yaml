@@ -1,6 +1,8 @@
 # `composer preview`: a Laravel page (Orchestra Testbench's workbench, no app of its own) rendering the playground's
-# ssr fleet through `sail dev`'s render endpoint, buoy's cargo given by Laravel with Mariner::cargo(). Start `sail dev`
-# on port 3100 first (workbench/README.md); for another port, change the two URLs below
+# ssr fleet through `sail dev`'s render endpoint, buoy's cargo given by Laravel with Mariner::cargo(). Start
+# `sail dev --all --port 3100` first; for another port, change the two URLs below. Or put Mariner in front of it:
+# `sail dev --all --proxy http://localhost:8090 --rootBase mariner --port <free>`, then open that port
+# (docs/guide/laravel.md, "The package's preview page")
 laravel: '@testbench'
 
 providers:

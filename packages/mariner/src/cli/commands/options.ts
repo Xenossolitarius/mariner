@@ -28,6 +28,12 @@ export const ENV = {
   renderOrigin: 'SAIL_RENDER_ORIGIN',
   /** `sail serve --render-timeout`: how long a call of the render service may take, in ms */
   renderTimeout: 'SAIL_RENDER_TIMEOUT',
+  /** `sail serve --proxy`, `sail dev --proxy`: the site's origin Mariner stands in front of */
+  proxy: 'SAIL_PROXY',
+  /** `--proxy-mode`: `buffered`, `in-order` or `any-order` */
+  proxyMode: 'SAIL_PROXY_MODE',
+  /** `--proxy-base`: the pages' Helm base */
+  proxyBase: 'SAIL_PROXY_BASE',
   /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
   overrideSecret: 'SAIL_OVERRIDE_SECRET',
   /** Not an option's default: the secret callers of `sail serve --render`'s endpoint send (`Authorization: Bearer`) */
@@ -211,6 +217,45 @@ export const renderOptions = (command: Command) =>
       new Option('--render-timeout <ms>', 'With --render: how long a call may take (default 3000)')
         .env(ENV.renderTimeout)
         .argParser(parseTimeout),
+    )
+
+/** `--proxy-base` (and `SAIL_PROXY_BASE`): a path from the site's root (`/shop`), its trailing slash dropped */
+export const parsePageBase = (value: string) => {
+  const base = value.trim().replace(/\/+$/, '')
+  if (base && !/^\/[^?#]*$/.test(base)) throw new InvalidArgumentError('A path from the site root, such as /shop.')
+  return base
+}
+
+/**
+ * `sail serve --proxy <origin>` and `sail dev --proxy <origin>` (server rendering, experimental): Mariner in front of
+ * the site, with `--proxy-mode` and `--proxy-base`, each with its variable (`SAIL_PROXY`, `SAIL_PROXY_MODE`,
+ * `SAIL_PROXY_BASE`)
+ */
+export const proxyOptions = (command: Command) =>
+  command
+    .addOption(
+      new Option(
+        '--proxy <origin>',
+        "Stand in front of the site at <origin>: every path outside /{rootBase}/ goes there, its pages' ssr islands rendered here (experimental; needs --rootBase)",
+      )
+        .env(ENV.proxy)
+        .argParser(parseOrigin),
+    )
+    .addOption(
+      new Option(
+        '--proxy-mode <mode>',
+        'With --proxy: how a page goes out when its Mariner-Stream header says nothing (default buffered)',
+      )
+        .env(ENV.proxyMode)
+        .choices(['buffered', 'in-order', 'any-order']),
+    )
+    .addOption(
+      new Option(
+        '--proxy-base <path>',
+        "With --proxy: the pages' Helm base when their Mariner-Base header says nothing",
+      )
+        .env(ENV.proxyBase)
+        .argParser(parsePageBase),
     )
 
 /**

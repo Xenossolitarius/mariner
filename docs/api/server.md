@@ -13,7 +13,7 @@ type MarinerHandler = {
 }
 ```
 
-It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), with `preview` the preview pages, and, with `render`, the [render endpoint](#the-render-endpoint) (`POST /{rootBase}/_mariner/render`). An `inline` app's module requested with `?mariner_cargo=page` (the [render service](#createmarinerrenderer)'s pinned `src`, on a page that embeds the app's cargo) gets `null` in place of its data, without a run, `no-store`. `_releases/` and each app's `cargo.mjs` (server code; and the `cargo.js` of a dir an earlier mariner-fe built) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise; the render endpoint `POST` only).
+It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), with `preview` the preview pages, and, with `render`, the [render endpoint](#the-render-endpoint) (`POST /{rootBase}/_mariner/render`); with `proxy`, every other path goes to the site behind it, its pages' `ssr` islands rendered ([the proxy](#the-proxy)). An `inline` app's module requested with `?mariner_cargo=page` (the [render service](#createmarinerrenderer)'s pinned `src`, on a page that embeds the app's cargo) gets `null` in place of its data, without a run, `no-store`. `_releases/` and each app's `cargo.mjs` (server code; and the `cargo.js` of a dir an earlier mariner-fe built) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise; the render endpoint `POST` only).
 
 The dir is on disk (`dist`), in files you give it (`files`), or on another server it reads over fetch (`origin`: a static host, a bucket, a CDN). With `origin` the handler runs at the edge, in front of the host the build was uploaded to; see [Releases at the edge](/guide/releases#at-the-edge).
 
@@ -43,6 +43,7 @@ type MarinerHandlerOptions = {
   releaseIndex?: boolean
   render?: boolean | MarinerRenderOptions
   serverModules?: ServerModuleLoader
+  proxy?: string | MarinerProxyOptions
 }
 ```
 
@@ -61,13 +62,15 @@ type MarinerHandlerOptions = {
 | `cors`           | (always on)               | `true`                  | Mariner's CORS: an `Origin` echoed with credentials allowed (else `*`), `Vary: Origin`, preflights answered. `false`: no CORS headers, for something in front to answer                                                                                                                            |
 | `releaseIndex`   | `--release-index`         | `false`                 | `/{rootBase}/_mariner/releases`: JSON (`no-store`) of each app's live release, canary and kept releases with their manifests' `exports`, `imports` and `types` (no cargo, no code), what [`sail check --against <url>`](/guide/check#against-what-is-deployed) reads to see them. `404` without it |
 | `render`         | `--render`                | `false`                 | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render` (experimental): `true`, or `{ origin, timeout, secret }` (`--render-origin`, `--render-timeout`, `SAIL_RENDER_SECRET`). `404` without it                                                                           |
-| `serverModules`  | (`import()` of the file)  | with `dist`, `import()` | `ServerModuleLoader`: how an `ssr` app's server module is imported, with `files` or `origin`. `render` needs it (with `dist` it is Node's `import()` of the file)                                                                                                                                  |
+| `serverModules`  | (`import()` of the file)  | with `dist`, `import()` | `ServerModuleLoader`: how an `ssr` app's server module is imported, with `files` or `origin` (never read from the origin: its `info` there is a fixed one). `render` and `proxy` need it (with `dist` it is Node's `import()` of the file)                                                         |
+| `proxy`          | `--proxy`                 | none                    | Mariner in front of the site ([below](#the-proxy), experimental): its origin, or `MarinerProxyOptions`. Needs a `rootBase`                                                                                                                                                                         |
 
 ### The context
 
 ```ts
 type MarinerHandlerContext = {
   cached?: MarinerCacheKey // a cache in front keys this response by these
+  address?: string // the client's IP address: the proxy's X-Forwarded-For (toNodeListener gives the socket's)
 }
 
 type MarinerCacheKey = {
@@ -137,7 +140,7 @@ type RemoteFilesOptions = {
 }
 ```
 
-The files of a dist dir on another server, read over fetch: what `origin` uses (`createMarinerHandler({ origin })` is `remoteFiles` with the `cargo.mjs` files left out). A file is fetched when first asked for, by everyone asking at the time in one request, and kept: the content-hashed files the handler names until `maxBytes` runs short (the least recently used go first), the others for `ttl`, then asked again with `If-None-Match` (or `If-Modified-Since`). A `404` or `410` is a missing file; a `401` or `403` too, said once (give the origin's credentials in `headers`: a function is called for each request, for a token that rotates). While the origin cannot be reached, or answers `5xx`, the copy it has is used; without one the request fails.
+The files of a dist dir on another server, read over fetch: what `origin` uses (`createMarinerHandler({ origin })` is `remoteFiles` with the `cargo.mjs` files and the server modules left out: never code from the origin). A file is fetched when first asked for, by everyone asking at the time in one request, and kept: the content-hashed files the handler names until `maxBytes` runs short (the least recently used go first), the others for `ttl`, then asked again with `If-None-Match` (or `If-Modified-Since`). A `404` or `410` is a missing file; a `401` or `403` too, said once (give the origin's credentials in `headers`: a function is called for each request, for a token that rotates). While the origin cannot be reached, or answers `5xx`, the copy it has is used; without one the request fails.
 
 A static host lists no directories, so `list` reads what the dir says of itself: the apps of `_releases/mariner-releases.json`, of the import maps and of `apps`, their releases and the shared packages' from the index, and the island runtime from `mariner-island.json`. A dir built with `--no-release` and without a map needs `apps`.
 
@@ -235,7 +238,7 @@ The render service in your server's process: one call per page view renders its 
 function createMarinerRenderer(options?: MarinerRendererOptions): MarinerRenderer
 
 type MarinerRenderer = {
-  renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
+  renderIslands: (input: RenderIslandsInput, options?: RenderCallOptions) => Promise<RenderIslandsResult>
   renderIslandsStream: (
     input: RenderIslandsInput,
     options?: { signal?: AbortSignal },
@@ -271,6 +274,12 @@ type RenderIslandsInput = {
   nonce?: string // the page's CSP nonce, on the head part's tags
   base?: string // the page's Helm base ('/shop'; '' or none: no base): the routes match request.url's path under it
   cargo?: Record<string, unknown> // app → its cargo for the page view, from the backend (JSON only): in place of a run
+  embedded?: string[] // the apps whose cargo script the page has already: their head part leaves it out
+}
+
+type RenderCallOptions = {
+  signal?: AbortSignal // aborts the call's renders (the islands not rendered keep their fallbacks)
+  timeout?: number // ms, in place of the renderer's for this call
 }
 
 type RenderIslandsResult = {
@@ -359,7 +368,7 @@ An app's cargo as the script its browser code reads first (experimental): what t
 ## The render endpoint
 
 ::: warning Experimental
-Server rendering is experimental: the endpoint and its JSON may change in a minor release. The [Nitro module](/guide/nitro) does not answer it yet.
+Server rendering is experimental: the endpoint and its JSON may change in a minor release. The [Nitro module](/guide/nitro#the-render-endpoint) answers it too (`render`), with the server modules in its server build.
 :::
 
 `createMarinerRenderer` over HTTP, for a backend in any language: with `render` (`sail serve --render`), the handler answers `POST /{rootBase}/_mariner/render`. One call per page view (or one per island, [with the context](../guide/server-rendering#one-call-per-island-the-context), or one per microfrontend in parallel, [with the seed](../guide/server-rendering#one-call-per-microfrontend)); the release choice, the dir's state and the cargo modules are the handler's own (each `cargo.mjs` imported once for both), and an island's pinned `src` runs no second cargo in the browser. See [The render service over HTTP](../guide/server-rendering#the-render-service-over-http).
@@ -400,6 +409,35 @@ With `Accept: application/x-ndjson` the answer is the call streamed (experimenta
 A problem is `{ "error": "…" }` (JSON, `no-store`). The secret is compared in constant time (hashes of both); without one, whoever reaches the server may call the endpoint (`sail serve --render` warns): keep it on a private network, or set `SAIL_RENDER_SECRET`. The endpoint sends no CORS headers (no browser page calls it) and is checked before everything else, so no app named `_mariner` can shadow it. `RENDER_MAX_ISLANDS` and `RENDER_MAX_BODY` are exported.
 
 `sail dev` answers the same path with the same JSON, checks and status codes (no `404`: it always answers, whatever `--no-ssr` says; no `401`: it has no secret), rendering the apps' sources through their Vite dev servers: each island's `src` the app's dev `navigator.js`, no `release`, the head's CSS links marked `data-mariner-dev` (the dev `importmap.js` removes them once the app mounted), `context` carrying the cargo values, a call's `cargo` by each app's `cargo.mode` in its `mariner.config` (a `page` app given none: the context's, else a run of its sample `cargo.ts`, else `null`), `no-store` and no cookies. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
+
+## The proxy
+
+::: warning Experimental
+Mariner in front of the site is experimental: its options and headers may change in a minor release. The [Nitro module](/guide/nitro#mariner-in-front-of-the-page) takes it too (`proxy`).
+:::
+
+With `proxy`, every request outside `/{rootBase}/` goes to the site (any method; before CORS: the site's answers are its own), and a `200` HTML page that comes back has its `<mariner-island … ssr>` islands rendered by the render service in the handler's process, with the original request's URL, cookies and headers. See [Mariner in Front of the Site](/guide/proxy).
+
+```ts
+type MarinerProxyOptions = {
+  origin: string // the site's origin, http(s), no path
+  mode?: ProxyMode // 'buffered' (default), 'in-order' or 'any-order', when the page's Mariner-Stream header says nothing
+  base?: string // the pages' Helm base, when their Mariner-Base header says nothing
+  timeout?: number // ms a page's renders may take (default: the render option's, else 3000)
+  maxBody?: number // the largest page a buffered render reads (default PROXY_MAX_BODY, 4 MiB)
+  fetch?: (request: Request) => Promise<Response> // how the site is fetched (default: the global fetch)
+}
+```
+
+A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes and `PROXY_MAX_BODY` is the default limit; both are exported.
+
+| The site's page                                   | What Mariner does                                                                                                                                                                        |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not a `200` `text/html` (UTF-8) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                         |
+| No `ssr` island                                   | Its bytes as they came                                                                                                                                                                   |
+| Buffered                                          | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; no `Content-Length` or `ETag`; `Cookie` in `Vary`; the render's cookies after the site's             |
+| `Mariner-Stream: in-order`                        | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor |
+| `Mariner-Stream: any-order`                       | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers     |
 
 ## Constants
 

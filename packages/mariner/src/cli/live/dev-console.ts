@@ -64,6 +64,17 @@ export type DevConsoleActions = {
 
 const elapsed = (started: number) => Math.round(performance.now() - started)
 
+/** The ready box of a running dev server: its URL, apps, shared packages, previews, render endpoint and proxy */
+const devReady = (server: DevServer) =>
+  DEV_READY(
+    server.url,
+    server.apps,
+    server.sharedPackages(),
+    server.previewUrl,
+    server.renderUrl,
+    server.proxy && { ...server.proxy, root: new URL(server.indexUrl).pathname.replace(/\/$/, '') },
+  )
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** The actions of the keys, on a running dev server */
@@ -89,7 +100,7 @@ export const devConsoleActions = (server: DevServer, options: DevConsoleOptions)
     },
 
     urls: () => {
-      print(DEV_READY(server.url, server.apps, server.sharedPackages(), server.previewUrl, server.renderUrl))
+      print(devReady(server))
       if (interactive) print(SHORTCUTS_HINT)
     },
 

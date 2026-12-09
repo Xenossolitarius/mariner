@@ -3,7 +3,8 @@
  * temp dir) with seven apps built with `ssr: true`: `vue-shop` (Vue, runtime cargo counting its runs, an image, scoped
  * CSS, a counter), `react-app` (React, inline cargo counting its runs, Suspense, useId, CSS, a counter; it renders
  * `browser` where the server renders `server` on a page whose query names `mismatch`), `plain-ssr` (no framework: its
- * own `render` with `escapeHtml` and `hydrate`, runtime cargo counting its runs, CSS, a counter), `vue-broken` (Vue,
+ * own `render` with `escapeHtml` and `hydrate`, runtime cargo counting its runs, CSS, a counter, a `delay` prop holding
+ * its render), `vue-broken` (Vue,
  * throws on the server), `canary-app` (React, runtime cargo: built as release v1, then v2 with another text, code and cargo, a 50%
  * canary), `page-ssr` and `build-ssr` (no framework, the cargo's `user` in a paragraph, its browser reading marked: cargo
  * mode page with a sample `cargo.js` counting its runs, which builds leave out; build cargo), and three routed apps (Helm on the server, step 5): `vue-routes` (Vue, vue-router on `createHelmHistory()` at
@@ -247,7 +248,11 @@ export const navigator = defineNavigator({
     app.update(props)
     return app
   },
-  render: async (props = {}) => ({ html: html(props) }),
+  render: async (props = {}) => {
+    // A slow microfrontend on purpose (proxy.e2e.ts, a page in any order): its result comes after the others'
+    if (props.delay) await new Promise((resolve) => setTimeout(resolve, props.delay))
+    return { html: html(props) }
+  },
   hydrate: (target) => attach(resolveTarget(target)),
 })
 `,

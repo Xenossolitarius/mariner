@@ -11,6 +11,13 @@ export const SEED_COOKIE = 'mariner_seed'
 export const SEED_MAX_AGE = 30 * 24 * 60 * 60
 
 /**
+ * The canary seed's cookie for a page (server rendering: the render service's, Mariner in front of the page): `Path=/`,
+ * so every page of the site sends it, `Secure` over https
+ */
+export const pageSeedCookie = (seed: string, secure: boolean) =>
+  `${SEED_COOKIE}=${seed}; Max-Age=${SEED_MAX_AGE}; Path=/; SameSite=Lax; HttpOnly${secure ? '; Secure' : ''}`
+
+/**
  * A list of releases (`app1@pr-123, app2@v1.4.0`: the header, the cookie, `?mariner=`): app → id, or
  * `current` to drop one. `accept` reads each value (default: a release id or `current`; with a secret, a
  * signed value, see `signing.ts`); items it refuses, and items that are not `app@value`, are left out

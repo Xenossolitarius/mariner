@@ -5,6 +5,7 @@ import { createStateCache, loadServeState, servedCargoFiles } from '../serve/sta
 import type { CanaryConfig } from '../releases/types'
 import {
   createRenderService,
+  type RenderCallOptions,
   type RenderIslandsInput,
   type RenderIslandsResult,
   type RenderStreamOptions,
@@ -55,9 +56,10 @@ export type MarinerRenderer = {
   /**
    * Renders one page view's islands: their HTML and attributes, the head part, a `context` for the next call of the
    * same page view, the page's `Cache-Control` and the cookies to set. Never rejects for what an app does (an
-   * island that could not render says why and keeps its fallback); a bad input throws a `TypeError`
+   * island that could not render says why and keeps its fallback); a bad input throws a `TypeError`. `options.signal`
+   * ends its renders, `options.timeout` (ms) replaces the renderer's
    */
-  renderIslands: (input: RenderIslandsInput) => Promise<RenderIslandsResult>
+  renderIslands: (input: RenderIslandsInput, options?: RenderCallOptions) => Promise<RenderIslandsResult>
   /**
    * The same call streamed (a streamed page, experimental): first `{ type: 'start', head }` (each app's stylesheets
    * and pinned module preloaded, before any render: for the page's `<head>`), then each app's part as it finishes,

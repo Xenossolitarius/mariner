@@ -74,7 +74,8 @@ export default defineBuildConfig({
     // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
-    // preview pages, `dist/nitro/preview.mjs` into the server build (entries, so they keep those names)
+    // preview pages, `dist/nitro/preview.mjs` into the server build, and with `render` or `proxy`
+    // `dist/nitro/render.mjs` and `dist/nitro/proxy.mjs`, lazily (entries, so they keep those names)
     {
       type: 'bundle',
       input: [
@@ -99,6 +100,8 @@ export default defineBuildConfig({
         'src/nitro/index.ts',
         'src/nitro/runtime.ts',
         'src/nitro/preview.ts',
+        'src/nitro/render.ts',
+        'src/nitro/proxy.ts',
       ],
       dts: true,
       license: { gzip: false },

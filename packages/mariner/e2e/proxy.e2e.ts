@@ -1,0 +1,270 @@
+import type { Page } from '@playwright/test'
+import { PROXY_E2E, SSR_E2E } from './ssr-workspace'
+import { test, expect } from './setup'
+
+// Mariner in front of the page (server rendering, experimental) in Chromium: the built CLI's `sail serve --proxy`
+// (e2e/proxy-entry.ts, port 4911) over the ssr project's build, in front of a Laravel-like site (port 4912) whose pages
+// hold `<mariner-island … ssr>` tags with their fallbacks. Mariner renders them in the page as it passes: buffered, or
+// streamed in order or in any order when the site's `Mariner-Stream` header says so, at the base its `Mariner-Base`
+// header gives; what is not a 200 HTML page passes through untouched
+
+const SITE = `http://localhost:${PROXY_E2E.proxy}`
+const ROOT = `/${SSR_E2E.rootBase}`
+
+type Recorded = {
+  type: string
+  island: string | null
+  phase?: string
+  info?: string
+  hydrated?: boolean
+  message: string
+  at: number
+}
+
+test.beforeAll(async ({ request }) => {
+  const response = await request.get(`${SITE}/data.json`)
+  if (!response.ok()) throw new Error(`${SITE} is not served: build mariner-fe (pnpm build in packages/mariner)`)
+})
+
+/** The events the page recorded (mariner:error, mariner-island:error, mariner-island:mount), each with its time */
+const events = (page: Page) => page.evaluate(() => (window as unknown as { events: Recorded[] }).events)
+
+/** Waits for these islands' mount events; the events */
+const mounted = async (page: Page, ids: string[]) => {
+  await expect
+    .poll(
+      async () =>
+        (await events(page))
+          .filter((event) => event.type === 'mariner-island:mount')
+          .map((event) => event.island ?? '')
+          .sort(),
+      { timeout: 15000 },
+    )
+    .toEqual([...ids].sort())
+  return events(page)
+}
+
+/** The page's requests whose path ends with `suffix` */
+const requestsEnding = (page: Page, suffix: string) => {
+  const urls: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith(suffix)) urls.push(request.url())
+  })
+  return urls
+}
+
+test('renders the islands of a page as it passes: hydrated with no error, the CSS linked, the cargo embedded once', async ({
+  page,
+}) => {
+  const cargoData = requestsEnding(page, '/cargo-data.js')
+  const response = (await page.goto(`${SITE}/`))!
+  expect(response.status()).toBe(200)
+  // allHeaders(): headers() leaves the cookies out
+  const headers = await response.allHeaders()
+  // The strictest of the site's and the render's (vue-shop's cargo runs per request); the site's cookie kept
+  expect(headers['cache-control']).toBe('no-store, private')
+  expect(headers['set-cookie']).toContain('site_session=abc')
+  expect(headers.etag).toBeUndefined()
+  expect(headers['content-length']).toBeUndefined()
+
+  const recorded = await mounted(page, ['react', 'shop'])
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(recorded.every((event) => event.hydrated === true)).toBe(true)
+
+  // In place, around the site's own markup; each island pinned to its release from Mariner's root
+  await expect(page.locator('#shop .greeting')).toHaveText('runtime cargo Ada')
+  await expect(page.locator('#react label')).toContainText('Hello inline cargo')
+  await expect(page.locator('main > #between')).toHaveText('the site')
+  expect(await page.locator('#shop').getAttribute('src')).toMatch(
+    new RegExp(`^${ROOT}/vue-shop/navigator-[\\w-]+\\.js$`),
+  )
+  expect(await page.locator('.fallback').count()).toBe(0)
+
+  // The head part before </head>: the CSS file (no injected style) and one cargo script per app
+  await expect(page.locator('head link[data-mariner-css="vue-shop"]')).toHaveCount(1)
+  await expect(page.locator('#shop .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await expect(page.locator('script[data-mariner="cargo"][data-app="vue-shop"]')).toHaveCount(1)
+  expect(cargoData).toEqual([])
+
+  // Interactive
+  await page.locator('#shop button').click()
+  await expect(page.locator('#shop button')).toHaveText('clicked 1')
+})
+
+test("the page's cargo scripts are the call's cargo: no run, no second script", async ({ page }) => {
+  const cargoData = requestsEnding(page, '/cargo-data.js')
+  await page.goto(`${SITE}/page-cargo`)
+  const recorded = await mounted(page, ['shop', 'who'])
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+
+  // Rendered with it on the server, read by the browser from the same script
+  await expect(page.locator('#who .who')).toHaveText('Ada <the backend>')
+  await expect(page.locator('#who .who')).toHaveAttribute('data-browser', 'Ada <the backend>')
+  await expect(page.locator('#shop .greeting')).toHaveText('cargo from the page Ada')
+  await expect(page.locator('#shop .run')).toHaveText('run 0')
+  for (const app of ['page-ssr', 'vue-shop']) {
+    await expect(page.locator(`script[data-mariner="cargo"][data-app="${app}"]`)).toHaveCount(1)
+  }
+  expect(cargoData).toEqual([])
+})
+
+test('an island whose render fails keeps its fallback without ssr and mounts in the browser', async ({ page }) => {
+  await page.goto(`${SITE}/broken`)
+  const recorded = await mounted(page, ['broken', 'react', 'shop'])
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(recorded.find((event) => event.island === 'broken')?.hydrated).toBeFalsy()
+  expect(recorded.filter((event) => event.island !== 'broken').every((event) => event.hydrated)).toBe(true)
+  await expect(page.locator('#broken')).not.toHaveAttribute('ssr')
+  await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
+})
+
+test('a new visitor gets the seed cookie after the site’s own; a returning one keeps theirs', async ({ page }) => {
+  const first = (await page.goto(`${SITE}/canary`))!
+  const cookies = (await first.headersArray()).filter(({ name }) => name.toLowerCase() === 'set-cookie')
+  expect(cookies.map(({ value }) => value.split('=')[0])).toEqual(['site_session', 'mariner_seed'])
+  expect(cookies[1]!.value).toMatch(/; Path=\/; SameSite=Lax; HttpOnly$/)
+  await mounted(page, ['canary'])
+
+  const again = (await page.reload())!
+  const seeds = (await again.headersArray()).filter(
+    ({ name, value }) => name.toLowerCase() === 'set-cookie' && value.startsWith('mariner_seed='),
+  )
+  expect(seeds).toEqual([])
+})
+
+test('Mariner-Stream: in-order streams the page: each island in place once rendered, hydrated before the page ends', async ({
+  page,
+  context,
+}) => {
+  await context.clearCookies()
+  const response = (await page.goto(`${SITE}/stream`, { waitUntil: 'commit' }))!
+  const headers = await response.allHeaders()
+  expect(headers['cache-control']).toBe('no-store, private')
+  expect(headers['x-accel-buffering']).toBe('no')
+  expect(headers['mariner-stream']).toBeUndefined()
+  expect(headers['set-cookie']).toMatch(/^mariner_seed=/)
+
+  const recorded = await mounted(page, ['broken', 'react', 'shop'])
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  const domReady = await page.evaluate(() => (window as unknown as { domReady: number }).domReady)
+  // The site held the rest of its page 1.2 s: vue-shop hydrated at its marker long before
+  const shop = recorded.find((event) => event.island === 'shop')!
+  expect(shop.hydrated).toBe(true)
+  expect(shop.at).toBeLessThan(domReady - 500)
+  expect(recorded.find((event) => event.island === 'react')?.hydrated).toBe(true)
+
+  // The failed island: its fallback, no ssr, mounted in the browser at its marker
+  expect(recorded.find((event) => event.island === 'broken')?.hydrated).toBeFalsy()
+  await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
+  // Every marker gone, the site's markup in its order. The early head (each app's stylesheet and module) is in the
+  // body, before the island still waiting when it came: the page's </head> went out before any island was read
+  await expect(page.locator('mariner-swap')).toHaveCount(0)
+  const children = await page
+    .locator('main > *')
+    .evaluateAll((nodes) => nodes.map((node) => node.id || `${node.tagName.toLowerCase()} ${node.getAttribute('rel')}`))
+  expect(children.filter((child) => !child.startsWith('link '))).toEqual(['shop', 'held', 'broken', 'react'])
+  expect(children.slice(0, 3)).toEqual(['link stylesheet', 'link modulepreload', 'shop'])
+  expect(children.filter((child) => child.startsWith('link ')).sort()).toEqual([
+    'link modulepreload',
+    'link modulepreload',
+    'link modulepreload',
+    'link stylesheet',
+    'link stylesheet',
+  ])
+  await expect(page.locator('#shop .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+})
+
+test('Mariner-Stream: any-order sends every island at once, each result before </body> as its render ends', async ({
+  page,
+  context,
+}) => {
+  await context.clearCookies()
+  const response = (await page.goto(`${SITE}/any`, { waitUntil: 'commit' }))!
+  const headers = await response.allHeaders()
+  expect(headers['cache-control']).toBe('no-store, private')
+  expect(headers['x-accel-buffering']).toBe('no')
+  expect(headers['mariner-stream']).toBeUndefined()
+  expect(headers['set-cookie']).toMatch(/^mariner_seed=/)
+
+  const recorded = await mounted(page, ['react', 'shop', 'slow'])
+  // Hydrated, no error or mismatch
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  for (const event of recorded) expect(event.hydrated, event.island!).toBe(true)
+  const { arrived, colors } = await page.evaluate(() => {
+    const own = window as unknown as {
+      arrived: Record<string, { at: number; stream: boolean }>
+      colors: Record<string, string>
+    }
+    return { arrived: own.arrived, colors: own.colors }
+  })
+  // Each island came at once, waiting with its fallback; the site's tail 800 ms later
+  for (const id of ['slow', 'shop', 'react']) expect(arrived[id]?.stream, id).toBe(true)
+  expect(arrived.tail!.at - arrived.slow!.at).toBeGreaterThan(500)
+  // The fast apps' results once the site's page ended (never mid-page); the slow one's later
+  const at = (id: string) => recorded.find((event) => event.island === id)!.at
+  expect(at('shop')).toBeGreaterThan(arrived.tail!.at)
+  expect(at('slow')).toBeGreaterThan(at('shop') + 300)
+  // Styled when its HTML came: the early head (stylesheet and module) went before each island
+  expect(colors).toEqual({ shop: 'rgb(1, 2, 3)', react: 'rgb(4, 5, 6)', slow: 'rgb(7, 8, 9)' })
+  await expect(page.locator('#slow h2')).toHaveText('Slow')
+  // Every result and marker gone; the islands where the site put them (a table cell, a list item)
+  await expect(page.locator('mariner-swap')).toHaveCount(0)
+  await expect(page.locator('template[data-mariner-result]')).toHaveCount(0)
+  await expect(page.locator('td > mariner-island#shop .shop')).toHaveCount(1)
+  await expect(page.locator('li > mariner-island#react')).toHaveCount(1)
+  await expect(page.locator('mariner-island[stream]')).toHaveCount(0)
+  await expect(page.locator('#tail')).toHaveText('tail')
+  // Interactive
+  await page.locator('#slow button').click()
+  await expect(page.locator('#slow button')).toHaveText('count 1')
+})
+
+test("Mariner-Base gives the page base: a routed app rendered at its route, Helm's base in the browser", async ({
+  page,
+}) => {
+  const response = (await page.goto(`${SITE}/routed/item/1`))!
+  expect(response.headers()['mariner-base']).toBeUndefined()
+  const recorded = await mounted(page, ['routes'])
+  expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await expect(page.locator('#routes .item-id')).toHaveText('item 1')
+  await expect(page.locator('#routes .stock')).toHaveText('stock 3')
+})
+
+test('what is not a 200 HTML page passes through untouched: JSON, a redirect, a 404, a POST with its body', async ({
+  request,
+}) => {
+  const json = await request.get(`${SITE}/data.json`)
+  expect(json.headers()['content-type']).toBe('application/json')
+  expect(json.headers().etag).toBe('"data-1"')
+  expect(await json.json()).toEqual({ island: '<mariner-island name="vue-shop" ssr></mariner-island>' })
+
+  const redirect = await request.get(`${SITE}/old`, { maxRedirects: 0 })
+  expect(redirect.status()).toBe(302)
+  expect(redirect.headers().location).toBe('/')
+
+  const missing = await request.get(`${SITE}/missing`)
+  expect(missing.status()).toBe(404)
+  expect(await missing.text()).toContain(
+    '<mariner-island name="vue-shop" id="shop" ssr><p class="fallback">loading vue-shop</p></mariner-island>',
+  )
+
+  const echo = await request.post(`${SITE}/echo?x=1`, { data: 'a body', headers: { 'Content-Type': 'text/plain' } })
+  const { method, body, headers } = (await echo.json()) as {
+    method: string
+    body: string
+    headers: Record<string, string>
+  }
+  expect({ method, body }).toEqual({ method: 'POST', body: 'a body' })
+  expect(headers).toMatchObject({
+    'mariner-proxy': '1',
+    'x-forwarded-host': `localhost:${PROXY_E2E.proxy}`,
+    'x-forwarded-proto': 'http',
+    'accept-encoding': 'identity',
+    'content-type': 'text/plain',
+  })
+  expect(headers['x-forwarded-for']).toMatch(/\S/)
+
+  // Mariner's own root is Mariner's
+  const runtime = await request.get(`${SITE}${ROOT}/mariner-island.js`)
+  expect(runtime.headers()['content-type']).toContain('javascript')
+})

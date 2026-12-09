@@ -17,6 +17,7 @@ import {
   parseTimeout,
   portOption,
   publicUrlOption,
+  proxyOptions,
   renderOptions,
   SECRET_ENV,
   selectionOptions,
@@ -204,6 +205,46 @@ describe('sail serve --render (server rendering, experimental)', () => {
   it('keeps the secrets apart: read by the commands, never an option default', () => {
     expect(ENV.renderSecret).toBe('SAIL_RENDER_SECRET')
     expect(SECRET_ENV).toEqual(['SAIL_OVERRIDE_SECRET', 'SAIL_RENDER_SECRET'])
+  })
+})
+
+describe('sail serve --proxy (server rendering, experimental)', () => {
+  const parseProxy = async (argv: string[]) => {
+    const command = new Command('serve')
+      .action(() => {})
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+    proxyOptions(command)
+    await command.parseAsync(argv, { from: 'user' })
+    return command.opts()
+  }
+
+  it('is off by default; --proxy takes an origin, --proxy-mode a mode, --proxy-base a path', async () => {
+    expect(await parseProxy([])).toEqual({})
+    expect(
+      await parseProxy(['--proxy', 'http://localhost:8000/', '--proxy-mode', 'in-order', '--proxy-base', '/shop/']),
+    ).toEqual({ proxy: 'http://localhost:8000', proxyMode: 'in-order', proxyBase: '/shop' })
+    expect((await parseProxy(['--proxy-base', '/'])).proxyBase).toBe('')
+    await expect(parseProxy(['--proxy', 'http://localhost:8000/site'])).rejects.toThrow()
+    expect((await parseProxy(['--proxy-mode', 'any-order'])).proxyMode).toBe('any-order')
+    await expect(parseProxy(['--proxy-mode', 'sideways'])).rejects.toThrow()
+    await expect(parseProxy(['--proxy-base', 'shop'])).rejects.toThrow('A path from the site root')
+    await expect(parseProxy(['--proxy-base', '/shop?x=1'])).rejects.toThrow()
+  })
+
+  it('takes each from its variable: SAIL_PROXY, SAIL_PROXY_MODE, SAIL_PROXY_BASE', async () => {
+    Object.assign(process.env, {
+      SAIL_PROXY: 'https://www.example.com',
+      SAIL_PROXY_MODE: 'in-order',
+      SAIL_PROXY_BASE: '/docs',
+    })
+    expect(await parseProxy([])).toEqual({
+      proxy: 'https://www.example.com',
+      proxyMode: 'in-order',
+      proxyBase: '/docs',
+    })
+    process.env.SAIL_PROXY_MODE = 'streamed'
+    await expect(parseProxy([])).rejects.toThrow()
   })
 })
 

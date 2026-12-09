@@ -5,7 +5,7 @@ import type { AnyProps, RenderContext, RenderResult } from '../../navigator/type
 import type { AppManifest } from '../build/manifest'
 import { pageRoutesOf } from '../helm/tables'
 import { pageBeaconsOf } from '../lighthouse/page-beacons'
-import { RELEASE_HEADER, SEED_COOKIE, SEED_MAX_AGE } from '../releases/choice'
+import { pageSeedCookie, RELEASE_HEADER } from '../releases/choice'
 import { requestChoice } from '../releases/request-choice'
 import { plainRelease, signedRelease } from '../releases/signing'
 import type { ReleaseRecord } from '../releases/types'
@@ -185,10 +185,16 @@ type AppPart = {
  * then leave their stylesheets out) and each app's part as it finishes (`onApp`); a signal that ends its renders (a
  * client gone)
  */
-type CallOptions = { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void; signal?: AbortSignal }
+/**
+ * A call's options: `signal` cancels the renders still running (the client went away), `timeout` (ms) is the call's in
+ * place of the service's
+ */
+export type RenderCallOptions = { signal?: AbortSignal; timeout?: number }
+
+type CallOptions = RenderCallOptions & { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void }
 
 /** `renderIslandsStream`'s options: `signal` cancels the renders still running (the client went away) */
-export type RenderStreamOptions = { signal?: AbortSignal }
+export type RenderStreamOptions = RenderCallOptions
 
 /**
  * The render service over a dist dir (`files`, read through the serve handler's state): `renderIslands` renders one
@@ -289,7 +295,8 @@ export const createRenderService = (options: RenderServiceOptions) => {
     let varies = previous?.varies === true
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error(RENDER_TIMED_OUT(timeout))), timeout)
+    const limit = call.timeout ?? timeout
+    const timer = setTimeout(() => controller.abort(new Error(RENDER_TIMED_OUT(limit))), limit)
     // The caller's signal (a streamed call's client gone) ends the renders as the timeout does
     const cancel = () => controller.abort(call.signal!.reason)
     if (call.signal?.aborted) cancel()
@@ -393,6 +400,8 @@ export const createRenderService = (options: RenderServiceOptions) => {
       input.islands.forEach((island, index) => positions.set(island.app, [...(positions.get(island.app) ?? []), index]))
       const apps = [...positions.keys()]
       const nonce = input.nonce ?? ''
+      // The apps whose cargo script the page has: their head part leaves it out
+      const embedded = new Set(input.embedded)
       // Every app's plan at once, started outside the page view's scope: a server module's first evaluation (its
       // module-scope code) never runs inside a page view
       const choices = new Map(apps.map((app) => [app, choose(app)]))
@@ -496,7 +505,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const head: string[] = []
         if (one.ok && !one.given) {
           if (!onStart) head.push(...stylesheets(one.app, one.manifest))
-          if (one.perRequest) head.push(embeddedCargo(one.app, one.cargo, nonce))
+          if (one.perRequest && !embedded.has(one.app)) head.push(embeddedCargo(one.app, one.cargo, nonce))
         }
         const lighthouse = lighthouseParts(pageState(scope, [app]), [app], nonce)
         head.push(...lighthouse.head)
@@ -570,11 +579,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
         context: encodeContext(context),
         // A loader ran: the page is this request's
         cacheControl: perRequest || varies || drew || routesRan(scope) ? 'no-store' : 'no-cache',
-        cookies: drew
-          ? [
-              `${SEED_COOKIE}=${requested.seed()}; Max-Age=${SEED_MAX_AGE}; Path=/; SameSite=Lax; HttpOnly${secure ? '; Secure' : ''}`,
-            ]
-          : [],
+        cookies: drew ? [pageSeedCookie(requested.seed()!, secure)] : [],
       }
     } finally {
       clearTimeout(timer)
@@ -582,8 +587,15 @@ export const createRenderService = (options: RenderServiceOptions) => {
     }
   }
 
-  /** One page view's islands (or a part of it, carrying `context`), answered when every app is done */
-  const renderIslands = (input: RenderIslandsInput) => renderCall(input)
+  /**
+   * One page view's islands (or a part of it, carrying `context`), answered when every app is done. `options.signal`
+   * ends its renders, `options.timeout` replaces the service's
+   */
+  const renderIslands = (input: RenderIslandsInput, options: RenderCallOptions = {}) =>
+    renderCall(input, {
+      ...(options.signal && { signal: options.signal }),
+      ...(options.timeout !== undefined && { timeout: options.timeout }),
+    })
 
   /**
    * The same call streamed: the start part (each app's stylesheets and pinned module, once every release is chosen),
@@ -593,7 +605,11 @@ export const createRenderService = (options: RenderServiceOptions) => {
    */
   const renderIslandsStream = (input: RenderIslandsInput, options: RenderStreamOptions = {}) => {
     const checked = checkStreamInput(input)
-    return streamParts((hooks, signal) => renderCall(checked, { ...hooks, signal }), options.signal)
+    return streamParts(
+      (hooks, signal) =>
+        renderCall(checked, { ...hooks, signal, ...(options.timeout !== undefined && { timeout: options.timeout }) }),
+      options.signal,
+    )
   }
 
   return {

@@ -6,6 +6,7 @@ import { readJsonSync } from '../../utils/json'
 import type { AppManifest } from '../build/manifest'
 import { builtCargoIn } from '../utils/built-cargo'
 import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions } from './handler'
+import type { MarinerProxyOptions } from '../proxy/options'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
 import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
@@ -54,6 +55,11 @@ export type ServeOptions = {
    * /{rootBase}/_mariner/render`, with `--render-origin`, `--render-timeout` and `SAIL_RENDER_SECRET`
    */
   render?: MarinerRenderOptions
+  /**
+   * `--proxy <origin>` (server rendering, experimental; off by default): Mariner in front of the site, with
+   * `--proxy-mode`, `--proxy-base` and `--render-timeout`
+   */
+  proxy?: MarinerProxyOptions
 }
 
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
@@ -91,6 +97,7 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
   ...(options.releaseIndex && { releaseIndex: true }),
   ...(options.preview && { preview: { ...(options.previewTemplate && { template: options.previewTemplate }) } }),
   ...(options.render && { render: options.render }),
+  ...(options.proxy && { proxy: options.proxy }),
 })
 
 /** `sail serve`: the handler of the dist dir behind a node:http server, listening */

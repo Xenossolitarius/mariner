@@ -3,8 +3,11 @@ import type http from 'node:http'
 // node:http in front of a fetch handler, written out by hand (no dependency): what `sail serve` is. Only
 // types come from Node here, so the public `mariner-fe/server` entry imports nothing of it at run time
 
-/** A fetch handler: what `createMarinerHandler` returns */
-export type FetchHandler = (request: Request) => Promise<Response>
+/**
+ * A fetch handler: what `createMarinerHandler` returns. Its context's `address` is the client's (the socket's remote
+ * address: the proxy's `X-Forwarded-For`)
+ */
+export type FetchHandler = (request: Request, context?: { address?: string }) => Promise<Response>
 
 /** The canonical spelling of a header name (`content-type` → `Content-Type`; `etag` → `ETag`) */
 const SPELLED: Record<string, string> = {
@@ -168,7 +171,8 @@ export const toNodeListener =
       }
       let response: Response
       try {
-        response = await handler(request)
+        const address = req.socket?.remoteAddress
+        response = await handler(request, address ? { address } : undefined)
       } catch (error) {
         console.error('[mariner]', error)
         if (!res.headersSent) res.writeHead(500).end()

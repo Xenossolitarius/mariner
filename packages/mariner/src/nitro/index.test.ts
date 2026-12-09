@@ -4,7 +4,17 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Nitro, NitroModule } from 'nitro/types'
-import { cargoModule, filesModule, mariner, routeOptions, routeRuleWarnings, scanDist } from './index'
+import {
+  cargoModule,
+  filesModule,
+  mariner,
+  routeOptions,
+  routeRuleWarnings,
+  scanDist,
+  SERVER_MODULES_WARNING_SIZE,
+  serverModulesModule,
+  serverModulesSizeWarning,
+} from './index'
 
 // The Nitro module at build time: what it reads of a dist dir, the virtual modules it writes, its options
 
@@ -112,6 +122,81 @@ describe('scanDist', () => {
     ])
   })
 
+  it('with serverModules: every server module the dir names by its tag, the live and canary ones bundled with live', () => {
+    const manifest = (server: string) => JSON.stringify({ files: [server], ssr: { server, css: [] } })
+    write('dist/render/shop/navigator.js', 'export const navigator = {}\n')
+    write('dist/render/shop/mariner-manifest.json', manifest('server-Live0000.mjs'))
+    write('dist/render/shop/server-Live0000.mjs', 'export const navigator = {}\n')
+    write('dist/render/shop/server-Live0000.mjs.map', '{}')
+    write('dist/render/shop/server-Canary00.mjs', 'export {}\n')
+    write('dist/render/shop/server-Old00000.mjs', 'export {}\n')
+    write('dist/render/shop/server-Leftover.mjs', 'export {}\n')
+    write('dist/render/_releases/shop/canary.json', '{"release":"v2","share":10}')
+    write(
+      'dist/render/_releases/shop/v1/release.json',
+      JSON.stringify({ manifest: JSON.parse(manifest('server-Old00000.mjs')) }),
+    )
+    write(
+      'dist/render/_releases/shop/v2/release.json',
+      JSON.stringify({ manifest: JSON.parse(manifest('server-Canary00.mjs')) }),
+    )
+    write(
+      'dist/render/_releases/shop/v3/release.json',
+      JSON.stringify({ manifest: JSON.parse(manifest('server-Live0000.mjs')) }),
+    )
+    const dir = path.join(root, 'dist/render')
+    const paths = (scanned: ReturnType<typeof scanDist>) => (scanned.serverModules ?? []).map((file) => file.path)
+    // Without: none, as before
+    const none = scanDist(dir)
+    expect(none.serverModules).toBeUndefined()
+    expect(none.files.map((file) => file.path).filter((file) => file.includes('server-'))).toEqual([])
+    // all: every one a manifest or record names (no map, no leftover), listed by its tag with no content
+    const all = scanDist(dir, { serverModules: 'all' })
+    expect(paths(all)).toEqual(['shop/server-Canary00.mjs', 'shop/server-Live0000.mjs', 'shop/server-Old00000.mjs'])
+    const listed = all.files.filter((file) => file.path.includes('server-'))
+    expect(listed.map((file) => [file.path, file.content])).toEqual([
+      ['shop/server-Canary00.mjs', null],
+      ['shop/server-Live0000.mjs', null],
+      ['shop/server-Old00000.mjs', null],
+    ])
+    // live: the live release's and the canary's (the module's canary option over the dir's)
+    expect(paths(scanDist(dir, { serverModules: 'live' }))).toEqual([
+      'shop/server-Canary00.mjs',
+      'shop/server-Live0000.mjs',
+    ])
+    expect(paths(scanDist(dir, { serverModules: 'live', canary: { shop: null } }))).toEqual([
+      'shop/server-Live0000.mjs',
+    ])
+    // Listed by its tag either way (the render service checks it is there; the import says it is not in the build)
+    expect(scanDist(dir, { serverModules: 'live' }).files.filter((file) => file.path.includes('server-'))).toHaveLength(
+      3,
+    )
+
+    const module = serverModulesModule(dir, all)
+    expect(module).toContain(
+      `"shop/server-Live0000.mjs": () => import(${JSON.stringify(path.join(dir, 'shop/server-Live0000.mjs'))}),`,
+    )
+    expect(serverModulesModule(dir, none)).toBe('export const serverModules = {\n}\n')
+  })
+
+  it('says when the server modules it bundles grow past the threshold', () => {
+    const scanned = (size: number) => ({
+      files: [],
+      cargo: [],
+      serverModules: [
+        { path: 'a/server-A.mjs', size },
+        { path: 'b/server-B.mjs', size },
+      ],
+    })
+    expect(serverModulesSizeWarning(scanned(SERVER_MODULES_WARNING_SIZE / 2), 'all')).toBeNull()
+    expect(serverModulesSizeWarning(scanned(SERVER_MODULES_WARNING_SIZE / 2 + 1), 'all')).toMatch(
+      /bundles 2 server modules \(10\.0 MiB before compression\): every kept release's\. serverModules: 'live'/,
+    )
+    expect(serverModulesSizeWarning(scanned(SERVER_MODULES_WARNING_SIZE), 'live')).toMatch(
+      /^\[mariner\] The server build bundles 2 server modules \(20\.0 MiB before compression\)\. A Workers bundle/,
+    )
+  })
+
   it('writes the virtual modules: lazy imports of the files, static imports of the cargo', () => {
     const dir = path.join(root, 'dist/cdn')
     const scanned = scanDist(dir)
@@ -165,6 +250,26 @@ describe('routeOptions', () => {
     })
     expect(routeOptions({ preview: true }, { rootDir: root, node: false }).preview).toBeUndefined()
   })
+
+  it('passes render and proxy on, with the scope of the server modules', () => {
+    expect(
+      routeOptions(
+        { rootBase: 'cdn', render: { timeout: 900 }, proxy: { origin: 'http://site.test', mode: 'in-order' } },
+        { rootDir: root, node: true },
+      ),
+    ).toEqual({
+      rootBase: 'cdn',
+      overrides: false,
+      render: { timeout: 900 },
+      proxy: { origin: 'http://site.test', mode: 'in-order' },
+      serverModulesScope: 'all',
+    })
+    expect(routeOptions({ render: true, serverModules: 'live' }, { rootDir: root, node: false })).toEqual({
+      overrides: false,
+      render: true,
+      serverModulesScope: 'live',
+    })
+  })
 })
 
 describe('routeRuleWarnings', () => {
@@ -189,12 +294,56 @@ describe('routeRuleWarnings', () => {
   })
 })
 
+describe('routeRuleWarnings, with the proxy', () => {
+  it("says which rules over the site's paths cache a page for others or keep the release cookies from the render", () => {
+    const rules = {
+      '/**': { headers: { 'x-frame-options': 'DENY' } },
+      '/shop/**': { cache: { maxAge: 60 } },
+      '/blog/**': { swr: 60 },
+      '/docs/**': { cache: { maxAge: 60, allowCookies: ['session', 'mariner_seed'] } },
+      '/news/**': { cache: { maxAge: 60, varies: ['cookie'] } },
+      '/promo/**': { headers: { 'cache-control': 'public, max-age=3600' } },
+      '/private/**': { headers: { 'cache-control': 'private, no-cache' }, cache: false },
+      '/cdn/app1/cargo-data.js': { cache: { maxAge: 60 } },
+    }
+    const warnings = routeRuleWarnings(rules, { rootBase: 'cdn', proxy: true })
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        'Route rule /shop/** caches the pages Mariner proxies without keying the mariner_seed cookie',
+      ),
+      expect.stringContaining(
+        'Route rule /blog/** caches the pages Mariner proxies without keying the mariner_seed cookie',
+      ),
+      expect.stringContaining('Route rule /promo/** sets Cache-Control on the pages Mariner proxies'),
+    ])
+    expect(warnings[0]).toContain('Name mariner_seed in allowCookies.')
+    // With overrides, the release cookie and header too
+    const overridden = routeRuleWarnings(rules, { rootBase: 'cdn', proxy: true, overrides: true })
+    expect(overridden.find((warning) => warning.includes('/docs/**'))).toContain(
+      'without keying the mariner_release cookie, the mariner-release header',
+    )
+    expect(overridden.find((warning) => warning.includes('/news/**'))).toContain(
+      'without keying the mariner-release header',
+    )
+    // Nitro's cache defaults count as the rule's
+    expect(
+      routeRuleWarnings(
+        { '/shop/**': { cache: { maxAge: 60 } } },
+        { rootBase: 'cdn', proxy: true, cacheDefaults: { allowCookies: ['mariner_seed'] } },
+      ),
+    ).toEqual([])
+    // Without the proxy the site's paths are not Mariner's
+    expect(routeRuleWarnings(rules, { rootBase: 'cdn' })).toEqual([])
+  })
+})
+
 describe('mariner (the module)', () => {
-  const setup = (module: NitroModule, node = true) => {
+  const setup = (module: NitroModule, node = true, preset = node ? 'node-server' : 'cloudflare-module', more = {}) => {
     const warnings: string[] = []
     const nitro = {
-      options: { rootDir: root, node, virtual: {}, handlers: [], cache: {} },
+      options: { rootDir: root, node, preset, virtual: {}, handlers: [], cache: {}, ...more },
       logger: { warn: (message: string) => warnings.push(message) },
+      hooks: { hook: () => {} },
     } as unknown as Nitro
     ;(module.setup as (nitro: Nitro) => void)(nitro)
     return {
@@ -246,5 +395,70 @@ describe('mariner (the module)', () => {
     expect(none.options.virtual['#mariner/files']()).toBe('export const files = {\n}\n')
     expect(none.options.virtual['#mariner/cargo']()).toBe('export const cargo = {\n}\n')
     expect(none.warnings).toEqual([expect.stringContaining('runtime and inline cargo of the origin')])
+  })
+
+  it('with render: bundles the server modules, imports the render part lazily, leaves the endpoint to the backend', () => {
+    write('dist/rendered/shop/navigator.js', 'export const navigator = {}\n')
+    write(
+      'dist/rendered/shop/mariner-manifest.json',
+      JSON.stringify({ files: ['server-Ssr00000.mjs'], ssr: { server: 'server-Ssr00000.mjs', css: [] } }),
+    )
+    write('dist/rendered/shop/server-Ssr00000.mjs', 'export const navigator = {}\n')
+    const { options, warnings } = setup(mariner({ dist: 'dist/rendered', render: true }))
+    expect(warnings).toEqual([])
+    expect(options.handlers).toEqual([
+      { route: '/**', handler: '#mariner/middleware', middleware: true },
+      { route: '/**', handler: '#mariner/handler' },
+    ])
+    expect(options.virtual['#mariner/server-modules']()).toContain('"shop/server-Ssr00000.mjs": () => import(')
+    const handler = options.virtual['#mariner/handler']()
+    expect(handler).toContain('import { serverModules } from "#mariner/server-modules"')
+    expect(handler).toMatch(/files, cargo, serverModules, loadRender: \(\) => import\(".*nitro[\\/]render\.mjs"\) \}\)/)
+    expect(handler).not.toContain('loadProxy')
+    expect(options.virtual['#mariner/middleware']()).toContain(
+      'createMarinerMiddleware({"cors":true,"renderPath":"/_mariner/render"})',
+    )
+    // Without render or proxy: no server modules, no render part
+    const plain = setup(mariner({ dist: 'dist/rendered' }))
+    expect(Object.keys(plain.options.virtual)).not.toContain('#mariner/server-modules')
+    expect(plain.options.virtual['#mariner/handler']()).not.toContain('loadRender')
+  })
+
+  it("with proxy: the handler on every path, the middleware on Mariner's, both parts; checked when the server is built", () => {
+    const { options } = setup(mariner({ rootBase: 'cdn', proxy: 'http://site.test' }))
+    expect(options.handlers).toEqual([
+      { route: '/cdn/**', handler: '#mariner/middleware', middleware: true },
+      { route: '/**', handler: '#mariner/handler' },
+    ])
+    const handler = options.virtual['#mariner/handler']()
+    expect(handler).toContain('"proxy":"http://site.test","serverModulesScope":"all"')
+    expect(handler).toMatch(/loadRender: .*render\.mjs.*loadProxy: \(\) => import\(".*nitro[\\/]proxy\.mjs"\)/)
+    expect(options.virtual['#mariner/middleware']()).toContain('createMarinerMiddleware({"cors":true})')
+
+    expect(() => setup(mariner({ proxy: 'http://site.test' }))).toThrow('[mariner] The proxy needs a rootBase')
+    expect(() => setup(mariner({ rootBase: 'cdn', proxy: 'http://site.test/shop' }))).toThrow(
+      '[mariner] proxy.origin: an origin has no path',
+    )
+    expect(() =>
+      setup(mariner({ rootBase: 'cdn', proxy: { origin: 'http://site.test', fetch: fetch } as never })),
+    ).toThrow('[mariner] proxy.fetch cannot go into the server build')
+    expect(() => setup(mariner({ rootBase: 'cdn', render: true, serverModules: 'some' as never }))).toThrow(
+      '[mariner] serverModules: all or live',
+    )
+    // Workers without Node's compatibility: every render would fail
+    const off = setup(mariner({ rootBase: 'cdn', render: true }), false, 'cloudflare-module', {
+      cloudflare: { nodeCompat: false },
+    })
+    expect(off.warnings).toEqual([expect.stringContaining('cloudflare.nodeCompat is off')])
+    expect(setup(mariner({ rootBase: 'cdn', render: true }), false).warnings).toEqual([])
+  })
+
+  it('with an origin and render: the local build`s server modules, none (and says so) without one', () => {
+    const { options } = setup(mariner({ rootBase: 'cdn', origin: 'https://static.test/cdn/', render: true }))
+    expect(options.virtual['#mariner/files']()).toBe('export const files = {\n}\n')
+    expect(options.virtual['#mariner/server-modules']()).toBe('export const serverModules = {\n}\n')
+    const none = setup(mariner({ dist: 'nowhere', origin: 'https://static.test/', render: true }))
+    expect(none.options.virtual['#mariner/server-modules']()).toBe('export const serverModules = {\n}\n')
+    expect(none.warnings).toEqual([expect.stringContaining('and no server modules: no island is rendered')])
   })
 })
