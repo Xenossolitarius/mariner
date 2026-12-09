@@ -19,6 +19,10 @@ export type {
   RenderResult,
 } from './types'
 
+// An island inside a React app (client-only), the same on the server
+export { MarinerIsland, type MarinerIslandProps } from './react-island'
+export type { IslandTagOptions } from './island-tag'
+
 export type ReactNavigatorOptions = {
   /**
    * Options of every root the navigator creates (`identifierPrefix`, `onRecoverableError`, …), for `hydrateRoot`

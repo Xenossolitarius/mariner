@@ -2,13 +2,13 @@
 
 The navigator contract (v2), its framework adapters and `useCargo`, in five entries:
 
-| Entry                               | Exports                                                                                                                                                                          | Imports                                         |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `mariner-fe/navigator`              | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `RenderContext`, `RenderResult`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `escapeHtml`, `useCargo` | nothing                                         |
-| `mariner-fe/navigator/vue`          | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, and the contract's types                                                                                       | `vue`                                           |
-| `mariner-fe/navigator/react`        | `createReactNavigator`, `ReactNavigatorOptions`, and the contract's types                                                                                                        | `react`, `react-dom/client`                     |
-| `mariner-fe/navigator/vue/server`   | The same as `/vue`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                                | `vue`, `vue/server-renderer`                    |
-| `mariner-fe/navigator/react/server` | The same as `/react`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                              | `react`, `react-dom/client`, `react-dom/server` |
+| Entry                               | Exports                                                                                                                                                                                                            | Imports                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `mariner-fe/navigator`              | `Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`, `RenderContext`, `RenderResult`, `NavigatorOptions`, `defineNavigator`, `resolveTarget`, `escapeHtml`, `islandHtml`, `IslandTagOptions`, `useCargo` | nothing                                         |
+| `mariner-fe/navigator/vue`          | `createVueNavigator`, `VueNavigatorOptions`, `VueComponentProps`, `MarinerIsland`, `IslandTagOptions`, and the contract's types                                                                                    | `vue`                                           |
+| `mariner-fe/navigator/react`        | `createReactNavigator`, `ReactNavigatorOptions`, `MarinerIsland`, `MarinerIslandProps`, `IslandTagOptions`, and the contract's types                                                                               | `react`, `react-dom/client`                     |
+| `mariner-fe/navigator/vue/server`   | The same as `/vue`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                                                                  | `vue`, `vue/server-renderer`                    |
+| `mariner-fe/navigator/react/server` | The same as `/react`, its navigators with [`render`](#server-rendering-experimental) (experimental)                                                                                                                | `react`, `react-dom/client`, `react-dom/server` |
 
 `mariner-fe/navigator` is bundled into every app and imports no framework. Each adapter imports its own, so a React app never resolves `vue` and a Vue app never resolves `react`. `vue` (`^3.3.0`), `react` and `react-dom` (`>=18.0.0`) are optional peer dependencies of `mariner-fe`: install the one your app uses. The `/server` entries are for a server build of an app; only they import a server renderer, so what a browser loads never does.
 
@@ -193,6 +193,48 @@ const NavigatorApp = (props: AppProps) => (
 export const navigator = createReactNavigator(NavigatorApp)
 ```
 
+## MarinerIsland
+
+A `<mariner-island>` rendered by a Vue or React app: another app inside this one, which the island runtime on the page mounts ([Islands Inside an App](../guide/islands#islands-inside-an-app)). From `mariner-fe/navigator/vue` and `mariner-fe/navigator/react`; their `/server` entries export the same component.
+
+```vue
+<MarinerIsland name="cart" :props="{ currency }" fallback="Loading the cart…" />
+```
+
+```tsx
+<MarinerIsland name="cart" props={{ currency }} fallback="Loading the cart…" />
+```
+
+### Signature
+
+Vue's is a component (`defineComponent`) with the props `IslandTagOptions<Name>`, generic in `Name`. React's:
+
+```ts
+function MarinerIsland<Name extends string = string>(props: MarinerIslandProps<Name>): ReactElement
+type MarinerIslandProps<Name extends string = string> = IslandTagOptions<Name> & { className?: string }
+
+type IslandTagOptions<Name extends string = string> = {
+  name?: Name
+  src?: string
+  props?: Name extends keyof MarinerIslands ? MarinerIslands[Name] : AnyProps
+  loading?: 'eager' | 'visible' | 'idle'
+  timeout?: number
+  id?: string
+  fallback?: string
+}
+```
+
+`name` types `props` from the generated `MarinerIslands` map, in JSX and in a template a type checker reads (Golar, vue-tsc); a name the map lacks takes any object.
+
+### Behavior
+
+- It renders `<mariner-island>` with the attributes `id`, `name`, `src`, `loading`, `timeout` and `props` (`JSON.stringify(props)`), each when given; never `ssr`
+- The app owns the element and its attributes, the island runtime its children: the framework never renders them again. Vue renders the `fallback` as a text child when it mounts the component and on the server (read once, in `setup`), and none when it hydrates, so it leaves the island's children as they are. React sets the escaped `fallback` as `dangerouslySetInnerHTML`, the same object on every render, with `suppressHydrationWarning`
+- New `props`: Vue writes the `props` attribute (the `^props` binding); React 19 sets the element's `props` property to the JSON, which the island takes as it takes the attribute; React 18 writes the attribute. The island calls the app's `update`
+- Vue's `class` and `style` fall through to the element; React takes `className`
+- On the server it renders the element with its fallback: the app inside is client-only
+- An app that never renders it leaves it out of its bundle (its definition is pure)
+
 ## Server Rendering (experimental)
 
 ::: warning Experimental
@@ -339,6 +381,24 @@ const html = `<h2 title="${escapeHtml(props.title)}">${escapeHtml(props.title)}<
 - It escapes again what is already escaped (`&amp;` → `&amp;amp;`): escape each value once, where it goes into the HTML
 - The one helper Mariner gives for HTML: no template tag, no virtual DOM
 
+## islandHtml
+
+A `<mariner-island>` as an HTML string: for a hand-written navigator that renders an island of another app ([Islands Inside an App](../guide/islands#plain-javascript-islandhtml)), in its `render` and in its `mount` through `innerHTML`. From `mariner-fe/navigator`; it imports nothing and touches no DOM.
+
+```ts
+function islandHtml<Name extends string = string>(options: IslandTagOptions<Name>): string
+```
+
+```ts
+import { islandHtml } from 'mariner-fe/navigator'
+
+islandHtml({ name: 'cart', props: { currency: 'EUR' }, fallback: 'Loading <cart>' })
+// '<mariner-island name="cart" props="{&quot;currency&quot;:&quot;EUR&quot;}">Loading &lt;cart&gt;</mariner-island>'
+```
+
+- The attributes [`MarinerIsland`](#marinerisland) renders, in its order, each value through [`escapeHtml`](#escapehtml); the `fallback` as escaped text
+- Give the island new props through its `props` property (`island.props = { currency: 'USD' }`) or attribute: never write into its children
+
 ## useCargo
 
 Returns server-side data from the app's `cargo.ts` file. From `mariner-fe/navigator`.
@@ -482,22 +542,22 @@ type MarinerPage = {
 
 Importing `mariner-fe/island` defines the [`<mariner-island>`](../guide/islands) element (unless it is defined already). It is the same module `sail dev` and `sail build` serve as `mariner-island.js`, for apps that bundle it.
 
-| Export                       | Description                                                                                                                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MarinerIslandElement<Name>` | The element's class. `props` is typed from the generated `MarinerIslands` map for `Name` (`AnyProps` for a name it lacks)                                                         |
-| `ISLAND_TAG`                 | `'mariner-island'`                                                                                                                                                                |
-| `islandBase()`               | The URL `name` resolves against: `{base}/{name}/navigator.js`. By default the directory of the module's own URL                                                                   |
-| `setIslandBase(url)`         | Sets that URL (`'https://cdn.example.com/mfe/'`), for islands that start loading after the call: needed when a bundler serves the module                                          |
-| `IslandProps<Name>`          | The props of the app named `Name`, from `MarinerIslands`                                                                                                                          |
-| `IslandLoading`              | `'eager' \| 'visible' \| 'idle'`                                                                                                                                                  |
-| `IslandEventDetail`          | `mariner-island:mount`'s detail: `{ name, src, release?, hydrated? }` (`hydrated: true`: the app started on the server's HTML, experimental)                                      |
-| `IslandErrorDetail`          | `mariner-island:error`'s detail: `{ name, src, release?, phase, error, info? }` (`info`: the adapter's, such as `'mismatch'`)                                                     |
-| `IslandErrorPhase`           | `'props' \| 'src' \| 'import' \| 'navigator' \| 'mount' \| 'hydrate' \| 'render' \| 'update' \| 'unmount'`                                                                        |
-| `mountIsland(target, opts)`  | Mounts an app in a `<mariner-island>` put into `target`, never throws: `{ element, ready, update, unmount }`. See [From JavaScript](../guide/islands#from-javascript-mountisland) |
-| `MountIslandOptions<Name>`   | `mountIsland`'s options: `name`, `src`, `props`, `fallback` (text or a node), `loading`, `timeout` (ms), `ssr` (the target holds the app's server HTML: hydrate it, experimental) |
-| `MountIslandResult`          | What `ready` settles with: `{ mounted: true }` or `{ mounted: false, phase, error }` (`phase` is an `IslandErrorPhase` or `'target'`)                                             |
-| `MountedIsland<Name>`        | What `mountIsland` returns                                                                                                                                                        |
-| `NavigatorErrorDetail`       | `mariner:error`'s detail (see [Errors](#errors)), re-exported with `NavigatorErrorPhase`                                                                                          |
+| Export                       | Description                                                                                                                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MarinerIslandElement<Name>` | The element's class. `props` is typed from the generated `MarinerIslands` map for `Name` (`AnyProps` for a name it lacks); setting it takes an object, or a string read as the `props` attribute's JSON |
+| `ISLAND_TAG`                 | `'mariner-island'`                                                                                                                                                                                      |
+| `islandBase()`               | The URL `name` resolves against: `{base}/{name}/navigator.js`. By default the directory of the module's own URL                                                                                         |
+| `setIslandBase(url)`         | Sets that URL (`'https://cdn.example.com/mfe/'`), for islands that start loading after the call: needed when a bundler serves the module                                                                |
+| `IslandProps<Name>`          | The props of the app named `Name`, from `MarinerIslands`                                                                                                                                                |
+| `IslandLoading`              | `'eager' \| 'visible' \| 'idle'`                                                                                                                                                                        |
+| `IslandEventDetail`          | `mariner-island:mount`'s detail: `{ name, src, release?, hydrated? }` (`hydrated: true`: the app started on the server's HTML, experimental)                                                            |
+| `IslandErrorDetail`          | `mariner-island:error`'s detail: `{ name, src, release?, phase, error, info? }` (`info`: the adapter's, such as `'mismatch'`)                                                                           |
+| `IslandErrorPhase`           | `'props' \| 'src' \| 'import' \| 'navigator' \| 'mount' \| 'hydrate' \| 'render' \| 'update' \| 'unmount'`                                                                                              |
+| `mountIsland(target, opts)`  | Mounts an app in a `<mariner-island>` put into `target`, never throws: `{ element, ready, update, unmount }`. See [From JavaScript](../guide/islands#from-javascript-mountisland)                       |
+| `MountIslandOptions<Name>`   | `mountIsland`'s options: `name`, `src`, `props`, `fallback` (text or a node), `loading`, `timeout` (ms), `ssr` (the target holds the app's server HTML: hydrate it, experimental)                       |
+| `MountIslandResult`          | What `ready` settles with: `{ mounted: true }` or `{ mounted: false, phase, error }` (`phase` is an `IslandErrorPhase` or `'target'`)                                                                   |
+| `MountedIsland<Name>`        | What `mountIsland` returns                                                                                                                                                                              |
+| `NavigatorErrorDetail`       | `mariner:error`'s detail (see [Errors](#errors)), re-exported with `NavigatorErrorPhase`                                                                                                                |
 
 It also declares the global `MarinerIslands` interface (filled by `sail generate`), `'mariner-island'` in `HTMLElementTagNameMap`, and both events in `GlobalEventHandlersEventMap`. See [Islands](../guide/islands).
 

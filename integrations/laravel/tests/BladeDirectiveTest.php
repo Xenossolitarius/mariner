@@ -75,6 +75,47 @@ final class BladeDirectiveTest extends TestCase
         );
     }
 
+    public function testTheClientModeLeavesSsrOut(): void
+    {
+        $client = '<mariner-island name="promo"></mariner-island>';
+        $this->assertSame($client, Blade::render("@mariner('promo', null, 'client')"));
+        $this->assertSame($client, Blade::render("@mariner('promo', null, ['ssr' => false])"));
+        $this->assertSame(
+            "<mariner-island name=\"promo\" id=\"promo-1\" loading=\"visible\" props='{\"tone\":\"calm\"}'>"
+                . '</mariner-island>',
+            Blade::render(
+                "@mariner('promo', ['tone' => 'calm'], ['client', 'id' => 'promo-1', 'loading' => 'visible'])",
+            ),
+        );
+        $this->assertSame(
+            '<mariner-island name="promo" ssr></mariner-island>',
+            Blade::render("@mariner('promo', null, 'ssr')"),
+        );
+    }
+
+    public function testRefusesAnUnknownMode(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage("an island's mode is 'client' or 'ssr', got \"server\"");
+
+        app(Mariner::class)->tag('promo', null, 'server');
+    }
+
+    public function testTheMiddlewareLeavesAClientIslandOutOfTheCall(): void
+    {
+        $this->fakeAnswer(self::answer([self::rendered('catalog', '<ul>boots</ul>', id: 'catalog-1')]));
+        Route::get('/shop', fn () => Blade::render(
+            "<html><head></head><body>@mariner('catalog', null, ['id' => 'catalog-1'])"
+                . "@mariner('promo', null, 'client')</body></html>",
+        ))->middleware('mariner');
+
+        $html = $this->get('/shop')->getContent();
+
+        Http::assertSent(fn (Request $request): bool => array_column(self::body($request)['islands'], 'app')
+            === ['catalog']);
+        $this->assertStringContainsString('<mariner-island name="promo"></mariner-island>', $html);
+    }
+
     public function testTheTagWritesItsOwnNameAndProps(): void
     {
         $this->assertSame(

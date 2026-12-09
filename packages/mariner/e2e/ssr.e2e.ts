@@ -11,7 +11,9 @@ import { test, expect } from './setup'
 // scoped CSS; react-app: React, inline cargo, Suspense, useId; canary-app: React, runtime cargo, v1 live and v2 a 50%
 // canary), served by sail serve's server, on test pages of another origin whose islands e2e/ssr-entry.ts renders
 // through the render service (`createMarinerRenderer`): the head links each app's CSS file (`data-mariner-css`) and
-// embeds its cargo once, the body has `<mariner-island ssr>` with the server's HTML and the release's pinned `src`
+// embeds its cargo once, the body has `<mariner-island ssr>` with the server's HTML and the release's pinned `src`.
+// The mixed page puts client-only islands (client-app, built without ssr, and vue-shop again) beside rendered ones;
+// the nested page puts one of client-app inside each of three rendered holders (Vue, React, plain JavaScript)
 
 const PAGES = `http://localhost:${SSR_E2E.pages}`
 const BASE = `http://localhost:${SSR_E2E.port}/${SSR_E2E.rootBase}`
@@ -519,5 +521,236 @@ test.describe("server rendering — a call's cargo", () => {
     expect(await page.locator('script[data-mariner="cargo"][data-app="build-ssr"]').count()).toBe(0)
     await expect(page.locator('#built .who')).toHaveText('built in')
     await expect(page.locator('#built .who')).toHaveAttribute('data-browser', 'built in')
+  })
+})
+
+test.describe('server rendering — rendered and client-only islands on one page', () => {
+  /** Each island of the mixed page: the rendered ones hydrate, the client-only ones mount */
+  const HYDRATED = { 'shop-ssr': true, client: undefined, 'shop-client': undefined, reader: true }
+  const hydration = async (page: Page) =>
+    Object.fromEntries((await events(page)).map(({ island, hydrated }) => [island, hydrated]))
+
+  for (const calls of ['page', 'app'] as const) {
+    test(`vue-shop rendered and client-only, a client-only app, a reader of its beacon and route (${calls === 'app' ? 'one call per app' : 'one call'})`, async ({
+      page,
+    }) => {
+      const url = `${PAGES}/mixed${calls === 'app' ? '?calls=app' : ''}`
+      const cargoData = requestsEnding(page, '/cargo-data.js')
+      const requested = dirRequests(page)
+      const pageErrors: string[] = []
+      page.on('pageerror', (error) => pageErrors.push(error.message))
+      const response = await page.goto(url)
+      await mounted(page, 4)
+
+      expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+      expect(await hydration(page)).toEqual(HYDRATED)
+      expect(pageErrors).toEqual([])
+
+      // Only the rendered islands were in the calls; the client-only ones are as the page wrote them (no src, no ssr)
+      const results = await renderCalls(page)
+      expect(results.map((result) => result.islands.map(({ id }) => id))).toEqual(
+        calls === 'app' ? [['shop-ssr'], ['reader']] : [['shop-ssr', 'reader']],
+      )
+      expect(results.flatMap((result) => result.islands.map(({ error }) => error))).toEqual([undefined, undefined])
+      for (const id of ['shop-ssr', 'reader']) await expect(page.locator(`#${id}`)).toHaveAttribute('ssr', '')
+      for (const id of ['client', 'shop-client']) {
+        expect(await page.locator(`#${id}`).getAttribute('ssr')).toBeNull()
+        expect(await page.locator(`#${id}`).getAttribute('src')).toBeNull()
+      }
+      const kept = await page.evaluate(() => {
+        const marked = (window as unknown as { serverNodes: Record<string, Element | null> }).serverNodes
+        return ['shop-ssr', 'reader'].map(
+          (id) => !!marked[id]?.isConnected && document.getElementById(id)!.firstElementChild === marked[id],
+        )
+      })
+      expect(kept).toEqual([true, true])
+      // One module for vue-shop's two islands: the map sail serve answers points its navigator.js at the release's
+      // module the rendered island's src pins
+      const pinned = `${BASE}/vue-shop/${releaseEntry('vue-shop', 'v1')}`
+      await expect(page.locator('#shop-ssr')).toHaveAttribute('src', pinned)
+      expect(requested.filter((one) => /\/vue-shop\/navigator/.test(one))).toEqual([pinned])
+
+      // vue-shop both ways: one CSS file linked, nothing injected by either island's code, both styled
+      expect(
+        await page
+          .locator('link[data-mariner-css]')
+          .evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).dataset.marinerCss)),
+      ).toEqual(['vue-shop'])
+      expect(await injectedStyles(page)).toEqual([])
+      await expect(page.locator('#shop-ssr .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+      await expect(page.locator('#shop-client .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+
+      // One cargo script for vue-shop, read by both its islands: no cargo-data.js for it. client-app fetches its own
+      expect(await page.locator('script[data-mariner="cargo"][data-app="vue-shop"]').count()).toBe(1)
+      const cargo = (await embeddedCargo(page, 'vue-shop')) as { run: number }
+      await expect(page.locator('#shop-ssr .greeting')).toHaveText('runtime cargo S')
+      await expect(page.locator('#shop-client .greeting')).toHaveText('runtime cargo K')
+      await expect(page.locator('#shop-ssr .run')).toHaveText(`run ${cargo.run}`)
+      await expect(page.locator('#shop-client .run')).toHaveText(`run ${cargo.run}`)
+      await expect(page.locator('#client .client-note')).toHaveText('C client cargo')
+      expect(cargoData).toEqual([`${BASE}/client-app/cargo-data.js`])
+
+      // tide-reader on the server: client-app's beacon at the initial its build noted, its route's URL; in the
+      // browser the link stays and the tide follows what client-app sets once it runs
+      const served = await response!.text()
+      expect(served).toContain('<p class="tide">tide calm</p>')
+      expect(served).toContain('<a class="to-chart" href="/chart/7">chart 7</a>')
+      const state = await page.evaluate(
+        () =>
+          JSON.parse(
+            document.querySelector('script[data-mariner="lighthouse"][data-app="tide-reader"]')!.textContent!,
+          ) as { seen: unknown[] },
+      )
+      expect(state.seen).toContainEqual(['e2e:tide', 'calm'])
+      await expect(page.locator('#reader .tide')).toHaveText('tide rising')
+      await expect(page.locator('#reader .to-chart')).toHaveAttribute('href', '/chart/7')
+      expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    })
+  }
+
+  test('a call that names the client-only app: its island alone falls back (no server module), the others render', async ({
+    page,
+  }) => {
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    await page.goto(`${PAGES}/mixed?ask-client`)
+    await mounted(page, 4)
+
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(await hydration(page)).toEqual(HYDRATED)
+    const [call] = await renderCalls(page)
+    expect(call.islands.map(({ id, attributes }) => ({ id, ssr: attributes.ssr }))).toEqual([
+      { id: 'shop-ssr', ssr: '' },
+      { id: 'client', ssr: undefined },
+      { id: 'reader', ssr: '' },
+    ])
+    expect(call.islands.map(({ error }) => error)).toEqual([
+      undefined,
+      expect.stringMatching(/^client-app has no server module/),
+      undefined,
+    ])
+    expect(call.islands[1].attributes).toEqual({})
+
+    // It mounts in the browser with the cargo it fetches; the rendered islands are as before
+    expect(await page.locator('#client').getAttribute('ssr')).toBeNull()
+    await expect(page.locator('#client .client-note')).toHaveText('C client cargo')
+    expect(cargoData).toEqual([`${BASE}/client-app/cargo-data.js`])
+    await expect(page.locator('#shop-ssr .greeting')).toHaveText('runtime cargo S')
+    await expect(page.locator('#reader .tide')).toHaveText('tide rising')
+  })
+})
+
+test.describe('server rendering — islands inside an app (client-only)', () => {
+  /** Each holder (an ssr app) and the island of client-app it renders: Vue's and React's MarinerIsland, islandHtml */
+  const HOLDERS = [
+    { holder: 'vue-holder', inner: 'inner-vue', label: 'V' },
+    { holder: 'react-holder', inner: 'inner-react', label: 'R' },
+    { holder: 'plain-holder', inner: 'inner-plain', label: 'P' },
+  ]
+  const hydration = async (page: Page) =>
+    Object.fromEntries((await events(page)).map(({ island, hydrated }) => [island, hydrated]))
+  /** The inner apps' paragraphs, marked to tell later whether they are the same nodes */
+  const markInner = (page: Page) =>
+    page.evaluate(
+      (ids) => {
+        ;(window as unknown as { inner: Element[] }).inner = ids.map((id) =>
+          document.querySelector(`#${id} .client-note`)!,
+        )
+      },
+      HOLDERS.map(({ inner }) => inner),
+    )
+  const innerKept = (page: Page) =>
+    page.evaluate(
+      (ids) =>
+        ids.map(
+          (id, i) =>
+            document.querySelector(`#${id} .client-note`) === (window as unknown as { inner: Element[] }).inner[i],
+        ),
+      HOLDERS.map(({ inner }) => inner),
+    )
+
+  test('the server sends each holder with the island inside it and its fallback; the app inside mounts, the holder hydrates around it', async ({
+    page,
+    request,
+  }) => {
+    // The server's HTML: the inner island as the helpers write it (its props escaped JSON, its fallback), no ssr, no src
+    const served = await (await request.get(`${PAGES}/nested`)).text()
+    for (const { inner, label } of HOLDERS) {
+      expect(served).toContain(
+        `<mariner-island id="${inner}" name="client-app" props="{&quot;label&quot;:&quot;${label}&quot;}">loading client</mariner-island>`,
+      )
+    }
+
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const hydrationLogs: string[] = []
+    page.on('console', (message) => {
+      if (/hydrat|mismatch|didn.t match/i.test(message.text())) hydrationLogs.push(message.text())
+    })
+    await page.goto(`${PAGES}/nested`)
+    await mounted(page, 6)
+
+    // The holders hydrated with no error or mismatch, the islands inside them mounted
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(await hydration(page)).toEqual({
+      'vue-holder': true,
+      'react-holder': true,
+      'plain-holder': true,
+      'inner-vue': undefined,
+      'inner-react': undefined,
+      'inner-plain': undefined,
+    })
+    expect(pageErrors).toEqual([])
+    expect(hydrationLogs).toEqual([])
+    const kept = await page.evaluate(
+      (ids) =>
+        ids.map((id) => {
+          const marked = (window as unknown as { serverNodes: Record<string, Element | null> }).serverNodes[id]
+          return !!marked?.isConnected && document.getElementById(id)!.firstElementChild === marked
+        }),
+      HOLDERS.map(({ holder }) => holder),
+    )
+    expect(kept).toEqual([true, true, true])
+    for (const { inner, label } of HOLDERS) {
+      await expect(page.locator(`#${inner} .client-note`)).toHaveText(`${label} client cargo`)
+      await expect(page.locator(`#${inner}`)).not.toContainText('loading client')
+      expect(await page.locator(`#${inner}`).getAttribute('ssr')).toBeNull()
+      expect(await page.locator(`#${inner}`).getAttribute('src')).toBeNull()
+    }
+    // Only the holders were rendered: client-app's three islands share one module and fetch its cargo once
+    const [call] = await renderCalls(page)
+    expect(call.islands.map(({ id, error }) => ({ id, error }))).toEqual(
+      HOLDERS.map(({ holder }) => ({ id: holder, error: undefined })),
+    )
+    expect(cargoData).toEqual([`${BASE}/client-app/cargo-data.js`])
+  })
+
+  test("the app inside survives the holder's state changes, and the holder's new props reach it", async ({ page }) => {
+    await page.goto(`${PAGES}/nested`)
+    await mounted(page, 6)
+    await markInner(page)
+
+    // The holder re-renders for its own state: the island and the app in it are untouched
+    for (const { holder } of HOLDERS) await page.locator(`#${holder} button`).click()
+    for (const { holder, inner, label } of HOLDERS) {
+      await expect(page.locator(`#${holder} button`)).toHaveText('clicked 1')
+      await expect(page.locator(`#${inner} .client-note`)).toHaveText(`${label} client cargo`)
+    }
+    expect(await innerKept(page)).toEqual([true, true, true])
+
+    // New props for the holder: it renders the island's new props, which update the app in it (no new mount)
+    await page.evaluate((holders) => {
+      for (const { holder, label } of holders) {
+        document.getElementById(holder)!.setAttribute('props', JSON.stringify({ label: `${label}2` }))
+      }
+    }, HOLDERS)
+    for (const { holder, inner, label } of HOLDERS) {
+      await expect(page.locator(`#${inner} .client-note`)).toHaveText(`${label}2 client cargo`)
+      await expect(page.locator(`#${holder} button`)).toHaveText('clicked 1')
+    }
+    expect(await innerKept(page)).toEqual([true, true, true])
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded).toHaveLength(6)
   })
 })

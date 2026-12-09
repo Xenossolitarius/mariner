@@ -84,6 +84,20 @@ The server must render with the same [cargo](./cargo) the browser hydrates with,
 
 Apps without `ssr` get their cargo as before. The backend can also give an app's cargo itself, in the render call, instead of a run: [Cargo from the backend](#cargo-from-the-backend).
 
+## Rendered and client-only islands on one page
+
+`ssr` belongs to an island, not to the page: one page can hold islands the server rendered and client-only ones, of apps built with or without `ssr: true`. Send only the `ssr` islands to the render call. If a call names an island whose app has no server module, only that island fails (`{app} has no server module`) and mounts in the browser; the others render. When one app has both kinds of island on a page:
+
+- **Its CSS comes once.** The rendered island's `link[data-mariner-css]` styles both islands, and the app's code injects no `<style>`.
+- **Its cargo comes once.** The client-only island reads the page view's embedded script too and fetches no `cargo-data.js`. An app without `ssr: true` gets its cargo by its mode, as before.
+- **Its code loads once, if the page loads the build's `importmap.js`.** The map points the app's `navigator.js` at the module of the release the request runs, which is the module the rendered island's pinned `src` names.
+
+[Lighthouse](#lighthouse-on-the-server) and [Helm](#helm-on-the-server) work across both kinds. On the server, a rendered island sees a client-only app's beacon at the literal `initial` the manifests note. Its links to that app's routes use the patterns the manifests note. Once hydrated, the island follows the page's value, with no mismatch.
+
+### Islands inside an app are client-only
+
+An app may render an island of another app among its own elements ([Islands Inside an App](./islands#islands-inside-an-app): `MarinerIsland` for Vue and React, `islandHtml` for plain JavaScript). The server renders that island with its fallback and nothing else: the app inside is never rendered on the server, even when it is built with `ssr: true`, and a render call never names it. In the browser it starts as a client-only island while the app around it hydrates, and keeps running through the outer app's renders. It is how an `ssr` app shows another app, since its server build refuses `navigator:*` imports.
+
 ## Plain JavaScript apps
 
 An app with no framework renders on the server too. Its navigator writes the two members the adapters give the others: `render` returns the app's HTML as a string, and `hydrate` starts the app on that HTML in the browser. `ssr: true` in its `mariner.config` builds its server module from the same `navigator.ts`: no adapter, no server entry.
@@ -554,7 +568,7 @@ Left: a helper for each of the Islands guide's other template engines over the e
 
 Limits today:
 
-- An `ssr` app cannot import another app (`navigator:*`). And when another app imports an `ssr` app, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
+- An `ssr` app cannot import another app (`navigator:*`); it can render an island of one, client-only ([above](#islands-inside-an-app-are-client-only)). And when another app imports an `ssr` app, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
 - Helm renders `defineRoutes` tables, vue-router and React Router on the server ([above](#helm-on-the-server)); TanStack Router does not, and React Router's `lazy` routes, error boundaries and actions do not render there ([React Router](#react-router-on-the-server)). A redirect while rendering does not redirect the page: the result names it (`redirect`) for the backend, and the island renders in the browser. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
 - A page that adds state scripts itself after the Lighthouse core started is not read (a [streamed result](#streamed-pages)'s are handed to it)
 - The render origin is per process: one renderer, one origin for the apps' assets

@@ -38,6 +38,9 @@ declare global {
 // Created before <mariner-island> is defined, its props set as a plain property: the upgrade must take them
 const early = document.createElement(ISLAND_TAG) as MarinerIslandElement
 ;(early as { props?: unknown }).props = { title: 'set before define' }
+// …and one whose props are the attribute's JSON, as React 19 and Vue set a string on a custom element's property
+const earlyJson = document.createElement(ISLAND_TAG) as MarinerIslandElement
+;(earlyJson as { props?: unknown }).props = '{"title":"JSON before define"}'
 
 beforeAll(() => {
   defineIsland()
@@ -178,6 +181,36 @@ describe('<mariner-island>', () => {
     expect(element.props).toEqual({ title: 'property', onClick })
     expect(element.textContent).toBe('app: property')
     expect(navigator.mount).toHaveBeenCalledOnce()
+  })
+
+  it('takes JSON on the props property as the attribute takes it (React 19 and Vue set a string there)', async () => {
+    const { navigator, mounts } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    const element = island(`<mariner-island name="app1" props='{"title":"Hi"}'></mariner-island>`)
+    await settle()
+
+    ;(element as { props: unknown }).props = '{"title":"json"}'
+    expect(mounts[0].update).toHaveBeenLastCalledWith({ title: 'json' })
+    expect(element.props).toEqual({ title: 'json' })
+    ;(element as { props: unknown }).props = ''
+    expect(mounts[0].update).toHaveBeenLastCalledWith({})
+    // Not a JSON object: a props error, the app keeps the props it has
+    const failed = vi.fn()
+    element.addEventListener('mariner-island:error', failed)
+    ;(element as { props: unknown }).props = '[1]'
+    expect((failed.mock.calls[0][0] as CustomEvent<IslandErrorDetail>).detail.phase).toBe('props')
+    expect(mounts[0].update).toHaveBeenCalledTimes(2)
+    expect(navigator.mount).toHaveBeenCalledOnce()
+  })
+
+  it('a JSON string set as the props property before the element was defined is used', async () => {
+    const { navigator } = fakeNavigator()
+    imports.mockResolvedValue({ navigator })
+    earlyJson.setAttribute('name', 'app1')
+    document.body.append(earlyJson)
+    await settle()
+
+    expect(navigator.mount).toHaveBeenCalledWith(earlyJson, { title: 'JSON before define' })
   })
 
   it('props set before the update comes in are the ones it mounts with', async () => {

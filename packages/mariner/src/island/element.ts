@@ -419,10 +419,17 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     return this.#props as IslandProps<Name>
   }
 
-  set props(value: IslandProps<Name>) {
-    this.#props = { ...(value ?? {}) }
+  /**
+   * New props: an object, or the `props` attribute's JSON (what React 19 and Vue set on a custom element's property
+   * when an app renders `props` as a string: an island inside an app, `MarinerIsland`)
+   */
+  set props(value: IslandProps<Name> | string) {
     this.#propsSet = true
-    this.#propsError = null
+    if (typeof value === 'string') this.#take(() => parseProps(value))
+    else {
+      this.#props = { ...(value ?? {}) }
+      this.#propsError = null
+    }
     this.#propsChanged()
   }
 
@@ -434,11 +441,10 @@ export class MarinerIslandElement<Name extends string = string> extends ElementB
     }
     // `props` set on the element before it was defined is an own property, which hides the accessor
     if (Object.hasOwn(this, 'props')) {
-      const value = (this as { props?: AnyProps }).props
-      delete (this as { props?: AnyProps }).props
-      this.#props = { ...(value ?? {}) }
-      this.#propsSet = true
-      this.#propsError = null
+      const value = (this as { props?: IslandProps<Name> | string }).props
+      delete (this as { props?: unknown }).props
+      // Not started yet: the setter only takes them
+      this.props = value as IslandProps<Name>
     }
     this.#start()
   }

@@ -318,6 +318,7 @@ describe('package build — library exports', () => {
     expect(code).toContain('resolveTarget')
     expect(code).toContain('useCargo')
     expect(code).toContain('escapeHtml')
+    expect(code).toContain('islandHtml')
     expect(code).not.toContain('createVueNavigator')
     expect(code).not.toContain('createReactNavigator')
   })
@@ -327,6 +328,10 @@ describe('package build — library exports', () => {
     expect(fileContent('navigator/react.mjs')).toContain('createReactNavigator')
     expect(fileContent('navigator/vue-server.mjs')).toMatch(/export\s*\{[^}]*createVueNavigator/)
     expect(fileContent('navigator/react-server.mjs')).toMatch(/export\s*\{[^}]*createReactNavigator/)
+    // An island inside an app: the same component in the browser's entry and the server's
+    for (const entry of ['vue', 'vue-server', 'react', 'react-server']) {
+      expect(fileContent(`navigator/${entry}.mjs`), entry).toMatch(/export\s*\{[^}]*\bMarinerIsland\b/)
+    }
   })
 
   it('island/index.mjs defines <mariner-island> when imported', () => {
@@ -370,11 +375,14 @@ describe('package build — externals', () => {
     // (react from the adapter and from `_chunks/library/react-app.mjs`, the context it shares with Lighthouse)
     expect(graphImports('navigator/react.mjs')).toEqual(['react', 'react-dom/client'])
     // Not bundled: the adapters are a few kilobytes with the chunks they load (their error handling, measures and
-    // hydrate included; ~4.5 KB and ~5.3 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
-    // the tree it renders, which its server entry renders too
+    // hydrate included; ~6.7 KB and ~6.9 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
+    // the tree it renders, which its server entry renders too. Raised from 5.5 and 6.5 KiB (5,616 and 5,702 bytes)
+    // for `MarinerIsland`, an island inside an app, with the attributes it shares with `islandHtml` (~1 KB each,
+    // React's with `escapeHtml` for its fallback); an app that never renders one leaves it out (Vue's definition is
+    // pure)
     const graphSize = (entry: string) => staticGraph(entry).reduce((sum, file) => sum + fileSize(file), 0)
-    expect(graphSize('navigator/vue.mjs')).toBeLessThan(5.5 * 1024)
-    expect(graphSize('navigator/react.mjs')).toBeLessThan(6.5 * 1024)
+    expect(graphSize('navigator/vue.mjs')).toBeLessThan(6.75 * 1024)
+    expect(graphSize('navigator/react.mjs')).toBeLessThan(7 * 1024)
   })
 
   it('the server entries add only their framework’s server renderer, external, to the adapter they extend', () => {
@@ -383,7 +391,7 @@ describe('package build — externals', () => {
     expect(graphImports('navigator/react-server.mjs')).toEqual(['react', 'react-dom/client', 'react-dom/server'])
     expect(packageImports('navigator/vue-server.mjs')).toContain('vue/server-renderer')
     expect(packageImports('navigator/react-server.mjs')).toContain('react-dom/server')
-    // The browser's adapter (mount and hydrate), not a copy of it
+    // The browser's adapter (mount and hydrate) and `MarinerIsland`, not a copy of them
     expect(staticGraph('navigator/vue-server.mjs')).toContain('navigator/vue.mjs')
     expect(staticGraph('navigator/react-server.mjs')).toEqual(
       expect.arrayContaining(staticGraph('navigator/react.mjs').filter((file) => file !== 'navigator/react.mjs')),
@@ -458,7 +466,8 @@ describe('package build — externals', () => {
     // No banner and no sourceMappingURL: sail build adds both (the version is stamped after the package build)
     expect(code).not.toContain('sourceMappingURL')
     expect(code.split('\n').filter(Boolean)).toHaveLength(1)
-    // ~10 KB, ~3.9 KB gzipped (the readable entry: ~17.8 KB; 10,071 and 3,999 bytes with the markers leaving the page). Server rendering's hydration (the `ssr` attribute,
+    // ~10 KB, ~3.9 KB gzipped (the readable entry: ~17.8 KB; 10,071 and 3,999 bytes with the markers leaving the page,
+    // 10,080 and 4,009 with the `props` property taking JSON: an island inside a React app). Server rendering's hydration (the `ssr` attribute,
     // the copy of the server's HTML, `hydrate`'s phase and `info`, `mountIsland`'s `ssr`) took it from ~8.1 KB past
     // 8 KiB to ~8.7 KB (8.75 KiB); streamed pages (`<mariner-swap>`: a result's head part moved, its Lighthouse state
     // handed to `restore`, its stylesheets waited for, its islands' attributes and HTML swapped in; the `stream` wait,

@@ -475,6 +475,118 @@ cart.unmount() // removes the island, puts back what #cart held
 
 It returns `{ element, ready, update, unmount }`. `ready` settles with the island's first `mariner-island:mount` (`{ mounted: true }`) or `mariner-island:error` (`{ mounted: false, phase, error }`) and never rejects; a target that matches nothing gives `phase: 'target'` and `element: null`. For a React app too, `ready` waits for the first render: `{ mounted: true }` means it is on the page, and a first render that fails gives `{ mounted: false, phase: 'mount' }`. The events bubble from the island as for any other.
 
+## Islands Inside an App
+
+An app can show another app: it renders a `<mariner-island>` among its own elements, and the island runtime mounts the other app there. A product page shows the cart, a dashboard shows a chart from another team. Such an island is client-only: the server sends its fallback ([below](#on-the-server)).
+
+**The rule: the app owns the element and its attributes; the island runtime owns its children.** The island's children are its fallback, then the other app's DOM. A framework that thinks it rendered them puts back what it rendered, so never write the element with children in a template or JSX (`<mariner-island name="cart">Loading…</mariner-island>`):
+
+- **Hydrating**, the framework compares the island's children with its own. The app inside may have mounted already, and its DOM is not the fallback. Vue writes the fallback back over it (it removes the nodes it did not render): the app inside runs on, its DOM gone. React gives up the server's HTML up to the nearest Suspense boundary (without one, the whole app) and renders it again: a new island, and a new instance of the app inside, its state lost.
+- **Rendering again**, the framework writes the children back when they change.
+- **`innerHTML`** (`v-html`) does not help in Vue: hydrating, Vue sets every prop of a custom element again, `innerHTML` included.
+
+Mariner's components render no children their framework manages, and write the props as the island's JSON.
+
+### Vue and React: `MarinerIsland`
+
+From the adapter's entry, `mariner-fe/navigator/vue` or `mariner-fe/navigator/react` (and its `/server` entry, the same component):
+
+```vue
+<script setup lang="ts">
+import { MarinerIsland } from 'mariner-fe/navigator/vue'
+
+const props = defineProps<{ currency: string }>()
+</script>
+
+<template>
+  <aside class="sidebar">
+    <MarinerIsland name="cart" :props="{ currency: props.currency }" fallback="Loading the cart…" />
+  </aside>
+</template>
+```
+
+```tsx
+import { MarinerIsland } from 'mariner-fe/navigator/react'
+
+export const Sidebar = ({ currency }: { currency: string }) => (
+  <aside className="sidebar">
+    <MarinerIsland name="cart" props={{ currency }} fallback="Loading the cart…" />
+  </aside>
+)
+```
+
+| Prop       | Meaning                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| `name`     | The app, as the attribute                                                                              |
+| `src`      | A navigator URL, as the attribute                                                                      |
+| `props`    | The app's props, written on the island as JSON. New props call the app's `update`: its state is kept   |
+| `loading`  | `eager`, `visible` or `idle`, as the attribute                                                         |
+| `timeout`  | Milliseconds, as the attribute                                                                         |
+| `id`       | The island's `id`: its [measures](#performance), the app's [ids](../api/navigator#ids)                 |
+| `fallback` | Text shown until the app mounts and after it fails (escaped). Read once: a later value changes nothing |
+
+Vue's `class` and `style`, and React's `className`, go on the element. What happens to the app inside:
+
+| The holder                                                   | The app inside                                                 |
+| ------------------------------------------------------------ | -------------------------------------------------------------- |
+| Renders again for its own state                              | Nothing: same island, same instance, same DOM                  |
+| Renders other `props`                                        | `update` with them: same instance, state kept                  |
+| Renders another `name` or `src`                              | Unmounted; the other app mounts (the fallback shows meanwhile) |
+| Removes the component (`v-if`, a condition, its own unmount) | Unmounted with its island                                      |
+
+Vue writes the `props` attribute. React 19 sets the element's `props` property to the same JSON, which the island takes as it takes the attribute; React 18 writes the attribute.
+
+### Plain JavaScript: `islandHtml`
+
+`islandHtml(options)` from `mariner-fe/navigator` is the island's HTML as a string, every value escaped: for a hand-written navigator's [`render`](./server-rendering#plain-javascript-apps), and for its `mount` through `innerHTML`. It takes `MarinerIsland`'s options (`name`, `src`, `props`, `loading`, `timeout`, `id`, `fallback`). New props go to the island's `props`, never into its children:
+
+```js
+import { defineNavigator, escapeHtml, islandHtml, resolveTarget } from 'mariner-fe/navigator'
+
+const html = (props) =>
+  `<aside class="sidebar"><h2>${escapeHtml(props.title)}</h2>` +
+  islandHtml({ name: 'cart', props: { currency: props.currency }, fallback: 'Loading the cart…' }) +
+  '</aside>'
+
+/** On mount's nodes or the server's */
+const attach = (element) => {
+  const title = element.querySelector('h2')
+  const island = element.querySelector('mariner-island')
+  return {
+    update(next) {
+      title.textContent = next.title
+      island.props = { currency: next.currency }
+    },
+    unmount: () => element.replaceChildren(),
+  }
+}
+
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    element.innerHTML = html(props)
+    return attach(element)
+  },
+  render: async (props = {}) => ({ html: html(props) }),
+  hydrate: (target) => attach(resolveTarget(target)),
+})
+```
+
+```js
+islandHtml({ name: 'cart', props: { currency: 'EUR' }, fallback: 'Loading <cart>' })
+// '<mariner-island name="cart" props="{&quot;currency&quot;:&quot;EUR&quot;}">Loading &lt;cart&gt;</mariner-island>'
+```
+
+### On the Server
+
+The server renders the holder with the island and its fallback in it, never the app inside, even when that app is built with `ssr: true`. In the browser the island starts as any island without `ssr`: it loads the app's module, its CSS and its cargo (a `runtime` app's `cargo-data.js`), and mounts it over the fallback, while the holder hydrates around it. A fallback the size of the app keeps the page from moving. It is also how an `ssr` app shows another app: its server build refuses `navigator:*` imports.
+
+The page needs the island runtime, as for any island: a holder that is an island has it; a holder mounted with `mount()` on a page without it needs `mariner-island.js` there too.
+
+### Typed
+
+`name` types `props` from [`MarinerIslands`](#typed-islands): `name="cart"` takes the cart's props, in JSX and in a Vue template a type checker reads (Golar, vue-tsc), and `islandHtml` the same. A name the map does not have takes any object.
+
 ## Performance
 
 Each island measures how long its navigator module took to load: `mariner:{name}:import` (`performance.measure`, with `{ app, src }` as its detail, the island's `id` when it has one, and `release` when the page's map names one), shown under Timings in the browser's Performance panel. The adapters measure the mounts, updates and unmounts, with the `id` of the element they mount in (the island). See [Performance Measures](./navigators#performance-measures). In development, the [dev overlay](./dev-server#the-dev-overlay) lists them per app on any page, and the [preview panel](./preview#the-panel) shows each instance's last ones next to its props.

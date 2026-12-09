@@ -20,19 +20,55 @@ final class Mariner
     {
     }
 
+    /** The island renders only in the browser: `@mariner('promo', $props, 'client')`, as `['ssr' => false]` */
+    public const CLIENT = 'client';
+
+    /** The island renders on the server when it can (the default): `'ssr'`, as `['ssr' => true]` */
+    public const SSR = 'ssr';
+
     /**
      * `<mariner-island name="{app}" ssr …></mariner-island>`: options are the tag's attributes (`id`, `loading`,
-     * `timeout`, …; true writes the name alone, false and null nothing), `ssr` false leaves `ssr` out
+     * `timeout`, …; true writes the name alone, false and null nothing), `ssr` false leaves `ssr` out. A mode
+     * (`'client'` or `'ssr'`) may stand for the options, or be in them without a key: `['client', 'id' => 'promo']`
      *
-     * @param array<string, mixed> $options
+     * @param array<string|int, mixed>|string $options
      *
-     * @throws InvalidArgumentException for props that are no JSON object or an attribute that is no name
+     * @throws InvalidArgumentException for props that are no JSON object, an attribute that is no name, or an unknown
+     *     mode
      */
-    public function tag(string $app, mixed $props = null, array $options = []): HtmlString
+    public function tag(string $app, mixed $props = null, array|string $options = []): HtmlString
     {
+        $options = self::options($options);
         $options = ['ssr' => $options['ssr'] ?? true] + $options;
 
         return new HtmlString(IslandTag::write($app, IslandTag::props($props), $options));
+    }
+
+    /**
+     * The options with their mode, `'client'` or `'ssr'` (the options themselves, or a value without a key), as `ssr`
+     *
+     * @param array<string|int, mixed>|string $options
+     *
+     * @return array<string, mixed>
+     */
+    private static function options(array|string $options): array
+    {
+        $attributes = [];
+        foreach (is_string($options) ? [$options] : $options as $name => $value) {
+            if (is_string($name)) {
+                $attributes[$name] = $value;
+                continue;
+            }
+            $attributes['ssr'] = match ($value) {
+                self::CLIENT => false,
+                self::SSR => true,
+                default => throw new InvalidArgumentException(
+                    "Mariner: an island's mode is 'client' or 'ssr', got " . json_encode($value),
+                ),
+            };
+        }
+
+        return $attributes;
     }
 
     /**
@@ -69,11 +105,13 @@ final class Mariner
      * Without a render service, or when the call fails, the island without `ssr`, rendered in the browser. An app given
      * cargo (`cargo()`) whose script the page lacks gets it before the island.
      *
-     * @param array<string, mixed> $options the tag's attributes, as for tag(); `ssr` false renders nothing now;
-     *     `base` the page base for this call in place of `mariner.base` (`''`: none), not an attribute
+     * @param array<string|int, mixed>|string $options the tag's attributes and mode, as for tag(); `'client'` (`ssr`
+     *     false) renders nothing now; `base` the page base for this call in place of `mariner.base` (`''`: none), not
+     *     an attribute
      */
-    public function island(string $app, mixed $props = null, array $options = []): HtmlString
+    public function island(string $app, mixed $props = null, array|string $options = []): HtmlString
     {
+        $options = self::options($options);
         $props = IslandTag::props($props);
         $render = ($options['ssr'] ?? true) !== false;
         $base = isset($options['base']) && is_scalar($options['base']) ? (string) $options['base'] : null;

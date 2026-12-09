@@ -5,12 +5,15 @@ import {
   type ComponentCustomProps,
   createApp,
   createSSRApp,
+  defineComponent,
+  getCurrentInstance,
   h,
   nextTick,
   shallowReactive,
   type VNodeProps,
 } from 'vue'
 import { appName, knownAppName, measure, nextInstance, now, reportError } from './instrument'
+import { ISLAND_ELEMENT, islandAttributes, type IslandTagOptions } from './island-tag'
 import { instanceId, resolveTarget, vueIdPrefix } from './target'
 import type { AnyProps, MountErrorPhase, MountedNavigator, Navigator } from './types'
 
@@ -27,6 +30,41 @@ export type {
   RenderContext,
   RenderResult,
 } from './types'
+
+export type { IslandTagOptions } from './island-tag'
+
+// `MarinerIsland`: an island inside a Vue app (client-only), the same component on the server (the server entry
+// re-exports it). Here, not a module of its own: the adapter stays the `navigator/vue` entry's own code, which the
+// server entry imports, instead of a chunk the entry re-exports. The app owns the element and its attributes, the
+// island runtime its children:
+// - hydrating, the element has no children in Vue's tree, so Vue leaves the DOM's alone (the server's fallback, or the
+//   app the island already mounted). Not `innerHTML`: Vue hydrates every prop of a custom element, `innerHTML` too
+// - mounting (and on the server), its one child is the fallback's text, read once: Vue writes a text child again only
+//   when the string changes, and it never does
+// - `props` is the attribute (`^props`), the JSON of the props: hydrating, Vue sets each prop again, and the same
+//   attribute value changes nothing; a new value is the island's update
+
+/**
+ * `<MarinerIsland name="cart" :props="{ currency }" fallback="Loading the cart…" />`: a `<mariner-island>` the app
+ * renders, which the island runtime on the page mounts (client-only: the server renders its fallback). New props
+ * update the app in it; removing the component removes it. Other attributes (`class`, `style`) fall through
+ */
+export const MarinerIsland = /* @__PURE__ */ defineComponent(
+  <Name extends string = string>(options: IslandTagOptions<Name>) => {
+    // Hydrating: Vue gives the component's vnode its server node before setup runs
+    const hydrating = !!getCurrentInstance()?.vnode.el
+    const { fallback } = options
+    return () => {
+      const { props, ...attributes } = islandAttributes(options as IslandTagOptions)
+      return h(
+        ISLAND_ELEMENT,
+        props === undefined ? attributes : { ...attributes, '^props': props },
+        hydrating ? undefined : fallback,
+      )
+    }
+  },
+  { name: 'MarinerIsland', props: ['name', 'src', 'props', 'loading', 'timeout', 'id', 'fallback'] },
+)
 
 export type VueNavigatorOptions = {
   /**

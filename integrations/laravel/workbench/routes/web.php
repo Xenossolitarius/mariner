@@ -1,9 +1,10 @@
 <?php
 
 // The preview's pages (`composer preview`): the playground's ssr fleet (tides, logbook, buoy) rendered by `sail dev`,
-// buoy's cargo given here with Mariner::cargo() in place of its own cargo.js. `/` buffered, `/stream` streamed in any
-// order, `/in-order` streamed in order; `?calls=app` one call per microfrontend, `?backend=0` buoy's own cargo,
-// `?ssr=0` the islands without `ssr` (no render call: each app's browser code finds its cargo itself)
+// buoy's cargo given here with Mariner::cargo() in place of its own cargo.js, and Harbor's promo, built without ssr, a
+// client-only island beside them. `/` buffered, `/stream` streamed in any order, `/in-order` streamed in order;
+// `?calls=app` one call per microfrontend, `?backend=0` buoy's own cargo, `?ssr=0` the islands without `ssr` (no render
+// call: each app's browser code finds its cargo itself)
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;

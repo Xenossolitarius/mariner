@@ -237,6 +237,8 @@ import { navigator as app3 } from 'navigator:app3'
 const widget = app3.mount('#widget', { title: 'Embedded' })
 ```
 
+Or render an island of it, with no import: [Islands Inside an App](./islands#islands-inside-an-app) (`MarinerIsland` for Vue and React, `islandHtml` for plain JavaScript). An island loads the other app on its own, client-only, and is how an `ssr` app shows another app.
+
 ## Errors and Fallbacks
 
 An app that fails should cost the page that app, not the page. The adapters see to it:

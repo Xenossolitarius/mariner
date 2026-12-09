@@ -203,6 +203,7 @@ The service needs only the releases to give it, so it comes in milliseconds. The
 
 - **Props** are an array with keys, an object, or anything that encodes as a JSON object (a model, a collection with keys). `[]` becomes `{}`, `null` writes no `props`, and a list throws an `InvalidArgumentException`.
 - **Options** are the tag's attributes: `id`, `loading` (`eager`, `visible`, `idle`), `timeout`, `class`, or any other. `true` writes the name alone, `false` and `null` write nothing. `'ssr' => false` leaves out `ssr`, so the island always renders in the browser.
+- **`'client'`** says the same in one word: `@mariner('promo', $props, 'client')`, or with attributes `@mariner('promo', $props, ['client', 'id' => 'promo-1'])`. The island is left out of every render call and mounts in the browser: the island runtime imports the app's `navigator.js` and mounts it in the tag, as for any client-only island. Use it for an app built without `ssr: true`, or one that should not render on the server on this page. `'ssr'` is the default, written out. Any other mode throws an `InvalidArgumentException`.
 - **Escaping** follows the [Islands guide](./islands#from-a-server-template) for an attribute. The props' JSON goes in single quotes, with `&`, `<`, `>` and `'` written as character references. The browser decodes them, so the island reads the same JSON: quotes, `</script>`, `&` and any Unicode text come through unchanged. The other attribute values are HTML-escaped. JSON keeps Unicode as it is (`é`, not `é`), except U+2028 and U+2029.
 
 The island is empty: until the app's HTML is in it, there is nothing to show. To give it a fallback, write the tag by hand (`<mariner-island name="catalog" ssr>…</mariner-island>`); the middleware renders hand-written islands too. `Mariner::tag($app, $props, $options)` returns the same tag as an `HtmlString`.
@@ -224,7 +225,7 @@ return response()->stream(function () use ($product) {
 
 Each call returns the island's tag with the app's HTML in it, preceded by the head part this call gave: the app's CSS link and its cargo, the first time the page view has the app. The CSS link and the JSON script work in the body too. The island carries `data-mariner-rendered`, so the middleware leaves it alone.
 
-The calls of one request share a page view: each sends the `context` the previous call returned, so every island renders the same releases with the same cargo, and each app's head part comes once. A failed call returns the island without `ssr` (it mounts in the browser) and logs one warning. Without a configured URL, or with `'ssr' => false`, nothing is asked.
+The calls of one request share a page view: each sends the `context` the previous call returned, so every island renders the same releases with the same cargo, and each app's head part comes once. A failed call returns the island without `ssr` (it mounts in the browser) and logs one warning. Without a configured URL, or with `'client'` (`'ssr' => false`), nothing is asked.
 
 **Cookies and caching of a streamed page.** A stream's headers go out before its body is written. So the cookies and `no-store` from calls made while streaming cannot reach the response. With the `mariner` middleware on the route, calls made _before_ the response is returned are applied to it, streamed or not:
 
@@ -260,7 +261,7 @@ It takes an app's name and its data, or the data of several apps by name (a list
 
 Every render call sends `cargo` with the values of the apps it has islands of: the one call of a page, each call per microfrontend, the streamed calls in both orders and `island()`'s. The service renders each app with its value in place of a run of its cargo, by the app's cargo mode ([Cargo from the backend](./server-rendering#cargo-from-the-backend)): an app in mode `page`, `runtime` or `inline` takes it (the answer is `no-store`, so the page is `no-store, private`); an app in mode `build`, or with no cargo, refuses it, and its islands mount in the browser with the data the app was built with (one warning). An app in mode `page` given nothing gets `null`.
 
-**One script per app.** The app's browser code reads its value from a `<script type="application/json" data-mariner="cargo" data-app="…">` in the page. Every app given cargo gets exactly one: the answer's head part brings it when the app rendered; otherwise the middleware writes it, for the apps the page has no `ssr` island of too (a client-only island, an island with `'ssr' => false`) and when no render service is configured or the call failed:
+**One script per app.** The app's browser code reads its value from a `<script type="application/json" data-mariner="cargo" data-app="…">` in the page. Every app given cargo gets exactly one: the answer's head part brings it when the app rendered; otherwise the middleware writes it, for the apps the page has no `ssr` island of too (a client-only island, an island with `'client'`) and when no render service is configured or the call failed:
 
 - a buffered page: before `</head>` (else after `<body>`, else before the first island);
 - a streamed page: before `</head>` for an app without `ssr` islands; for an app with some, by the end of the body when no line of its call brought it;
@@ -336,7 +337,7 @@ What changes against `sail dev`: each island's `src` is the app's dev `navigator
 
 ### The package's preview page
 
-The repository has a Laravel page to try this with, no Laravel app needed: Orchestra Testbench's workbench in `integrations/laravel`. It renders the playground's `ssr` fleet (tides, logbook, buoy) through `sail dev`, and gives buoy its cargo with `Mariner::cargo()`:
+The repository has a Laravel page to try this with, no Laravel app needed: Orchestra Testbench's workbench in `integrations/laravel`. It renders the playground's `ssr` fleet (tides, logbook, buoy) through `sail dev` and gives buoy its cargo with `Mariner::cargo()`. Next to them, Harbor's `promo` is built without `ssr`: the middleware leaves its island out of every call, and the browser mounts it. To run it:
 
 ```bash
 node packages/mariner/bin/index.mjs dev --all --port 3100   # from the repository's root

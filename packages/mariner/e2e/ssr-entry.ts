@@ -10,7 +10,13 @@
  * module scope, `/` and `/item/:id`, runtime cargo, the persisted `e2e:basket` and `e2e:stock` written from the cargo
  * while rendering), `react-routes` (React Router on `createHelmRouter`, `/orders`, `/orders/:id` with a loader counting
  * its runs, `gone` redirecting, a `HelmLink` to `vue-routes:item`) and `plain-routes` (React, `defineRoutes` with a
- * loader counting its runs, reading `e2e:basket` and `useHelm('react-routes:order')`). Built with the built CLI into
+ * loader counting its runs, reading `e2e:basket` and `useHelm('react-routes:order')`); for the mixed page, `tide-reader`
+ * (React, `ssr`: reads `e2e:tide` and links `client-app:chart`) and `client-app`, built without `ssr` (no framework,
+ * runtime cargo, defines `e2e:tide` with the literal initial `calm` and sets it to `rising` once mounted, `defineRoutes`
+ * `chart: '/chart/:id'`, its `update` showing the new label); for the nested page, three `ssr` holders of an island of
+ * client-app (islands inside an app, client-only): `vue-holder` (Vue, `MarinerIsland` from the adapter), `react-holder`
+ * (React, the same) and `plain-holder` (no framework, `islandHtml`, its `update` setting the island's `props`), each with
+ * a counter and the inner island's label from its own props. Built with the built CLI into
  * `dist/e2e-ssr` (`--release v1`), served by sail serve's server on port 4901.
  * On port 4902 it answers the test pages, their islands rendered by the render service over that dir
  * (`createMarinerRenderer`, origin 4901: one `renderIslands` call per page view, the islands' pinned `src` and `ssr`,
@@ -22,12 +28,18 @@
  * - `/plain`: two islands of plain-ssr (one title to escape);
  * - `/cargo`: page-ssr, vue-shop and build-ssr in one call that gives each its cargo (`CALL_CARGO`): page-ssr's and
  *   vue-shop's taken in place of a run, build-ssr's refused (it mounts in the browser with its own);
+ * - `/mixed`: rendered and client-only islands on one page, as Laravel's middleware sends them (only the rendered ones
+ *   in the call): vue-shop rendered, client-app and a second vue-shop island client-only, tide-reader rendered;
+ *   `?calls=app` one call per app; `?ask-client` puts client-app's island in the call too (no server module: it falls
+ *   back alone);
+ * - `/nested`: the three holders rendered, each holding a client-only island of client-app (`inner-vue`, `inner-react`,
+ *   `inner-plain`) with its fallback in the server's HTML;
  * - `/canary` (`?seed=` sends that canary seed, else the page's cookies): canary-app, v1 or v2 by the seed;
  * - `/context`: one page view in two calls, the second with the first's `context` (vue-shop, then vue-shop and
  *   react-app);
  * - `/routed/…` (page base `/routed`): the three routed apps at that URL (`?calls=2`: one page view in two calls,
  *   react-routes and plain-routes in both, the second with the first's `context`);
- * - `?calls=app` on `/ssr`, `/canary` (with vue-shop and react-app) and `/routed/…`: one call per microfrontend, in
+ * - `?calls=app` on `/ssr`, `/canary` (with vue-shop and react-app), `/mixed` and `/routed/…`: one call per microfrontend, in
  *   parallel, merged as the Laravel package merges them (the backend's seed for a visitor without one);
  * - `/stream` (vue-shop and react-app) and `/routed/…?stream=1`: streamed pages (step 6): one call of the render
  *   endpoint on 4901 (`sail serve --render`, with a secret) streamed as NDJSON with the page view's seed, the island
@@ -548,6 +560,180 @@ export const navigator = createReactNavigator(App, { name: 'plain-routes' })
 `,
 )
 
+// Mixed pages: client-app, built without ssr (runtime cargo, the beacon e2e:tide with a literal initial, a defineRoutes
+// table), and tide-reader (React, ssr), which reads that beacon and links that route: on the server, as client-app's
+// build notes them; in the browser, the page's
+write(
+  'client-app/mariner.config.js',
+  "export default { mariner: 'client-app', cargo: { mode: 'runtime' }, cacheDir: 'node_modules/.vite' }\n",
+)
+write(
+  'client-app/tide.js',
+  `import { defineBeacon } from 'mariner-fe/lighthouse'
+export const tide = defineBeacon('e2e:tide', { initial: 'calm', owner: 'client-app' })
+`,
+)
+write(
+  'client-app/routes.js',
+  `import { defineRoutes } from 'mariner-fe/helm'
+export const routes = defineRoutes({ chart: '/chart/:id' })
+`,
+)
+write(
+  'client-app/navigator.js',
+  `import { defineNavigator, resolveTarget, useCargo } from 'mariner-fe/navigator'
+import { tide } from './tide.js'
+import './routes.js'
+
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    const paragraph = document.createElement('p')
+    paragraph.className = 'client-note'
+    const cargo = useCargo()
+    paragraph.textContent = (props.label ?? '') + ' ' + (cargo ? cargo.note : 'no cargo')
+    element.replaceChildren(paragraph)
+    // Once it runs, the tide rises: a server-rendered reader follows
+    tide.set('rising')
+    return {
+      update: (next = {}) => (paragraph.textContent = (next.label ?? '') + ' ' + (cargo ? cargo.note : 'no cargo')),
+      unmount: () => element.replaceChildren(),
+    }
+  },
+})
+`,
+)
+write('client-app/cargo.js', "export const cargo = () => ({ note: 'client cargo' })\n")
+write(
+  'tide-reader/mariner.config.js',
+  `import react from '@vitejs/plugin-react'
+export default { mariner: 'tide-reader', ssr: true, plugins: [react()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'tide-reader/App.tsx',
+  `import { useLighthouse } from 'mariner-fe/lighthouse/react'
+import { href } from 'mariner-fe/helm'
+
+const App = () => {
+  const tide = useLighthouse('e2e:tide') as string | undefined
+  return (
+    <div className="reader">
+      <p className="tide">{\`tide \${tide ?? 'unknown'}\`}</p>
+      <a className="to-chart" href={href('client-app:chart', { id: '7' })}>chart 7</a>
+    </div>
+  )
+}
+export default App
+`,
+)
+write(
+  'tide-reader/navigator.ts',
+  `import { createReactNavigator } from 'mariner-fe/navigator/react'
+import App from './App'
+export const navigator = createReactNavigator(App, { name: 'tide-reader' })
+`,
+)
+
+// Islands inside an app (client-only): three ssr apps, each rendering a counter and an island of client-app (no ssr
+// build) through Mariner's helper for its framework, its label from the holder's props. The server sends the island
+// with its fallback; in the browser client-app mounts in it, the holder hydrates around it
+write(
+  'vue-holder/mariner.config.js',
+  `import vue from '@vitejs/plugin-vue'
+export default { mariner: 'vue-holder', ssr: true, plugins: [vue()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'vue-holder/navigator.ts',
+  `import { createVueNavigator } from 'mariner-fe/navigator/vue'
+import Holder from './Holder.vue'
+export const navigator = createVueNavigator(Holder, { name: 'vue-holder' })
+`,
+)
+write(
+  'vue-holder/Holder.vue',
+  `<script setup lang="ts">
+import { ref } from 'vue'
+import { MarinerIsland } from 'mariner-fe/navigator/vue'
+const props = defineProps<{ label?: string }>()
+const count = ref(0)
+</script>
+<template>
+  <div class="holder">
+    <button type="button" @click="count++">clicked {{ count }}</button>
+    <MarinerIsland id="inner-vue" name="client-app" :props="{ label: props.label }" fallback="loading client" />
+  </div>
+</template>
+`,
+)
+write(
+  'react-holder/mariner.config.js',
+  `import react from '@vitejs/plugin-react'
+export default { mariner: 'react-holder', ssr: true, plugins: [react()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'react-holder/navigator.ts',
+  `import { createReactNavigator } from 'mariner-fe/navigator/react'
+import Holder from './Holder'
+export const navigator = createReactNavigator(Holder, { name: 'react-holder' })
+`,
+)
+write(
+  'react-holder/Holder.tsx',
+  `import { useState } from 'react'
+import { MarinerIsland } from 'mariner-fe/navigator/react'
+
+const Holder = (props: { label?: string }) => {
+  const [count, setCount] = useState(0)
+  return (
+    <div className="holder">
+      <button type="button" onClick={() => setCount(count + 1)}>clicked {count}</button>
+      <MarinerIsland id="inner-react" name="client-app" props={{ label: props.label }} fallback="loading client" />
+    </div>
+  )
+}
+export default Holder
+`,
+)
+write(
+  'plain-holder/mariner.config.js',
+  "export default { mariner: 'plain-holder', ssr: true, cacheDir: 'node_modules/.vite' }\n",
+)
+write(
+  'plain-holder/navigator.js',
+  `import { defineNavigator, islandHtml, resolveTarget } from 'mariner-fe/navigator'
+
+const html = (props) =>
+  '<div class="holder"><button type="button">clicked 0</button>' +
+  islandHtml({ id: 'inner-plain', name: 'client-app', props: { label: props.label }, fallback: 'loading client' }) +
+  '</div>'
+
+/** The button counts; new props go to the island as its props (the island runtime owns what is inside it) */
+const attach = (element) => {
+  const button = element.querySelector('button')
+  const island = element.querySelector('mariner-island')
+  let count = 0
+  button.addEventListener('click', () => (button.textContent = 'clicked ' + ++count))
+  return {
+    update: (next = {}) => (island.props = { label: next.label }),
+    unmount: () => element.replaceChildren(),
+  }
+}
+
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    element.innerHTML = html(props)
+    return attach(element)
+  },
+  render: async (props = {}) => ({ html: html(props) }),
+  hydrate: (target) => attach(resolveTarget(target)),
+})
+`,
+)
+
 const sail = (...args: string[]) => {
   const result = spawnSync(process.execPath, [cli, ...args, '--rootBase', rootBase], {
     cwd: workspace,
@@ -689,6 +875,60 @@ const appCallsPage = async (islands: PageIsland[], request: RenderRequestInfo, b
   const baseScript = base ? `<script>window.__MARINER__ = { helm: { base: ${JSON.stringify(base)} } }</script>` : ''
   return {
     html: page(baseScript + results.map((result) => result.head).join('') + callsScript(results), body),
+    cacheControl: results.some((result) => result.cacheControl === 'no-store') ? 'no-store' : 'no-cache',
+    cookies: [...new Set(results.flatMap((result) => result.cookies))],
+  }
+}
+
+/** A mixed page's island: `client` ones are written without `ssr` and left out of the calls */
+type MixedIsland = PageIsland & { client?: boolean }
+/**
+ * The mixed page: vue-shop rendered and client-only (the same app both ways), client-app (no ssr build) client-only,
+ * tide-reader rendered (client-app's beacon and route)
+ */
+const MIXED_ISLANDS: MixedIsland[] = [
+  { id: 'shop-ssr', app: 'vue-shop', props: { name: 'S' } },
+  { id: 'client', app: 'client-app', props: { label: 'C' }, client: true },
+  { id: 'shop-client', app: 'vue-shop', props: { name: 'K' }, client: true },
+  { id: 'reader', app: 'tide-reader', props: {} },
+]
+
+/**
+ * The mixed page, as Laravel's middleware makes it: only the rendered islands go in the call (one, or one per app with
+ * `perApp` and the backend's seed), each in its place, the client-only ones as the page wrote them. `askClient` puts
+ * client-app's island in the call too: the service cannot render it (no server module), so it comes back with no
+ * attributes and no HTML, and mounts in the browser
+ */
+const mixedPage = async (
+  request: RenderRequestInfo,
+  { perApp, askClient }: { perApp: boolean; askClient: boolean },
+) => {
+  const asked = MIXED_ISLANDS.filter((island) => !island.client || (askClient && island.app === 'client-app'))
+  const cookie = typeof request.headers?.cookie === 'string' ? request.headers.cookie : ''
+  const seed = perApp && !/(?:^|;\s*)mariner_seed=/.test(cookie) ? newSeed() : undefined
+  const groups = perApp
+    ? [...new Set(asked.map((island) => island.app))].map((app) => asked.filter((island) => island.app === app))
+    : [asked]
+  const results = await Promise.all(
+    groups.map((islands) =>
+      renderer.renderIslands({
+        islands: islands.map((island) => ({ app: island.app, id: island.id, props: island.props })),
+        request,
+        ...(seed !== undefined && { seed }),
+      }),
+    ),
+  )
+  const rendered = new Map(
+    groups.flatMap((islands, call) => islands.map((island, i) => [island.id, results[call]!.islands[i]!] as const)),
+  )
+  const body = MIXED_ISLANDS.map((island) => {
+    const one = rendered.get(island.id)
+    return one
+      ? islandTag(island, one)
+      : `<mariner-island id="${island.id}" name="${island.app}" props='${attribute(island.props)}'></mariner-island>`
+  }).join('')
+  return {
+    html: page(results.map((result) => result.head).join('') + callsScript(results), body),
     cacheControl: results.some((result) => result.cacheControl === 'no-store') ? 'no-store' : 'no-cache',
     cookies: [...new Set(results.flatMap((result) => result.cookies))],
   }
@@ -930,6 +1170,12 @@ const CALL_CARGO = {
   'vue-shop': { greeting: 'call cargo', run: 0 },
   'build-ssr': { user: 'refused' },
 }
+/** The nested page's islands: three holders, each with an island of client-app inside */
+const NESTED_ISLANDS: PageIsland[] = [
+  { id: 'vue-holder', app: 'vue-holder', props: { label: 'V' } },
+  { id: 'react-holder', app: 'react-holder', props: { label: 'R' } },
+  { id: 'plain-holder', app: 'plain-holder', props: { label: 'P' } },
+]
 /** A streamed page's islands with a vue-broken one between (it throws on the server: it mounts in the browser) */
 const BROKEN_ISLANDS: PageIsland[] = [ISLANDS[0]!, { id: 'broken', app: 'vue-broken', props: {} }, ISLANDS[1]!]
 
@@ -998,6 +1244,10 @@ const pagesServer = http.createServer((request, response) => {
         return perApp ? appCallsPage(PLAIN_ISLANDS, forwarded) : servicePage([PLAIN_ISLANDS], forwarded)
       case '/cargo':
         return servicePage([CARGO_ISLANDS], forwarded, undefined, CALL_CARGO)
+      case '/nested':
+        return servicePage([NESTED_ISLANDS], forwarded)
+      case '/mixed':
+        return mixedPage(forwarded, { perApp, askClient: url.searchParams.has('ask-client') })
       case '/mismatch':
         return servicePage(
           [[{ id: 'react', app: 'react-app', props: { title: 'client' }, rendered: { title: 'server' } }]],

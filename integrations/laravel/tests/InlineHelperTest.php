@@ -122,6 +122,14 @@ final class InlineHelperTest extends TestCase
             '<mariner-island name="catalog" id="c1"></mariner-island>',
             (string) Mariner::island('catalog', null, ['id' => 'c1', 'ssr' => false]),
         );
+        $this->assertSame(
+            '<mariner-island name="catalog" id="c2"></mariner-island>',
+            (string) Mariner::island('catalog', null, ['client', 'id' => 'c2']),
+        );
+        $this->assertSame(
+            '<mariner-island name="catalog"></mariner-island>',
+            (string) Mariner::island('catalog', null, 'client'),
+        );
         config(['mariner.url' => '']);
         $this->assertSame('<mariner-island name="catalog"></mariner-island>', (string) Mariner::island('catalog'));
         Http::assertNothingSent();

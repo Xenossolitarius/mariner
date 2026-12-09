@@ -99,6 +99,13 @@
     @mariner('logbook', null, ['id' => 'logbook', 'ssr' => $ssr])
     @mariner('buoy', null, ['id' => 'buoy', 'ssr' => $ssr])
   </main>
+  <p class="muted">
+    The banner below is Harbor's <code>promo</code>, built without <code>ssr: true</code> and written with <code>'client'</code>: the
+    middleware leaves its island out of every call, in every mode, and the browser mounts it next to the rendered ones.
+  </p>
+  <div class="islands">
+    @mariner('promo', null, ['client', 'id' => 'promo'])
+  </div>
 
   <section>
     <h2>Where each app's cargo comes from</h2>
@@ -136,6 +143,7 @@
             its <code>cargo.js</code>, {{ $own }}
           @endif
         </td><td class="page"></td><td class="fetched"></td><td class="state">waiting</td></tr>
+        <tr data-app="promo"><td><code>promo</code><br><span class="muted">plain TS · no <code>ssr</code></span></td><td>none: it has no cargo</td><td class="page"></td><td class="fetched"></td><td class="state">waiting</td></tr>
       </tbody>
     </table>
   </section>

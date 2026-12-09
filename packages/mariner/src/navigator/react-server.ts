@@ -22,6 +22,10 @@ export type {
   RenderResult,
 } from './types'
 export type { ReactNavigatorOptions } from './react'
+export type { IslandTagOptions } from './island-tag'
+
+// An island inside a React app: the browser's component, whose server render is its fallback
+export { MarinerIsland, type MarinerIslandProps } from './react'
 
 /** A server render never commits: the boundary's callbacks never run */
 const serverBoundary: BoundaryProps = { onMount() {}, onUpdate() {}, onError() {} }

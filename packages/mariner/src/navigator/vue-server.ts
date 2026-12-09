@@ -25,6 +25,10 @@ export type {
   RenderResult,
 } from './types'
 export type { VueComponentProps, VueNavigatorOptions } from './vue'
+export type { IslandTagOptions } from './island-tag'
+
+// An island inside a Vue app: the browser's component, whose server render is its fallback
+export { MarinerIsland } from './vue'
 
 /** Rejects with the signal's reason once it aborted */
 const checkSignal = (signal: AbortSignal | undefined) => {
