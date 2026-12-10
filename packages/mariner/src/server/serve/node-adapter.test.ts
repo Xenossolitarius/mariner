@@ -55,6 +55,9 @@ describe('toNodeListener', () => {
   let port: number
   let seen: Request | undefined
   let cancelled = false
+  /** `/hold`: whether its signal aborted; `/late`: its signal, first read after the client left */
+  let held: Promise<boolean> | undefined
+  let late: Promise<AbortSignal> | undefined
   const handler: FetchHandler = async (request) => {
     seen = request
     const { pathname } = new URL(request.url)
@@ -83,6 +86,25 @@ describe('toNodeListener', () => {
         },
       })
       return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    if (pathname === '/hold') {
+      const { signal } = request
+      held = new Promise((resolve) => {
+        signal.addEventListener('abort', () => resolve(true), { once: true })
+        setTimeout(() => resolve(false), 1000)
+      })
+      await held
+      return new Response('held')
+    }
+    if (pathname === '/late') {
+      late = new Promise((resolve) => setTimeout(() => resolve(request.signal), 100))
+      await late
+      return new Response('late')
+    }
+    if (pathname === '/used') {
+      const before = request.bodyUsed
+      const text = await request.text()
+      return new Response(`${before} ${request.bodyUsed} ${text}`)
     }
     if (pathname === '/echo') {
       const text = await request.text()
@@ -141,6 +163,66 @@ describe('toNodeListener', () => {
     expect(seen!.url).toBe('http://example.test:8080/plain?x=1')
     expect(seen!.headers.get('cookie')).toBe('a=1')
     expect(seen!.headers.get('x-custom')).toBe('yes')
+  })
+
+  it("gives a Request read from Node's as the handler asks, as fetch's Request has it", async () => {
+    await call(port, '/plain?x=1', { headers: { Host: 'example.test', Cookie: 'a=1', 'X-B': 'two', 'X-A': 'one' } })
+    const request = seen!
+    expect(request).toBeInstanceOf(Request)
+    expect(Object.prototype.toString.call(request)).toBe('[object Request]')
+    expect(request.method).toBe('GET')
+    expect(request.headers).toBeInstanceOf(Headers)
+    expect(request.headers.get('X-A')).toBe('one')
+    expect(request.headers.has('x-b')).toBe(true)
+    // Names Object.prototype has are no headers
+    expect(request.headers.get('constructor')).toBeNull()
+    expect(request.headers.has('toString')).toBe(false)
+    expect(request.signal.aborted).toBe(false)
+    expect(request.body).toBeNull()
+    expect(request.bodyUsed).toBe(false)
+    // Taken as a RequestInit: fetch's Request for the same, member for member
+    const real = new Request(request.url, request)
+    expect([...request.headers]).toEqual([...real.headers])
+    expect([...request.headers.keys()]).toEqual([...real.headers.keys()])
+    const members = ['cache', 'credentials', 'destination', 'integrity', 'keepalive', 'mode', 'redirect', 'referrer']
+    for (const key of [...members, 'referrerPolicy', 'isHistoryNavigation', 'isReloadNavigation', 'duplex']) {
+      expect((request as unknown as Record<string, unknown>)[key], key).toEqual(
+        (real as unknown as Record<string, unknown>)[key],
+      )
+    }
+    const forEach: string[] = []
+    request.headers.forEach((value, name) => forEach.push(`${name}=${value}`))
+    expect(forEach).toEqual([...real.headers].map(([name, value]) => `${name}=${value}`))
+    // A change makes fetch's Headers, which it reads from then on; clone() is fetch's Request
+    request.headers.set('x-a', 'changed')
+    expect(request.headers.get('x-a')).toBe('changed')
+    expect(request.headers.get('x-b')).toBe('two')
+    const clone = request.clone()
+    expect(clone.headers.get('x-a')).toBe('changed')
+    expect(clone.url).toBe('http://example.test/plain?x=1')
+  })
+
+  it("reads a body for the handler and says it was used; a Host fetch's Request refuses gives localhost", async () => {
+    expect((await call(port, '/used', { method: 'POST' }, 'sent')).body).toBe('false true sent')
+    await call(port, '/plain', { headers: { Host: 'user:secret@example.test' } })
+    expect(seen!.url).toBe('http://localhost/plain')
+  })
+
+  it('aborts the signal when the client goes away, also one the handler reads only after it left', async () => {
+    const leave = (path: string) =>
+      new Promise<void>((resolve) => {
+        const req = http.request({ port, host: '127.0.0.1', path })
+        req.on('error', () => {})
+        req.end()
+        setTimeout(() => {
+          req.destroy()
+          resolve()
+        }, 30)
+      })
+    await leave('/hold')
+    expect(await held).toBe(true)
+    await leave('/late')
+    expect((await late)!.aborted).toBe(true)
   })
 
   it('passes a POST body through as a stream the handler reads, and none for GET', async () => {

@@ -219,7 +219,8 @@ function toNodeListener(handler: (request: Request) => Promise<Response>): http.
 
 `node:http` in front of a fetch handler, written by hand (no dependency): `sail serve` is `http.createServer(toNodeListener(createMarinerHandler(…)))`.
 
-- The `Request`'s URL is built from the `Host` header (`https` on a TLS socket; an unreadable `Host` falls back to `localhost`), its headers as Node joined them. Mariner reads `X-Forwarded-Proto: https` itself, for its cookies' `Secure`.
+- The `Request`'s URL is built from the `Host` header (`https` on a TLS socket; an unreadable `Host`, or one with credentials, falls back to `localhost`), its headers as Node joined them. Mariner reads `X-Forwarded-Proto: https` itself, for its cookies' `Secure`.
+- The `Request` is read from Node's as the handler asks, not built whole for every request: its URL, method, headers (`get` and `has` read Node's; the first `set`, `append` or `delete` makes fetch's `Headers`), `signal` and body are its own, and the body readers (`text()`, `json()`, …), `clone()` and the other members go to a fetch `Request` made then. It is `instanceof Request` and works as a `RequestInit`, but `fetch()` and `new Request()` take only fetch's own: pass it on as `fetch(new Request(request.url, request))`.
 - A request body (`POST` and the other methods but `GET` and `HEAD`) is the `Request`'s body stream, read from the socket as the handler reads it; a body the handler stops reading (it cancels the stream) flows away, so the connection goes on.
 - When the client goes away, the request's `signal` aborts and the body stream is cancelled.
 - Headers keep their usual spelling (`Content-Type`, `ETag`), each `Set-Cookie` on its own line.

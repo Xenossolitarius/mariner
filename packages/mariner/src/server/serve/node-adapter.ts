@@ -29,14 +29,18 @@ export const headerName = (name: string) => {
   return spelling
 }
 
+/** An IncomingMessage's body as a stream, and whether it was read or cancelled (`bodyUsed`) */
+type NodeBody = { stream: ReadableStream<Uint8Array>; disturbed: () => boolean }
+
 /**
  * An IncomingMessage's body as a stream read on demand (`highWaterMark` 0: nothing is read before the handler
  * asks), the message paused between reads. A body the handler leaves unread stays in the socket for Node to drain
  * after the response; one it cancels (too large) is let flow away
  */
-const bodyOf = (req: http.IncomingMessage) => {
+const bodyOf = (req: http.IncomingMessage): NodeBody => {
   let started = false
   let finished = false
+  let cancelled = false
   const done = () => {
     finished = true
     req.off('data', onData)
@@ -48,7 +52,7 @@ const bodyOf = (req: http.IncomingMessage) => {
     controller.enqueue(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
     req.pause()
   }
-  return new ReadableStream<Uint8Array>(
+  const stream = new ReadableStream<Uint8Array>(
     {
       start: (streamController) => {
         controller = streamController
@@ -72,33 +76,52 @@ const bodyOf = (req: http.IncomingMessage) => {
       },
       cancel: () => {
         // Read no more of it: what is left flows away (the response is on its way)
+        cancelled = true
         done()
         req.resume()
       },
     },
     { highWaterMark: 0 },
   )
+  return { stream, disturbed: () => started || cancelled }
+}
+
+/** The methods fetch has no Request for: `new Request` refuses them */
+const FORBIDDEN_METHODS = new Set(['CONNECT', 'TRACE', 'TRACK'])
+/** The methods fetch writes in upper case, whatever case they came in */
+const UPPER_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'])
+
+/** The request's method as fetch's Request has it; a `TypeError` for one it refuses */
+const methodOf = (req: http.IncomingMessage) => {
+  const method = req.method ?? 'GET'
+  if (UPPER_METHODS.has(method)) return method
+  const upper = method.toUpperCase()
+  if (FORBIDDEN_METHODS.has(upper)) throw new TypeError(`'${method}' HTTP method is unsupported.`)
+  return UPPER_METHODS.has(upper) ? upper : method
 }
 
 /**
- * The Request for an IncomingMessage: its URL from the `Host` header (https on a TLS socket), its headers as
- * Node joined them (one `Cookie`), an abort when the client goes away, and for a method with a body (POST: the
- * render service's endpoint) the body as a stream the handler reads on demand
+ * The request's URL: from the `Host` header (https on a TLS socket); an unreadable Host header or target, or one
+ * with credentials (which fetch's Request refuses), gives the path on localhost
  */
-export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal) => {
+const urlOf = (req: http.IncomingMessage) => {
   const protocol = (req.socket as { encrypted?: boolean } | undefined)?.encrypted ? 'https' : 'http'
   const target = req.url || '/'
-  let url: URL
   try {
-    url = target.startsWith('/')
+    const url = target.startsWith('/')
       ? new URL(`${protocol}://${req.headers.host ?? 'localhost'}${target}`)
       : new URL(target)
+    if (url.username === '' && url.password === '') return url.href
   } catch {
-    // An unreadable Host header (or target): the path, on localhost
-    url = new URL(target.startsWith('/') ? target : '/', `${protocol}://localhost`)
+    // The path, on localhost
   }
+  return new URL(target.startsWith('/') ? target : '/', `${protocol}://localhost`).href
+}
+
+/** Node's headers as fetch's Headers: each name as Node joined it (one `Cookie`), a value Headers refuses left out */
+const headersFrom = (node: http.IncomingHttpHeaders) => {
   const headers = new Headers()
-  for (const [name, value] of Object.entries(req.headers)) {
+  for (const [name, value] of Object.entries(node)) {
     if (value === undefined) continue
     try {
       if (Array.isArray(value)) for (const one of value) headers.append(name, one)
@@ -107,11 +130,261 @@ export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal) => {
       // A value fetch's Headers refuses: left out
     }
   }
-  const method = req.method ?? 'GET'
-  if (method === 'GET' || method === 'HEAD') return new Request(url, { method, headers, signal })
-  // A stream body needs `duplex: 'half'` (fetch's Request, which the DOM types do not list yet)
-  return new Request(url, { method, headers, signal, body: bodyOf(req), duplex: 'half' } as RequestInit)
+  return headers
 }
+
+/** A header's value as Node keeps it (names in lower case), null for none (a name `Object.prototype` has too) */
+const nodeValue = (node: http.IncomingHttpHeaders, name: string) => {
+  const value = node[name]
+  return typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : null
+}
+
+/** The fetch object behind a look-alike, made when something it does not do itself is asked */
+const REAL = Symbol('mariner.real')
+type LookAlike = { [REAL]: () => object }
+
+/**
+ * Makes a look-alike class pass for `real`'s (`instanceof`, `Object.prototype.toString`): every member of `real`'s
+ * prototype it does not define goes to its real object (a fetch object of a later Node that has more)
+ */
+const passFor = (lookAlike: { prototype: object }, real: { prototype: object }) => {
+  for (const key of Reflect.ownKeys(real.prototype)) {
+    if (key === 'constructor' || Object.hasOwn(lookAlike.prototype, key)) continue
+    // Taken off the prototype to be applied to the real object (`Reflect.apply`): property signatures, not methods
+    const descriptor = Object.getOwnPropertyDescriptor(real.prototype, key) as { value?: unknown; get?: () => unknown }
+    if (typeof descriptor.value === 'function') {
+      const method = descriptor.value as (...args: unknown[]) => unknown
+      Object.defineProperty(lookAlike.prototype, key, {
+        configurable: true,
+        writable: true,
+        value(this: LookAlike, ...args: unknown[]) {
+          return Reflect.apply(method, this[REAL](), args)
+        },
+      })
+    } else if (descriptor.get) {
+      const get = descriptor.get
+      Object.defineProperty(lookAlike.prototype, key, {
+        configurable: true,
+        get(this: LookAlike) {
+          return Reflect.apply(get, this[REAL](), [])
+        },
+      })
+    }
+  }
+  Object.setPrototypeOf(lookAlike.prototype, real.prototype)
+}
+
+/**
+ * A request's headers read from Node's, without building fetch's Headers (each name checked and copied for every
+ * request): `get` and `has` look Node's up, the iteration is sorted as Headers sorts it (`Set-Cookie` one by one).
+ * The first change (`set`, `append`, `delete`) makes the real Headers, which everything reads from then on
+ */
+const NodeHeaders = /* @__PURE__ */ (() => {
+  class NodeHeaders {
+    readonly #node: http.IncomingHttpHeaders
+    #real: Headers | undefined
+    constructor(node: http.IncomingHttpHeaders) {
+      this.#node = node
+    }
+    [REAL]() {
+      return (this.#real ??= headersFrom(this.#node))
+    }
+    get(name: string) {
+      return this.#real ? this.#real.get(name) : nodeValue(this.#node, name.toLowerCase())
+    }
+    has(name: string) {
+      return this.#real ? this.#real.has(name) : nodeValue(this.#node, name.toLowerCase()) !== null
+    }
+    getSetCookie() {
+      if (this.#real) return this.#real.getSetCookie()
+      const value = this.#node['set-cookie']
+      return Array.isArray(value) ? [...value] : typeof value === 'string' ? [value] : []
+    }
+    set(name: string, value: string) {
+      this[REAL]().set(name, value)
+    }
+    append(name: string, value: string) {
+      this[REAL]().append(name, value)
+    }
+    delete(name: string) {
+      this[REAL]().delete(name)
+    }
+    *entries(): IterableIterator<[string, string]> {
+      if (this.#real) {
+        yield* this.#real.entries()
+        return
+      }
+      for (const name of Object.keys(this.#node).sort()) {
+        const value = this.#node[name]
+        if (name === 'set-cookie' && Array.isArray(value)) for (const one of value) yield [name, one]
+        else if (typeof value === 'string' || Array.isArray(value)) yield [name, nodeValue(this.#node, name)!]
+      }
+    }
+    *keys(): IterableIterator<string> {
+      for (const [name] of this.entries()) yield name
+    }
+    *values(): IterableIterator<string> {
+      for (const [, value] of this.entries()) yield value
+    }
+    forEach(callback: (value: string, name: string, parent: Headers) => void, thisArg?: unknown) {
+      for (const [name, value] of this.entries()) callback.call(thisArg, value, name, this as unknown as Headers)
+    }
+    [Symbol.iterator]() {
+      return this.entries()
+    }
+  }
+  passFor(NodeHeaders, Headers)
+  return NodeHeaders
+})()
+
+/** The client's going away, as a signal made when the handler first reads it (a request that never does: none) */
+class Departure {
+  #controller: AbortController | undefined
+  #gone = false
+  get signal() {
+    if (!this.#controller) {
+      this.#controller = new AbortController()
+      if (this.#gone) this.#controller.abort()
+    }
+    return this.#controller.signal
+  }
+  leave() {
+    this.#gone = true
+    this.#controller?.abort()
+  }
+}
+
+/**
+ * What `toNodeListener` gives a handler for an IncomingMessage: a Request (`instanceof Request`) that reads Node's
+ * as the handler asks, instead of building fetch's Request for every request (its URL parsed again, its headers
+ * copied, a signal following the client's: about a tenth of a small request's time). Its URL, method, headers,
+ * signal and body are its own; the body readers (`text()`, `json()`, …), `clone()` and any other member go to a
+ * fetch Request made then. Pass it on whole as `new Request(request.url, request)`: `fetch(request)` and
+ * `new Request(request)` take only fetch's own
+ */
+const NodeRequest = /* @__PURE__ */ (() => {
+  class NodeRequest {
+    readonly #req: http.IncomingMessage
+    readonly #departure: { readonly signal: AbortSignal }
+    readonly #method: string
+    readonly #url: string
+    #headers: Headers | undefined
+    #body: NodeBody | null | undefined
+    #real: Request | undefined
+    constructor(req: http.IncomingMessage, departure: { readonly signal: AbortSignal }) {
+      this.#req = req
+      this.#departure = departure
+      this.#method = methodOf(req)
+      this.#url = urlOf(req)
+    }
+    get method() {
+      return this.#method
+    }
+    get url() {
+      return this.#url
+    }
+    get headers(): Headers {
+      return (this.#headers ??= new NodeHeaders(this.#req.headers) as unknown as Headers)
+    }
+    get signal() {
+      return this.#departure.signal
+    }
+    /** The body as a stream the handler reads on demand: a method with one (POST: the render service's endpoint) */
+    #own() {
+      if (this.#body === undefined) {
+        this.#body = this.#method === 'GET' || this.#method === 'HEAD' ? null : bodyOf(this.#req)
+      }
+      return this.#body
+    }
+    get body() {
+      return this.#real ? this.#real.body : (this.#own()?.stream ?? null)
+    }
+    get bodyUsed() {
+      return this.#real ? this.#real.bodyUsed : (this.#body?.disturbed() ?? false)
+    }
+    // What fetch's Request has for one made from a URL with a method, headers, a signal and a body
+    get cache() {
+      return 'default'
+    }
+    get credentials() {
+      return 'same-origin'
+    }
+    get destination() {
+      return ''
+    }
+    get duplex() {
+      return 'half'
+    }
+    get integrity() {
+      return ''
+    }
+    get isHistoryNavigation() {
+      return false
+    }
+    get isReloadNavigation() {
+      return false
+    }
+    get keepalive() {
+      return false
+    }
+    get mode() {
+      return 'cors'
+    }
+    get redirect() {
+      return 'follow'
+    }
+    get referrer() {
+      return 'about:client'
+    }
+    get referrerPolicy() {
+      return ''
+    }
+    [REAL]() {
+      if (!this.#real) {
+        const body = this.#own()?.stream ?? null
+        // A stream body needs `duplex: 'half'` (fetch's Request, which the DOM types do not list yet)
+        this.#real = new Request(this.#url, {
+          method: this.#method,
+          headers: this.headers,
+          signal: this.signal,
+          ...(body && { body, duplex: 'half' }),
+        } as RequestInit)
+      }
+      return this.#real
+    }
+    async arrayBuffer() {
+      return this[REAL]().arrayBuffer()
+    }
+    async blob() {
+      return this[REAL]().blob()
+    }
+    async bytes() {
+      return this[REAL]().bytes()
+    }
+    async formData() {
+      return this[REAL]().formData()
+    }
+    async json(): Promise<unknown> {
+      return this[REAL]().json()
+    }
+    async text() {
+      return this[REAL]().text()
+    }
+    clone() {
+      return this[REAL]().clone()
+    }
+  }
+  passFor(NodeRequest, Request)
+  return NodeRequest
+})()
+
+/**
+ * The Request for an IncomingMessage (`NodeRequest`): its URL from the `Host` header (https on a TLS socket), its
+ * headers as Node joined them (one `Cookie`), `signal` (else one that never aborts), and for a method with a body
+ * the body as a stream the handler reads on demand. A `TypeError` for a method fetch has no Request for
+ */
+export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal): Request =>
+  new NodeRequest(req, signal ? { signal } : new Departure()) as unknown as Request
 
 /**
  * Writes a Response to a ServerResponse: the status, the headers with their usual spelling (every
@@ -167,14 +440,15 @@ export const writeResponse = async (response: Response, req: http.IncomingMessag
 export const toNodeListener =
   (handler: FetchHandler) =>
   (req: http.IncomingMessage, res: http.ServerResponse): void => {
-    const controller = new AbortController()
+    // The client gone before the response ended: the request's signal aborts (made only if the handler reads it)
+    const departure = new Departure()
     res.once('close', () => {
-      if (!res.writableFinished) controller.abort()
+      if (!res.writableFinished) departure.leave()
     })
     void (async () => {
       let request: Request
       try {
-        request = toRequest(req, controller.signal)
+        request = new NodeRequest(req, departure) as unknown as Request
       } catch {
         // A method fetch has no Request for (TRACE, CONNECT): not one Mariner answers
         res.writeHead(405).end()
