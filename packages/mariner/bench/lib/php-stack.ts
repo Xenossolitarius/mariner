@@ -6,7 +6,7 @@ import { BENCH_DIR, CLI, DIST, REPO_ROOT, RENDER_SECRET, ROOT, ROOT_BASE, WORKSP
 import { fetchOnce } from './load'
 import { HEAVY_ROWS, ROW_WORK } from './pages.mjs'
 import { start, waitFor, type Server } from './processes'
-import { profileEnv, type ServerOptions } from './servers'
+import { profileEnv, withConnectionCounter, type ServerOptions } from './servers'
 
 // Laravel as a production site runs it, for Laravel's scenarios (scenarios/laravel.ts): nginx in front of PHP-FPM (a fixed pool of
 // children, OPcache on, timestamps not checked), Laravel's workbench (integrations/laravel: the package's preview page)
@@ -93,6 +93,20 @@ export const phpStackVersions = () => {
   const fpm = spawnSync(phpFpm()!, ['-v'], { encoding: 'utf8' }).stdout.split('\n')[0] ?? ''
   const web = spawnSync(nginx()!, ['-v'], { encoding: 'utf8' }).stderr.trim()
   return { phpFpm: fpm.trim(), nginx: web.replace(/^nginx version: /, '') }
+}
+
+let reuses: boolean | undefined
+/**
+ * Whether the stack's PHP keeps the package's connections to Mariner between requests: PHP 8.5+, whose
+ * `curl_share_init_persistent()` the package uses when it is there (`mariner.reuse_connections`, on by default; off
+ * with `BENCH_PHP_REUSE=0`), one share per PHP-FPM child; before it, each render call opens a connection and closes it
+ * with the request. The CPU window counts them either way (`{id}.connections`)
+ */
+export const phpReusesConnections = () => {
+  if (reuses !== undefined) return reuses
+  if (!phpFpm() || process.env.BENCH_PHP_REUSE === '0') return (reuses = false)
+  const version = /PHP (\d+)\.(\d+)/.exec(spawnSync(phpFpm()!, ['-v'], { encoding: 'utf8' }).stdout ?? '')
+  return (reuses = !!version && Number(version[1]) * 100 + Number(version[2]) >= 805)
 }
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -208,6 +222,8 @@ const laravelEnv = (marinerPort: number): Record<string, string> => ({
   MARINER_RENDER_TIMEOUT: '5',
   MARINER_PREVIEW_DEV: `http://localhost:${marinerPort}${ROOT}`,
   MARINER_PREVIEW_ROOT: ROOT,
+  // BENCH_PHP_REUSE=0: a connection per render call, as before PHP 8.5 (what reusing them is worth)
+  ...(process.env.BENCH_PHP_REUSE === '0' && { MARINER_REUSE_CONNECTIONS: 'false' }),
 })
 
 // Laravel's config and routes are not cached (`php artisan optimize` in production): under Testbench a cached config
@@ -327,7 +343,8 @@ export const startMarinerServer = async (workers: number, { profile, cli = CLI }
         NO_COLOR: '1',
         NODE_ENV: 'production',
         SAIL_RENDER_SECRET: RENDER_SECRET,
-        ...profileEnv(profile),
+        // The connections PHP's render calls open to it, and the ones it opens to nginx: counted in each CPU window
+        ...withConnectionCounter(profileEnv(profile)),
       },
     },
   )

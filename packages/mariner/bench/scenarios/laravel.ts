@@ -6,6 +6,7 @@ import {
   DEFAULT_CHILDREN,
   PHP_DIR,
   PHP_PORTS,
+  phpReusesConnections,
   phpStackMissing,
   phpStackVersions,
   preparePhpStack,
@@ -32,11 +33,13 @@ import { expectedKnee, HEAVY_CEILING } from './mariner'
 //   (the `Mariner-Proxy` header: no call, the islands left `ssr`), buffered, in order and in any order.
 //
 // The CPU per view is every party's (PHP-FPM's master and children, nginx's, Mariner's), at one fixed rate per page for
-// all of them (LARAVEL_RATE: lower than Mariner alone's, for the ports below). PHP's curl opens a connection per render
-// call and closes it with the request: each holds a port in TIME_WAIT for 30 s (macOS), of 16,384. So Laravel in
-// front's scenarios wait for ports before their CPU window when they must, and their ramp is capped at CONNECTION_CAP
-// connections: a steeper, shorter ramp around the knee they expect (cappedRamp), its knee a lower bound when the cap
-// comes first
+// all of them (laravelRate). The CPU window counts the new connections a view opens (`{id}.connections`): Laravel in
+// front's render calls to Mariner, Mariner in front's to nginx. On PHP 8.5+ the package keeps its connections to
+// Mariner (a persistent curl share per PHP-FPM child): a view opens none. Before it, PHP's curl opens a connection per
+// render call and closes it with the request, each holding a port in TIME_WAIT for 30 s (macOS), of 16,384: then the
+// light page's rate is lower, Laravel in front's scenarios wait for ports before their CPU window when they must, and
+// their ramp is capped at CONNECTION_CAP connections: a steeper, shorter ramp around the knee they expect (cappedRamp),
+// its knee a lower bound when the cap comes first
 
 type Setup = 'alone' | 'front' | 'mariner'
 const FRONT_MODES = ['buffered', 'calls-app', 'any-order', 'in-order'] as const
@@ -47,8 +50,12 @@ const APPS: Record<Page, string[]> = { light: ['tides', 'logbook', 'buoy'], heav
 const PAGES: Page[] = ['light', 'heavy']
 const WORKERS = [1, 4] as const
 
-/** Every Laravel scenario's fixed rate, views/s: one per page (a calls-app view opens three connections) */
-export const LARAVEL_RATE: Record<Page, number> = { light: 50, heavy: 15 }
+/**
+ * Every Laravel scenario's fixed rate, views/s: one per page, the light page's about a sixth of its knee as Mariner
+ * alone's is. Before PHP 8.5 a light view opens up to three connections (calls-app) of the 550 or so a second the
+ * ports allow: 50 there
+ */
+export const laravelRate = (page: Page) => (page === 'heavy' ? 15 : phpReusesConnections() ? 200 : 50)
 
 /** The knee when nothing is known, views/s at one Mariner worker (the light page is PHP's: no more with 4) */
 const DEFAULT_KNEE: Record<Page, Record<string, number>> = {
@@ -85,9 +92,13 @@ const route = (page: Page, mode: LaravelMode | 'alone') => {
   return base || '/'
 }
 
-/** The render calls a view opens a connection for (Laravel in front: one per page, or one per app) */
+/** The render calls a view makes (Laravel in front: one per page, or one per app) */
 const callsOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page) =>
   setup !== 'front' ? 0 : mode === 'calls-app' ? APPS[page].length : 1
+
+/** The connections a view is expected to open: a render call's own before PHP 8.5, none after (the CPU window counts) */
+const churnOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page) =>
+  phpReusesConnections() ? 0 : callsOf(setup, mode, page)
 
 const phpKey = 'php'
 const marinerKey = (workers: number) => `mariner-php:w${workers}`
@@ -164,7 +175,7 @@ const rampOf = (
   const rendered = page === 'heavy' && setup !== 'alone'
   const fallback = DEFAULT_KNEE[page][setup === 'alone' ? 'alone' : `${setup}-${mode}`]!
   const knee = expectedKnee(context, id, fallback * (rendered ? HEAVY_SCALE[w]! : 1))
-  const perView = callsOf(setup, mode, page)
+  const perView = churnOf(setup, mode, page)
   const longest = perView ? context.durations.rampCapped : context.durations.ramp
   if (perView && rampViews(knee, longest / 1000) * perView > CONNECTION_CAP) return cappedRamp(knee, perView, longest)
   const to = rendered ? Math.max(HEAVY_CEILING[w]!, 1.5 * knee) : 2 * knee
@@ -177,7 +188,6 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
       ? `laravel.alone.${page}`
       : `laravel.${setup === 'front' ? 'front' : 'mariner'}-${mode}.${page}.w${workers}`
   const port = setup === 'mariner' ? PHP_PORTS.mariner : PHP_PORTS.nginx
-  const perView = callsOf(setup, mode, page)
   const what =
     setup === 'alone'
       ? 'Laravel alone (no render call)'
@@ -193,7 +203,10 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
     load: true,
     prepare,
     estimate: (durations, parts) =>
-      loadEstimate(durations, parts, { start: 3, rampMs: perView ? durations.rampCapped : durations.ramp }),
+      loadEstimate(durations, parts, {
+        start: 3,
+        rampMs: churnOf(setup, mode, page) ? durations.rampCapped : durations.ramp,
+      }),
     run: async (context) => {
       const stack = await context.servers.use(phpKey, () => startPhpStack({ children: DEFAULT_CHILDREN }))
       let mariner: Server | undefined
@@ -222,7 +235,7 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
         id,
         port,
         view: { parts: [{ path: requestPath, expect }], ttfb: mode === 'any-order' || mode === 'in-order' },
-        rate: context.rate ?? LARAVEL_RATE[page],
+        rate: context.rate ?? laravelRate(page),
         parties: () => [
           { name: 'php', pids: [stack.fpm.child.pid!] },
           { name: 'nginx', pids: [stack.nginx.child.pid!] },
@@ -232,7 +245,18 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
         cpuKind: 'laravel',
         latencyKind: 'laravel',
         ramp: rampOf(context, id, setup, mode, page, workers),
-        ...(perView > 0 && { connectionsPerView: perView }),
+        // Counted in Mariner's processes: PHP's connections it accepted (Laravel in front), its own to nginx (in front)
+        ...(setup === 'front' && {
+          connections: {
+            party: 'mariner',
+            count: 'accepted',
+            what: 'PHP to Mariner',
+            expected: churnOf(setup, mode, page),
+          },
+        }),
+        ...(setup === 'mariner' && {
+          connections: { party: 'mariner', count: 'opened', what: 'Mariner to nginx', expected: 0 },
+        }),
         gateKnee: true,
         probe: probeOf(mariner ? workers : 0),
         ...(workers === 1 && { bytes: Buffer.byteLength(answer.body) }),

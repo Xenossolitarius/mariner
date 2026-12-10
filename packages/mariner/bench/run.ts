@@ -45,7 +45,7 @@ import {
 } from './lib/scenario'
 import { prepareWorkspace } from './lib/workspace'
 import { byPatterns, fastCheck, fullSet, knownMetric, MARINER_LOAD, scenarioOf, type Planned } from './scenarios'
-import { LARAVEL_RATE } from './scenarios/laravel'
+import { laravelRate } from './scenarios/laravel'
 import { FIXED_RATE } from './scenarios/mariner'
 
 const { values, positionals } = parseArgs({
@@ -352,8 +352,8 @@ const main = async () => {
   printComparison(comparison, log, scenarioOf)
   printLeadTables(result, log, {
     ...FIXED_RATE,
-    'laravel.light': LARAVEL_RATE.light,
-    'laravel.heavy': LARAVEL_RATE.heavy,
+    'laravel.light': laravelRate('light'),
+    'laravel.heavy': laravelRate('heavy'),
   })
   log('')
   if (!baseline) log('No baseline yet: pnpm bench:update writes one.')

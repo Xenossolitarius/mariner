@@ -23,14 +23,17 @@ const endOf = (address: string) => {
  * TCP sockets in TIME_WAIT on the machine, and how many per pair of ends (`local → remote`). The end in TIME_WAIT is
  * the one that closed first: `ephemeral → site:4970` is a client of the site that closed its connection (the proxy),
  * `capacity:4978 → ephemeral` the server under test closing one of its clients'. Each holds its port pair for 2 × MSL
- * (on macOS 30 s, of 16,384 ephemeral ports). Zero where netstat cannot tell
+ * (on macOS 30 s, of 16,384 ephemeral ports). `listed` false where netstat or ss cannot tell: none there, or none
+ * listed (macOS 27 lists no socket to a process pnpm 12 started, not even its header)
  */
 export const timeWaits = async () => {
   const byEnds: Record<string, number> = {}
   let total = 0
+  let listed = false
   try {
     if (process.platform === 'darwin') {
       const { stdout } = await promisify(execFile)('netstat', ['-an', '-p', 'tcp'], { maxBuffer: 64 << 20 })
+      listed = stdout.includes('Proto')
       for (const line of stdout.split('\n')) {
         if (!line.includes('TIME_WAIT')) continue
         const [, , , local, remote] = line.trim().split(/\s+/)
@@ -41,6 +44,7 @@ export const timeWaits = async () => {
       }
     } else {
       const { stdout } = await promisify(execFile)('ss', ['-Htan', 'state', 'time-wait'], { maxBuffer: 64 << 20 })
+      listed = true
       for (const line of stdout.split('\n')) {
         const [, , local, remote] = line.trim().split(/\s+/)
         if (!local || !remote) continue
@@ -53,7 +57,7 @@ export const timeWaits = async () => {
   } catch {
     // no netstat or ss: nothing known
   }
-  return { total, byEnds }
+  return { total, byEnds, listed }
 }
 
 /** The pairs of ends, most first: `ephemeral → site:4970 6012 · …` */

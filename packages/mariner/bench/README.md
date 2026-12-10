@@ -58,7 +58,7 @@ A load scenario (Mariner's, Nitro's, Laravel's) runs in parts (`lib/load-scenari
 1. **Servers**: started, or reused from the scenario before (a pool keyed by what they are: `mariner:w4`, `php`, `nitro:node`; the runner stops the others first). Starting takes 1 to 3 s; Nitro's and the PHP stack's builds are done before the first scenario, outside the budgets. Then every worker and the site (or nginx and PHP) answer a probe within 25 ms, three in a row.
 2. **CPU** (`cpu`): a warm-up at the page's fixed rate (10 s; the fast check 5, `--quick` 3), then the CPU window at that rate (15 s; 10; 6), see [CPU per view](#cpu-per-view).
 3. **Verify** (`verify`, the fast check's): a window at 0.7 of the baseline's knee on this machine (8 s; 6; 4), retried once after the server settled; a check that passes or not (kept in `results/latest.json`; a failed one fails the run as a regression does).
-4. **Ramp** (`ramp`): one k6 ramp, at most 60 s (Laravel in front's: 40 s; `--quick`: 25 and 20), stopped a little past the knee; see [The knee](#the-knee).
+4. **Ramp** (`ramp`): one k6 ramp, at most 60 s (Laravel in front's before PHP 8.5: 40 s; `--quick`: 25 and 20), stopped a little past the knee; see [The knee](#the-knee).
 5. **Cool-down**: the probes again, at most 10 s (an overload leaves a backlog).
 
 The other scenarios run whole. Every scenario has a **budget of 2 minutes**: past it, its k6 run is stopped, the scenario is marked `timed out` (what it measured until then is kept: a metric is recorded only when its part completed), its servers are stopped, and the run goes on. A run with a scenario that failed or timed out exits 1, and `bench:update` does not write the baseline (unless `--force`).
@@ -142,17 +142,19 @@ The browser's requests are found, not listed: the bench fetches each file once, 
 
 ## CPU per view
 
-What a view costs in CPU is what ranks the modes and what catches a slower code path: it moves far less than a knee. At the page's **fixed rate** (`FIXED_RATE`: the light page 400 views/s, the heavy page 15; Laravel's scenarios `LARAVEL_RATE`: 50 and 15, see [Laravel](#laravel)), after the warm-up, the bench reads `ps` for each party's process tree (Mariner's server and its workers; the site; PHP-FPM, nginx) before and after the window and divides by the views k6 completed in it:
+What a view costs in CPU is what ranks the modes and what catches a slower code path: it moves far less than a knee. At the page's **fixed rate** (`FIXED_RATE`: the light page 400 views/s, the heavy page 15; Laravel's scenarios `laravelRate`: 200 and 15, 50 for the light page before PHP 8.5, see [Laravel](#laravel)), after the warm-up, the bench reads `ps` for each party's process tree (Mariner's server and its workers; the site; PHP-FPM, nginx) before and after the window, and on macOS each process's counters (`lib/rusage.py`, see [A/B](#ab-measuring-a-change)), and divides by the views k6 completed in it:
 
 - `{id}.cpu.mariner` (Nitro's `.cpu.nitro`): ms per view, gated (±25%) where the window held at least 200 ms of it (`ps` counts in 10 ms steps) and the views kept the SLO at that rate;
 - `.cpu.site`, `.cpu.php`, `.cpu.nginx`: the other parties' (shown); `.cpu.total` (shown);
+- `{id}.instructions.mariner` (and every other party's): millions of instructions per view (macOS only), gated for the main party (±15%, a floor of 0.05 M) where the window had at least 1,000 views (the light page's; fewer carry the server's idle work, its timers and the state reread once a second, over too few views: the heavy page's client-warm read 4.7 to 6.1 M in four runs) and they kept the SLO. The same work retires the same instructions whichever core ran it at whatever clock, so this moves far less than CPU time: between two runs of every mode on the M5, ±4% for the rendered, render and proxied modes where their CPU per view moved up to 26% (an A/A run's windows: ±0.7% on the render call), ±7% for the cold modes (every file sent: their I/O). A busy machine reads fewer, never more: behind, the server takes several requests a turn of the event loop (the cold modes read about half, 12 to 14 M against 24 to 28, with 4 to 8 cores of other work). So the baseline must come from a quiet machine, and a busy run reads as `faster`. It misses what makes the same instructions slower (cache misses, memory layout), which CPU per view still catches;
+- `.connections`: the new connections a view made between the stack's servers (Laravel's scenarios: PHP's render calls to Mariner, Mariner's calls to nginx; shown), counted in Mariner's processes: `servers/connections.mjs`, preloaded like the profiler, counts the sockets each process accepted and opened (Node's `net.server.socket` and `net.client.socket` diagnostics channels) and writes them when the bench sends it SIGWINCH (`lib/connections.ts`). Not the system's lists: on macOS 27 `netstat` lists no socket at all to a process pnpm 12 started (an ad-hoc signed binary), and its counters (`netstat -s`) read 0; `lsof` sees only open sockets;
 - `.rss`: the main party's resident memory after the window, MB (shown);
 - `.fixed.p50` (gated, ±25%, a floor of 0.25 ms) and `.fixed.p99` (shown): the views' times at that rate; `.fixed.ttfb.p50`/`.p99` for a streamed page;
 - `.bytes`: what a view sends the browser (one worker; shown).
 
-**Read it at one rate only.** A view costs more when the server idles between views (timers, the event loop waking, GC with nothing to amortize it over): the same mode reads more ms per view at 15 views/s than at 400. So every mode compared on a page is read at that page's one rate, and a number from another rate is not comparable. The knee never gives CPU numbers.
+**Read it at one rate only.** A view costs more when the server idles between views (timers, the event loop waking, GC with nothing to amortize it over): the same mode reads more ms per view at 15 views/s than at 400. So every mode compared on a page is read at that page's one rate, and a number from another rate is not comparable: each reading records its rate, and the comparison leaves out one whose baseline was read at another (`not compared`). The knee never gives CPU numbers.
 
-The run ends with a table per page: each mode's CPU per view (Mariner + the site), its p50 at the fixed rate and its knee at 1 and 4 workers; then Laravel's setups the same way (PHP + nginx + Mariner).
+The run ends with a table per page: each mode's CPU per view (Mariner + the site), Mariner's instructions per view, its p50 at the fixed rate and its knee at 1 and 4 workers; then Laravel's setups the same way (PHP + nginx + Mariner).
 
 ## The knee
 
@@ -172,15 +174,21 @@ How many views a second a mode serves with 99% of them within 100 ms and at most
 
 Laravel as a production site runs it (`lib/php-stack.ts`): **nginx** in front of **PHP-FPM** (a static pool of 8 children, OPcache on with no timestamp checks, Composer's optimized autoloader: a class map, about a quarter of PHP's CPU per page less than without), the package's workbench in a Testbench skeleton built in `$TMPDIR/mariner-bench-php` (once per run, outside the budgets). The light page is the package's preview (tides, logbook and buoy with `@mariner`, buoy's cargo from `Mariner::cargo()`, promo client-only); the heavy page the bench's (ledger and roster). Every party's CPU is read: PHP-FPM's master and children, nginx's master and workers, Mariner's server and workers.
 
-**TIME_WAIT.** PHP's curl opens a connection per render call and closes it with the request: each holds a port in TIME_WAIT for 30 s (macOS: 2 × `net.inet.tcp.msl`), of 16,384 ephemeral ports. Past them a connect waits, PHP-FPM's children wait in it, its backlog fills and nginx answers 502 to every page. So Laravel in front's scenarios:
+**Connections.** On PHP 8.5+ the package keeps its connections to Mariner between requests (`curl_share_init_persistent()`, one share per PHP-FPM child; `mariner.reuse_connections`, on by default): a page view opens none. The CPU window counts them (`.connections`: Laravel in front, the ones Mariner accepted from PHP; Mariner in front, the ones it opened to nginx): 0.000 a view in every window on the M5 (a kept connection is made again after 60 s, a few a minute for 8 children), against exactly 1 per render call without the share (1.000 buffered, 3.000 with a call per app). There the light page's fixed rate is 200 views/s (about a sixth of its knee, as Mariner alone's 400 is), the heavy page's 15, and the ramps are the other scenarios' (from a tenth of the ceiling to twice the knee expected, at most 60 s): knees of 1,757 (buffered), 1,375 (a call per app) and 1,737 (Mariner in front) views/s at one Mariner process, PHP-FPM's backlog the limit (nginx's `connect() … failed (61: Connection refused)`), no longer the ports.
 
-- run their CPU window at a lower fixed rate than Mariner alone's (light 50 views/s, heavy 15: a light page with one call per app opens 3 connections a view);
+`BENCH_PHP_REUSE=0` switches the share off (the package's `MARINER_REUSE_CONNECTIONS=false` in Laravel's environment): what reusing is worth, and the path below. Its PHP is recorded as `8.6.0, connections not reused`, so its numbers are never compared with a run that reused them.
+
+**TIME_WAIT, before PHP 8.5 (or with `BENCH_PHP_REUSE=0`).** PHP's curl opens a connection per render call and closes it with the request: each holds a port in TIME_WAIT for 30 s (macOS: 2 × `net.inet.tcp.msl`), of 16,384 ephemeral ports. Past them a connect waits, PHP-FPM's children wait in it, its backlog fills and nginx answers 502 to every page. So there (by the PHP-FPM binary's version: `lib/php-stack.ts` `phpReusesConnections`), Laravel in front's scenarios:
+
+- run their CPU window at a lower fixed rate (light 50 views/s, heavy 15: a light page with one call per app opens 3 connections a view);
 - wait before the CPU window, only as needed, until its connections fit in the free ports (what the scenario before left in TIME_WAIT);
 - cap the ramp at **12,000 new connections** (`CONNECTION_CAP`), waiting for ports only as needed (at most 30 s, within the budget), else fewer. Under the cap a light page's normal ramp would not reach its knee, so the ramp is made **steeper and shorter around the knee it expects**: from 0.6 to 1.6 times it, over as long as the cap allows (about 23 s for a call per page at 1,250 views/s; about 4 s with a call per app).
 
 What the cap costs, from a quick run on the M5: with a call per page (buffered, in order, in any order) a ramp holds the light page up to 1,300–1,700 views/s, so a knee shows when it is at most about 40% above the one expected; above that the cap ends the ramp first and the knee is a lower bound (`≥ 1515` and `≥ 1550` at one worker in that run), which the next run's ramp starts from. A call per app opens three connections a view: 4,000 views, a ramp of 5 to 13 s, after up to 19 s waiting for the ports the scenario before left in TIME_WAIT, and its knee is a bound either way (`≥ 720` at one worker, `≤ 600` at four): read its CPU per view, not its knee. The heavy page needs a few hundred views: the cap costs it nothing.
 
-The fix for this belongs in the package, not the bench: reuse connections between requests (PHP 8.5+ `curl_share_init_persistent()`, or a unix socket to Mariner); see [Where to optimize](#where-to-optimize).
+A ramp goes by the larger of what the scenario expects and what its CPU window counted: a stack that opens 0.1 connections a view or more where none were expected (a libcurl without a shared connection cache) has its ramp capped the same way, with a `⚠ more than expected` line.
+
+The free ports come from `netstat`'s list of sockets in TIME_WAIT (`lib/ports.ts`), where it gives one. On macOS 27 it lists nothing to a process pnpm 12 started (an ad-hoc signed binary; `node` run from a shell gets the list), so there the bench goes by its own notes: each churning window and ramp holds the connections it counted for TIME_WAIT's length. That counts only the bench's own: a run right after another one that churned (or after `composer test` against a server) may find fewer ports than it thinks.
 
 Laravel's metrics (CPU, times, knees) are compared only with the same PHP version.
 
@@ -211,7 +219,7 @@ Three settings of the system cap what a knee can show, whatever Mariner does:
 
 - the listen queue: `kern.ipc.somaxconn` on macOS (128 by default, and every `listen()` gets at most that: Node asks for 511), `net.core.somaxconn` on Linux (4096). Connections that arrive while the event loop is busy wait in it; past it the kernel turns them away (a reset, `EPIPE`, a SYN retried a second later). With 128, past a few thousand requests a second per listener that is the limit measured;
 - how long a closed connection holds its port: TIME_WAIT, 2 × `net.inet.tcp.msl` on macOS (15,000 ms by default: 30 s), 60 s on Linux;
-- the ports clients get: `net.inet.ip.portrange.first`–`last` on macOS (49152–65535: 16,384), `net.ipv4.ip_local_port_range` on Linux. With 30 s each, about 550 connections a second can be opened and closed for as long as a run lasts: what caps Laravel in front.
+- the ports clients get: `net.inet.ip.portrange.first`–`last` on macOS (49152–65535: 16,384), `net.ipv4.ip_local_port_range` on Linux. With 30 s each, about 550 connections a second can be opened and closed for as long as a run lasts: what caps Laravel in front before PHP 8.5.
 
 The bench records them in the machine's fingerprint and prints them in its header, with a warning when the listen queue is under 1024. A baseline taken with other values is from another machine as far as knees go: they are not compared and not verified (CPU per view still is: the limits do not change what a view costs).
 
@@ -287,22 +295,23 @@ What the profiles and the numbers said so far (light page, one process; self tim
 
 A gated metric that moved past its kind's tolerance in the wrong direction is a regression, and the run exits 1; past it the other way it shows as `faster`; an ungated one past its tolerance shows as `slower (not gated)`. A run with more than 160 metrics (the full set) shows only the rows that moved, with a count of the others.
 
-| Kind       | Tolerance | Floor (a change under it never counts) | Gated                                                                                                                        |
-| ---------- | --------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| size       | ±1%       | 16 B                                   | the sizes (the shared packages shown)                                                                                        |
-| in-process | ±20%      | 10 µs                                  | the p50s, the scanner's MB/s                                                                                                 |
-| http       | ±25%      | 0.25 ms                                | a fixed rate's p50 (and a streamed page's first byte)                                                                        |
-| cpu        | ±25%      | 0.05 ms                                | Mariner's (Nitro's) CPU per view                                                                                             |
-| capacity   | ±40%      | 5 views/s; 1 ms for its times          | the knees up to 4 workers                                                                                                    |
-| browser    | ±35%      | 8 ms                                   | FCP, LCP, the last mount                                                                                                     |
-| dev        | ±50%      | 1 ms                                   | the p50s                                                                                                                     |
-| startup    | ±50%      | 25 ms                                  | listen, ready, the first rendered page                                                                                       |
-| laravel    | ±35%      | 0.5 ms                                 | Mariner's CPU per view, the p50s (with the same PHP only)                                                                    |
-| ratio      | ±35%      |                                        | a few: ten islands against three, the backend's cargo against a run, the SSR page's last mount against the client-only one's |
+| Kind         | Tolerance | Floor (a change under it never counts) | Gated                                                                                                                        |
+| ------------ | --------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| size         | ±1%       | 16 B                                   | the sizes (the shared packages shown)                                                                                        |
+| in-process   | ±20%      | 10 µs                                  | the p50s, the scanner's MB/s                                                                                                 |
+| http         | ±25%      | 0.25 ms                                | a fixed rate's p50 (and a streamed page's first byte)                                                                        |
+| cpu          | ±25%      | 0.05 ms                                | Mariner's (Nitro's) CPU per view                                                                                             |
+| instructions | ±15%      | 0.05 M                                 | Mariner's (Nitro's, PHP's for Laravel alone) instructions per view (macOS), windows of 1,000 views                           |
+| capacity     | ±40%      | 5 views/s; 1 ms for its times          | the knees up to 4 workers                                                                                                    |
+| browser      | ±35%      | 8 ms                                   | FCP, LCP, the last mount                                                                                                     |
+| dev          | ±50%      | 1 ms                                   | the p50s                                                                                                                     |
+| startup      | ±50%      | 25 ms                                  | listen, ready, the first rendered page                                                                                       |
+| laravel      | ±35%      | 0.5 ms                                 | Mariner's CPU per view, the p50s (with the same PHP only)                                                                    |
+| ratio        | ±35%      |                                        | a few: ten islands against three, the backend's cargo against a run, the SSR page's last mount against the client-only one's |
 
 The comparison is `lib/compare.ts`, a pure function with unit tests (`compare.test.ts`, with `k6.test.ts`, part of `pnpm test`).
 
-The baseline records its machine: CPU, cores, platform, architecture, Node and PHP, the OS, the TCP limits, the background and the memory. On another machine (another CPU, core count, platform or Node major) only sizes and ratios are compared (not knees or CPU, kinds `capacity` and `cpu`: they depend on the cores), and the verify is skipped. With other TCP limits the knees are neither compared nor verified. Metrics of the baseline the run did not measure are counted in one line (`missing`): scenarios the run left out, and the old suites' ids, which `bench:update` drops.
+The baseline records its machine: CPU, cores, platform, architecture, Node and PHP, the OS, the TCP limits, the background and the memory. On another machine (another CPU, core count, platform or Node major) only sizes and ratios are compared (not knees, CPU or instructions, kinds `capacity`, `cpu` and `instructions`: they depend on the cores, and the instructions on the CPU and Node), and the verify is skipped. With other TCP limits the knees are neither compared nor verified. Metrics of the baseline the run did not measure are counted in one line (`missing`): scenarios the run left out, and the old suites' ids, which `bench:update` drops.
 
 ## Updating the baseline
 
@@ -330,19 +339,19 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
 - `k6/views.js`: the one k6 script.
 - `lib/`:
   - `scenario.ts`: what a scenario is and gets, the server pool, ids and globs;
-  - `load-scenario.ts`: a load scenario's parts (CPU window, verify, ramp and knee, the connection cap, profiling);
+  - `load-scenario.ts`: a load scenario's parts (CPU window with its instructions and connections, verify, ramp and knee, the connection cap, profiling);
   - `k6.ts` (+ test): plans, `runK6`, the summary, the knee;
   - `views.ts`: the modes' views, found by crawling;
   - `config.ts`: paths, ports, durations;
   - `workspace.ts`: the copies, the slow app, the heavy apps, the build and its stamp;
   - `servers.ts`: the site, Mariner's server, Nitro's, `sail dev`; `php-stack.ts`: nginx, PHP-FPM and their Mariner server; `processes.ts`: children, waits, ports;
   - `cpu.ts` (+ test): `processTreeCpu(pids)` from `ps`, `processTreesUsage` (macOS's counters through `rusage.py`: instructions, cycles, CPU time on the performance cores), the foreign load; `foreign.ts`: the guard;
-  - `machine.ts`: the fingerprint (TCP limits, memory); `ports.ts`: the sockets in TIME_WAIT, by their ends;
+  - `machine.ts`: the fingerprint (TCP limits, memory); `ports.ts`: the sockets in TIME_WAIT, by their ends (`listed` false where netstat lists none); `connections.ts` (+ test): the servers' connection counts;
   - `lock.ts`: the bench's lock;
   - `profile-agent.mjs`, `profile.ts` (+ test): `--profile` (self, owned and total time, allocations, the comparison of two profiles);
   - `ab.ts` (+ test): `bench:ab`'s order, its statistics over the pairs, the history's lines;
   - `load.ts`: one request, its whole answer (checks and probes);
   - `pages.mjs`: the site's pages and the scanner's;
   - `ratios.ts`, `compare.ts` (+ test), `report.ts` (the comparison, the lead tables), `stats.ts`.
-- `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/php/`: nginx's and PHP-FPM's config templates.
+- `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/connections.mjs`: the connection counter; `servers/php/`: nginx's and PHP-FPM's config templates.
 - `baseline.json`: the committed numbers. `history/`: the labeled A/Bs (committed with their changes). `results/`: each run's, the A/B's copy and profiles (gitignored).

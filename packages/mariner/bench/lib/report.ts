@@ -21,6 +21,10 @@ export const formatValue = (value: number | undefined, unit: string) => {
       return `${value.toFixed(2)}×`
     case 'MB/s':
       return `${value.toFixed(1)} MB/s`
+    case 'M':
+      return `${value < 10 ? value.toFixed(2) : value.toFixed(1)} M instr`
+    case 'conn/view':
+      return `${value.toFixed(3)} conn/view`
     case 'ms':
       return `${value < 1 ? value.toFixed(3) : value < 10 ? value.toFixed(2) : value < 100 ? value.toFixed(1) : value.toFixed(0)} ms`
     default:
@@ -126,7 +130,7 @@ const kneeCell = (result: BenchFile, scenario: string) => {
 
 /**
  * The run's lead tables, one per page: each mode's CPU per view at the page's fixed rate (Mariner's and the site's,
- * one process), its p50 there (a streamed page's first byte), and its knee at 1 and 4 workers; then Laravel's setups the
+ * one process), Mariner's instructions per view (macOS), its p50 there (a streamed page's first byte), and its knee at 1 and 4 workers; then Laravel's setups the
  * same way (PHP + nginx + Mariner). Only the rows the run measured; `!` marks a contaminated scenario
  */
 export const printLeadTables = (result: BenchFile, log: (line: string) => void, rates: Record<string, number>) => {
@@ -152,17 +156,20 @@ export const printLeadTables = (result: BenchFile, log: (line: string) => void, 
     log('')
     log(
       paint('bold', `The ${page} page, Mariner alone`) +
-        paint('dim', `  (CPU ms per view at ${rates[page]} views/s, one process; knee views/s within p99 ≤ 100 ms)`),
+        paint(
+          'dim',
+          `  (CPU ms per view at ${rates[page]} views/s, one process; Mariner's millions of instructions per view; knee views/s within p99 ≤ 100 ms)`,
+        ),
     )
     log(
-      `  ${pad('mode', 17)}${pad('Mariner', 9, true)}${pad('site', 8, true)}${pad('total', 9, true)}${pad('p50 ms', 9, true)}${pad('knee w1', 11, true)}${pad('knee w4', 11, true)}`,
+      `  ${pad('mode', 17)}${pad('Mariner', 9, true)}${pad('M instr', 9, true)}${pad('site', 8, true)}${pad('total', 9, true)}${pad('p50 ms', 9, true)}${pad('knee w1', 11, true)}${pad('knee w4', 11, true)}`,
     )
     for (const mode of modes) {
       const w1 = `mariner.${mode}.${page}.w1`
       const p50 = value(`${w1}.fixed.ttfb.p50`) ?? value(`${w1}.fixed.p50`)
       log(
         `  ${pad(mode, 17)}${pad(cell(value(`${w1}.cpu.mariner`)) + contaminated(w1), 9, true)}` +
-          `${pad(cell(value(`${w1}.cpu.site`)), 8, true)}${pad(cell(value(`${w1}.cpu.total`)), 9, true)}` +
+          `${pad(cell(value(`${w1}.instructions.mariner`), 2), 9, true)}${pad(cell(value(`${w1}.cpu.site`)), 8, true)}${pad(cell(value(`${w1}.cpu.total`)), 9, true)}` +
           `${pad(cell(p50, 1) + (value(`${w1}.fixed.ttfb.p50`) !== undefined ? '*' : ''), 9, true)}` +
           `${pad(kneeCell(result, w1), 11, true)}${pad(kneeCell(result, `mariner.${mode}.${page}.w4`), 11, true)}`,
       )
@@ -190,16 +197,20 @@ export const printLeadTables = (result: BenchFile, log: (line: string) => void, 
     log('')
     log(
       paint('bold', `The ${page} page on Laravel`) +
-        paint('dim', `  (CPU ms per view at ${rates[`laravel.${page}`]} views/s, 1 Mariner worker; knee views/s)`),
+        paint(
+          'dim',
+          `  (CPU ms per view at ${rates[`laravel.${page}`]} views/s, 1 Mariner worker; Mariner's millions of instructions per view; knee views/s)`,
+        ),
     )
     log(
-      `  ${pad('setup', 28)}${pad('PHP', 8, true)}${pad('nginx', 8, true)}${pad('Mariner', 9, true)}${pad('total', 9, true)}${pad('p50 ms', 9, true)}${pad('knee w1', 11, true)}${pad('knee w4', 11, true)}`,
+      `  ${pad('setup', 28)}${pad('PHP', 8, true)}${pad('nginx', 8, true)}${pad('Mariner', 9, true)}${pad('M instr', 9, true)}${pad('total', 9, true)}${pad('p50 ms', 9, true)}${pad('knee w1', 11, true)}${pad('knee w4', 11, true)}`,
     )
     for (const [name, w1, w4] of setups) {
       const p50 = value(`${w1}.fixed.ttfb.p50`) ?? value(`${w1}.fixed.p50`)
       log(
         `  ${pad(name!, 28)}${pad(cell(value(`${w1}.cpu.php`)) + contaminated(w1!), 8, true)}` +
           `${pad(cell(value(`${w1}.cpu.nginx`)), 8, true)}${pad(cell(value(`${w1}.cpu.mariner`)), 9, true)}` +
+          `${pad(cell(value(`${w1}.instructions.mariner`), 2), 9, true)}` +
           `${pad(cell(value(`${w1}.cpu.total`)), 9, true)}${pad(cell(p50, 1) + (value(`${w1}.fixed.ttfb.p50`) !== undefined ? '*' : ''), 9, true)}` +
           `${pad(kneeCell(result, w1!), 11, true)}${pad(w4 ? kneeCell(result, w4) : '·', 11, true)}`,
       )

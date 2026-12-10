@@ -4,10 +4,17 @@ import os from 'node:os'
 import { machineDifferences, networkDifferences, type Machine, type NetworkLimits } from './compare'
 import { REPO_ROOT } from './config'
 
-/** PHP's version, or null when there is no `php` */
+/**
+ * PHP's version, or null when there is no `php`; with `BENCH_PHP_REUSE=0` marked so (Laravel's connections to Mariner
+ * not kept: its scenarios are compared only with a run that did the same, compare.ts)
+ */
 export const phpVersion = () => {
   try {
-    return execFileSync('php', ['-r', 'echo PHP_VERSION;'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const version = execFileSync('php', ['-r', 'echo PHP_VERSION;'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return process.env.BENCH_PHP_REUSE === '0' ? `${version}, connections not reused` : version
   } catch {
     return null
   }

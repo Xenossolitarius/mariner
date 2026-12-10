@@ -25,6 +25,8 @@ export const WORKSPACE = path.join(os.tmpdir(), 'mariner-bench')
 export const ROOT_BASE = 'bench'
 export const ROOT = `/${ROOT_BASE}`
 export const DIST = path.join(WORKSPACE, 'dist')
+/** Where the servers' connection counter writes each process's counts (servers/connections.mjs, lib/connections.ts) */
+export const CONNECTIONS_DIR = path.join(os.tmpdir(), 'mariner-bench-connections')
 export const APPS = ['tides', 'logbook', 'buoy'] as const
 export const SLOW_APP = 'drift'
 /**

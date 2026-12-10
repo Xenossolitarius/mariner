@@ -241,6 +241,32 @@ describe('compare', () => {
     expect(contaminatedCell(undefined, 'capacity.render.light.w1')).toBe(false)
   })
 
+  it('compares a fixed rate’s readings only with readings at that rate (one without a rate with any)', () => {
+    const cpu = (value: number, rate?: number) => metric(value, { kind: 'cpu', ...(rate !== undefined && { rate }) })
+    const base = file({ 'laravel.a.cpu.php': cpu(2, 50), 'laravel.b.cpu.php': cpu(2, 50), 'mariner.c.cpu': cpu(1) })
+    const current = file({
+      'laravel.a.cpu.php': cpu(4, 200),
+      'laravel.b.cpu.php': cpu(4, 50),
+      'mariner.c.cpu': cpu(2, 400),
+    })
+    expect(statusOf(base, current)).toEqual({
+      'laravel.a.cpu.php': 'not compared',
+      'laravel.b.cpu.php': 'regressed',
+      'mariner.c.cpu': 'regressed',
+    })
+  })
+
+  it('holds instructions per view to 15%, above a floor of 50,000', () => {
+    const instructions = (value: number) => metric(value, { kind: 'instructions', unit: 'M' })
+    const base = file({ 'a.instructions': instructions(5), 'b.instructions': instructions(5), c: instructions(0.2) })
+    const current = file({
+      'a.instructions': instructions(5.7),
+      'b.instructions': instructions(5.8),
+      c: instructions(0.24),
+    })
+    expect(statusOf(base, current)).toEqual({ 'a.instructions': 'ok', 'b.instructions': 'regressed', c: 'ok' })
+  })
+
   it('marks metrics the baseline lacks as new and lists those the run did not measure', () => {
     const base = file({ 'http.a.p50': metric(10), 'nitro.b.p50': metric(5) })
     const current = file({ 'http.a.p50': metric(10), 'http.c.p50': metric(1) })

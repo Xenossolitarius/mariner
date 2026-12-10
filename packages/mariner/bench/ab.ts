@@ -268,7 +268,7 @@ const main = async () => {
         servers: pool,
         // The windows' own lines are this runner's; the scenario's warnings and findings pass
         log: (line) => {
-          if (!/^\s+(cpu|profiled)\s/.test(line)) log(`  [${variant}]${line}`)
+          if (!/^\s+(cpu|conns|profiled)\s/.test(line)) log(`  [${variant}]${line}`)
         },
         record: () => undefined,
         check: () => undefined,

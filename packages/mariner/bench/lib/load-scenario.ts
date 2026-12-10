@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Kind } from './compare'
+import type { Kind, Metric } from './compare'
 import { BENCH_DIR } from './config'
+import { connectionCounts } from './connections'
 import { processTable, processTreesCpu, processTreesUsage, treeOf } from './cpu'
 import { fixedRate, kneeOf, ramp, runK6, SLO, type K6Plan, type K6Result, type View, type ViewStats } from './k6'
 import { networkLimits } from './machine'
@@ -15,9 +16,11 @@ import { metricOf, ms, type ScenarioContext } from './scenario'
 // 1. the servers started or reused (the scenario's own code, before it calls runLoad), then settled: each worker and
 //    the site answering at once;
 // 2. a warm-up at the page's fixed rate, then the CPU window at that rate: every party's CPU (`ps`, the process trees)
-//    read before and after it, divided by the views k6 completed in it; the views' p50/p99 (and a streamed page's
-//    first byte) at that rate. One rate per page for every mode compared on it: CPU per view depends on the rate (a
-//    view costs more when the server idles between views), so only readings at one rate compare;
+//    and, on macOS, its instructions (`proc_pid_rusage`'s counters: far steadier than CPU time, which moves as macOS
+//    moves a process between core types) read before and after it, divided by the views k6 completed in it; the
+//    views' p50/p99 (and a streamed page's first byte) at that rate; the connections a view made between the stack's
+//    servers, when the target names them (lib/connections.ts). One rate per page for every mode compared on it: CPU per view depends on the
+//    rate (a view costs more when the server idles between views), so only readings at one rate compare;
 // 3. the verify (the fast check): a share of the baseline's knee for a few seconds, a check;
 // 4. the capacity ramp: one k6 `ramping-arrival-rate` run from `from` to `to` views/s, its views counted per second by
 //    when they were sent; the knee is the first window of about 2 s (at least 100 views) with more than 1% of its views
@@ -42,10 +45,13 @@ export type LoadTarget = {
   /** The ramp: from, to (views/s), how long (ms) */
   ramp: { from: number; to: number; ms: number }
   /**
-   * Connections a view opens and closes on the machine (Laravel in front's render calls: PHP keeps none): each holds a
-   * port in TIME_WAIT, so the CPU window waits for its ports and the ramp is capped (capOf)
+   * The connections a view makes between the stack's servers, counted in the CPU window by a party's preloaded counter
+   * (lib/connections.ts; `{id}.connections`, new ones a view): the ones it `accepted` (Laravel in front: PHP's render
+   * calls to Mariner) or `opened` (Mariner in front: its calls to nginx). `expected` a view: from 0.1 (CHURN), each
+   * holds a port in TIME_WAIT once closed, so the CPU window waits for its ports and the ramp is capped (capOf); the
+   * ramp goes by the larger of it and what the window counted
    */
-  connectionsPerView?: number
+  connections?: { party: string; count: 'accepted' | 'opened'; what: string; expected: number }
   /** Whether the knee is gated (not at 8 workers: k6 and the site want cores too) */
   gateKnee: boolean
   /** Answers at once when nothing is still busy (the slowest of its probes, ms) */
@@ -109,20 +115,41 @@ export const runLoad = async (context: ScenarioContext, target: LoadTarget) => {
   const { parts, signal } = context
   await settle(context, target, 10_000, 'before it')
   signal.throwIfAborted()
-  if (parts.has('cpu')) await cpuWindow(context, target)
+  const expected = target.connections?.expected ?? 0
+  let perView = expected
+  if (parts.has('cpu')) perView = Math.max(expected, (await cpuWindow(context, target)) ?? 0)
   signal.throwIfAborted()
   if (parts.has('verify')) await verify(context, target)
   signal.throwIfAborted()
   if (parts.has('ramp')) {
     await settle(context, target, 5000, 'before the ramp')
     signal.throwIfAborted()
-    await rampKnee(context, target)
+    await rampKnee(context, target, perView)
     await settle(context, target, Math.min(context.durations.cool, context.left()), 'after the ramp')
   }
 }
 
-/** Ports free on the machine now: the ephemeral range less what TIME_WAIT holds and PORTS_SPARE */
-const portsRoom = async () => (networkLimits().ports ?? 16_384) - (await timeWaits()).total - PORTS_SPARE
+/**
+ * The connections this run's own windows and ramps opened and closed (counted, or expected), each holding a port in
+ * TIME_WAIT until `until`: what the ports' room goes by where the system does not list its sockets (timeWaits)
+ */
+const held: Array<{ until: number; count: number }> = []
+
+/** Notes `count` connections just opened and closed by the stack (a churning window or ramp) */
+const noteChurn = (count: number) => {
+  if (count >= 1) held.push({ until: performance.now() + (networkLimits().timeWait ?? 30) * 1000, count })
+}
+
+/**
+ * Ports free on the machine now: the ephemeral range less what TIME_WAIT holds (netstat's list, else this run's own
+ * notes) and PORTS_SPARE
+ */
+const portsRoom = async () => {
+  const waiting = await timeWaits()
+  const now = performance.now()
+  const own = held.filter((entry) => entry.until > now).reduce((sum, entry) => sum + entry.count, 0)
+  return (networkLimits().ports ?? 16_384) - (waiting.listed ? waiting.total : own) - PORTS_SPARE
+}
 
 /** Waits (at most `wait` ms) until `needed` ports are free; says so when it had to */
 const portsFor = async (context: ScenarioContext, needed: number, wait: number, what: string) => {
@@ -140,26 +167,44 @@ const portsFor = async (context: ScenarioContext, needed: number, wait: number, 
     )
 }
 
-/** The warm-up and the CPU window at the page's fixed rate */
+/**
+ * The views a window needs for its instructions per view to be gated: fewer carry the server's idle work (timers, the
+ * state reread once a second) over too few views (the heavy page's 225 at 15 views/s: client-warm's 4.7 to 6.1 M in four
+ * runs). The heavy page's CPU per view is gated still
+ */
+const INSTRUCTIONS_VIEWS = 1000
+
+/** Connections a view opens from here: a port held in TIME_WAIT each once closed (the ports waited for, the ramp capped) */
+const CHURN = 0.1
+
+/**
+ * The warm-up and the CPU window at the page's fixed rate; the connections a view opened to the target's server, when
+ * it names one and they could be counted
+ */
 const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
   const { durations, record, log, signal } = context
-  const { id, rate } = target
-  if (target.connectionsPerView) {
-    const needed = (rate * (durations.warmup + durations.window) * target.connectionsPerView) / 1000
+  const { id, rate, connections } = target
+  if (connections && connections.expected >= CHURN) {
+    const needed = (rate * (durations.warmup + durations.window) * connections.expected) / 1000
     await portsFor(context, needed, 30_000, 'the CPU window')
   }
   await runK6(plan(target, { warm: fixedRate(rate, durations.warmup) }), { signal })
   const parties = target.parties()
   const roots = parties.map((party) => party.pids)
   const before = await processTreesCpu(roots)
-  // `bench:ab`'s: the counters (instructions, the performance cores' share), where macOS gives them
-  const countersBefore = context.onWindow ? await processTreesUsage(roots) : undefined
+  // The counters (instructions, the performance cores' share), where macOS gives them
+  const countersBefore = await processTreesUsage(roots)
+  const counted = connections && parties.find((party) => party.name === connections.party)?.pids
+  const connectionsBefore = counted && (await connectionCounts(counted))
   const result = await runK6(plan(target, { window: fixedRate(rate, durations.window) }), { signal })
   const after = await processTreesCpu(roots)
   const countersAfter = countersBefore && (await processTreesUsage(roots))
+  const connectionsAfter = counted && connectionsBefore && (await connectionCounts(counted))
   const stats = result.scenarios.window!
   const views = Math.max(1, stats.views)
   const clean = kept(stats)
+  // Every reading of the window carries its rate: another rate's is not compared with it
+  const at = (metric: Omit<Metric, 'value'>) => ({ ...metric, rate })
   const cpu = parties.map((party, index) => ({ name: party.name, ms: after[index]!.cpuMs - before[index]!.cpuMs }))
   const total = cpu.reduce((sum, party) => sum + party.ms, 0)
   // Gated where the window held enough CPU for ps's 10 ms steps, and the views kept the SLO
@@ -167,9 +212,45 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
     record(
       `${id}.cpu.${party.name}`,
       party.ms / views,
-      metricOf(target.cpuKind, 'ms', 'lower', clean && party.name === target.main && party.ms >= 200),
+      at(metricOf(target.cpuKind, 'ms', 'lower', clean && party.name === target.main && party.ms >= 200)),
     )
-  record(`${id}.cpu.total`, total / views, metricOf(target.cpuKind, 'ms', 'lower', false))
+  record(`${id}.cpu.total`, total / views, at(metricOf(target.cpuKind, 'ms', 'lower', false)))
+  const usage =
+    countersBefore && countersAfter
+      ? parties.map((party, index) => {
+          const [from, to] = [countersBefore[index]!, countersAfter[index]!]
+          return {
+            name: party.name,
+            usage: {
+              cpuMs: to.cpuMs - from.cpuMs,
+              pCpuMs: to.pCpuMs - from.pCpuMs,
+              instructions: to.instructions - from.instructions,
+              cycles: to.cycles - from.cycles,
+            },
+          }
+        })
+      : undefined
+  // Millions of instructions a view: gated for the main party where the views kept the SLO and were at least
+  // INSTRUCTIONS_VIEWS (another machine, CPU or Node compares none: compare.ts)
+  for (const party of usage ?? [])
+    record(
+      `${id}.instructions.${party.name}`,
+      party.usage.instructions / views / 1e6,
+      at(
+        metricOf(
+          'instructions',
+          'M',
+          'lower',
+          clean && party.name === target.main && stats.views >= INSTRUCTIONS_VIEWS,
+        ),
+      ),
+    )
+  const perView =
+    connections && connectionsBefore && connectionsAfter
+      ? (connectionsAfter[connections.count] - connectionsBefore[connections.count]) / views
+      : undefined
+  if (perView !== undefined)
+    record(`${id}.connections`, perView, at(metricOf(target.cpuKind, 'conn/view', 'lower', false)))
   context.onWindow?.({
     id,
     rate,
@@ -180,38 +261,36 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
     p99: stats.p99,
     failed: stats.failed,
     kept: clean,
-    ...(countersBefore &&
-      countersAfter && {
-        usage: Object.fromEntries(
-          parties.map((party, index) => {
-            const [from, to] = [countersBefore[index]!, countersAfter[index]!]
-            return [
-              party.name,
-              {
-                cpuMs: to.cpuMs - from.cpuMs,
-                pCpuMs: to.pCpuMs - from.pCpuMs,
-                instructions: to.instructions - from.instructions,
-                cycles: to.cycles - from.cycles,
-              },
-            ]
-          }),
-        ),
-      }),
+    ...(usage && { usage: Object.fromEntries(usage.map((party) => [party.name, party.usage])) }),
   })
   const main = parties.findIndex((party) => party.name === target.main)
-  record(`${id}.rss`, after[main]!.rssKb / 1024, metricOf(target.cpuKind, 'MB', 'lower', false))
-  record(`${id}.fixed.p50`, stats.p50, ms(target.latencyKind, clean))
-  record(`${id}.fixed.p99`, stats.p99, ms(target.latencyKind, false))
+  record(`${id}.rss`, after[main]!.rssKb / 1024, at(metricOf(target.cpuKind, 'MB', 'lower', false)))
+  record(`${id}.fixed.p50`, stats.p50, at(ms(target.latencyKind, clean)))
+  record(`${id}.fixed.p99`, stats.p99, at(ms(target.latencyKind, false)))
   if (stats.ttfb) {
-    record(`${id}.fixed.ttfb.p50`, stats.ttfb.p50, ms(target.latencyKind, clean))
-    record(`${id}.fixed.ttfb.p99`, stats.ttfb.p99, ms(target.latencyKind, false))
+    record(`${id}.fixed.ttfb.p50`, stats.ttfb.p50, at(ms(target.latencyKind, clean)))
+    record(`${id}.fixed.ttfb.p99`, stats.ttfb.p99, at(ms(target.latencyKind, false)))
   }
   if (target.bytes !== undefined) record(`${id}.bytes`, target.bytes, metricOf('size', 'B', 'lower', false))
+  const instructions = usage?.find((party) => party.name === target.main)?.usage.instructions
   log(
     `    cpu    ${rate} views/s: ${cpu.map((party) => `${party.name} ${(party.ms / views).toFixed(3)}`).join(' + ')}` +
-      `${cpu.length > 1 ? ` = ${(total / views).toFixed(3)}` : ''} ms/view · RSS ${(after[main]!.rssKb / 1024).toFixed(0)} MB` +
+      `${cpu.length > 1 ? ` = ${(total / views).toFixed(3)}` : ''} ms/view` +
+      `${instructions === undefined ? '' : ` · ${target.main} ${(instructions / views / 1e6).toFixed(2)} M instructions/view`}` +
+      ` · RSS ${(after[main]!.rssKb / 1024).toFixed(0)} MB` +
       ` · ${statsLine(stats)}${clean ? '' : ' ✗ not kept at this rate: not gated'}${clean ? '' : whyOf(target)}`,
   )
+  // A churning stack's connections, the warm-up's too, hold their ports a while
+  const churn = Math.max(connections?.expected ?? 0, perView ?? 0)
+  if (churn >= CHURN) noteChurn((churn * rate * (durations.warmup + durations.window)) / 1000)
+  if (connections && perView !== undefined) {
+    const more = perView >= Math.max(CHURN, connections.expected * 1.5)
+    log(
+      `    conns  ${perView.toFixed(3)} new connections a view, ${connections.what} (${connections.expected} expected)` +
+        (more ? ` ⚠ more than expected: the ramp is capped for them` : ''),
+    )
+  }
+  return perView
 }
 
 const whyOf = (target: LoadTarget) => {
@@ -272,7 +351,7 @@ const verify = async (context: ScenarioContext, target: LoadTarget) => {
   )
 }
 
-/** Laravel in front's render calls each open a connection: the ramp stops after this many */
+/** A ramp whose views open connections (CHURN or more a view: Laravel in front before PHP 8.5) stops after this many */
 export const CONNECTION_CAP = 12_000
 /** Ephemeral ports kept free of the cap (k6's own connections, the other servers') */
 const PORTS_SPARE = 600
@@ -296,13 +375,12 @@ const capOf = async (context: ScenarioContext, perView: number, rampMs: number) 
   return { views: Math.floor(connections / perView), connections, waited, first }
 }
 
-/** The ramp and its knee */
-const rampKnee = async (context: ScenarioContext, target: LoadTarget) => {
+/** The ramp and its knee; `perView` the connections a view opens (the target's guess, or the CPU window's count if more) */
+const rampKnee = async (context: ScenarioContext, target: LoadTarget, perView: number) => {
   const { log, record, signal, quick } = context
   const { id } = target
   const { from, to, ms: rampMs } = target.ramp
-  const perView = target.connectionsPerView
-  const cap = perView ? await capOf(context, perView, rampMs) : undefined
+  const cap = perView >= CHURN ? await capOf(context, perView, rampMs) : undefined
   const rateAt = (bucket: number) => from + ((to - from) * Math.min(rampMs, bucket * 1000)) / rampMs
   const count = Math.ceil(rampMs / 1000)
   // A bucket can stop the run once it should hold 20 views: one slow view in a smaller one is no overload
@@ -320,6 +398,7 @@ const rampKnee = async (context: ScenarioContext, target: LoadTarget) => {
     { signal },
   )
   const stats = result.scenarios.ramp!
+  if (perView >= CHURN) noteChurn(stats.views * perView)
   const reached = result.stopped ? rateAt(result.buckets.length) : to
   const knee = kneeOf(result.buckets, rateAt, reached)
   const capacity = { unit: 'views/s', better: 'higher', kind: 'capacity' } as const

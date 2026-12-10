@@ -13,6 +13,7 @@ export type Kind =
   | 'laravel'
   | 'capacity'
   | 'cpu'
+  | 'instructions'
   | 'ratio'
   | 'startup'
 export type Better = 'lower' | 'higher'
@@ -24,6 +25,8 @@ export type Metric = {
   kind: Kind
   /** Whether a change past the tolerance fails the run (p50s, throughput, sizes); p95/p99 are shown only */
   gate: boolean
+  /** The fixed rate a CPU window measured it at, views/s: a reading at another rate is not compared */
+  rate?: number
 }
 
 export type Machine = {
@@ -106,6 +109,10 @@ export const TOLERANCES: Record<Kind, number> = {
   laravel: 0.35,
   capacity: 0.4,
   cpu: 0.25,
+  // Instructions a view (macOS's counters): the same work counts the same whichever core ran it. ±1–4% between runs
+  // for most modes, ±7% for the cold ones (their files' I/O); a busy machine reads fewer (more requests a turn of the
+  // event loop), never more: a baseline from a quiet machine
+  instructions: 0.15,
   ratio: 0.35,
   startup: 0.5,
 }
@@ -128,6 +135,10 @@ export const FLOORS: Record<string, number> = {
   'capacity:views/s': 5,
   // ps counts CPU in 10 ms steps: a few hundred views in the window make this the reading's own grain
   'cpu:ms': 0.05,
+  // Millions of instructions a view: a light page's Mariner runs about 5
+  'instructions:M': 0.05,
+  // New connections a view (Laravel's render calls): a few a minute is a kept connection's lifetime, not churn
+  'conn/view': 0.05,
   ms: 0.05,
   B: 16,
 }
@@ -211,9 +222,12 @@ export const compare = (
       rows.push({ id, metric, base: base.value, delta, status: 'contaminated' })
       continue
     }
+    // A reading at a fixed rate compares only with one at that rate (a view costs more when the server idles between)
+    const otherRate = metric.rate !== undefined && base.rate !== undefined && metric.rate !== base.rate
     const comparable =
-      MACHINE_FREE.has(metric.kind) ||
-      (sameMachine && !(php(id) && phpDiffers) && !(metric.kind === 'capacity' && networkDiff.length))
+      !otherRate &&
+      (MACHINE_FREE.has(metric.kind) ||
+        (sameMachine && !(php(id) && phpDiffers) && !(metric.kind === 'capacity' && networkDiff.length)))
     const delta =
       base.value === 0 ? (metric.value === 0 ? 0 : Infinity) : (metric.value - base.value) / Math.abs(base.value)
     if (!comparable) {

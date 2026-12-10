@@ -8,6 +8,7 @@ import {
   APPS,
   BENCH_DIR,
   CLI,
+  CONNECTIONS_DIR,
   DIST,
   PKG_DIR,
   PORTS,
@@ -179,6 +180,18 @@ export const profileEnv = (profile: ProfileAgent | undefined): Record<string, st
     }),
   }
 }
+
+/**
+ * `env` with the connection counter preloaded too (servers/connections.mjs, after what NODE_OPTIONS holds): what a CPU
+ * window's `{id}.connections` reads (lib/connections.ts)
+ */
+export const withConnectionCounter = (env: Record<string, string>): Record<string, string> => ({
+  ...env,
+  NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${pathToFileURL(path.join(BENCH_DIR, 'servers/connections.mjs')).href}`]
+    .filter(Boolean)
+    .join(' '),
+  BENCH_CONNECTIONS_DIR: CONNECTIONS_DIR,
+})
 
 /** How a server under test starts: the profiling agent in it, the CLI it runs (`bench:ab`'s variants; the package's) */
 export type ServerOptions = { profile?: ProfileAgent; cli?: string }
