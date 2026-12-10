@@ -56,7 +56,7 @@ The default. Mariner reads the page whole (up to 4 MiB: a larger one goes out as
 
 - Each island gets the result's attributes (its release's pinned `src`, `ssr`) and its HTML. One that could not render keeps its fallback and loses `ssr`, so it mounts in the browser; when the whole call fails, all of them do
 - The head part (each app's CSS file, its cargo script unless the page has one, its Lighthouse state) goes before `</head>`, else after `<body>`, else before the first island
-- `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. `Content-Length` and `ETag` are dropped (the body changed), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
+- `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. The site's `Content-Length` and `ETag` are dropped (the body changed; `sail serve` sends the new length), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
 
 ## Pages streamed in order
 

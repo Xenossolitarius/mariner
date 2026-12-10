@@ -31,7 +31,7 @@ import type { CanaryConfig, ReleaseRecord } from '../releases/types'
 import { JS, MIME_TYPES } from '../utils/mime'
 import { bytesOf, contentTag } from '../utils/sha256'
 import { escapeRegExp, urlBase } from '../utils/url'
-import { bytesResponse } from './bytes-response'
+import { bytesResponse, fetchResponse, writesHeld } from './bytes-response'
 import { callCargo, type CargoLoader, createCargoCache } from './cargo-cache'
 import { releaseIndexOf } from './release-index'
 import { insideDist, type MarinerFiles } from './files'
@@ -624,7 +624,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const headers = new Headers({ 'Cache-Control': 'no-store' })
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       headers.set('Allow', 'GET, HEAD')
-      return new Response(null, { status: 405, headers })
+      return bytesResponse(null, { status: 405, headers })
     }
     const status = health ? 'ok' : stopped ? 'stopping' : warm ? 'ready' : 'warming'
     const up = status === 'ok' || status === 'ready'
@@ -656,7 +656,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       if (originVaries) headers.set('Vary', 'Origin')
     }
     const releaseVary = originVaries ? VARY_RELEASE : 'Cookie, Mariner-Release'
-    const empty = (status: number) => new Response(null, { status, headers })
+    const empty = (status: number) => bytesResponse(null, { status, headers })
 
     if (cors && request.method === 'OPTIONS') {
       // A preflight: `GET, HEAD` (all it answers), the headers asked for (the `Mariner-Release` header from
@@ -1034,7 +1034,10 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
 
   const handler = async (request: Request, context?: MarinerHandlerContext) => {
     try {
-      return await answer(request, context)
+      const response = await answer(request, context)
+      // The answers over bytes in memory are look-alikes (`bytesResponse`) that only the node adapter writes as they
+      // are: any other server (Workers, Bun, Deno, Nitro, a test) gets fetch's Response
+      return writesHeld(context) ? response : fetchResponse(response)
     } catch (error) {
       // A request whose client went away (a proxied page's fetch aborted with it) is no error of the server's
       if (!request.signal.aborted) console.error(`[mariner] ${request.method} ${request.url}:`, error)

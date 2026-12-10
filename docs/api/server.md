@@ -225,6 +225,7 @@ function toNodeListener(handler: (request: Request) => Promise<Response>): http.
 - When the client goes away, the request's `signal` aborts and the body stream is cancelled.
 - Headers keep their usual spelling (`Content-Type`, `ETag`), each `Set-Cookie` on its own line.
 - No body for `HEAD`, `204` and `304`. A body Mariner's handler already holds (its files, import maps, the render endpoint's JSON, a page the proxy rewrote) goes out at once with its `Content-Length`; any other body streams (chunked), waiting for the socket to drain.
+- Mariner's handler gives this listener those answers as they are: objects that pass for a `Response` (`instanceof Response`) without being fetch's, which the listener writes from what they hold. Called any other way (Bun, Deno, Nitro, a test), the handler returns fetch's own `Response`.
 - A handler that throws is a `500` (logged), and so is a response whose body was read before it could be sent; a method fetch has no `Request` for (`TRACE`, `CONNECT`) is a `405`.
 
 ## Bun and Deno
@@ -477,13 +478,13 @@ type MarinerProxyOptions = {
 
 A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes and `PROXY_MAX_BODY` is the default limit; both are exported.
 
-| The site's page                                   | What Mariner does                                                                                                                                                                        |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Not a `200` `text/html` (UTF-8) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                         |
-| No `ssr` island                                   | Its bytes as they came                                                                                                                                                                   |
-| Buffered                                          | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; no `Content-Length` or `ETag`; `Cookie` in `Vary`; the render's cookies after the site's             |
-| `Mariner-Stream: in-order`                        | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor |
-| `Mariner-Stream: any-order`                       | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers     |
+| The site's page                                   | What Mariner does                                                                                                                                                                             |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not a `200` `text/html` (UTF-8) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                              |
+| No `ssr` island                                   | Its bytes as they came                                                                                                                                                                        |
+| Buffered                                          | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; the site's `Content-Length` and `ETag` dropped; `Cookie` in `Vary`; the render's cookies after the site's |
+| `Mariner-Stream: in-order`                        | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor      |
+| `Mariner-Stream: any-order`                       | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers          |
 
 ## Constants
 

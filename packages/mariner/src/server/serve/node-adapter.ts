@@ -1,5 +1,6 @@
 import type http from 'node:http'
-import { heldBytes } from './bytes-response'
+import { heldBody, WRITES_HELD, type WritesHeld } from './bytes-response'
+import { passFor, REAL } from './look-alike'
 
 // node:http in front of a fetch handler, written out by hand (no dependency): what `sail serve` is. Only
 // types come from Node here, so the public `mariner-fe/server` entry imports nothing of it at run time
@@ -138,41 +139,6 @@ const headersFrom = (node: http.IncomingHttpHeaders) => {
 const nodeValue = (node: http.IncomingHttpHeaders, name: string) => {
   const value = node[name]
   return typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : null
-}
-
-/** The fetch object behind a look-alike, made when something it does not do itself is asked */
-const REAL = Symbol('mariner.real')
-type LookAlike = { [REAL]: () => object }
-
-/**
- * Makes a look-alike class pass for `real`'s (`instanceof`, `Object.prototype.toString`): every member of `real`'s
- * prototype it does not define goes to its real object (a fetch object of a later Node that has more)
- */
-const passFor = (lookAlike: { prototype: object }, real: { prototype: object }) => {
-  for (const key of Reflect.ownKeys(real.prototype)) {
-    if (key === 'constructor' || Object.hasOwn(lookAlike.prototype, key)) continue
-    // Taken off the prototype to be applied to the real object (`Reflect.apply`): property signatures, not methods
-    const descriptor = Object.getOwnPropertyDescriptor(real.prototype, key) as { value?: unknown; get?: () => unknown }
-    if (typeof descriptor.value === 'function') {
-      const method = descriptor.value as (...args: unknown[]) => unknown
-      Object.defineProperty(lookAlike.prototype, key, {
-        configurable: true,
-        writable: true,
-        value(this: LookAlike, ...args: unknown[]) {
-          return Reflect.apply(method, this[REAL](), args)
-        },
-      })
-    } else if (descriptor.get) {
-      const get = descriptor.get
-      Object.defineProperty(lookAlike.prototype, key, {
-        configurable: true,
-        get(this: LookAlike) {
-          return Reflect.apply(get, this[REAL](), [])
-        },
-      })
-    }
-  }
-  Object.setPrototypeOf(lookAlike.prototype, real.prototype)
 }
 
 /**
@@ -402,21 +368,24 @@ export const writeResponse = async (response: Response, req: http.IncomingMessag
     if (name === 'content-length' || name === 'transfer-encoding') sized = true
   }
   for (const cookie of response.headers.getSetCookie()) raw.push('Set-Cookie', cookie)
+  const bodyless = req.method === 'HEAD' || response.status === 204 || response.status === 304
+  // Bytes the server held (a file, a map, JSON, a rewritten page; a `bytesResponse`): written as they are in one `end`,
+  // with their length, and its body never asked for (that would make undici's Response). Through a body's stream they
+  // took a reader, a promise per read and a copy of the bytes, and went out chunked
+  const held = heldBody(response)
+  if (held !== undefined) {
+    if (held && !bodyless) {
+      if (!sized) raw.push('Content-Length', String(held.byteLength))
+      res.writeHead(response.status, raw)
+      if (!res.destroyed) res.end(held)
+    } else res.writeHead(response.status, raw).end()
+    return
+  }
   const body = response.body
-  if (!body || req.method === 'HEAD' || response.status === 204 || response.status === 304) {
+  if (!body || bodyless) {
     res.writeHead(response.status, raw)
     res.end()
     await body?.cancel().catch(() => {})
-    return
-  }
-  // Bytes the server held (a file, a map, JSON, a rewritten page): written as they are in one `end`, with their length.
-  // Through the body's stream they took a reader, a promise per read and a copy of the bytes (undici's), and went out
-  // chunked
-  const bytes = heldBytes(response)
-  if (bytes) {
-    if (!sized) raw.push('Content-Length', String(bytes.byteLength))
-    res.writeHead(response.status, raw)
-    if (!res.destroyed) res.end(bytes)
     return
   }
   // A body something read already (a handler reading its own response): no reader can take it. Thrown before the head
@@ -477,8 +446,9 @@ export const toNodeListener =
       }
       let response: Response
       try {
-        const address = req.socket?.remoteAddress
-        response = await handler(request, address ? { address } : undefined)
+        // Marked: this listener writes the handler's look-alike responses itself (`bytesResponse`)
+        const context: { address?: string } & WritesHeld = { address: req.socket?.remoteAddress, [WRITES_HELD]: true }
+        response = await handler(request, context)
       } catch (error) {
         console.error('[mariner]', error)
         if (!res.headersSent) res.writeHead(500).end()
