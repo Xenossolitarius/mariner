@@ -25,6 +25,9 @@ coverage
 !**/test-results/.last-run.json
 **/playwright-report/
 
+# The bench's runs (packages/mariner/bench/results/latest.json); its baseline.json is tracked
+packages/mariner/bench/results/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

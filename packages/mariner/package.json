@@ -134,7 +134,10 @@
     "test:e2e": "playwright test",
     "test:e2e:dev": "playwright test --project=dev-server",
     "test:e2e:built": "playwright test --project=built-client",
-    "test:e2e:browsers": "E2E_BROWSERS=1 playwright test --project=built-client-firefox --project=built-client-webkit"
+    "test:e2e:browsers": "E2E_BROWSERS=1 playwright test --project=built-client-firefox --project=built-client-webkit",
+    "bench": "tsx bench/run.ts",
+    "bench:capacity": "tsx bench/run.ts --full",
+    "bench:update": "tsx bench/run.ts --full --update"
   },
   "dependencies": {
     "ajv": "^8.20.0",

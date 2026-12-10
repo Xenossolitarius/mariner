@@ -1,0 +1,403 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Kind } from './compare'
+import { BENCH_DIR } from './config'
+import { processTable, processTreesCpu, treeOf } from './cpu'
+import { fixedRate, kneeOf, ramp, runK6, SLO, type K6Plan, type K6Result, type View, type ViewStats } from './k6'
+import { networkLimits } from './machine'
+import { timeWaits } from './ports'
+import { profileLines, summarizeProfiles } from './profile'
+import { metricOf, ms, type ScenarioContext } from './scenario'
+
+// A load scenario's parts, with k6 (lib/k6.ts) sending the views:
+//
+// 1. the servers started or reused (the scenario's own code, before it calls runLoad), then settled: each worker and
+//    the site answering at once;
+// 2. a warm-up at the page's fixed rate, then the CPU window at that rate: every party's CPU (`ps`, the process trees)
+//    read before and after it, divided by the views k6 completed in it; the views' p50/p99 (and a streamed page's
+//    first byte) at that rate. One rate per page for every mode compared on it: CPU per view depends on the rate (a
+//    view costs more when the server idles between views), so only readings at one rate compare;
+// 3. the verify (the fast check): a share of the baseline's knee for a few seconds, a check;
+// 4. the capacity ramp: one k6 `ramping-arrival-rate` run from `from` to `to` views/s, its views counted per second by
+//    when they were sent; the knee is the first window of about 2 s (at least 100 views) with more than 1% of its views
+//    over 100 ms (its p99 over the SLO) or more than 0.1% failed (502s count), at the rate offered when it began. The
+//    run stops itself a little past it (a bucket with half its views slow or failed), or at a cap on its views;
+// 5. a cool-down: the servers answering at once again (an overload leaves a backlog), at most `durations.cool`.
+
+export type LoadTarget = {
+  /** The scenario's id: its metrics are `{id}.…` */
+  id: string
+  port: number
+  view: View
+  /** The page's fixed rate for the CPU window, views/s */
+  rate: number
+  /** Whose CPU a view costs: each party's root pids (its process tree), read when the window starts */
+  parties: () => Array<{ name: string; pids: number[] }>
+  /** The party whose CPU per view is gated and whose memory is recorded (Mariner's) */
+  main: string
+  /** The kinds of the CPU and latency metrics (`cpu`/`http`; Laravel's `laravel`, compared only with its PHP) */
+  cpuKind: Kind
+  latencyKind: Kind
+  /** The ramp: from, to (views/s), how long (ms) */
+  ramp: { from: number; to: number; ms: number }
+  /**
+   * Connections a view opens and closes on the machine (Laravel in front's render calls: PHP keeps none): each holds a
+   * port in TIME_WAIT, so the CPU window waits for its ports and the ramp is capped (capOf)
+   */
+  connectionsPerView?: number
+  /** Whether the knee is gated (not at 8 workers: k6 and the site want cores too) */
+  gateKnee: boolean
+  /** Answers at once when nothing is still busy (the slowest of its probes, ms) */
+  probe: () => Promise<number>
+  /** What a view sends the browser, bytes (recorded as `{id}.bytes`) */
+  bytes?: number
+  /** Why views failed, from the servers' logs (nginx's last error) */
+  why?: () => string
+}
+
+/** What a part of the scenario costs in the budget, besides its own windows (k6's start, the settling) */
+export const PART_OVERHEAD = 1.5
+
+/** Waits until `probe` answers within `within` ms `times` in a row (at most `timeout` ms); whether it did */
+export const settled = async (
+  probe: () => Promise<number>,
+  within: number,
+  { pause = 150, times = 1, timeout = 5000 }: { pause?: number; times?: number; timeout?: number } = {},
+) => {
+  await sleep(pause)
+  const until = Date.now() + timeout
+  let row = 0
+  while (Date.now() < until) {
+    const took = await probe().catch(() => Infinity)
+    row = took <= within ? row + 1 : 0
+    if (row >= times) return true
+    await sleep(row ? 50 : 100)
+  }
+  return false
+}
+
+const settle = async (context: ScenarioContext, target: LoadTarget, timeout: number, what: string) => {
+  const started = performance.now()
+  const ok = await settled(target.probe, 25, { times: 3, timeout: Math.max(1000, timeout) })
+  const seconds = (performance.now() - started) / 1000
+  if (!ok) context.log(`    ⚠ not settled ${what} in ${seconds.toFixed(0)} s (its probes still slow)`)
+  else if (seconds > 2) context.log(`    settled ${what} in ${seconds.toFixed(1)} s`)
+}
+
+const plan = (target: LoadTarget, scenarios: K6Plan['scenarios'], extra: Partial<K6Plan> = {}): K6Plan => ({
+  base: `http://localhost:${target.port}`,
+  views: { view: target.view },
+  scenarios,
+  viewOf: Object.fromEntries(Object.keys(scenarios).map((name) => [name, 'view'])),
+  ...extra,
+})
+
+const statsLine = (stats: ViewStats) =>
+  `${stats.views} views, p50 ${stats.p50.toFixed(1)} ms, p99 ${stats.p99.toFixed(1)} ms` +
+  (stats.ttfb ? ` (first byte p50 ${stats.ttfb.p50.toFixed(1)}, p99 ${stats.ttfb.p99.toFixed(1)})` : '') +
+  (stats.failed ? `, ${stats.failed} failed` : '') +
+  (stats.dropped ? `, ${stats.dropped} not sent (no VU free)` : '')
+
+/** Whether views at a fixed rate kept the SLO (else what they measured is an overload) */
+const kept = (stats: ViewStats) =>
+  stats.views > 0 && stats.failed <= stats.views * SLO.errors && stats.p99 <= SLO.p99 && stats.dropped === 0
+
+/** Runs a load scenario's parts on a target whose servers are up */
+export const runLoad = async (context: ScenarioContext, target: LoadTarget) => {
+  if (context.profile) return profileWindow(context, target)
+  const { parts, signal } = context
+  await settle(context, target, 10_000, 'before it')
+  signal.throwIfAborted()
+  if (parts.has('cpu')) await cpuWindow(context, target)
+  signal.throwIfAborted()
+  if (parts.has('verify')) await verify(context, target)
+  signal.throwIfAborted()
+  if (parts.has('ramp')) {
+    await settle(context, target, 5000, 'before the ramp')
+    signal.throwIfAborted()
+    await rampKnee(context, target)
+    await settle(context, target, Math.min(context.durations.cool, context.left()), 'after the ramp')
+  }
+}
+
+/** Ports free on the machine now: the ephemeral range less what TIME_WAIT holds and PORTS_SPARE */
+const portsRoom = async () => (networkLimits().ports ?? 16_384) - (await timeWaits()).total - PORTS_SPARE
+
+/** Waits (at most `wait` ms) until `needed` ports are free; says so when it had to */
+const portsFor = async (context: ScenarioContext, needed: number, wait: number, what: string) => {
+  const started = performance.now()
+  const first = await portsRoom()
+  let room = first
+  while (room < needed && performance.now() - started < wait) {
+    await sleep(1000)
+    room = await portsRoom()
+  }
+  const seconds = (performance.now() - started) / 1000
+  if (seconds >= 1)
+    context.log(
+      `    ports  waited ${seconds.toFixed(0)} s for ${what} (${Math.round(needed)} connections; ${first} free → ${room})`,
+    )
+}
+
+/** The warm-up and the CPU window at the page's fixed rate */
+const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
+  const { durations, record, log, signal } = context
+  const { id, rate } = target
+  if (target.connectionsPerView) {
+    const needed = (rate * (durations.warmup + durations.window) * target.connectionsPerView) / 1000
+    await portsFor(context, needed, 30_000, 'the CPU window')
+  }
+  await runK6(plan(target, { warm: fixedRate(rate, durations.warmup) }), { signal })
+  const parties = target.parties()
+  const before = await processTreesCpu(parties.map((party) => party.pids))
+  const result = await runK6(plan(target, { window: fixedRate(rate, durations.window) }), { signal })
+  const after = await processTreesCpu(parties.map((party) => party.pids))
+  const stats = result.scenarios.window!
+  const views = Math.max(1, stats.views)
+  const clean = kept(stats)
+  const cpu = parties.map((party, index) => ({ name: party.name, ms: after[index]!.cpuMs - before[index]!.cpuMs }))
+  const total = cpu.reduce((sum, party) => sum + party.ms, 0)
+  // Gated where the window held enough CPU for ps's 10 ms steps, and the views kept the SLO
+  for (const party of cpu)
+    record(
+      `${id}.cpu.${party.name}`,
+      party.ms / views,
+      metricOf(target.cpuKind, 'ms', 'lower', clean && party.name === target.main && party.ms >= 200),
+    )
+  record(`${id}.cpu.total`, total / views, metricOf(target.cpuKind, 'ms', 'lower', false))
+  const main = parties.findIndex((party) => party.name === target.main)
+  record(`${id}.rss`, after[main]!.rssKb / 1024, metricOf(target.cpuKind, 'MB', 'lower', false))
+  record(`${id}.fixed.p50`, stats.p50, ms(target.latencyKind, clean))
+  record(`${id}.fixed.p99`, stats.p99, ms(target.latencyKind, false))
+  if (stats.ttfb) {
+    record(`${id}.fixed.ttfb.p50`, stats.ttfb.p50, ms(target.latencyKind, clean))
+    record(`${id}.fixed.ttfb.p99`, stats.ttfb.p99, ms(target.latencyKind, false))
+  }
+  if (target.bytes !== undefined) record(`${id}.bytes`, target.bytes, metricOf('size', 'B', 'lower', false))
+  log(
+    `    cpu    ${rate} views/s: ${cpu.map((party) => `${party.name} ${(party.ms / views).toFixed(3)}`).join(' + ')}` +
+      `${cpu.length > 1 ? ` = ${(total / views).toFixed(3)}` : ''} ms/view · RSS ${(after[main]!.rssKb / 1024).toFixed(0)} MB` +
+      ` · ${statsLine(stats)}${clean ? '' : ' ✗ not kept at this rate: not gated'}${clean ? '' : whyOf(target)}`,
+  )
+}
+
+const whyOf = (target: LoadTarget) => {
+  const why = target.why?.()
+  return why ? `\n      ${why}` : ''
+}
+
+/** The verify's rate: this share of the baseline's knee (a clean run keeps it; a slower server does not) */
+export const VERIFY_FRACTION = 0.7
+
+/** A short window at VERIFY_FRACTION of the baseline's knee on this machine: a check, retried once after settling */
+const verify = async (context: ScenarioContext, target: LoadTarget) => {
+  const { baseline, durations, log, signal } = context
+  const knee = baseline?.[`${target.id}.knee`]?.value
+  if (knee === undefined) {
+    log(`    verify no baseline knee on this machine (pnpm bench:update): not verified`)
+    return
+  }
+  const rate = Math.max(1, Math.round(knee * VERIFY_FRACTION * 10) / 10)
+  const once = async () => {
+    const result = await runK6(
+      plan(target, {
+        warm: fixedRate(rate, 2000),
+        verify: fixedRate(rate, durations.verify, 2000),
+      }),
+      { signal },
+    )
+    return result.scenarios.verify!
+  }
+  let stats = await once()
+  let retried = false
+  if (!kept(stats)) {
+    await settle(context, target, 5000, 'before the second try')
+    stats = await once()
+    retried = true
+  }
+  const pass = kept(stats)
+  const why = pass
+    ? undefined
+    : stats.failed > stats.views * SLO.errors
+      ? `${stats.failed} of ${stats.views} failed`
+      : stats.dropped
+        ? `${stats.dropped} views not sent`
+        : `p99 ${stats.p99.toFixed(1)} ms`
+  context.check({
+    id: target.id,
+    pass,
+    rate,
+    baseline: knee,
+    p50: Math.round(stats.p50 * 10) / 10,
+    p99: Math.round(stats.p99 * 10) / 10,
+    ...(why && { why }),
+    ...(retried && { retried }),
+  })
+  log(
+    `    verify ${rate} views/s (${VERIFY_FRACTION} × the baseline's knee ${Math.round(knee)}): ${statsLine(stats)} ` +
+      `${pass ? '✓' : `✗ ${why}`}${retried ? ' (second try)' : ''}`,
+  )
+}
+
+/** Laravel in front's render calls each open a connection: the ramp stops after this many */
+export const CONNECTION_CAP = 12_000
+/** Ephemeral ports kept free of the cap (k6's own connections, the other servers') */
+const PORTS_SPARE = 600
+
+/**
+ * The views a ramp may send when each opens `perView` connections that then hold a port in TIME_WAIT: CONNECTION_CAP's
+ * worth, waiting (as long as the budget allows, at most 30 s) for the ports the scenario's own windows left held, else
+ * fewer
+ */
+const capOf = async (context: ScenarioContext, perView: number, rampMs: number) => {
+  const started = performance.now()
+  const first = await portsRoom()
+  let room = first
+  const wait = Math.min(30_000, context.left() - rampMs - context.durations.cool - 5000)
+  while (room < CONNECTION_CAP && performance.now() - started < wait) {
+    await sleep(1000)
+    room = await portsRoom()
+  }
+  const connections = Math.max(1000, Math.min(CONNECTION_CAP, room))
+  const waited = (performance.now() - started) / 1000
+  return { views: Math.floor(connections / perView), connections, waited, first }
+}
+
+/** The ramp and its knee */
+const rampKnee = async (context: ScenarioContext, target: LoadTarget) => {
+  const { log, record, signal, quick } = context
+  const { id } = target
+  const { from, to, ms: rampMs } = target.ramp
+  const perView = target.connectionsPerView
+  const cap = perView ? await capOf(context, perView, rampMs) : undefined
+  const rateAt = (bucket: number) => from + ((to - from) * Math.min(rampMs, bucket * 1000)) / rampMs
+  const count = Math.ceil(rampMs / 1000)
+  // A bucket can stop the run once it should hold 20 views: one slow view in a smaller one is no overload
+  let abortFrom = 0
+  while (abortFrom < count && rateAt(abortFrom) < 20) abortFrom++
+  const result: K6Result = await runK6(
+    plan(
+      target,
+      { ramp: ramp(from, to, rampMs) },
+      {
+        buckets: { scenario: 'ramp', ms: 1000, count, abortBad: 0.5, abortFrom },
+        ...(cap && { cap: { scenario: 'ramp', views: cap.views } }),
+      },
+    ),
+    { signal },
+  )
+  const stats = result.scenarios.ramp!
+  const reached = result.stopped ? rateAt(result.buckets.length) : to
+  const knee = kneeOf(result.buckets, rateAt, reached)
+  const capacity = { unit: 'views/s', better: 'higher', kind: 'capacity' } as const
+  record(`${id}.knee`, knee.rate, { ...capacity, gate: target.gateKnee && !knee.bound && !knee.below && !quick })
+  if (knee.before) {
+    record(`${id}.knee.p50`, knee.before.p50, ms('capacity', false))
+    record(`${id}.knee.p99`, knee.before.p99, ms('capacity', false))
+  }
+  context.knee(id, { rate: knee.rate, bound: knee.bound, ...(knee.below && { below: true }) })
+  const share = (value: number) => `${(value * 100).toFixed(value < 0.01 ? 2 : 1)}%`
+  log(
+    `    ramp   ${Math.round(from)} → ${Math.round(to)} views/s over ${(rampMs / 1000).toFixed(0)} s` +
+      (cap
+        ? ` (capped at ${cap.views} views, ${cap.connections} connections${cap.waited >= 1 ? `, after ${cap.waited.toFixed(0)} s for ports` : ''})`
+        : '') +
+      `: ${(result.ms / 1000).toFixed(0)} s, ${stats.views} views, k6 at most ${result.vus} VUs` +
+      (stats.dropped ? `, ${stats.dropped} not sent` : '') +
+      (result.stopped ? `, stopped (${result.stopped})` : ''),
+  )
+  log(
+    `    knee   ${knee.bound ? '≥ ' : knee.below ? '≤ ' : ''}${Math.round(knee.rate)} views/s` +
+      (knee.at
+        ? ` (${knee.why}: ${share(knee.at.slow)} over ${SLO.p99} ms, ${share(knee.at.failed)} failed of ${knee.at.views}` +
+          `${knee.below ? ": the ramp's first window, an upper bound (the next ramp starts lower)" : ''})`
+        : knee.bound
+          ? result.stopped === 'cap'
+            ? ': the connection cap came first (TIME_WAIT: see the README), a lower bound'
+            : ": no window broke the SLO up to the ramp's end, a lower bound (the next ramp goes higher)"
+          : '') +
+      (knee.before ? ` · before it p50 ${knee.before.p50.toFixed(1)} ms, p99 ${knee.before.p99.toFixed(1)} ms` : '') +
+      (knee.why === 'errors' ? whyOf(target) : ''),
+  )
+  return knee
+}
+
+const PROFILE_DIR = path.join(BENCH_DIR, 'results/profiles')
+
+/** Waits until the agent wrote its `{name}-{role}-{pid}.{suffix}` file for every pid; whether it did in time */
+const agentWrote = async (name: string, pids: number[], suffix: string, timeout: number) => {
+  const until = Date.now() + timeout
+  while (Date.now() < until) {
+    const names = fs.readdirSync(PROFILE_DIR).filter((file) => file.startsWith(`${name}-`))
+    if (pids.every((pid) => names.some((file) => file.endsWith(`-${pid}.${suffix}`)))) return true
+    await sleep(100)
+  }
+  return false
+}
+
+/** Where a scenario's profile goes (its server started with the agent writes there) */
+export const profileTarget = (id: string, intervalUs: number) => {
+  fs.mkdirSync(PROFILE_DIR, { recursive: true })
+  for (const file of fs.readdirSync(PROFILE_DIR)) if (file.startsWith(`${id}-`)) fs.rmSync(path.join(PROFILE_DIR, file))
+  return { dir: PROFILE_DIR, cell: id, intervalUs }
+}
+
+/**
+ * `--profile <scenario>`: its warm-up, then its CPU window at the page's fixed rate with every process of Mariner's
+ * server profiled (lib/profile-agent.mjs, preloaded when the scenario started its server: SIGUSR2 starts and stops it),
+ * then the functions by self time and the event loops. No metric comes from a profiled run
+ */
+const profileWindow = async (context: ScenarioContext, target: LoadTarget) => {
+  const { durations, log, signal } = context
+  const roots = target.parties().find((party) => party.name === target.main)!.pids
+  await settle(context, target, 10_000, 'before it')
+  await runK6(plan(target, { warm: fixedRate(target.rate, durations.warmup) }), { signal })
+  const pids = treeOf(await processTable(), roots).map((row) => row.pid)
+  for (const pid of pids) process.kill(pid, 'SIGUSR2')
+  if (!(await agentWrote(target.id, pids, 'started', 5000)))
+    throw new Error(`--profile ${target.id}: the profiling agent did not start in every process (${pids.join(', ')})`)
+  const result = await runK6(plan(target, { window: fixedRate(target.rate, durations.window) }), { signal })
+  for (const pid of pids) process.kill(pid, 'SIGUSR2')
+  log(`    profiled ${target.rate} views/s: ${statsLine(result.scenarios.window!)}`)
+  if (!(await agentWrote(target.id, pids, 'loop.json', 30_000)))
+    throw new Error(`--profile ${target.id}: not every process wrote its profile in 30 s`)
+  const files = fs
+    .readdirSync(PROFILE_DIR)
+    .filter((file) => file.startsWith(`${target.id}-`) && file.endsWith('.cpuprofile'))
+    .map((file) => path.join(PROFILE_DIR, file))
+  const summary = summarizeProfiles(files)
+  fs.writeFileSync(
+    path.join(PROFILE_DIR, `${target.id}-summary.json`),
+    `${JSON.stringify({ ...summary, spots: summary.spots.slice(0, 200) }, null, 2)}\n`,
+  )
+  for (const line of profileLines(summary)) log(line)
+  log(
+    `  ${files.length} profiles in ${path.relative(process.cwd(), PROFILE_DIR)}/${target.id}-*.cpuprofile: VS Code ` +
+      `opens them (its .cpuprofile viewer), so does https://www.speedscope.app`,
+  )
+}
+
+/** A load scenario's expected time and its worst case, s */
+export const loadEstimate = (
+  durations: ScenarioContext['durations'],
+  parts: ScenarioContext['parts'],
+  { start = 2, rampMs = durations.ramp }: { start?: number; rampMs?: number } = {},
+) => {
+  let s = start + 1
+  let max = start + 10
+  if (parts.has('cpu')) {
+    s += (durations.warmup + durations.window) / 1000 + 2 * PART_OVERHEAD
+    max += (durations.warmup + durations.window) / 1000 + 2 * PART_OVERHEAD
+  }
+  if (parts.has('verify')) {
+    s += (durations.verify + 2000) / 1000 + PART_OVERHEAD
+    max += 2 * ((durations.verify + 2000) / 1000 + PART_OVERHEAD)
+  }
+  if (parts.has('ramp')) {
+    // The run stops a little past the knee: about two thirds of the ramp when the ceiling is twice the knee
+    s += (rampMs / 1000) * 0.65 + PART_OVERHEAD + 3
+    max += rampMs / 1000 + PART_OVERHEAD + durations.cool / 1000
+  }
+  return { s, max }
+}

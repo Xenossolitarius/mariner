@@ -1,0 +1,2187 @@
+{
+  "version": 1,
+  "machine": {
+    "cpu": "Apple M5",
+    "cores": 10,
+    "platform": "darwin",
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v26.14.0",
+    "php": "8.6.0"
+  },
+  "date": "2026-12-09T19:51:24.000Z",
+  "commit": "cb3d9b3+dirty",
+  "rounds": 3,
+  "metrics": {
+    "browser.any-order.fcp": {
+      "value": 14,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.any-order.lcp": {
+      "value": 14,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.any-order.mounted": {
+      "value": 35.85,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.buffered.fcp": {
+      "value": 24,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.buffered.lcp": {
+      "value": 24,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.buffered.mounted": {
+      "value": 39.85,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.client.fcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.client.lcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.client.mounted": {
+      "value": 36.75,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.in-order.fcp": {
+      "value": 12,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.in-order.lcp": {
+      "value": 12,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.in-order.mounted": {
+      "value": 35.75,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-any-order.fcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-any-order.lcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-any-order.mounted": {
+      "value": 609.1,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-buffered.fcp": {
+      "value": 644,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-buffered.lcp": {
+      "value": 644,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-buffered.mounted": {
+      "value": 667.5,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-client.fcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-client.lcp": {
+      "value": 16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-client.mounted": {
+      "value": 616.1,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-in-order.fcp": {
+      "value": 12,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-in-order.lcp": {
+      "value": 632,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "browser.slow-in-order.mounted": {
+      "value": 656.6,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "browser",
+      "gate": true
+    },
+    "capacity.hol.w1.idle.ttfb.p50": {
+      "value": 2.151,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w1.idle.ttfb.p99": {
+      "value": 3.223,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w1.loaded.ttfb.p50": {
+      "value": 1.833,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w1.loaded.ttfb.p99": {
+      "value": 159.6,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w4.idle.ttfb.p50": {
+      "value": 2.711,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w4.idle.ttfb.p99": {
+      "value": 3.66,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w4.loaded.ttfb.p50": {
+      "value": 1.378,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.hol.w4.loaded.ttfb.p99": {
+      "value": 12.02,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.nitro.cluster4.light": {
+      "value": 6000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.nitro.cluster4.light.p50": {
+      "value": 1.604,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.nitro.cluster4.light.p99": {
+      "value": 4.729,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.nitro.node.light": {
+      "value": 3750,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.nitro.node.light.p50": {
+      "value": 1.633,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.nitro.node.light.p99": {
+      "value": 6.642,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w1": {
+      "value": 39.07,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.heavy.w1.p50": {
+      "value": 26.97,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w1.p99": {
+      "value": 50.97,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w2": {
+      "value": 70.32,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.heavy.w2.p50": {
+      "value": 52.54,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w2.p99": {
+      "value": 93.91,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w4": {
+      "value": 140.6,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.heavy.w4.p50": {
+      "value": 45.74,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w4.p99": {
+      "value": 83.12,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w8": {
+      "value": 187.5,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w8.p50": {
+      "value": 30.76,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.heavy.w8.p99": {
+      "value": 52.54,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w1": {
+      "value": 2750,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.light.w1.p50": {
+      "value": 2.335,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w1.p99": {
+      "value": 10.97,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w2": {
+      "value": 4500,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.light.w2.p50": {
+      "value": 2.456,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w2.p99": {
+      "value": 15.82,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w4": {
+      "value": 6000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-any-order.light.w4.p50": {
+      "value": 5.28,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w4.p99": {
+      "value": 49.99,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w8": {
+      "value": 3000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w8.p50": {
+      "value": 1.805,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-any-order.light.w8.p99": {
+      "value": 4.595,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w1": {
+      "value": 39.07,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.heavy.w1.p50": {
+      "value": 26.73,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w1.p99": {
+      "value": 55.03,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w2": {
+      "value": 62.5,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.heavy.w2.p50": {
+      "value": 32.28,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w2.p99": {
+      "value": 64.51,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w4": {
+      "value": 125,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.heavy.w4.p50": {
+      "value": 40.91,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w4.p99": {
+      "value": 61.22,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w8": {
+      "value": 250,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w8.p50": {
+      "value": 40.58,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.heavy.w8.p99": {
+      "value": 59.16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w1": {
+      "value": 3250,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.light.w1.p50": {
+      "value": 1.861,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w1.p99": {
+      "value": 9.362,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w2": {
+      "value": 5000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.light.w2.p50": {
+      "value": 1.872,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w2.p99": {
+      "value": 11.25,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w4": {
+      "value": 7000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.light.w4.p50": {
+      "value": 5.735,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w4.p99": {
+      "value": 36.52,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w8": {
+      "value": 6000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w8.p50": {
+      "value": 4.624,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.light.w8.p99": {
+      "value": 38.72,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.mixed.w1": {
+      "value": 156.3,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.mixed.w1.p50": {
+      "value": 6.422,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.mixed.w1.p99": {
+      "value": 9.033,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.mixed.w4": {
+      "value": 562.5,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.proxy-buffered.mixed.w4.p50": {
+      "value": 7.58,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.proxy-buffered.mixed.w4.p99": {
+      "value": 16.09,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w1": {
+      "value": 39.07,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.heavy.w1.p50": {
+      "value": 26.29,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w1.p99": {
+      "value": 37.27,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w2": {
+      "value": 70.32,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.heavy.w2.p50": {
+      "value": 41.91,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w2.p99": {
+      "value": 84.33,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w4": {
+      "value": 125,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.heavy.w4.p50": {
+      "value": 34.43,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w4.p99": {
+      "value": 56.47,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w8": {
+      "value": 187.5,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w8.p50": {
+      "value": 30.83,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.heavy.w8.p99": {
+      "value": 47.74,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w1": {
+      "value": 4000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.light.w1.p50": {
+      "value": 2.213,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w1.p99": {
+      "value": 18.96,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w2": {
+      "value": 5500,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.light.w2.p50": {
+      "value": 1.463,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w2.p99": {
+      "value": 6.424,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w4": {
+      "value": 10000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": true
+    },
+    "capacity.render.light.w4.p50": {
+      "value": 3.417,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w4.p99": {
+      "value": 23.6,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w8": {
+      "value": 8000,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w8.p50": {
+      "value": 3.047,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "capacity.render.light.w8.p99": {
+      "value": 43.32,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "dev.proxy-buffered.p50": {
+      "value": 5.507,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": true
+    },
+    "dev.proxy-buffered.p95": {
+      "value": 8.761,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": false
+    },
+    "dev.proxy-buffered.p99": {
+      "value": 9.609,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": false
+    },
+    "dev.render-three.p50": {
+      "value": 5.478,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": true
+    },
+    "dev.render-three.p95": {
+      "value": 7.231,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": false
+    },
+    "dev.render-three.p99": {
+      "value": 8.768,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "dev",
+      "gate": false
+    },
+    "http.render-stream.p50": {
+      "value": 0.2883,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-stream.p95": {
+      "value": 0.3659,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-stream.p99": {
+      "value": 0.7771,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-stream.ttfb.p50": {
+      "value": 0.09646,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-stream.ttfb.p95": {
+      "value": 0.1343,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-ten.c16.p50": {
+      "value": 6.11,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-ten.c16.p99": {
+      "value": 10.47,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-ten.c16.rps": {
+      "value": 2600,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-ten.p50": {
+      "value": 0.4334,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-ten.p95": {
+      "value": 0.7316,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-ten.p99": {
+      "value": 1.208,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-three.c16.p50": {
+      "value": 3.277,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-three.c16.p99": {
+      "value": 5.118,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-three.c16.rps": {
+      "value": 4584,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-three.p50": {
+      "value": 0.2678,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "http.render-three.p95": {
+      "value": 0.3312,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.render-three.p99": {
+      "value": 0.7938,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.static.c16.p50": {
+      "value": 0.3955,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.static.c16.p99": {
+      "value": 0.8054,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.static.c16.rps": {
+      "value": 38623,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "http.static.p50": {
+      "value": 0.08379,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "http.static.p95": {
+      "value": 0.09817,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "http.static.p99": {
+      "value": 0.1952,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "in-process.render.buoy.p50": {
+      "value": 0.04533,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.buoy.p95": {
+      "value": 0.05904,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.heavy.p50": {
+      "value": 25.67,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.heavy.p95": {
+      "value": 27.03,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.logbook.p50": {
+      "value": 0.0675,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.logbook.p95": {
+      "value": 0.1133,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.medium.p50": {
+      "value": 5.184,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.medium.p95": {
+      "value": 5.463,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.ten-cargo.p50": {
+      "value": 0.2767,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.ten-cargo.p95": {
+      "value": 0.4475,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.ten.p50": {
+      "value": 0.3167,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.ten.p95": {
+      "value": 0.498,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.three-cargo.p50": {
+      "value": 0.1594,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.three-cargo.p95": {
+      "value": 0.1973,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.three.p50": {
+      "value": 0.1945,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.three.p95": {
+      "value": 0.2229,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.render.tides.p50": {
+      "value": 0.102,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.render.tides.p95": {
+      "value": 0.1251,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.scan.500k.p50": {
+      "value": 1.05,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.scan.500k.throughput": {
+      "value": 466.9,
+      "unit": "MB/s",
+      "better": "higher",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.scan.50k.p50": {
+      "value": 0.105,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": false
+    },
+    "in-process.scan.50k.throughput": {
+      "value": 467.7,
+      "unit": "MB/s",
+      "better": "higher",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.stream.three.end.p50": {
+      "value": 0.2028,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "in-process.stream.three.start.p50": {
+      "value": 0.04254,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "in-process",
+      "gate": true
+    },
+    "laravel.buffered.p50": {
+      "value": 4.007,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.buffered.p95": {
+      "value": 4.641,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.buffered.p99": {
+      "value": 5.49,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.calls-app.p50": {
+      "value": 4.453,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.calls-app.p95": {
+      "value": 5.187,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.calls-app.p99": {
+      "value": 6.339,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.in-order.p50": {
+      "value": 4.169,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.in-order.p95": {
+      "value": 4.603,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.in-order.p99": {
+      "value": 5.713,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.in-order.ttfb.p50": {
+      "value": 3.042,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.in-order.ttfb.p95": {
+      "value": 3.27,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.plain.p50": {
+      "value": 2.881,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.plain.p95": {
+      "value": 3.124,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.plain.p99": {
+      "value": 3.701,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.proxy-stream.p50": {
+      "value": 3.697,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.proxy-stream.p95": {
+      "value": 4.321,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.proxy-stream.p99": {
+      "value": 5.198,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.proxy-stream.ttfb.p50": {
+      "value": 3.258,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.proxy-stream.ttfb.p95": {
+      "value": 3.664,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.proxy.p50": {
+      "value": 3.627,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.proxy.p95": {
+      "value": 4.296,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.proxy.p99": {
+      "value": 5.204,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.stream.p50": {
+      "value": 4.189,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.stream.p95": {
+      "value": 5.138,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.stream.p99": {
+      "value": 6.887,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "laravel.stream.ttfb.p50": {
+      "value": 3.051,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": true
+    },
+    "laravel.stream.ttfb.p95": {
+      "value": 3.447,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "laravel",
+      "gate": false
+    },
+    "nitro.buffered.c16.p50": {
+      "value": 3.466,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.buffered.c16.p99": {
+      "value": 7.454,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.buffered.c16.rps": {
+      "value": 4166,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.buffered.p50": {
+      "value": 0.3593,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "nitro.buffered.p95": {
+      "value": 0.4253,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.buffered.p99": {
+      "value": 0.9383,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.in-order.p50": {
+      "value": 0.3945,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "nitro.in-order.p95": {
+      "value": 0.4578,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.in-order.p99": {
+      "value": 0.9738,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "nitro.in-order.ttfb.p50": {
+      "value": 0.3938,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "nitro.in-order.ttfb.p95": {
+      "value": 0.4566,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.any-order.c16.p50": {
+      "value": 5.16,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.any-order.c16.p99": {
+      "value": 10.29,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.any-order.c16.rps": {
+      "value": 2936,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.any-order.p50": {
+      "value": 0.3932,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.any-order.p95": {
+      "value": 0.5732,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.any-order.p99": {
+      "value": 1.132,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.any-order.ttfb.p50": {
+      "value": 0.1724,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.any-order.ttfb.p95": {
+      "value": 0.2227,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered-ten.p50": {
+      "value": 0.561,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.buffered-ten.p95": {
+      "value": 0.9443,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered-ten.p99": {
+      "value": 1.18,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered.c16.p50": {
+      "value": 4.353,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered.c16.p99": {
+      "value": 9.055,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered.c16.rps": {
+      "value": 3477,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.buffered.p50": {
+      "value": 0.4066,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.buffered.p95": {
+      "value": 0.4982,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.buffered.p99": {
+      "value": 1.109,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.client.c16.p50": {
+      "value": 1.1,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.client.c16.p99": {
+      "value": 2.883,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.client.c16.rps": {
+      "value": 12636,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.client.p50": {
+      "value": 0.1288,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.client.p95": {
+      "value": 0.1458,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.client.p99": {
+      "value": 0.5164,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.in-order.c16.p50": {
+      "value": 5.169,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.in-order.c16.p99": {
+      "value": 9.634,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.in-order.c16.rps": {
+      "value": 2932,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.in-order.p50": {
+      "value": 0.3962,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.in-order.p95": {
+      "value": 0.516,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.in-order.p99": {
+      "value": 1.043,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.in-order.ttfb.p50": {
+      "value": 0.1735,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.in-order.ttfb.p95": {
+      "value": 0.2223,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.json.p50": {
+      "value": 0.09854,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.json.p95": {
+      "value": 0.11,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.json.p99": {
+      "value": 0.1731,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site-json.p50": {
+      "value": 0.03192,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.site-json.p95": {
+      "value": 0.03617,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site-json.p99": {
+      "value": 0.04083,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site.c16.p50": {
+      "value": 0.1723,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site.c16.p99": {
+      "value": 0.366,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site.c16.rps": {
+      "value": 81023,
+      "unit": "req/s",
+      "better": "higher",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.site.p50": {
+      "value": 0.03529,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": true
+    },
+    "proxy.site.p95": {
+      "value": 0.04246,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "proxy.site.p99": {
+      "value": 0.08677,
+      "unit": "ms",
+      "better": "lower",
+      "kind": "http",
+      "gate": false
+    },
+    "ratios.browser.slow-any-order-fcp-vs-buffered": {
+      "value": 0.02484,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": false
+    },
+    "ratios.browser.ssr-vs-client-mounted": {
+      "value": 1.084,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.capacity.hol.w1.loaded-vs-idle": {
+      "value": 49.52,
+      "unit": "×",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.hol.w4.loaded-vs-idle": {
+      "value": 3.284,
+      "unit": "×",
+      "better": "lower",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.nitro.cluster4-vs-node": {
+      "value": 1.6,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.heavy.w2-vs-w1": {
+      "value": 1.8,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.heavy.w4-vs-w1": {
+      "value": 3.599,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.heavy.w8-vs-w1": {
+      "value": 4.799,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.light.w2-vs-w1": {
+      "value": 1.636,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.light.w4-vs-w1": {
+      "value": 2.182,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-any-order.light.w8-vs-w1": {
+      "value": 1.091,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.heavy.w2-vs-w1": {
+      "value": 1.6,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.heavy.w4-vs-w1": {
+      "value": 3.199,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.heavy.w8-vs-w1": {
+      "value": 6.399,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.light.w2-vs-w1": {
+      "value": 1.538,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.light.w4-vs-w1": {
+      "value": 2.154,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.proxy-buffered.light.w8-vs-w1": {
+      "value": 1.846,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.heavy.w2-vs-w1": {
+      "value": 1.8,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.heavy.w4-vs-w1": {
+      "value": 3.199,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.heavy.w8-vs-w1": {
+      "value": 4.799,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.light.w2-vs-w1": {
+      "value": 1.375,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.light.w4-vs-w1": {
+      "value": 2.5,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.capacity.render.light.w8-vs-w1": {
+      "value": 2,
+      "unit": "×",
+      "better": "higher",
+      "kind": "capacity",
+      "gate": false
+    },
+    "ratios.dev.render-vs-build": {
+      "value": 20.46,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": false
+    },
+    "ratios.http.render-ten-vs-three": {
+      "value": 1.618,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.http.render-three-vs-static": {
+      "value": 3.196,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.in-process.cargo-vs-run": {
+      "value": 0.8195,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.in-process.ten-vs-three": {
+      "value": 1.628,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.laravel.buffered-vs-plain": {
+      "value": 1.391,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.laravel.proxy-vs-buffered": {
+      "value": 0.9052,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.nitro.buffered-vs-proxy": {
+      "value": 0.8837,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.proxy.any-order-ttfb-vs-buffered": {
+      "value": 0.424,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.proxy.buffered-vs-render": {
+      "value": 1.518,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.proxy.buffered-vs-site": {
+      "value": 11.52,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": false
+    },
+    "ratios.proxy.client-vs-site": {
+      "value": 3.65,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": false
+    },
+    "ratios.proxy.in-order-ttfb-vs-buffered": {
+      "value": 0.4267,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": true
+    },
+    "ratios.proxy.json-vs-site": {
+      "value": 3.087,
+      "unit": "×",
+      "better": "lower",
+      "kind": "ratio",
+      "gate": false
+    },
+    "sizes.buoy.navigator.gzip": {
+      "value": 2751,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.buoy.navigator.raw": {
+      "value": 6202,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.buoy.server.raw": {
+      "value": 4717,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.helm.gzip": {
+      "value": 7422,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.helm.min": {
+      "value": 18079,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.island.gzip": {
+      "value": 4075,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.island.raw": {
+      "value": 10177,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.lighthouse.gzip": {
+      "value": 4823,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.lighthouse.min": {
+      "value": 11602,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.logbook.navigator.gzip": {
+      "value": 4484,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.logbook.navigator.raw": {
+      "value": 10400,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.logbook.server.raw": {
+      "value": 501803,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.package.nitro-proxy.all": {
+      "value": 51379,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.package.nitro-render.all": {
+      "value": 165911,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.package.nitro-runtime.all": {
+      "value": 105359,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.package.server.all": {
+      "value": 271521,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.package.server.startup": {
+      "value": 213346,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.shared.react-19.gzip": {
+      "value": 4133,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": false
+    },
+    "sizes.shared.react-dom-19.gzip": {
+      "value": 65546,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": false
+    },
+    "sizes.shared.vue-3.gzip": {
+      "value": 44443,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": false
+    },
+    "sizes.tides.navigator.gzip": {
+      "value": 5871,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.tides.navigator.raw": {
+      "value": 13501,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    },
+    "sizes.tides.server.raw": {
+      "value": 217558,
+      "unit": "B",
+      "better": "lower",
+      "kind": "size",
+      "gate": true
+    }
+  }
+}
