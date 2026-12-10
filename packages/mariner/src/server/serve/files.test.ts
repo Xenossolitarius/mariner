@@ -71,6 +71,77 @@ describe('nodeFiles', () => {
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('keeps the content-hashed files the handler names in memory, within maxBytes', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-node-files-')))
+    try {
+      const dist = path.join(root, 'dist')
+      fs.mkdirSync(path.join(dist, 'app1'), { recursive: true })
+      for (const name of ['a-1.js', 'b-2.js', 'navigator.js']) fs.writeFileSync(path.join(dist, 'app1', name), name)
+      const files = nodeFiles(dist, { maxBytes: 12 })
+      files.immutable!(new Set(['app1/a-1.js', 'app1/b-2.js']))
+      const text = async (file: string) => new TextDecoder().decode((await files.read(file))!)
+      const info = await files.stat('app1/a-1.js')
+      expect(await text('app1/a-1.js')).toBe('a-1.js')
+      // Read once: the disk is not asked again for a content-hashed file
+      fs.writeFileSync(path.join(dist, 'app1/a-1.js'), 'changed')
+      fs.writeFileSync(path.join(dist, 'app1/navigator.js'), 'changed')
+      expect(await text('app1/a-1.js')).toBe('a-1.js')
+      expect(await files.stat('app1/a-1.js')).toEqual(info)
+      // Any other file is read again
+      expect(await text('app1/navigator.js')).toBe('changed')
+      // 6 + 6 bytes fit in 12: both kept
+      expect(await text('app1/b-2.js')).toBe('b-2.js')
+      fs.writeFileSync(path.join(dist, 'app1/b-2.js'), 'changed')
+      expect(await text('app1/a-1.js')).toBe('a-1.js')
+      expect(await text('app1/b-2.js')).toBe('b-2.js')
+      // No longer named: read from the disk again
+      files.immutable!(new Set(['app1/b-2.js']))
+      expect(await text('app1/a-1.js')).toBe('changed')
+      expect((await files.stat('app1/a-1.js'))!.etag).not.toBe(info!.etag)
+      // Past maxBytes, the least recently read goes first
+      const small = nodeFiles(dist, { maxBytes: 10 })
+      small.immutable!(new Set(['app1/a-1.js', 'app1/navigator.js']))
+      fs.writeFileSync(path.join(dist, 'app1/a-1.js'), 'a-1.js')
+      expect(await small.read('app1/a-1.js')).not.toBeNull()
+      expect(await small.read('app1/navigator.js')).not.toBeNull() // 6 + 7 bytes: a-1.js dropped
+      fs.writeFileSync(path.join(dist, 'app1/a-1.js'), 'third')
+      fs.writeFileSync(path.join(dist, 'app1/navigator.js'), 'third')
+      expect(new TextDecoder().decode((await small.read('app1/navigator.js'))!)).toBe('changed')
+      expect(new TextDecoder().decode((await small.read('app1/a-1.js'))!)).toBe('third')
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the other files from one reading of the dir to the next, once the handler reads it again', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-node-files-')))
+    try {
+      const dist = path.join(root, 'dist')
+      fs.mkdirSync(path.join(dist, 'app1'), { recursive: true })
+      const navigator = path.join(dist, 'app1/navigator.js')
+      fs.writeFileSync(navigator, 'one')
+      const files = nodeFiles(dist)
+      const text = async () => new TextDecoder().decode((await files.read('app1/navigator.js'))!)
+      files.reading!()
+      const first = await files.stat('app1/navigator.js')
+      expect(await text()).toBe('one')
+      // Changed on disk: the same stat and bytes until the next reading (one consistent answer: tag and bytes)
+      fs.writeFileSync(navigator, 'two!')
+      expect(await files.stat('app1/navigator.js')).toEqual(first)
+      expect(await text()).toBe('one')
+      files.reading!()
+      expect(await text()).toBe('two!')
+      expect(await files.stat('app1/navigator.js')).toEqual({ size: 4, etag: expect.not.stringMatching(first!.etag) })
+      // Gone: not there after the next reading
+      fs.rmSync(navigator)
+      files.reading!()
+      expect(await files.stat('app1/navigator.js')).toBeNull()
+      expect(await files.read('app1/navigator.js')).toBeNull()
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('createMarinerHandler on disk', () => {

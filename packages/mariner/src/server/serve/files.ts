@@ -29,6 +29,12 @@ export type MarinerFiles = {
    * A remote implementation keeps those without asking again
    */
   immutable?: (paths: ReadonlySet<string>) => void
+  /**
+   * Optional: the handler is about to read the dir again (at most once per `releaseTtl`). An implementation that
+   * keeps the other files (`navigator.js`, `cargo.mjs`, …) between readings drops them here, so what it answers next
+   * comes from the same reading as the manifests (`nodeFiles` does)
+   */
+  reading?: () => void
 }
 
 /** A file of a bundled table: its size and tag, known when it was bundled, and its bytes when asked */

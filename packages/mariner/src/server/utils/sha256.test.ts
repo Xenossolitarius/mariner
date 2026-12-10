@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import crypto from 'node:crypto'
-import { base64url, bytesOf, constantTimeEqual, contentTag, hmacSha256, sha256 } from './sha256'
+import {
+  base64url,
+  base64urlInJs,
+  bytesOf,
+  bytesOfBase64url,
+  bytesOfBase64urlInJs,
+  constantTimeEqual,
+  contentTag,
+  hmacSha256,
+  sha256,
+} from './sha256'
 
 // The pure SHA-256 the serve handler uses (it runs where there is no node:crypto), against Node's
 
@@ -31,6 +41,19 @@ describe('sha256', () => {
     )
     const bytes = crypto.randomBytes(33)
     expect(base64url(bytes)).toBe(bytes.toString('base64url'))
+  })
+
+  it('writes base64url natively and in JavaScript alike, every padding case and a view into a larger buffer', () => {
+    const larger = crypto.randomBytes(80)
+    for (let length = 0; length < 8; length++) {
+      const bytes = new Uint8Array(larger.buffer, larger.byteOffset + 3, 64 + length)
+      const expected = Buffer.from(bytes).toString('base64url')
+      expect(base64url(bytes)).toBe(expected)
+      expect(base64urlInJs(bytes)).toBe(expected)
+      expect([...bytesOfBase64url(expected)]).toEqual([...bytes])
+      expect([...bytesOfBase64urlInJs(expected)]).toEqual([...bytes])
+    }
+    for (const read of [bytesOfBase64url, bytesOfBase64urlInJs]) expect(() => read('a*b')).toThrow()
   })
 
   it('compares without stopping at the first difference', () => {

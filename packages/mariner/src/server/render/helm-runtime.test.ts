@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
+import { createRuntime as createHelmRuntime } from 'mariner-fe/helm'
 import type { HelmServerData, Routes } from '../../helm/types'
 import { createScopedHelm, type ScopedHelm } from './helm-runtime'
 import { createScopedRuntime, pageState, prepareRoutes, renderRedirect, routesRan } from './runtimes'
 import { renderIsland, runRender, type RenderScope } from './scope'
+
+// The core's `createRuntime`, called through: how many Helms a page view makes
+vi.mock('mariner-fe/helm', async (original) => {
+  const core = await original<typeof import('mariner-fe/helm')>()
+  return { ...core, createRuntime: vi.fn(core.createRuntime) }
+})
 
 const HELM = Symbol.for('mariner.helm')
 const LIGHTHOUSE = Symbol.for('mariner.lighthouse')
@@ -118,6 +125,26 @@ describe('Helm on the server (server rendering, experimental)', () => {
       href: '/orders/7',
       match: null,
     })
+    expect(Object.keys(result.state)).toEqual(['help'])
+  })
+
+  it('makes a Helm for an app only when it has routes, a router or carried data, or its code asks for one', async () => {
+    const { routes } = helpModule()
+    helm.noteRoutes({ help: { home: '/help', topic: '/help/:topic' } })
+    const made = vi.mocked(createHelmRuntime)
+    made.mockClear()
+    const result = await page({ url: 'https://example.com/help/a' }, [
+      ['help', () => routes.current()?.name],
+      ['plain', () => 'no Helm'],
+      ['header', () => helm.forApp('header').helm('help:topic').get()],
+    ])
+    // help's as the page view was prepared, header's when its island asked; none for plain
+    expect(made).toHaveBeenCalledTimes(2)
+    expect(result.html.map((one) => one.html)).toEqual([
+      'topic',
+      'no Helm',
+      { params: { topic: 'a' }, data: undefined },
+    ])
     expect(Object.keys(result.state)).toEqual(['help'])
   })
 

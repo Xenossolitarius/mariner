@@ -189,7 +189,15 @@ type AppPart = {
  * A call's options: `signal` cancels the renders still running (the client went away), `timeout` (ms) is the call's in
  * place of the service's
  */
-export type RenderCallOptions = { signal?: AbortSignal; timeout?: number }
+export type RenderCallOptions = {
+  signal?: AbortSignal
+  timeout?: number
+  /**
+   * `false`: a call no other call of the page view follows (the proxy's buffered page): its result's `context` is
+   * `''`, the token (the page view's releases, cargo and state, as JSON then base64url) not made
+   */
+  context?: false
+}
 
 type CallOptions = RenderCallOptions & { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void }
 
@@ -576,7 +584,9 @@ export const createRenderService = (options: RenderServiceOptions) => {
       return {
         islands,
         head: parts.flatMap((part) => part.head).join('\n'),
-        context: encodeContext(context),
+        // A plain property (a getter here takes JSON.stringify off its fast path: the endpoint's whole answer, the
+        // islands' HTML too); none for a call no other call follows (`context: false`: the proxy's buffered page)
+        context: call.context === false ? '' : encodeContext(context),
         // A loader ran: the page is this request's
         cacheControl: perRequest || varies || drew || routesRan(scope) ? 'no-store' : 'no-cache',
         cookies: drew ? [pageSeedCookie(requested.seed()!, secure)] : [],
@@ -595,6 +605,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
     renderCall(input, {
       ...(options.signal && { signal: options.signal }),
       ...(options.timeout !== undefined && { timeout: options.timeout }),
+      ...(options.context === false && { context: false as const }),
     })
 
   /**

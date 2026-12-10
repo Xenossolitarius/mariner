@@ -328,9 +328,10 @@ export const createProxy = (context: ProxyContext) => {
     if (nonce) input.nonce = nonce
     let result: Awaited<ReturnType<ProxyRenderer['renderIslands']>>
     try {
+      // One call for the page: no context token for a next one
       result = await (
         await context.service()
-      ).renderIslands(input, { signal: request.signal, timeout: context.timeout })
+      ).renderIslands(input, { signal: request.signal, timeout: context.timeout, context: false })
     } catch (error) {
       // The call failed (never for what an app does): every island mounts in the browser
       report(url.pathname, [`every island (${describeError(error)})`])

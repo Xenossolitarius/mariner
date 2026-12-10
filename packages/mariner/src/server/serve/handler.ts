@@ -45,6 +45,7 @@ import {
   releaseCargoFile,
   servedCargoFiles,
   type ServeState,
+  unchangingFiles,
 } from './state'
 
 // The serve handler: a dist dir answered as `(Request) => Promise<Response>`, on any runtime with fetch's
@@ -282,6 +283,9 @@ const notModified = (request: Request, etag: string) => {
 /** Bytes as a body: the handler's never sit in a SharedArrayBuffer */
 const asBody = (bytes: Uint8Array) => bytes as Uint8Array<ArrayBuffer>
 
+/** How many import maps the handler keeps per reading of the dir (one per set of releases requests run) */
+const MAPS_KEPT = 64
+
 /** A path's extension in lower case, as `path.extname` gives it (`''` for `.hidden` or none) */
 const extensionOf = (file: string) => {
   const name = file.slice(file.lastIndexOf('/') + 1)
@@ -374,8 +378,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const liveCargo = createCargoCache(load, 256)
   const releaseCargo = createCargoCache(load, 32)
   const state = createStateCache(async () => {
+    files.reading?.()
     const read = await loadServeState(files, options.canary)
-    files.immutable?.(read.immutable)
+    files.immutable?.(unchangingFiles(read))
     // Only the cargo files the dir still has stay
     const kept = servedCargoFiles(read)
     liveCargo.keep(kept.live)
@@ -387,6 +392,35 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const lastRuns = new Map<string, PanelCargoRun>()
   // What a cache rule left unkeyed, said once per path
   const warned = new Set<string>()
+
+  /**
+   * The import maps made from a reading of the dir: by kind and the releases a request runs (with the inline apps'
+   * URLs), their bytes and entity tag, or null for none. Every request running the same releases gets the same map,
+   * so it is made and hashed once per reading (a second at most) instead of per request: its SHA-256 in JavaScript
+   * was a tenth of a client page view's CPU. Per-visitor maps (an inline canary's seed in a URL) are kept up to
+   * `MAPS_KEPT` per reading, then made per request again
+   */
+  const maps = new WeakMap<ServeState, Map<string, { bytes: Uint8Array; etag: string } | null>>()
+  const importMapOf = (
+    current: ServeState,
+    chosen: Map<string, ReleaseRecord>,
+    inline: Record<string, string>,
+    kind: 'js' | 'json',
+  ) => {
+    let made = maps.get(current)
+    if (!made) maps.set(current, (made = new Map()))
+    let key: string = kind
+    for (const [app, record] of chosen)
+      key += inline[app] ? `\n${app}@${record.id} ${inline[app]}` : `\n${app}@${record.id}`
+    const known = made.get(key)
+    if (known !== undefined) return known
+    // ?mariner= only with overrides on and no secret: a static script cannot check a signature
+    const body = importMapBody(current, chosen, inline, kind, root, overrides && !secret)
+    const bytes = body === null ? null : bytesOf(body)
+    const map = bytes && { bytes, etag: contentTag(bytes) }
+    if (made.size < MAPS_KEPT) made.set(key, map)
+    return map
+  }
   // With an origin: the apps whose cargo this server does not have, said once each
   const missingCargo = new Set<string>()
   const cargoMissing = (app: string, mode: string, file: string) => {
@@ -656,10 +690,11 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       if (previewed) return previewed
     }
 
-    /** Sends a body with its entity tag (a `304` when the browser has it), its caching and what it varies by */
-    const send = (body: Uint8Array | string, type: string, cache: string, vary: string | undefined, etag?: string) => {
-      const bytes = bytesOf(body)
-      const tag = `"${etag ?? contentTag(bytes)}"`
+    /**
+     * Sets the headers of an answer with an entity tag (its type, caching and what it varies by): true when the
+     * browser has it already (a `304`)
+     */
+    const unchanged = (type: string, cache: string, vary: string | undefined, tag: string) => {
       headers.set('Content-Type', type)
       headers.set('Cache-Control', cache)
       headers.set('ETag', tag)
@@ -671,7 +706,12 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         )
       }
       // Under a cache, the cache answers the conditional requests
-      if (!cached && notModified(request, tag)) return empty(304)
+      return !cached && notModified(request, tag)
+    }
+    /** Sends a body with its entity tag (a `304` when the browser has it), its caching and what it varies by */
+    const send = (body: Uint8Array | string, type: string, cache: string, vary: string | undefined, etag?: string) => {
+      const bytes = bytesOf(body)
+      if (unchanged(type, cache, vary, `"${etag ?? contentTag(bytes)}"`)) return empty(304)
       return new Response(head ? null : asBody(bytes), { status: 200, headers })
     }
 
@@ -910,10 +950,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       // (an inline cargo release: its navigator.js, with the choice in its URL)
       const { chosen, inline } = chooseAll()
       keepSeed()
-      // ?mariner= only with overrides on and no secret: a static script cannot check a signature
       const kind = mapMatch[1] as 'js' | 'json'
-      const body = importMapBody(current, chosen, inline, kind, root, overrides && !secret)
-      if (body !== null) return send(body, kind === 'js' ? JS : MIME_TYPES['.json'], CACHE_REVALIDATE, releaseVary)
+      const map = importMapOf(current, chosen, inline, kind)
+      if (map) return send(map.bytes, kind === 'js' ? JS : MIME_TYPES['.json'], CACHE_REVALIDATE, releaseVary, map.etag)
     }
 
     if (!pathname.startsWith(`${root}/`)) return empty(404)
@@ -925,17 +964,20 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const copies = file ? current.inlineCopies.get(file) : undefined
     if (copies) return inlineCopy(file!, copies)
     const info = file ? await files.stat(file) : null
-    const content = file && info ? await files.read(file) : null
-    if (!file || !info || !content) return empty(404)
-
-    return send(
-      content,
+    if (!file || !info) return empty(404)
+    const revalidated = unchanged(
       MIME_TYPES[extensionOf(file)] ?? 'application/octet-stream',
       current.immutable.has(file) ? CACHE_IMMUTABLE : CACHE_REVALIDATE,
       // navigator.js and the maps depend on the request's release, also when it gets the live one
       appMatch || mapMatch ? releaseVary : originVaries ? 'Origin' : undefined,
-      info.etag,
+      `"${info.etag}"`,
     )
+    // The bytes only for an answer with a body: a revalidation the browser passes (most of a warm page's requests)
+    // reads none (a whole bundle from the disk, before, for each `304`)
+    if (revalidated) return empty(304)
+    const content = await files.read(file)
+    if (!content) return empty(404)
+    return new Response(head ? null : asBody(content), { status: 200, headers })
   }
 
   /**

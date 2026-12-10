@@ -9,14 +9,25 @@ import type http from 'node:http'
  */
 export type FetchHandler = (request: Request, context?: { address?: string }) => Promise<Response>
 
-/** The canonical spelling of a header name (`content-type` → `Content-Type`; `etag` → `ETag`) */
-const SPELLED: Record<string, string> = {
-  etag: 'ETag',
-  'www-authenticate': 'WWW-Authenticate',
-  'x-xss-protection': 'X-XSS-Protection',
+/**
+ * The canonical spelling of each header name met (`content-type` → `Content-Type`; `etag` → `ETag`): a response's
+ * few names, spelled once each instead of by a regular expression per header of every response (a tenth of
+ * `writeResponse`). At most `SPELLINGS` (a proxied site's own names are many)
+ */
+const spelled = new Map<string, string>([
+  ['etag', 'ETag'],
+  ['www-authenticate', 'WWW-Authenticate'],
+  ['x-xss-protection', 'X-XSS-Protection'],
+])
+const SPELLINGS = 512
+export const headerName = (name: string) => {
+  let spelling = spelled.get(name)
+  if (spelling === undefined) {
+    spelling = name.replace(/(^|-)([a-z])/g, (_, dash: string, letter: string) => dash + letter.toUpperCase())
+    if (spelled.size < SPELLINGS) spelled.set(name, spelling)
+  }
+  return spelling
 }
-export const headerName = (name: string) =>
-  SPELLED[name] ?? name.replace(/(^|-)([a-z])/g, (_, dash: string, letter: string) => dash + letter.toUpperCase())
 
 /**
  * An IncomingMessage's body as a stream read on demand (`highWaterMark` 0: nothing is read before the handler

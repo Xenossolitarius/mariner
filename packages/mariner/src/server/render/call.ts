@@ -1,4 +1,4 @@
-import { base64url } from '../utils/sha256'
+import { base64url, bytesOfBase64url } from '../utils/sha256'
 import { jsonLoss } from './json'
 
 // Server rendering (experimental): one call of the render service, as the service in process (`createMarinerRenderer`),
@@ -151,8 +151,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const decodeContext = (token: string | undefined): PageViewContext | null => {
   if (!token) return null
   try {
-    const binary = atob(token.replace(/-/g, '+').replace(/_/g, '/'))
-    const value = JSON.parse(decoder.decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))) as unknown
+    const value = JSON.parse(decoder.decode(bytesOfBase64url(token))) as unknown
     if (!isRecord(value) || value.v !== 1 || !isRecord(value.releases) || !isRecord(value.cargo)) return null
     if (!Array.isArray(value.apps) || !value.apps.every((app) => typeof app === 'string')) return null
     if (!Object.values(value.releases).every((id) => id === null || typeof id === 'string')) return null

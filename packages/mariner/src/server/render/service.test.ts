@@ -346,6 +346,18 @@ describe('the render service (server rendering, experimental)', () => {
     expect(third.head).toBe('')
   })
 
+  it('makes no context token for a call no other call follows (context: false), the rest the same', async () => {
+    const { service } = serviceOf()
+    const input = { islands: islands('shop', 'cart') }
+    const usual = await service.renderIslands(input)
+    const alone = await service.renderIslands(input, { context: false })
+    expect(decodeContext(usual.context)?.apps).toEqual(['shop', 'cart'])
+    expect(alone.context).toBe('')
+    expect({ ...alone, context: usual.context }).toEqual(usual)
+    // A plain property, as JSON.stringify's fast path takes it
+    expect(Object.getOwnPropertyDescriptor(usual, 'context')).toHaveProperty('value')
+  })
+
   it('chooses again for a release the context names that the dir no longer has, and ignores a bad token', async () => {
     const { service } = serviceOf()
     const stale = base64url(

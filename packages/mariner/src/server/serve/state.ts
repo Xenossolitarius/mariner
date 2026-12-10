@@ -273,6 +273,13 @@ export const releaseCargoFile = (served: Pick<ServedApp, 'cargo'> | undefined, a
   served?.cargo.get(id) ?? builtCargoPath(`${FILES.releasesDir}/${app}/${id}`)
 
 /**
+ * The files of the dir whose bytes never change, for `MarinerFiles.immutable`: the immutable ones, and the server
+ * modules with their maps (content-hashed too, though no browser gets them: the render service stats them per call)
+ */
+export const unchangingFiles = (state: Pick<ServeState, 'immutable' | 'serverOnly'>): ReadonlySet<string> =>
+  state.serverOnly.size === 0 ? state.immutable : new Set([...state.immutable, ...state.serverOnly])
+
+/**
  * The state, read again at most once per `ttl` ms (a rollback or a canary change shows within it). Requests
  * that come while it is read wait for that read. `latest()`: the last one read (null before the first)
  */

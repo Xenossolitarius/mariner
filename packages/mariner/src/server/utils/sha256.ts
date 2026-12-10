@@ -103,8 +103,45 @@ export const hmacSha256 = (key: Uint8Array | string, message: Uint8Array | strin
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 
-/** Base64url without padding, as `Buffer#toString('base64url')` writes it */
+/** What the runtime has natively: `Uint8Array#toBase64` (V8 14, Node 25+), else Node's (and Bun's) `Buffer` */
+type NativeBytes = Uint8Array & {
+  toBase64?: (options: { alphabet: 'base64url'; omitPadding: boolean }) => string
+}
+type NodeBuffer = {
+  from: (buffer: ArrayBufferLike, offset: number, length: number) => { toString: (encoding: 'base64url') => string }
+}
+const toBase64 = (Uint8Array.prototype as NativeBytes).toBase64
+const NodeBuffer = (globalThis as { Buffer?: NodeBuffer }).Buffer
+
+/**
+ * Base64url without padding, as `Buffer#toString('base64url')` writes it: natively where the runtime can (a context
+ * token is tens of kilobytes, and the string built a character at a time was a sixth of a render call's allocations)
+ */
 export const base64url = (bytes: Uint8Array) => {
+  if (toBase64) return toBase64.call(bytes, { alphabet: 'base64url', omitPadding: true })
+  if (NodeBuffer) return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64url')
+  return base64urlInJs(bytes)
+}
+
+const fromBase64 = (Uint8Array as { fromBase64?: (text: string, options: { alphabet: 'base64url' }) => Uint8Array })
+  .fromBase64
+
+/** The bytes of base64url text (padding optional): natively where the runtime can. Throws on a character outside it */
+export const bytesOfBase64url = (text: string): Uint8Array => {
+  if (fromBase64) return fromBase64.call(Uint8Array, text, { alphabet: 'base64url' })
+  return bytesOfBase64urlInJs(text)
+}
+
+/** `bytesOfBase64url` through `atob`, where the runtime has no `Uint8Array.fromBase64` (exported for its test) */
+export const bytesOfBase64urlInJs = (text: string) => {
+  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'))
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+/** `base64url` in JavaScript, where the runtime has neither (exported for its test) */
+export const base64urlInJs = (bytes: Uint8Array) => {
   let text = ''
   let i = 0
   for (; i + 2 < bytes.length; i += 3) {

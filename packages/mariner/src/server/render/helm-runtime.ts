@@ -547,6 +547,17 @@ export const createScopedHelm = (): ScopedHelm => {
         if (!options.signal?.aborted) report(error, app, 'loader', { url: view.url?.href ?? '' })
         return undefined
       })
+    // No table of its own, no router and no data an earlier call carried: no Helm for the app unless its code asks for
+    // one while rendering (`current` makes it then, as it would be here). Most apps never do, and a Helm with its
+    // Lighthouse graph is about 26 KB allocated per app and page view
+    const carriedState = view.state[app]
+    if (
+      !preparer &&
+      !(isRecord(carriedState) && isRecord(carriedState[HELM_DATA])) &&
+      !registry.some((one) => replayed(view, app, one))
+    ) {
+      return
+    }
     const carried = carriedData(view, app)
     if (carried) {
       // An earlier call's data: the router made from it (its loaders not run again)

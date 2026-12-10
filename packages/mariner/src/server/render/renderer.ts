@@ -1,7 +1,7 @@
 import { createCargoCache, type CargoLoader } from '../serve/cargo-cache'
 import type { MarinerFiles } from '../serve/files'
 import { onDisk } from '../serve/on-disk'
-import { createStateCache, loadServeState, servedCargoFiles } from '../serve/state'
+import { createStateCache, loadServeState, servedCargoFiles, unchangingFiles } from '../serve/state'
 import type { CanaryConfig } from '../releases/types'
 import {
   createRenderService,
@@ -95,7 +95,9 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
   const cargo = options.files ? (options.cargo ?? noCargo) : disk!.cargo
   const caches = { live: createCargoCache(cargo, 256), releases: createCargoCache(cargo, 32) }
   const state = createStateCache(async () => {
+    files.reading?.()
     const read = await loadServeState(files, options.canary)
+    files.immutable?.(unchangingFiles(read))
     // Only the cargo files the dir still has stay
     const kept = servedCargoFiles(read)
     caches.live.keep(kept.live)

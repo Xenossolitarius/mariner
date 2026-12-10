@@ -324,6 +324,7 @@ type RenderIslandsInput = {
 type RenderCallOptions = {
   signal?: AbortSignal // aborts the call's renders (the islands not rendered keep their fallbacks)
   timeout?: number // ms, in place of the renderer's for this call
+  context?: false // a call no other call of the page view follows: the result's context is '' (no token made)
 }
 
 type RenderIslandsResult = {

@@ -205,6 +205,8 @@ describe('createHandler over bundled files', () => {
     })
     const notModified = await get('/app1/navigator.js', { 'If-None-Match': navigator.headers.get('etag')! })
     expect(notModified.status).toBe(304)
+    expect(notModified.headers.get('etag')).toBe(navigator.headers.get('etag'))
+    expect(notModified.headers.get('cache-control')).toBe('no-cache')
     expect((await get('/app1/chunk-Ab12.js')).headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
     const hidden = [
       '/_releases/app1/v1/release.json',
@@ -335,6 +337,47 @@ describe('createHandler over bundled files', () => {
     expect(routesOf(live)).toEqual({ app1: { now: '/app1/now/:id' } })
     const overridden = await (await get('/importmap.js', { 'Mariner-Release': 'app1@v1' })).text()
     expect(routesOf(overridden)).toEqual({ app1: { old: '/app1/old' } })
+  })
+
+  it('answers a revalidation from the stat alone: a 304 reads no bytes', async () => {
+    const bundled = bundledFiles(table(DIST))
+    const reads: string[] = []
+    const files: MarinerFiles = { ...bundled, read: async (file) => (reads.push(file), bundled.read(file)) }
+    const { get } = handlerOf({}, files)
+    const chunk = () => reads.filter((file) => file === 'app1/chunk-Ab12.js')
+    const first = await get('/app1/chunk-Ab12.js')
+    expect(first.status).toBe(200)
+    expect(chunk()).toEqual(['app1/chunk-Ab12.js'])
+    reads.length = 0
+    const again = await get('/app1/chunk-Ab12.js', { 'If-None-Match': first.headers.get('etag')! })
+    expect(again.status).toBe(304)
+    expect(again.headers.get('cache-control')).toBe(CACHE_IMMUTABLE)
+    expect(chunk()).toEqual([])
+  })
+
+  it('makes each import map once per reading of the dir: one per set of releases the requests run', async () => {
+    const files = {
+      ...DIST,
+      'importmap.js': createNamesOnlyImportMapScript({ apps: ['app1', 'app2'], fallback: '/' }),
+    }
+    // One reading for the whole test: the maps of the requests below come from it
+    const { get } = handlerOf({ overrides: true, releaseTtl: 60_000 }, bundledFiles(table(files)))
+    // One visitor (app2's inline canary draws a seed for a request without one: its URL then differs per request)
+    const visitor = { Cookie: 'mariner_seed=AAAAAAAAAAAAAAAA' }
+    const live = await get('/importmap.js', visitor)
+    const overridden = await get('/importmap.js', { ...visitor, 'Mariner-Release': 'app1@v1' })
+    const again = await get('/importmap.js', visitor)
+    const liveText = await live.text()
+    expect(await again.text()).toBe(liveText)
+    expect(again.headers.get('etag')).toBe(live.headers.get('etag'))
+    const overriddenText = await overridden.text()
+    expect(overriddenText).not.toBe(liveText)
+    expect(overridden.headers.get('etag')).toBe(`"${contentTag(overriddenText)}"`)
+    expect(overridden.headers.get('etag')).not.toBe(live.headers.get('etag'))
+    expect((await get('/importmap.js', { ...visitor, 'If-None-Match': live.headers.get('etag')! })).status).toBe(304)
+    // Another visitor on the other side of the canary: another map
+    const other = await get('/importmap.js', { Cookie: 'mariner_seed=BBBBBBBBBBBBBBBB' })
+    expect(await other.text()).not.toBe(liveText)
   })
 
   it('notes the beacons the releases the request runs define (their literal initial, their actions; never persist)', async () => {

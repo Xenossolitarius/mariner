@@ -21,6 +21,9 @@ export const onDisk = (dist: string, rootBase: string) => {
       read: async (file) => (await filesOf()).read(file),
       stat: async (file) => (await filesOf()).stat(file),
       list: async (dir) => (await filesOf()).list(dir),
+      // In order: each call's `then` runs after the one before it (the files are loaded by the time the state is read)
+      immutable: (paths) => void filesOf().then((loaded) => loaded.immutable?.(paths)),
+      reading: () => void filesOf().then((loaded) => loaded.reading?.()),
     } satisfies MarinerFiles,
     cargo: (async (file, info) => (await cargoOf())(file, info)) satisfies CargoLoader,
     serverModules: (async (file, info) => (await modulesOf())(file, info)) satisfies ServerModuleLoader,
