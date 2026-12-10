@@ -22,5 +22,7 @@
       "mariner-fe/helm": ["./src/helm/index.ts"]
     }
   },
-  "exclude": ["**/dist/**"]
+  // bench/results/: the bench's runs, and `bench:ab save`'s copy of the built package, whose bin/ would pull its dist/
+  // into the declarations' emit
+  "exclude": ["**/dist/**", "bench/results/**"]
 }
