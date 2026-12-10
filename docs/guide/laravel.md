@@ -66,20 +66,22 @@ MARINER_CALLS=page             # page: one call per page view, the default; app:
 MARINER_STREAM=false           # true (in any order) or in-order: streamed mode on every route with the middleware
 MARINER_STREAM_HEAD_WAIT=1     # seconds a streamed page waits for each app's stylesheet and module, the default
 MARINER_PROXY=false            # true: Mariner stands in front of the site and renders the islands (proxy mode)
+MARINER_REUSE_CONNECTIONS=true # PHP 8.5+: keep the connections to the service open across requests, the default
 ```
 
-| Key                | From                       | Default                                                      | What it is                                                                                                  |
-| ------------------ | -------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `url`              | `MARINER_RENDER_URL`       | none                                                         | The endpoint's whole URL. With none, nothing is asked and the islands mount in the browser                  |
-| `secret`           | `MARINER_RENDER_SECRET`    | none                                                         | Sent as `Authorization: Bearer …`                                                                           |
-| `timeout`          | `MARINER_RENDER_TIMEOUT`   | `1.5`                                                        | Seconds one call may take, connecting included                                                              |
-| `base`             | `MARINER_BASE`             | none                                                         | The page base for apps with routes ([below](#apps-with-routes))                                             |
-| `calls`            | `MARINER_CALLS`            | `page`                                                       | `page`: one call per page view; `app`: one per microfrontend ([below](#one-call-per-microfrontend))         |
-| `stream`           | `MARINER_STREAM`           | `false`                                                      | Streamed mode on every route with the middleware: `true` in any order, `in-order` ([below](#streamed-mode)) |
-| `stream_head_wait` | `MARINER_STREAM_HEAD_WAIT` | `1`                                                          | Seconds a streamed page waits for the [early head](#the-early-head) before going on                         |
-| `proxy`            | `MARINER_PROXY`            | `false`                                                      | [Proxy mode](#proxy-mode) on every request, not only those Mariner sends                                    |
-| `forward_headers`  |                            | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The page request's headers sent along ([below](#what-is-forwarded))                                         |
-| `forward_cookies`  |                            | `null`                                                       | The cookies of the forwarded `Cookie` header: `null` all of them, or a list of names                        |
+| Key                 | From                        | Default                                                      | What it is                                                                                                    |
+| ------------------- | --------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `url`               | `MARINER_RENDER_URL`        | none                                                         | The endpoint's whole URL. With none, nothing is asked and the islands mount in the browser                    |
+| `secret`            | `MARINER_RENDER_SECRET`     | none                                                         | Sent as `Authorization: Bearer …`                                                                             |
+| `timeout`           | `MARINER_RENDER_TIMEOUT`    | `1.5`                                                        | Seconds one call may take, connecting included                                                                |
+| `base`              | `MARINER_BASE`              | none                                                         | The page base for apps with routes ([below](#apps-with-routes))                                               |
+| `calls`             | `MARINER_CALLS`             | `page`                                                       | `page`: one call per page view; `app`: one per microfrontend ([below](#one-call-per-microfrontend))           |
+| `stream`            | `MARINER_STREAM`            | `false`                                                      | Streamed mode on every route with the middleware: `true` in any order, `in-order` ([below](#streamed-mode))   |
+| `stream_head_wait`  | `MARINER_STREAM_HEAD_WAIT`  | `1`                                                          | Seconds a streamed page waits for the [early head](#the-early-head) before going on                           |
+| `proxy`             | `MARINER_PROXY`             | `false`                                                      | [Proxy mode](#proxy-mode) on every request, not only those Mariner sends                                      |
+| `reuse_connections` | `MARINER_REUSE_CONNECTIONS` | `true`                                                       | PHP 8.5+: the calls reuse the PHP process's connections to the service ([below](#connections-to-the-service)) |
+| `forward_headers`   |                             | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The page request's headers sent along ([below](#what-is-forwarded))                                           |
+| `forward_cookies`   |                             | `null`                                                       | The cookies of the forwarded `Cookie` header: `null` all of them, or a list of names                          |
 
 To change the lists, publish the file: `php artisan vendor:publish --tag=mariner-config` writes `config/mariner.php`.
 
@@ -326,6 +328,36 @@ With [Mariner in front of the site](./proxy) (`sail serve --proxy http://laravel
 `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner (a health check, a test) still renders through the service.
 
 In development, `sail dev --proxy` stands in front the same way, rendering the apps from their sources ([below](#mariner-in-front-in-development)).
+
+## In production
+
+### Connections to the service
+
+On PHP 8.5 or later, the calls reuse their connections to the render service. Each PHP-FPM child keeps a persistent curl share (`curl_share_init_persistent`) with its connections, DNS lookups and TLS sessions for as long as it lives, and every call goes through it: the page's call, the calls per microfrontend and the streamed ones. A child connects on its first call (with `MARINER_CALLS=app`, once for each call it sends at the same time), then reuses the connection. A connection idle for more than 4 seconds is not reused, which keeps it under `sail serve`'s idle close (about 6 seconds), and a busy one is replaced after a minute, so a load balancer in front of several instances spreads the children again. A connection the service closed in the meantime (a restart, a deploy) does not fail the page: curl checks a kept connection before it uses it and sends the call again on a new one when a kept one closes before answering.
+
+Without it (PHP before 8.5, or `MARINER_REUSE_CONNECTIONS=false`), every call opens a connection of its own. The system then keeps each closed connection's local port for a while (`TIME_WAIT`: 30 seconds on macOS, 60 on Linux), so at a few hundred calls a second the ports run out. The calls then wait for a port until `MARINER_RENDER_TIMEOUT`, PHP-FPM's children all wait with them, and the web server answers `502`. With `sail serve --workers`, each new connection also goes through the cluster's primary process, which costs the service CPU.
+
+Measured on one machine with nginx, PHP-FPM (8 children) and `sail serve --render --workers 4`, on a page with three server-rendered apps:
+
+|                                                             | Without reuse                    | With reuse (PHP 8.5+)           |
+| ----------------------------------------------------------- | -------------------------------- | ------------------------------- |
+| New connections per page view, one call per page            | 1                                | 0.007 (8 in all: one per child) |
+| New connections per page view, `MARINER_CALLS=app`          | 3                                | 0.013 (24 in all)               |
+| `sail serve`'s CPU per page view (one call; per app)        | 1.9 ms; 2.6 ms                   | 1.3 ms; 1.9 ms                  |
+| 1,000 page views a second for 40 seconds, one call          | 38% `502` once the ports ran out | no error, no new connection     |
+| 700 page views a second for 40 seconds, `MARINER_CALLS=app` | 63% `502` once the ports ran out | no error                        |
+
+Before PHP 8.5, prefer one call per page (`MARINER_CALLS=page`, the default): it opens one connection per page view, where calls per app open one per app.
+
+### The autoloader
+
+Install with Composer's optimized class map in production:
+
+```bash
+composer install --optimize-autoloader --no-dev
+```
+
+Laravel then finds its classes, this package's among them, without looking for their files. In Mariner's bench (the same nginx and PHP-FPM) it took about 27% off PHP's CPU per page view.
 
 ## In development
 

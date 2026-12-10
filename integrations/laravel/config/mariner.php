@@ -30,6 +30,18 @@ return [
     'timeout' => (float) env('MARINER_RENDER_TIMEOUT', 1.5),
 
     /*
+    | Keep the connections to the render service open across requests (PHP
+    | 8.5+: a persistent curl share in each PHP-FPM child), so a page view
+    | opens none. Without it each call opens a connection, whose port the
+    | system then holds for a minute or so (TIME_WAIT): at a few hundred
+    | calls a second the ports run out, and with `sail serve --workers` each
+    | new connection also goes through the cluster's primary. Before PHP 8.5
+    | this does nothing.
+    */
+
+    'reuse_connections' => env('MARINER_REUSE_CONNECTIONS', true),
+
+    /*
     | How a page's ssr islands are sent: `page`, one call for the page; `app`,
     | one call per microfrontend, in parallel (any instance of the service
     | may answer each). Both give the same page.

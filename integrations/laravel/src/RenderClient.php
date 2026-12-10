@@ -46,6 +46,23 @@ final class RenderClient
     /** Seconds a streamed page's loop waits at most for the calls before it looks at the time again */
     public const POLL = 0.02;
 
+    /**
+     * Seconds a kept connection to the service may have been idle and still be reused: under the time `sail serve`
+     * keeps an idle connection open (Node's keepAliveTimeout, 5 s, and its 1 s buffer), so a call never goes out on a
+     * connection the server is closing, nor on one a load balancer in between dropped long ago
+     */
+    public const MAX_IDLE = 4;
+
+    /**
+     * Seconds a kept connection is reused at most, however busy: a PHP-FPM child then connects again, so a load
+     * balancer in front of several instances of the service (a TCP one balances connections, not calls) spreads the
+     * children again, a new instance among them
+     */
+    public const MAX_LIFETIME = 60;
+
+    /** What one persistent curl share holds across requests: the connections, the DNS cache, the TLS sessions */
+    private const SHARED = [CURL_LOCK_DATA_CONNECT, CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION];
+
     public function __construct(private readonly Repository $config)
     {
     }
@@ -112,6 +129,44 @@ final class RenderClient
     public function url(): string
     {
         return trim((string) $this->config->get('mariner.url', ''));
+    }
+
+    /**
+     * Whether the calls reuse their connections to the service across requests (`mariner.reuse_connections`, on by
+     * default): PHP 8.5's persistent curl share, which a PHP-FPM child (or a worker of any server that keeps its
+     * processes) keeps for as long as it lives. Without it, PHP before 8.5 or switched off, each call opens a
+     * connection of its own.
+     */
+    public function reusesConnections(): bool
+    {
+        return function_exists('curl_share_init_persistent')
+            && filter_var($this->config->get('mariner.reuse_connections', true), FILTER_VALIDATE_BOOL);
+    }
+
+    /**
+     * The curl options that make a call reuse the process's connections to the service: the persistent share (one per
+     * process: the same options give the same share), how long a kept connection may have been idle and how long it
+     * is kept at most. None when reusing is off or not available (the share refused: a libcurl without a shared
+     * connection cache).
+     *
+     * @return array<int, mixed>
+     */
+    private function connectionOptions(): array
+    {
+        if (!$this->reusesConnections()) {
+            return [];
+        }
+        try {
+            $share = curl_share_init_persistent(self::SHARED);
+        } catch (Throwable) {
+            return [];
+        }
+
+        return [
+            CURLOPT_SHARE => $share,
+            CURLOPT_MAXAGE_CONN => self::MAX_IDLE,
+            CURLOPT_MAXLIFETIME_CONN => self::MAX_LIFETIME,
+        ];
     }
 
     /**
@@ -480,11 +535,19 @@ final class RenderClient
         return $body;
     }
 
-    /** The call's options: the timeout, what it accepts (JSON, or the stream), the user agent and the secret */
+    /**
+     * The call's options: the timeout, the process's kept connections (connectionOptions), what it accepts (JSON, or
+     * the stream), the user agent and the secret
+     */
     private function configure(PendingRequest $pending, string $accept = 'application/json'): PendingRequest
     {
         $timeout = $this->timeout();
-        $pending = $pending->withOptions(['timeout' => $timeout, 'connect_timeout' => $timeout])
+        $options = ['timeout' => $timeout, 'connect_timeout' => $timeout];
+        $curl = $this->connectionOptions();
+        if ($curl !== []) {
+            $options['curl'] = $curl;
+        }
+        $pending = $pending->withOptions($options)
             ->accept($accept)
             ->withUserAgent(self::USER_AGENT);
         $secret = (string) $this->config->get('mariner.secret', '');
