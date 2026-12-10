@@ -220,6 +220,15 @@ describe('routeOptions', () => {
     expect(routeOptions({}, { rootDir: root, node: true })).toEqual({ overrides: false, warm: 'modules' })
     expect(routeOptions({ warm: 'render' }, { rootDir: root, node: true }).warm).toBe('render')
     expect(routeOptions({ warm: 'render' }, { rootDir: root, node: false }).warm).toBe('none')
+    // The render cache: the handler's default on a server, a smaller one in an isolate, or the option's
+    expect(routeOptions({ render: true }, { rootDir: root, node: true }).renderCache).toBeUndefined()
+    expect(routeOptions({ render: true }, { rootDir: root, node: false }).renderCache).toEqual({
+      maxSize: 8 * 1024 * 1024,
+    })
+    expect(routeOptions({ proxy: 'http://site', renderCache: false }, { rootDir: root, node: false }).renderCache).toBe(
+      false,
+    )
+    expect(routeOptions({ renderCache: false }, { rootDir: root, node: true }).renderCache).toBeUndefined()
     expect(
       routeOptions(
         {
@@ -275,6 +284,7 @@ describe('routeOptions', () => {
       overrides: false,
       render: true,
       serverModulesScope: 'live',
+      renderCache: { maxSize: 8 * 1024 * 1024 },
       warm: 'none',
     })
   })

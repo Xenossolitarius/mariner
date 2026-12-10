@@ -115,6 +115,9 @@ export const buildNavigator = async (
   // Server rendering (experimental): the server module first, so an app it fails (an import of another app) keeps
   // its live files; its cargo run is the browser build's too
   const rendered = rendersOnServer(config)
+  // Its cache policy (`ssr: { cache }`), checked: a bad one fails the build. Loaded only for such an app
+  const cachePolicy =
+    rendered && config.ssr !== true ? (await import('../../config/ssr-cache')).ssrCachePolicy(config) : undefined
   const runs = new Map<string, CargoResult>()
   // Loaded only for an `ssr` app: the build worker of every other app stays as small
   const server =
@@ -157,6 +160,7 @@ export const buildNavigator = async (
         helmUsage: helm.usage,
         links: linkMode(options),
         ...(server && css && { serverModules: { [app]: server }, cssFiles: css.api }),
+        ...(server && cachePolicy && { ssrCache: { [app]: cachePolicy } }),
       }),
     ],
   })

@@ -168,12 +168,19 @@ const timingsOf = (doc: Document, phases: Map<string, number> | undefined) =>
 
 /** An island's state before it mounts: its server render's, else loading */
 export const renderedState = (render: PanelRender | undefined) =>
-  !render ? 'loading' : render.error === undefined ? `server-rendered in ${render.ms} ms` : 'server render failed'
+  !render
+    ? 'loading'
+    : render.error === undefined
+      ? `server-rendered in ${render.ms} ms${kept(render)}`
+      : 'server render failed'
+
+/** ` (kept)` for a kept render the render service replayed */
+const kept = (render: PanelRender | undefined) => (render?.cached ? ' (kept)' : '')
 
 /** An island's state once it mounted: hydrated (its server HTML) or mounted, and its server render */
 export const mountedState = (hydrated: boolean, render: PanelRender | undefined, mismatch: boolean) =>
   hydrated
-    ? `hydrated${mismatch ? ' with a mismatch' : ''}${render ? ` · server ${render.ms} ms` : ''}`
+    ? `hydrated${mismatch ? ' with a mismatch' : ''}${render ? ` · server ${render.ms} ms${kept(render)}` : ''}`
     : `mounted${render?.error !== undefined ? ' in the browser (server render failed)' : ''}`
 
 /** The panel's controls of one island: its props, its last measures, unmount and remount */
@@ -362,6 +369,11 @@ export const startPreviewPanel = (doc: Document = document) => {
       if (render?.error !== undefined && !failures.has(render.error)) {
         failures.add(render.error)
         record({ source: `${app} · server render`, message: render.error })
+      }
+      // Not one kept render's worth: its renders differ for the same inputs
+      if (render?.varies !== undefined && !failures.has(render.varies)) {
+        failures.add(render.varies)
+        record({ source: `${app} · server cache`, message: render.varies })
       }
       const controls = instanceControls(doc, island, signal, render)
       placed.push({ island, place: controls.place })

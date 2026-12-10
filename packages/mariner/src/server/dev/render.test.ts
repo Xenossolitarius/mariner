@@ -12,6 +12,7 @@ import {
   cssLinks,
   embeddedCargo,
   NO_RENDER,
+  NOT_CACHEABLE,
   NOT_RUNNING,
   NOT_SSR,
   reachedModules,
@@ -635,6 +636,94 @@ describe('createDevRenderer: Helm (each app at the page URL under its base, its 
       error: REDIRECTED('https://shop.example/docs/topic/new'),
       redirect: 'https://shop.example/docs/topic/new',
     })
+  })
+})
+
+describe('createDevRenderer: apps whose renders a build keeps (ssr: { cache }, experimental)', () => {
+  const POLICY = { maxAge: 60, vary: { headers: ['accept-language'], cookies: ['region'] } }
+  const REQUEST = {
+    url: 'http://localhost:3000/shop/42?sort=new',
+    headers: { 'accept-language': 'de', cookie: 'region=eu; session=s1', authorization: 'Bearer t' },
+  }
+  /** `kept` (a policy, a counter in its HTML when `counting`) and `plain` (none) */
+  const cacheRenderer = (counting = false) => {
+    const seen: Record<string, { url?: string; headers?: [string, string][] }[]> = { kept: [], plain: [] }
+    let count = 0
+    const module = (app: string) => ({
+      navigator: {
+        render: async (props: AnyProps, context?: RenderContext) => {
+          seen[app]!.push({ url: context?.request?.url, headers: context?.request && [...context.request.headers] })
+          return { html: `<p>${app} ${String(props.n)}${counting && app === 'kept' ? ` ${++count}` : ''}</p>` }
+        },
+      },
+    })
+    const modules = { kept: module('kept'), plain: module('plain') }
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: (app) => target(async () => modules[app as 'kept' | 'plain'], node('/n.ts')),
+      origin: 'http://localhost:3000',
+      cachePolicy: (app) => (app === 'kept' ? POLICY : undefined),
+    })
+    return { renderer, seen, modules }
+  }
+
+  it('gives such an app the request its render service would: the origin, its vary headers and cookies', async () => {
+    const { renderer, seen } = cacheRenderer()
+    await renderer.renderIslands({ islands: [{ app: 'kept', props: { n: 1 } }, { app: 'plain' }], request: REQUEST })
+    expect(seen.kept).toEqual([
+      {
+        url: 'http://localhost:3000/',
+        headers: [
+          ['accept-language', 'de'],
+          ['cookie', 'region=eu'],
+        ],
+      },
+    ])
+    // Another app sees the whole request
+    expect(seen.plain![0]!.url).toBe(REQUEST.url)
+    expect(seen.plain![0]!.headers).toContainEqual(['authorization', 'Bearer t'])
+    // `cache: false`: the call's renders see the whole request
+    await renderer.renderIslands({ islands: [{ app: 'kept', props: { n: 1 } }], request: REQUEST, cache: false })
+    expect(seen.kept![1]!.url).toBe(REQUEST.url)
+  })
+
+  it('warns once when an island renders other HTML for the same inputs, and marks those islands', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { renderer } = cacheRenderer(true)
+      const page = () => renderer.render([...islands('kept', 1), ...islands('plain', 1)], {})
+      const first = await page()
+      expect([...first.islands.values()].map((one) => one.varies)).toEqual([undefined, undefined])
+      const second = await page()
+      expect(second.islands.get('kept-1')).toEqual({
+        html: '<p>kept 1 2</p>',
+        ms: expect.any(Number),
+        varies: NOT_CACHEABLE('kept'),
+      })
+      expect(second.islands.get('plain-1')!.varies).toBeUndefined()
+      await page()
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([`[mariner] ${NOT_CACHEABLE('kept')}`])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('says nothing of an app that renders the same for the same inputs, nor of other inputs', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { renderer } = cacheRenderer()
+      for (const n of [1, 1, 2]) {
+        const result = await renderer.renderIslands({ islands: [{ app: 'kept', props: { n } }], request: REQUEST })
+        expect(result.islands[0]!.html).toBe(`<p>kept ${n}</p>`)
+      }
+      // Another vary cookie: other inputs
+      const other = { ...REQUEST, headers: { ...REQUEST.headers, cookie: 'region=us' } }
+      await renderer.renderIslands({ islands: [{ app: 'kept', props: { n: 1 } }], request: other })
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

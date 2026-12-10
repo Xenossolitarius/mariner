@@ -3,7 +3,7 @@ import path from 'node:path'
 import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
 import { cargoConfigProblem } from '../../config/cargo'
-import { ssrConfigProblem } from '../../config/ssr'
+import { serverRendered, ssrCachePolicy, ssrConfigProblem } from '../../config/ssr-cache'
 import { CARGO_INLINE_LINE, FILES, RESERVED_APP_NAMES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
 import { certificateValidity, reusableCertificate } from '../../server/dev/certificate'
@@ -724,7 +724,7 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
   for (const app of context.apps) {
     const problem = ssrConfigProblem(app.config?.ssr)
     if (problem) configProblems.push(M.SSR_CONFIG_PROBLEM(app.folder, app.configFile, problem))
-    else if (app.config?.ssr === true) rendered.push(app)
+    else if (serverRendered(app.config?.ssr)) rendered.push(app)
   }
   for (const app of rendered) {
     if (!app.navigator) continue
@@ -736,22 +736,40 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
   const manifests = rendered.length > 0 && fs.existsSync(context.distRoot) ? readAppManifests(context.distRoot) : []
   const built = rendered.flatMap((app) => manifests.filter((manifest) => manifest.name === app.name && manifest.entry))
   const unbuilt = built.filter((manifest) => !manifest.ssr).map((manifest) => manifest.name)
+  // The render cache's policy (`ssr: { cache }`) is the build's: a build with another one keeps renders as built
+  const policies = new Map(rendered.map((app) => [app.name, ssrCachePolicy(app.config ?? {})]))
+  const stale = built
+    .filter(
+      (manifest) =>
+        manifest.ssr &&
+        JSON.stringify(manifest.ssr.cache ?? null) !== JSON.stringify(policies.get(manifest.name) ?? null),
+    )
+    .map((manifest) => manifest.name)
+  const rebuild = [...unbuilt, ...stale]
+  const outdated = [
+    ...(unbuilt.length > 0 ? [M.SSR_UNBUILT(dir, unbuilt)] : []),
+    ...(stale.length > 0 ? [M.SSR_CACHE_STALE(dir, stale)] : []),
+  ]
 
   // A failure still names the apps built before their ssr: true, and each fix says what it is for
   if (configProblems.length > 0 || importProblems.length > 0) {
-    const details = [...configProblems, ...importProblems, ...(unbuilt.length > 0 ? [M.SSR_UNBUILT(dir, unbuilt)] : [])]
+    const details = [...configProblems, ...importProblems, ...outdated]
     const fixes = [
       ...(configProblems.length > 0 ? [M.SSR_CONFIG_FIX] : []),
       ...(importProblems.length > 0 ? [M.SSR_IMPORT_FIX] : []),
-      ...(unbuilt.length > 0 ? [M.SSR_UNBUILT_FIX(unbuilt)] : []),
+      ...(rebuild.length > 0 ? [M.SSR_UNBUILT_FIX(rebuild)] : []),
     ]
     const fix = fixes.join('; ')
     return check('ssr', 'build', 'fail', M.SSR_PROBLEMS, details, fix.charAt(0).toUpperCase() + fix.slice(1))
   }
   if (rendered.length === 0) return check('ssr', 'build', 'skip', M.SSR_NONE)
-  if (unbuilt.length > 0) {
-    return check('ssr', 'build', 'warn', M.SSR_UNBUILT(dir, unbuilt), [], M.SSR_UNBUILT_FIX(unbuilt))
+  if (outdated.length > 0) {
+    return check('ssr', 'build', 'warn', outdated[0]!, outdated.slice(1), M.SSR_UNBUILT_FIX(rebuild))
   }
+  const cached = rendered.flatMap((app) => {
+    const policy = policies.get(app.name)
+    return policy ? [M.SSR_CACHED(app.name, policy)] : []
+  })
   return check(
     'ssr',
     'build',
@@ -761,6 +779,7 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
       dir,
       built.length,
     ),
+    cached,
   )
 }
 

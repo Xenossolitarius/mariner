@@ -475,6 +475,49 @@ test.describe('server rendering — a plain JavaScript app (no framework)', () =
   })
 })
 
+test.describe('server rendering — the render cache (ssr: { cache })', () => {
+  test('a kept render, replayed for the next page view: the same HTML and head, hydrated with no mismatch', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const server = async () => ({
+      html: await page.evaluate(() => ['kept-1', 'kept-2'].map((id) => document.getElementById(id)!.innerHTML)),
+      state: await page
+        .locator('script[data-mariner="lighthouse"][data-app="kept-react"]')
+        .evaluate((script) => script.textContent),
+    })
+    // The first page view renders (or, run again, replays what an earlier one kept), the next replays it
+    await page.goto(`${PAGES}/kept`)
+    const first = await server()
+    await mounted(page)
+    await page.goto(`${PAGES}/kept`)
+    const second = await server()
+    const [call] = await renderCalls(page)
+    expect(call!.islands.map((island) => island.cached)).toEqual([true, true])
+    expect(call!.islands.every((island) => island.error === undefined)).toBe(true)
+    expect(second).toEqual(first)
+    expect(second.html[0]).toContain('kept cargo</label>')
+    expect(second.html[0]).toContain('<p class="tide">tide calm</p>')
+    // client-app's beacon at its noted initial, as the render read it: replayed with the render
+    expect(JSON.parse(second.state!)).toEqual({ seen: [['e2e:tide', 'calm']] })
+
+    await mounted(page)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'kept-1', hydrated: true },
+        { island: 'kept-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    await page.locator('#kept-1 button').click()
+    await expect(page.locator('#kept-1 button')).toHaveText('kept 1')
+    await expect(page.locator('#kept-2 button')).toHaveText('kept 0')
+  })
+})
+
 test.describe("server rendering — a call's cargo", () => {
   test("the call's cargo in place of a run: a page app and a runtime app hydrate with it, a build app refuses it", async ({
     page,

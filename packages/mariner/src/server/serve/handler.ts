@@ -6,6 +6,7 @@ import { type AppManifest, codeAtNavigator, createPointerSource, SERVER_MODULE_F
 import { type MarinerProxyOptions, proxySettings } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { renderOrigin } from '../render/page'
+import { type RenderCacheOptions, type RenderCacheStats, renderCacheProblem } from '../render/cache'
 import type { RenderService, ServerModuleLoader } from '../render/service'
 import { pageRoutesOf } from '../helm/tables'
 import { pageBeaconsOf } from '../lighthouse/page-beacons'
@@ -176,6 +177,12 @@ export type MarinerHandlerOptions = {
    * A failure leaves that app cold (logged, in `warmed`); warming never keeps the handler from answering
    */
   warm?: WarmLevel
+  /**
+   * The render service's cache of islands' renders (server rendering, experimental), for the apps whose release keeps
+   * them (`ssr: { cache }`), used by the render endpoint, the proxy and the preview pages: `false` none, else its size in
+   * bytes (`{ maxSize }`, default 64 MiB). Each process fills its own
+   */
+  renderCache?: RenderCacheOptions
 }
 
 /** How much the handler warms before it says ready (`MarinerHandlerOptions.warm`) */
@@ -234,6 +241,11 @@ export type MarinerHandler = {
    * the server out while it finishes what it is answering (`/health` still answers 200)
    */
   stopping: () => void
+  /**
+   * The render cache's counts (server rendering, experimental): renders replayed (`hits`) and made to be kept (`misses`),
+   * entries and bytes; undefined until the handler renders, or without a cache
+   */
+  renderCacheStats: () => RenderCacheStats | undefined
 }
 
 /**
@@ -373,6 +385,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   if (!WARM_LEVELS.includes(warmLevel)) {
     throw new TypeError(`[mariner] warm is one of ${WARM_LEVELS.join(', ')}, not ${String(warmLevel)}`)
   }
+  const cacheProblem = renderCacheProblem(options.renderCache)
+  if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
   const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${BUILT_CARGO_PATTERN}$`)
@@ -511,12 +525,14 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     throw new TypeError('[mariner] The proxy needs serverModules with files or origin: how to import a server module')
   }
   let rendering: Promise<{ service: RenderService; part: RenderPart }> | undefined
+  /** The render service once made (its cache's counts) */
+  let made: RenderService | undefined
   const renderService =
     serverModules && loadRender && (renderOptions || previewOptions || proxy)
       ? () =>
           (rendering ??= loadRender().then((part) => ({
             part,
-            service: part.createRenderService({
+            service: (made = part.createRenderService({
               files,
               state: state.get,
               cargo: load,
@@ -527,9 +543,10 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
               ...(secret && { overrideSecret: secret }),
               ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
               ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
+              ...(options.renderCache !== undefined && { cache: options.renderCache }),
               // The preview panel shows each app's last run
               onCargoRun: (app, run) => lastRuns.set(app, run),
-            }),
+            })),
           })))
       : null
   let preview: Promise<PreviewFetch> | undefined
@@ -1069,6 +1086,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     stopping: () => {
       stopped = true
     },
+    renderCacheStats: () => made?.cacheStats(),
   })
 }
 

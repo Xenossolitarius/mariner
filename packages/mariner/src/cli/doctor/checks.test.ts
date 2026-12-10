@@ -649,10 +649,10 @@ describe('build', () => {
     expect(failed).toMatchObject({
       status: 'fail',
       title: 'Apps with ssr: true whose server module cannot be built',
-      fix: "Set ssr to true or false; drop the import of the other app, or the app's ssr: true",
+      fix: "Set ssr to true, false or { cache }; drop the import of the other app, or the app's ssr: true",
     })
     expect(failed.details).toEqual([
-      'apps/vite-ssr/mariner.config.ts: ssr must be true or false (server rendering), got {"noExternal":true}. Vite\'s ssr options go in environments.ssr',
+      "apps/vite-ssr/mariner.config.ts: ssr has no option noExternal: true, false or { cache } (server rendering). Vite's ssr options go in environments.ssr",
       'tides: apps/tides/src/lazy.ts imports "navigator:later", which a server module cannot do yet (sail build fails it)',
       'tides: apps/tides/src/tide.ts imports "navigator:shop", which a server module cannot do yet (sail build fails it)',
     ])
@@ -667,7 +667,57 @@ describe('build', () => {
     expect(both.details.at(-1)).toBe(
       'dist has tides built without its server module: built before ssr: true (sail serve --render cannot render it)',
     )
-    expect(await ssrCheck(context({ apps: [vite] }))).toMatchObject({ status: 'fail', fix: 'Set ssr to true or false' })
+    expect(await ssrCheck(context({ apps: [vite] }))).toMatchObject({
+      status: 'fail',
+      fix: 'Set ssr to true, false or { cache }',
+    })
+  })
+
+  it('names the apps whose renders the render service keeps (ssr: { cache }), and a build with another policy', async () => {
+    const source = (name: string, config: DoctorApp['config']): DoctorApp => ({
+      name,
+      folder: `apps/${name}`,
+      root: at('apps', name),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config,
+    })
+    write('apps/tides/navigator.ts', 'export const navigator = {}\n')
+    write('apps/buoy/navigator.ts', 'export const navigator = {}\n')
+    const tides = source('tides', {
+      mariner: 'tides',
+      ssr: { cache: { maxAge: 30, vary: { headers: ['Accept-Language'], cookies: ['region', 'unit'] } } },
+    })
+    const buoy = source('buoy', { mariner: 'buoy', ssr: { cache: true } })
+    expect(await ssrCheck(context({ apps: [tides, buoy] }))).toMatchObject({
+      status: 'ok',
+      title: 'tides, buoy render on the server (ssr: true, experimental)',
+      details: [
+        "tides: its islands' renders kept 30 s by the render service (ssr.cache), per the header accept-language and the cookies region, unit",
+        "buoy: its islands' renders kept 60 s by the render service (ssr.cache)",
+      ],
+    })
+
+    // Built with the policy it has now, and with none (before its ssr.cache)
+    const policy = { maxAge: 30, vary: { headers: ['accept-language'], cookies: ['region', 'unit'] } }
+    for (const [app, cache] of [
+      ['tides', policy],
+      ['buoy', undefined],
+    ] as const) {
+      write(`dist/${app}/navigator.js`, 'export const navigator = 1\n')
+      write(`dist/${app}/mariner-manifest.json`, {
+        name: app,
+        entry: 'navigator.js',
+        files: [],
+        ssr: { server: 'server-a.mjs', css: [], ...(cache && { cache }) },
+      })
+    }
+    expect(await ssrCheck(context({ apps: [tides, buoy] }))).toMatchObject({
+      status: 'warn',
+      title:
+        'dist has buoy built with another ssr.cache than its config says (the render service keeps its renders as built)',
+      fix: 'sail build -n buoy',
+    })
   })
 
   it('checks the releases: each can go live, the live ones are recorded, the index and canaries match', async () => {

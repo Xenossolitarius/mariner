@@ -119,6 +119,11 @@ export type ScopedHelm = HelmRuntime & {
   /** `apps`: only those apps' (one app of a call, as its part of the page is given: calls per microfrontend) */
   pageRoutes(scope: RenderScope, apps?: readonly string[]): PageRoutes
   renderRedirect(app?: string | null): string | undefined
+  /**
+   * Whether the app has a Helm in the page view of `scope`: it has routes there, or something it rendered read a route
+   * (a render cache's check: such a render depends on the page's URL)
+   */
+  usesRoutes(scope: RenderScope, app: string): boolean
 }
 
 /** `prepareRoutes`' options: the apps to prepare, the call's signal, the page's request (a router's preparation) */
@@ -690,5 +695,6 @@ export const createScopedHelm = (): ScopedHelm => {
     prepareRoutes,
     pageRoutes,
     renderRedirect,
+    usesRoutes: (scope, app) => views.get(scope.parent ?? scope)?.apps.has(app) ?? false,
   }
 }

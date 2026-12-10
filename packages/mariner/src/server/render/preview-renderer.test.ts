@@ -26,6 +26,8 @@ describe('servicePreviewRenderer', () => {
             html: '<p>a</p>',
             attributes: { src: '/shop/n-v1.js', ssr: '' },
             ms: 3,
+            // A kept render (ssr: { cache }): the panel says so
+            cached: true,
           },
           { app: 'shop', id: input.islands[1].id, attributes: {}, ms: 1, error: 'boom' },
         ]
@@ -57,7 +59,10 @@ describe('servicePreviewRenderer', () => {
     expect(result).toEqual({
       head: '<link data-mariner-css="shop">',
       islands: new Map([
-        ['mariner-preview-shop-1', { ms: 3, html: '<p>a</p>', attributes: { src: '/shop/n-v1.js', ssr: '' } }],
+        [
+          'mariner-preview-shop-1',
+          { ms: 3, html: '<p>a</p>', attributes: { src: '/shop/n-v1.js', ssr: '' }, cached: true },
+        ],
         ['mariner-preview-shop-2', { ms: 1, error: 'boom' }],
       ]),
       cookies: ['mariner_seed=x; Path=/'],

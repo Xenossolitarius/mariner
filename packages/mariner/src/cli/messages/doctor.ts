@@ -1,4 +1,5 @@
 import { joinParts, plural } from '../progress/format'
+import type { SsrCachePolicy } from '../../config/ssr'
 import type { DoctorGroup, DoctorStatus } from '../doctor/types'
 
 /*
@@ -319,12 +320,26 @@ export const SSR_NAVIGATOR_IMPORT = (app: string, file: string, source: string) 
 
 export const SSR_IMPORT_FIX = "drop the import of the other app, or the app's ssr: true"
 
-export const SSR_CONFIG_FIX = 'set ssr to true or false'
+export const SSR_CONFIG_FIX = 'set ssr to true, false or { cache }'
 
 export const SSR_UNBUILT = (dir: string, apps: string[]) =>
   `${dir} has ${apps.join(', ')} built without ${apps.length === 1 ? 'its' : 'their'} server ${apps.length === 1 ? 'module' : 'modules'}: built before ssr: true (sail serve --render cannot render ${apps.length === 1 ? 'it' : 'them'})`
 
 export const SSR_UNBUILT_FIX = (apps: string[]) => `sail build -n ${apps.join(',')}`
+
+/** An app whose islands' renders the render service keeps (`ssr: { cache }`), with what they vary on */
+export const SSR_CACHED = (app: string, policy: SsrCachePolicy) => {
+  const headers = policy.vary?.headers ?? []
+  const cookies = policy.vary?.cookies ?? []
+  const per = [
+    ...(headers.length > 0 ? [`the ${headers.length === 1 ? 'header' : 'headers'} ${headers.join(', ')}`] : []),
+    ...(cookies.length > 0 ? [`the ${cookies.length === 1 ? 'cookie' : 'cookies'} ${cookies.join(', ')}`] : []),
+  ]
+  return `${app}: its islands' renders kept ${policy.maxAge} s by the render service (ssr.cache)${per.length > 0 ? `, per ${per.join(' and ')}` : ''}`
+}
+
+export const SSR_CACHE_STALE = (dir: string, apps: string[]) =>
+  `${dir} has ${apps.join(', ')} built with another ssr.cache than ${apps.length === 1 ? 'its config says' : 'their configs say'} (the render service keeps ${apps.length === 1 ? 'its' : 'their'} renders as built)`
 
 // Releases
 

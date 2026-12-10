@@ -640,6 +640,52 @@ export const navigator = createReactNavigator(App, { name: 'tide-reader' })
 `,
 )
 
+// Its renders kept by the render service (ssr: { cache }): React (a mismatch shows in production), its cargo, useId, and
+// client-app's beacon read (its Lighthouse script replayed with the render)
+write(
+  'kept-react/mariner.config.js',
+  `import react from '@vitejs/plugin-react'
+export default {
+  mariner: 'kept-react',
+  ssr: { cache: { maxAge: 300, vary: { headers: ['accept-language'] } } },
+  cargo: { mode: 'runtime' },
+  plugins: [react()],
+  cacheDir: 'node_modules/.vite',
+}
+`,
+)
+write(
+  'kept-react/App.tsx',
+  `import { useId, useState } from 'react'
+import { useCargo } from 'mariner-fe/navigator'
+import { useLighthouse } from 'mariner-fe/lighthouse/react'
+
+const App = (props: { title?: string }) => {
+  const id = useId()
+  const cargo = useCargo<{ note: string } | null>()
+  const tide = useLighthouse('e2e:tide') as string | undefined
+  const [count, setCount] = useState(0)
+  return (
+    <div className="kept">
+      <label htmlFor={id}>{props.title} {cargo?.note ?? 'no cargo'}</label>
+      <input id={id} />
+      <p className="tide">{\`tide \${tide ?? 'unknown'}\`}</p>
+      <button type="button" onClick={() => setCount(count + 1)}>kept {count}</button>
+    </div>
+  )
+}
+export default App
+`,
+)
+write(
+  'kept-react/navigator.ts',
+  `import { createReactNavigator } from 'mariner-fe/navigator/react'
+import App from './App'
+export const navigator = createReactNavigator(App, { name: 'kept-react' })
+`,
+)
+write('kept-react/cargo.js', "export const cargo = () => ({ note: 'kept cargo' })\n")
+
 // Islands inside an app (client-only): three ssr apps, each rendering a counter and an island of client-app (no ssr
 // build) through Mariner's helper for its framework, its label from the holder's props. The server sends the island
 // with its fallback; in the browser client-app mounts in it, the holder hydrates around it
@@ -1181,6 +1227,11 @@ const NESTED_ISLANDS: PageIsland[] = [
   { id: 'react-holder', app: 'react-holder', props: { label: 'R' } },
   { id: 'plain-holder', app: 'plain-holder', props: { label: 'P' } },
 ]
+/** kept-react's islands: its renders kept for their inputs (ssr: { cache }) */
+const KEPT_ISLANDS: PageIsland[] = [
+  { id: 'kept-1', app: 'kept-react', props: { title: 'One' } },
+  { id: 'kept-2', app: 'kept-react', props: { title: 'Two' } },
+]
 /** A streamed page's islands with a vue-broken one between (it throws on the server: it mounts in the browser) */
 const BROKEN_ISLANDS: PageIsland[] = [ISLANDS[0]!, { id: 'broken', app: 'vue-broken', props: {} }, ISLANDS[1]!]
 
@@ -1251,6 +1302,9 @@ const pagesServer = http.createServer((request, response) => {
         return servicePage([CARGO_ISLANDS], forwarded, undefined, CALL_CARGO)
       case '/nested':
         return servicePage([NESTED_ISLANDS], forwarded)
+      case '/kept':
+        // kept-react's renders, kept by the service (ssr: { cache }): replayed on the next page view
+        return servicePage([KEPT_ISLANDS], forwarded)
       case '/mixed':
         return mixedPage(forwarded, { perApp, askClient: url.searchParams.has('ask-client') })
       case '/mismatch':

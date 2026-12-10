@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forApp as helmForApp } from '../../helm/index'
 import { forApp } from '../../lighthouse/index'
 import type { AnyProps, RenderContext } from '../../navigator/types'
@@ -1140,5 +1140,379 @@ describe('Helm in the render service (server rendering, experimental)', () => {
       redirect: 'https://shop.example/help/new',
     })
     expect(result.islands[1]!.html).toBe('<p>{"params":{"topic":"moved"}} /help/faq</p>')
+  })
+})
+
+describe('the render cache (server rendering, experimental)', () => {
+  // keep: runtime cargo, its renders kept (`ssr: { cache }`, the policy in its release's manifest). Its render writes a
+  // beacon of its own, reads shop's cart (another app's: the noted initial) and a persisted theme, gives a head part,
+  // and is noted with the request it saw. shop's manifest notes its cart's literal initial
+  const source = 'file:///dist/keep/server-k1.mjs'
+  let renders: { name: string; request?: Request }[] = []
+  let cargo: unknown = { region: 'eu' }
+  let keepRender: ((props: AnyProps) => Promise<void>) | undefined
+  const keepModule = (): ServerModule => {
+    const lighthouse = forApp('keep', { source })
+    const seen = lighthouse.defineBeacon('keep:seen', { initial: [] as string[], owner: 'keep' })
+    const theme = lighthouse.defineBeacon('keep:theme', { initial: 'light', owner: 'keep', persist: 'local' })
+    return {
+      __mariner_source__: source,
+      navigator: {
+        render: async (props: AnyProps, context: RenderContext) => {
+          const name = String(props.name)
+          renders.push({ name, ...(context.request && { request: context.request }) })
+          await keepRender?.(props)
+          seen.update((list) => [...list, name])
+          const cart = JSON.stringify(lighthouse.lighthouse('shop:cart').get())
+          const data = JSON.stringify(renderScope()?.cargo?.keep ?? null)
+          return {
+            html: `<p>keep ${name} ${data} ${cart} ${String(theme.get())}${context.id ? ` #${context.id}` : ''}</p>`,
+            head: `<meta name="keep" content="${name}">`,
+          }
+        },
+      },
+    }
+  }
+  const keepSsr = (cache: unknown) => ({ ssr: { server: 'server-k1.mjs', css: ['style-k1.css'], cache } })
+  const keepDist = (cache: unknown = { maxAge: 60 }) => ({
+    ...DIST,
+    'shop/mariner-manifest.json': JSON.stringify(
+      manifest('shop', {
+        cargo: 'runtime',
+        ...ssr('server-v2.mjs', ['style-v2.css']),
+        release: { id: 'v2', at: AT2 },
+        lighthouse: {
+          defines: [{ key: 'shop:cart', owners: ['shop'], actions: ['add'], literal: true, initial: [] }],
+          reads: [],
+          calls: [],
+          emits: [],
+          listens: [],
+        },
+      }),
+    ),
+    'keep/navigator.js': 'export const navigator = "keep"\n',
+    'keep/mariner-manifest.json': JSON.stringify(
+      manifest('keep', { cargo: 'runtime', ...keepSsr(cache), release: { id: 'k1', at: AT1 } }),
+    ),
+    'keep/cargo.mjs': 'export const cargo = () => ({})\n',
+    'keep/server-k1.mjs': 'server k1',
+    'keep/style-k1.css': 'p{}',
+    '_releases/keep/k1/release.json': record('keep', 'k1', AT1, {
+      entry: 'navigator-kkkk1111.js',
+      cargo: 'runtime',
+      ...keepSsr(cache),
+    }),
+  })
+  const keepService = (cache?: unknown, options: Setup = {}) =>
+    serviceOf({
+      dist: keepDist(cache),
+      ...options,
+      modules: { 'keep/server-k1.mjs': async () => keepModule(), ...options.modules },
+      cargoModules: { 'keep/cargo.mjs': { cargo: async () => cargo } },
+    })
+  const scripts = (head: string) => head.split('\n').filter((line) => line.includes('data-mariner="lighthouse"'))
+  /** An island as the answer gives it, without its time and whether it was kept */
+  const plain = ({ ms: _, cached: __, ...island }: RenderedIsland) => island
+  const VARY = { maxAge: 60, vary: { headers: ['accept-language'], cookies: ['region'] } }
+
+  beforeEach(() => {
+    renders = []
+    cargo = { region: 'eu' }
+    keepRender = undefined
+    // Two islands of an app writing other values: a development warning, which these tests do on purpose
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('replays a kept render for the same inputs: the same answer as its render, the island marked cached', async () => {
+    const { service } = keepService()
+    const input: RenderIslandsInput = {
+      islands: [
+        { app: 'keep', props: { name: 'a' }, id: 'k1' },
+        { app: 'shop', props: { name: 's' }, id: 's1' },
+        { app: 'keep', props: { name: 'b' }, id: 'k2' },
+      ],
+      request: { url: 'https://shop.test/p' },
+      nonce: 'n1',
+    }
+    const first = await service.renderIslands(input)
+    const second = await service.renderIslands(input)
+    expect(first.islands.map((island) => island.html)).toEqual([
+      '<p>keep a {"region":"eu"} [] undefined #k1</p>',
+      '<p>shop v2 s {"from":"shop live"} #s1</p>',
+      '<p>keep b {"region":"eu"} [] undefined #k2</p>',
+    ])
+    expect(renders.map((render) => render.name)).toEqual(['a', 'b'])
+    expect(second.islands.map(plain)).toEqual(first.islands.map(plain))
+    expect(first.islands.map((island) => island.cached)).toEqual([undefined, undefined, undefined])
+    expect(second.islands.map((island) => island.cached)).toEqual([true, undefined, true])
+    // The head part (its CSS, its cargo, its state with what each island wrote and read, the islands' heads), the
+    // context and the cache header: as the render gave them
+    expect(second.head).toBe(first.head)
+    expect(scripts(first.head)).toContain(
+      '<script type="application/json" data-mariner="lighthouse" data-app="keep" nonce="n1">{"state":{"keep:seen":["b"]},"seen":[["keep:theme"],["shop:cart",[]]]}</script>',
+    )
+    expect(first.head).toContain('<meta name="keep" content="a">\n<meta name="keep" content="b">')
+    expect(decodeContext(second.context)).toEqual(decodeContext(first.context))
+    expect(second.cacheControl).toBe(first.cacheControl)
+    expect(service.cacheStats()).toMatchObject({ hits: 2, misses: 2, entries: 2 })
+
+    // Streamed: the same islands replayed
+    const parts: RenderStreamPart[] = []
+    for await (const part of service.renderIslandsStream(input)) parts.push(part)
+    const keep = parts.find((part) => part.type === 'app' && part.app === 'keep')
+    expect(keep?.type === 'app' && keep.islands.map((island) => [island.html, island.cached])).toEqual([
+      [first.islands[0]!.html, true],
+      [first.islands[2]!.html, true],
+    ])
+    expect(renders).toHaveLength(2)
+  })
+
+  it('renders islands with the same inputs once: in one page view, and in page views at the same time', async () => {
+    const { service } = keepService()
+    keepRender = () => new Promise((resolve) => setTimeout(resolve, 10))
+    const island = { app: 'keep', props: { name: 'a' } }
+    const [one, two] = await Promise.all([
+      service.renderIslands({ islands: [island, island] }),
+      service.renderIslands({ islands: [island] }),
+    ])
+    expect(renders).toHaveLength(1)
+    expect([...one.islands, ...two.islands].map((island) => island.html)).toEqual(
+      Array(3).fill('<p>keep a {"region":"eu"} [] undefined</p>'),
+    )
+    expect([...one.islands, ...two.islands].filter((island) => island.cached)).toHaveLength(2)
+    expect(scripts(one.head)).toEqual(scripts(two.head))
+  })
+
+  it('renders again for other inputs: props, id, origin, cargo, a varied header or cookie; not for others', async () => {
+    const { service } = keepService(VARY)
+    const headers = { 'accept-language': 'hr', cookie: 'region=eu; session=1' }
+    const call = async (props: AnyProps, id: string, request: RenderIslandsInput['request']) => {
+      const result = await service.renderIslands({ islands: [{ app: 'keep', props, id }], request })
+      return result.islands[0]!.cached === true
+    }
+    const page = { url: 'https://shop.test/p', headers }
+    const steps = [
+      await call({ name: 'a' }, 'x', page),
+      await call({ name: 'a' }, 'x', page),
+      await call({ name: 'b' }, 'x', page),
+      await call({ name: 'a' }, 'y', page),
+      await call({ name: 'a' }, 'x', { ...page, headers: { ...headers, 'accept-language': 'de' } }),
+      await call({ name: 'a' }, 'x', { ...page, headers: { ...headers, cookie: 'region=us; session=1' } }),
+      // Neither in its vary: the same render
+      await call({ name: 'a' }, 'x', {
+        ...page,
+        headers: { ...headers, cookie: 'session=2; region=eu', 'user-agent': 'x' },
+      }),
+      // No routes: the path and query are not its inputs, the origin is
+      await call({ name: 'a' }, 'x', { url: 'https://shop.test/other?q=1', headers }),
+      await call({ name: 'a' }, 'x', { url: 'https://other.test/p', headers }),
+    ]
+    cargo = { region: 'us' }
+    steps.push(await call({ name: 'a' }, 'x', page))
+    expect(steps).toEqual([false, true, false, false, false, false, true, true, false, false])
+    expect(renders).toHaveLength(7)
+  })
+
+  it('narrows the request its renders see to what its key holds; a call with cache: false sees it all, keeps nothing', async () => {
+    const { service } = keepService(VARY)
+    const request = {
+      url: 'https://shop.test/p/q?x=1',
+      headers: { 'Accept-Language': 'hr', authorization: 'Bearer t', cookie: 'session=s1; region=eu%20west' },
+    }
+    const island = { app: 'keep', props: { name: 'a' } }
+    await service.renderIslands({ islands: [island], request })
+    const seen = renders[0]!.request!
+    expect(seen.url).toBe('https://shop.test/')
+    expect([...seen.headers]).toEqual([
+      ['accept-language', 'hr'],
+      ['cookie', 'region=eu%20west'],
+    ])
+    // Not taken from the cache nor kept: rendered with the whole request, twice
+    for (const _ of [1, 2]) {
+      const result = await service.renderIslands({ islands: [island], request, cache: false })
+      expect(result.islands[0]!.cached).toBeUndefined()
+    }
+    expect(renders.map((render) => [render.request?.url, render.request?.headers.get('authorization')])).toEqual([
+      ['https://shop.test/', null],
+      ['https://shop.test/p/q?x=1', 'Bearer t'],
+      ['https://shop.test/p/q?x=1', 'Bearer t'],
+    ])
+    expect(service.cacheStats()).toMatchObject({ hits: 0, misses: 1, entries: 1 })
+  })
+
+  it("narrows the request with the service's cache off too, and keeps nothing; an app without a policy sees it all", async () => {
+    const { service } = keepService(VARY, { cache: false })
+    const request = { url: 'https://shop.test/p?x=1', headers: { authorization: 'Bearer t' } }
+    for (const _ of [1, 2]) {
+      const result = await service.renderIslands({ islands: [{ app: 'keep', props: { name: 'a' } }], request })
+      expect(result.islands[0]!.cached).toBeUndefined()
+    }
+    expect(renders.map((render) => render.request?.url)).toEqual(['https://shop.test/', 'https://shop.test/'])
+    expect(service.cacheStats()).toBeUndefined()
+  })
+
+  it('never keeps a failed render, one past the timeout, or one an app without a policy made', async () => {
+    const { service } = keepService(undefined, { timeout: 30 })
+    let fail = true
+    keepRender = async (props) => {
+      if (props.name === 'fails' && fail) throw new Error('down')
+      if (props.name === 'slow' && fail) await new Promise((resolve) => setTimeout(resolve, 60))
+    }
+    const call = async (name: string) =>
+      (await service.renderIslands({ islands: [{ app: 'keep', props: { name } }] })).islands[0]!
+    expect((await call('fails')).error).toBe('down')
+    expect((await call('slow')).error).toBe(RENDER_TIMED_OUT(30))
+    fail = false
+    for (const name of ['fails', 'slow']) {
+      const rendered = await call(name)
+      expect([rendered.html, rendered.cached]).toEqual([`<p>keep ${name} {"region":"eu"} [] undefined</p>`, undefined])
+      expect((await call(name)).cached).toBe(true)
+    }
+    const shop = async () => (await service.renderIslands({ islands: [{ app: 'shop' }] })).islands[0]!.cached
+    expect([await shop(), await shop()]).toEqual([undefined, undefined])
+  })
+
+  it('renders again once a render is older than its maxAge', async () => {
+    const { service } = keepService({ maxAge: 0.02 })
+    const island = { app: 'keep', props: { name: 'a' } }
+    await service.renderIslands({ islands: [island] })
+    expect((await service.renderIslands({ islands: [island] })).islands[0]!.cached).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect((await service.renderIslands({ islands: [island] })).islands[0]!.cached).toBeUndefined()
+    expect(renders).toHaveLength(2)
+  })
+
+  it('replays the pinias a render made for itself; never keeps an island of an app whose islands share one', async () => {
+    let shared = false
+    const piniaModule = (): ServerModule => ({
+      __mariner_source__: source,
+      navigator: {
+        render: async (props: AnyProps) => {
+          renders.push({ name: String(props.name) })
+          const scope = renderScope()!
+          const notes = ((scope.parent!.pinias ??= {}).keep ??= [])
+          const state = () => ({ counter: { name: String(props.name) } })
+          // A module-scope pinia: one per page view and app, noted once, shared by its islands
+          if (!shared) notes.push({ index: scope.island!.index, state })
+          else if (notes.length === 0) notes.push({ index: scope.island!.index, state, shared: true })
+          return { html: `<p>${String(props.name)}</p>` }
+        },
+      },
+    })
+    const { service } = keepService(undefined, { modules: { 'keep/server-k1.mjs': async () => piniaModule() } })
+    const input = {
+      islands: [
+        { app: 'keep', props: { name: 'a' } },
+        { app: 'keep', props: { name: 'b' } },
+      ],
+    }
+    const pinia = (head: string) => head.split('\n').filter((line) => line.includes('data-mariner="pinia"'))
+    const first = await service.renderIslands(input)
+    const second = await service.renderIslands(input)
+    expect(second.islands.map((island) => island.cached)).toEqual([true, true])
+    expect(pinia(second.head)).toEqual(pinia(first.head))
+    expect(pinia(first.head)).toEqual([
+      '<script type="application/json" data-mariner="pinia" data-app="keep">{"counter":{"name":"b"}}</script>',
+    ])
+    expect(decodeContext(second.context)?.state).toEqual(decodeContext(first.context)?.state)
+
+    shared = true
+    const other = { islands: [{ app: 'keep', props: { name: 'c' } }] }
+    await service.renderIslands(other)
+    expect((await service.renderIslands(other)).islands[0]!.cached).toBeUndefined()
+    expect(renders.map((render) => render.name)).toEqual(['a', 'b', 'c', 'c'])
+  })
+})
+
+describe('the render cache and Helm (server rendering, experimental)', () => {
+  // routed: a defineRoutes table with a loader, its renders kept; reader: no route of its own in its manifest, reads
+  // routed's by name, its renders kept too. Built cargo, no release records
+  const routedSource = 'file:///dist/routed/server-r1.mjs'
+  const loads: string[] = []
+  const rendered: string[] = []
+  const routedModule = (): ServerModule => {
+    const helm = helmForApp('routed', { source: routedSource })
+    const routes = helm.defineRoutes(
+      { item: '/item/:id' },
+      {
+        load: {
+          item: async ({ params }: { params: { id: string } }) => {
+            loads.push(params.id)
+            return `about ${params.id}`
+          },
+        },
+      },
+    )
+    return {
+      __mariner_source__: routedSource,
+      navigator: {
+        render: async () => {
+          rendered.push('routed')
+          return { html: `<p>${JSON.stringify(routes.current())}</p>` }
+        },
+      },
+    }
+  }
+  const readerModule = (): ServerModule => {
+    const helm = helmForApp('reader')
+    return {
+      navigator: {
+        render: async () => {
+          rendered.push('reader')
+          return { html: `<p>${JSON.stringify(helm.helm('routed:item').get())}</p>` }
+        },
+      },
+    }
+  }
+  const cached = { ssr: { server: 'server-r1.mjs', css: [], cache: { maxAge: 60 } } }
+  const table = { tables: [{ kind: 'defineRoutes', file: 'src/routes.ts', routes: { item: '/item/:id' } }] }
+  const helmService = () =>
+    serviceOf({
+      dist: {
+        ...DIST,
+        'routed/navigator.js': 'export const navigator = "routed"\n',
+        'routed/mariner-manifest.json': JSON.stringify(manifest('routed', { cargo: 'build', ...cached, helm: table })),
+        'routed/server-r1.mjs': 'server r1',
+        'reader/navigator.js': 'export const navigator = "reader"\n',
+        'reader/mariner-manifest.json': JSON.stringify(manifest('reader', { cargo: 'build', ...cached })),
+        'reader/server-r1.mjs': 'server r1',
+      },
+      modules: {
+        'routed/server-r1.mjs': async () => routedModule(),
+        'reader/server-r1.mjs': async () => readerModule(),
+      },
+    })
+
+  it("keeps an app's renders per route (its path, query, base and loaders' data), an app reading a route never", async () => {
+    loads.length = 0
+    rendered.length = 0
+    const { service } = helmService()
+    const call = (path: string) =>
+      service.renderIslands({
+        islands: [{ app: 'routed' }, { app: 'reader' }],
+        request: { url: `https://shop.test${path}` },
+      })
+    const first = await call('/item/1')
+    const second = await call('/item/1')
+    expect(first.islands.map((island) => island.html)).toEqual([
+      '<p>{"name":"item","params":{"id":"1"},"search":"","data":"about 1"}</p>',
+      '<p>{"params":{"id":"1"}}</p>',
+    ])
+    expect(second.islands.map((island) => [island.html, island.cached])).toEqual(
+      first.islands.map((island, index) => [island.html, index === 0 ? true : undefined]),
+    )
+    // Its loaders run for each page view (their data is in the key), its state script the same
+    expect(second.head).toBe(first.head)
+    expect(loads).toEqual(['1', '1'])
+    for (const path of ['/item/2', '/item/1?x=1']) {
+      const other = await call(path)
+      expect(other.islands.map((island) => island.cached)).toEqual([undefined, undefined])
+    }
+    // The apps render in parallel: counted, not ordered
+    expect([rendered.filter((app) => app === 'routed'), rendered.filter((app) => app === 'reader')]).toEqual([
+      Array(3).fill('routed'),
+      Array(4).fill('reader'),
+    ])
   })
 })

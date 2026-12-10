@@ -9,6 +9,7 @@ import {
   normalizeRootBase,
   openOption,
   originOption,
+  parseCacheSize,
   parseNames,
   parseOpen,
   parseOrigin,
@@ -57,6 +58,17 @@ describe('parsers', () => {
     expect(parseTimeout(' 1 ')).toBe(1)
     for (const value of ['0', '-1', '1.5', '3s', '']) {
       expect(() => parseTimeout(value), value).toThrow('A timeout is a whole number of milliseconds from 1.')
+    }
+  })
+
+  it('parseCacheSize takes bytes from 1 KiB, k, m or g as binary units, or off', () => {
+    expect(parseCacheSize('2048')).toBe(2048)
+    expect(parseCacheSize('64m')).toBe(64 * 1024 * 1024)
+    expect(parseCacheSize(' 1.5 GiB ')).toBe(1.5 * 1024 ** 3)
+    expect(parseCacheSize('512KB')).toBe(512 * 1024)
+    for (const value of ['off', 'none', 'FALSE', 'no', '0']) expect(parseCacheSize(value), value).toBe(false)
+    for (const value of ['1023', '1k5', '-1m', 'm', '64 t', '']) {
+      expect(() => parseCacheSize(value), value).toThrow('A cache size is a number of bytes from 1024')
     }
   })
 
@@ -197,13 +209,19 @@ describe('sail serve --render (server rendering, experimental)', () => {
     await expect(parseRender(['--render-origin', 'https://cdn.example.com/mfe'])).rejects.toThrow()
   })
 
-  it('takes the origin and the timeout from SAIL_RENDER_ORIGIN and SAIL_RENDER_TIMEOUT, never the flag or the secret', async () => {
+  it('takes the origin, the timeout and the cache from SAIL_RENDER_*, never the flag or the secret', async () => {
     Object.assign(process.env, {
       SAIL_RENDER_ORIGIN: 'https://static.example.com',
       SAIL_RENDER_TIMEOUT: '800',
+      SAIL_RENDER_CACHE: '16m',
       SAIL_RENDER_SECRET: 's3cret',
     })
-    expect(await parseRender([])).toEqual({ renderOrigin: 'https://static.example.com', renderTimeout: 800 })
+    expect(await parseRender([])).toEqual({
+      renderOrigin: 'https://static.example.com',
+      renderTimeout: 800,
+      renderCache: 16 * 1024 * 1024,
+    })
+    expect(await parseRender(['--render-cache', 'off'])).toMatchObject({ renderCache: false })
   })
 
   it('keeps the secrets apart: read by the commands, never an option default', () => {

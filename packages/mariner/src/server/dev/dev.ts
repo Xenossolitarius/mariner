@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createServer as createViteServer, type ViteDevServer } from 'vite'
 import { type CargoMode, cargoConfigProblem, DEFAULT_CARGO_MODE } from '../../config/cargo'
 import { withoutSsrFlag } from '../../config/ssr'
+import { serverRendered, ssrCachePolicy } from '../../config/ssr-cache'
 import { FILES, MARINER_DIR, MARINER_ENV_PREFIX, PREVIEW_DIR } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { loadMarinerConfigFile } from '../../setup/utils'
@@ -83,8 +84,22 @@ export type AppRoute = {
   cargo?: ResolveCargoApi
 }
 
-/** The app renders on the server in the preview pages: its config says `ssr: true` */
-export const rendersInDev = (project: MarinerProject | undefined) => project?.configFile?.config?.ssr === true
+/** The app renders on the server in the preview pages: its config says `ssr: true` (or `ssr: { cache }`) */
+export const rendersInDev = (project: MarinerProject | undefined) => serverRendered(project?.configFile?.config?.ssr)
+
+/**
+ * The app's render cache policy (`ssr: { cache }`): what a build's render service keeps its renders by; none for a bad
+ * one (the build reports it)
+ */
+export const devCachePolicy = (project: MarinerProject | undefined) => {
+  const config = project?.configFile?.config
+  if (!config || !serverRendered(config.ssr)) return undefined
+  try {
+    return ssrCachePolicy(config)
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * How the app gets its cargo, as its build would: its config's `cargo.mode` (else `build`, as `sail build` without
@@ -119,7 +134,7 @@ export const createNavServer = async (
   const base = `${urlBase(options.rootBase)}/${project.mariner}`
   const emit = options.onEvent
   // Server rendering in the preview pages: its SSR environment resolves as its server module is built
-  const ssr = config.ssr === true
+  const ssr = serverRendered(config.ssr)
   const render = ssr ? await import('./render-plugins') : undefined
   const cargo = resolveCargo({
     projects: [project],
@@ -640,6 +655,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       return { vite: route.vite, navigator: path.join(project.root, project.navigator), cargo: route.cargo }
     },
     cargoMode: (app) => devCargoMode(current.projects.find((project) => project.mariner === app)),
+    cachePolicy: (app) => devCachePolicy(current.projects.find((project) => project.mariner === app)),
     origin: url,
     root,
     beacons: () => devBeacons.pageBeacons(),

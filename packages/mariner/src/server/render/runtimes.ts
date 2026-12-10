@@ -93,6 +93,11 @@ type Graph = {
   unset: Set<string>
   /** An island's graph: which island (undefined: an app's prepared graph) */
   island: PageIsland | undefined
+  /**
+   * A replayed island's (`replayIsland`): the values its render left, by key (its writes and reads). Its runtime is
+   * never used: no render acts on it
+   */
+  recorded?: Map<string, unknown>
 }
 
 /** One app of a page view */
@@ -142,12 +147,33 @@ export type AppState = {
 /** A page view's Lighthouse state by app (`pageState`): each app with a state or a value seen */
 export type PageState = Record<string, AppState>
 
+/**
+ * What one island's render left in its Lighthouse graph (`islandState`), as a cached render keeps it and a page view
+ * replays it (`replayIsland`): its own beacons it wrote with their values, the keys it read with their values and
+ * whether they were its own, and the persisted ones it read. Its app's state merges it as it merges a rendered island's
+ */
+export type IslandState = {
+  writes: [key: string, value: unknown][]
+  reads: [key: string, value: unknown, own: boolean][]
+  unset: string[]
+}
+
+/**
+ * What an app's islands render from in a page view, besides their props (`islandInputs`): its prepared state's
+ * snapshot (the state the page view's earlier calls carried, and what the app wrote before its islands) and the
+ * version of the beacons the process has noted (another app's beacon reads as its noted `initial`)
+ */
+export type IslandInputs = { snapshot: Record<string, unknown>; notes: number }
+
 /** The scoped runtime: Lighthouse's runtime object (protocol 1) and what the renderers use of it */
 export type ScopedRuntime = LighthouseRuntime & {
   readonly scoped: true
   /** `apps`: only those apps' (one app of a call, as its part of the page is given: calls per microfrontend) */
   pageState(scope: RenderScope, apps?: readonly string[]): PageState
   noteBeacons(beacons: PageBeacons | undefined): void
+  islandInputs(scope: RenderScope, app: string): IslandInputs
+  islandState(): IslandState | undefined
+  replayIsland(scope: RenderScope, island: PageIsland & { app: string }, state: IslandState): void
 }
 
 const MEMBERS: readonly string[] = BEACON_MEMBERS
@@ -167,6 +193,10 @@ const ownersOf = (owner: Options['owner']) => (owner === undefined ? null : type
 export const createScopedRuntime = (): ScopedRuntime => {
   /** The initial values and action names the browser's import map notes (`noteBeacons`) */
   const notes = { initial: {} as Record<string, unknown>, actions: {} as Record<string, string[]> }
+  /** The notes' version: a new one each time `noteBeacons` changes them (what a cached render was read with) */
+  let notesVersion = 0
+  /** What the notes were made from, as JSON: a call with the same notes keeps the version */
+  let notedText = 'null'
   /**
    * The process's own graph: what is read outside any page view, and where every definition meets the others once
    * (its problems, owners and actions, reported once for the process)
@@ -201,9 +231,15 @@ export const createScopedRuntime = (): ScopedRuntime => {
    */
   const kept = (key: string) => !isPersisted(key) && key !== HELM_BEACON && key !== HELM_DATA && key !== PINIA_STATE
 
-  const graph = (view: PageView, app: string | null, restored: Record<string, unknown>, island?: PageIsland) => {
+  const graph = (
+    view: PageView,
+    app: string | null,
+    restored: Record<string, unknown>,
+    island?: PageIsland,
+    runtime: LighthouseRuntime = createRuntime(notes),
+  ) => {
     const made: Graph = {
-      runtime: createRuntime(notes),
+      runtime,
       view,
       app,
       restored,
@@ -246,8 +282,9 @@ export const createScopedRuntime = (): ScopedRuntime => {
     if (registration) apply(one, key, registration)
   }
 
-  /** The value of `key` in a graph, as the page (no read recorded) */
+  /** The value of `key` in a graph, as the page (no read recorded); a replayed island's, as its render left it */
   const valueIn = (one: Graph, key: string) => {
+    if (one.recorded) return one.recorded.get(key)
     touch(one, key)
     return graphApi(one.runtime, null).lighthouse(key).peek()
   }
@@ -266,19 +303,26 @@ export const createScopedRuntime = (): ScopedRuntime => {
     if (!one) {
       const owner = scope.island.app ?? app
       const appView = appViewOf(view, owner)
-      // Every island of the app starts from the same values: its prepared ones when its first island's graph is made
-      if (!appView.snapshot) {
-        const entries: [string, unknown][] = []
-        for (const key of appView.prepared.written) {
-          if (!isPersisted(key)) entries.push([key, valueIn(appView.prepared, key)])
-        }
-        appView.snapshot = Object.fromEntries(entries)
-      }
-      one = graph(view, owner, appView.snapshot, scope.island)
+      one = graph(view, owner, snapshotOf(appView), scope.island)
       appView.islands.push(one)
       islands.set(scope, one)
     }
     return one
+  }
+
+  /**
+   * Where every island of the app starts: its prepared graph's written values when its first island's graph is made
+   * (or a cached render's inputs are read: `islandInputs`), persisted beacons left out
+   */
+  const snapshotOf = (appView: AppView) => {
+    if (!appView.snapshot) {
+      const entries: [string, unknown][] = []
+      for (const key of appView.prepared.written) {
+        if (!isPersisted(key)) entries.push([key, valueIn(appView.prepared, key)])
+      }
+      appView.snapshot = Object.fromEntries(entries)
+    }
+    return appView.snapshot
   }
 
   /**
@@ -594,10 +638,71 @@ export const createScopedRuntime = (): ScopedRuntime => {
   }
 
   const noteBeacons = (beacons: PageBeacons | undefined) => {
+    const text = JSON.stringify(beacons ?? null)
+    if (text !== notedText) {
+      notedText = text
+      notesVersion++
+    }
     notes.initial = beacons?.initial ?? {}
     notes.actions = beacons?.actions ?? {}
     notedPersisted = new Set(beacons?.persisted)
     for (const [key, list] of Object.entries(notes.actions)) learn(key, list)
+  }
+
+  const islandInputs = (scope: RenderScope, app: string): IslandInputs => {
+    const page = scope.parent ?? scope
+    const appView = views.get(page)?.apps.get(app)
+    if (appView) return { snapshot: snapshotOf(appView), notes: notesVersion }
+    // Nothing of this page view touched the app's Lighthouse yet and nothing it keeps was carried: its islands start
+    // from nothing, as `snapshotOf` would say, with no graph made for it (a runtime per app per page view, about 1 µs)
+    const carried = page.state?.[app]
+    if (!isRecord(carried) || !Object.keys(carried).some(kept)) return { snapshot: {}, notes: notesVersion }
+    return { snapshot: snapshotOf(appViewOf(viewOf(page), app)), notes: notesVersion }
+  }
+
+  /**
+   * What the island being rendered (`renderIsland`'s scope) left in its graph: undefined outside an island, an empty
+   * state for an island that never used Lighthouse
+   */
+  const islandState = (): IslandState | undefined => {
+    const scope = renderScope()
+    if (!scope?.island) return undefined
+    const one = islands.get(scope)
+    if (!one) return { writes: [], reads: [], unset: [] }
+    const writes: IslandState['writes'] = []
+    for (const key of one.written) writes.push([key, valueIn(one, key)])
+    const reads: IslandState['reads'] = []
+    for (const key of one.reads) reads.push([key, valueIn(one, key), one.own.has(key)])
+    return { writes, reads, unset: [...one.unset] }
+  }
+
+  /**
+   * Puts an island's recorded state (`islandState` of an earlier render with the same inputs) in its app's state for
+   * the page view, as if it had rendered: `pageState` merges it in its order with the others
+   */
+  const replayIsland = (scope: RenderScope, island: PageIsland & { app: string }, state: IslandState) => {
+    if (state.writes.length === 0 && state.reads.length === 0 && state.unset.length === 0) return
+    const view = viewOf(scope.parent ?? scope)
+    const appView = appViewOf(view, island.app)
+    const recorded = new Map<string, unknown>()
+    const own = new Set<string>()
+    for (const [key, value, owned] of state.reads) {
+      recorded.set(key, value)
+      if (owned) own.add(key)
+    }
+    for (const [key, value] of state.writes) {
+      recorded.set(key, value)
+      own.add(key)
+    }
+    // No runtime of its own: no render acts on it (the process's stands in)
+    const one = graph(view, island.app, {}, island, outside)
+    for (const key of recorded.keys()) one.touched.add(key)
+    for (const key of own) one.own.add(key)
+    for (const [key] of state.writes) one.written.add(key)
+    for (const [key] of state.reads) one.reads.add(key)
+    for (const key of state.unset) one.unset.add(key)
+    one.recorded = recorded
+    appView.islands.push(one)
   }
 
   return {
@@ -609,6 +714,9 @@ export const createScopedRuntime = (): ScopedRuntime => {
     serverValue: () => undefined,
     pageState,
     noteBeacons,
+    islandInputs,
+    islandState,
+    replayIsland,
   }
 }
 
@@ -728,3 +836,26 @@ export const noteRoutes = (routes: Record<string, Record<string, string>> | unde
 
 /** Gives the scoped runtime the beacons' `initial` values and action names, as the browser's import map notes them */
 export const noteBeacons = (beacons: PageBeacons | undefined) => scopedRuntime()?.noteBeacons(beacons)
+
+/**
+ * What the islands of `app` render from in the page view of `scope`, besides their props (a cached render's key):
+ * its Lighthouse snapshot and the notes' version; undefined without the scoped runtime
+ */
+export const islandInputs = (scope: RenderScope, app: string) => scopedRuntime()?.islandInputs(scope, app)
+
+/** What the island being rendered left in its Lighthouse graph (inside `renderIsland`, after its render) */
+export const islandState = () => scopedRuntime()?.islandState()
+
+/** Replays a cached island's Lighthouse state in the page view of `scope`, as if it had rendered there */
+export const replayIsland = (scope: RenderScope, island: PageIsland & { app: string }, state: IslandState) =>
+  scopedRuntime()?.replayIsland(scope, island, state)
+
+/**
+ * Whether the app has a Helm in the page view of `scope` (routes, or a route read while rendering): its renders depend
+ * on the page's URL
+ */
+export const usesRoutes = (scope: RenderScope, app: string) => scopedHelm()?.usesRoutes(scope, app) ?? false
+
+/** The app's Helm data in the page view of `scope` (its route and loaders' data): undefined when it has none */
+export const appRouteData = (scope: RenderScope, app: string): unknown =>
+  scopedHelm()?.pageRoutes(scope, [app]).apps[app]?.data

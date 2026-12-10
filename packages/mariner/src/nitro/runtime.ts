@@ -1,5 +1,6 @@
 import { MARINER_DIR } from '../constants'
 import type { MarinerProxyOptions } from '../server/proxy/options'
+import type { RenderCacheOptions } from '../server/render/cache'
 import type { ServerModule, ServerModuleLoader } from '../server/render/service'
 import type { CargoLoader, CargoModule } from '../server/serve/cargo-cache'
 import { bundledFiles, type BundledFile } from '../server/serve/files'
@@ -101,6 +102,8 @@ export type MarinerRouteOptions = {
   loadRender?: HandlerParts['render']
   /** The proxy's module (`dist/nitro/proxy.mjs`), with `proxy` */
   loadProxy?: HandlerParts['proxy']
+  /** The render service's cache of islands' renders (`false`: none; default the handler's, 64 MiB) */
+  renderCache?: RenderCacheOptions
   /**
    * Warming (`/{rootBase}/_mariner/ready`): the handler's `warm`. The module gives a Node preset's `modules` (or the
    * option's) and starts the handler when the server starts (`createMarinerPlugin`); `none` elsewhere, where the
@@ -197,6 +200,7 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
       }),
       ...(render && { render: { ...render, ...(renderSecret && { secret: renderSecret }) } }),
       ...(options.proxy !== undefined && { proxy: options.proxy }),
+      ...(options.renderCache !== undefined && { renderCache: options.renderCache }),
       warm: options.warm ?? 'none',
       cors: false,
     }

@@ -1,3 +1,4 @@
+import type { SsrCachePolicy } from '../../config/ssr'
 import type { Plugin, Rolldown } from 'vite'
 import fs from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
@@ -46,6 +47,8 @@ export type NavigatorOutputOptions = {
    * relative to its dir), for the manifest's `ssr`
    */
   serverModules?: Record<string, string>
+  /** The `ssr` apps' cache policies (`ssr: { cache }`): the manifest's `ssr.cache` */
+  ssrCache?: Record<string, SsrCachePolicy>
   /** The `ssr` apps' CSS files (`cssFiles`' api): the manifest's `ssr.css`; another app's is not in an app's `files` */
   cssFiles?: CssFileApi
 }
@@ -310,7 +313,13 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
           ...withLighthouse(options.lighthouseUsage?.(name)),
           ...withHelm(options.helmUsage?.(name)),
           cargo,
-          ...(server && { ssr: { server, css: ownCss.map(relative) } }),
+          ...(server && {
+            ssr: {
+              server,
+              css: ownCss.map(relative),
+              ...(options.ssrCache?.[name] && { cache: options.ssrCache[name] }),
+            },
+          }),
           links,
           pins: {},
           mariner: marinerPackage().json.version,

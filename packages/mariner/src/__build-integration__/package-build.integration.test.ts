@@ -292,6 +292,8 @@ describe('package build — bundle sizes', () => {
     // only by an `ssr` app's builds
     expect(worker).not.toContain('const reactDomClientStub')
     expect(worker).not.toContain('const serverCargoModule')
+    // The render cache's policy (`ssr: { cache }`): its checks loaded only for an app that says `ssr: { … }`
+    expect(worker).not.toContain('ssr.cache.vary')
     expect([...new Set(relativeImports('server/build/worker.mjs').dynamic)].sort()).toEqual([
       expect.stringMatching(/code\.mjs$/),
       expect.stringMatching(/css-file\.mjs$/),
@@ -299,6 +301,7 @@ describe('package build — bundle sizes', () => {
       expect.stringMatching(/module-usage\.mjs$/),
       expect.stringMatching(/scan\.mjs$/),
       expect.stringMatching(/server-module\.mjs$/),
+      expect.stringMatching(/ssr-cache\.mjs$/),
       expect.stringMatching(/top-level\.mjs$/),
     ])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded

@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createMarinerRenderer, type RenderIslandsInput } from 'mariner-fe/server'
 import { createHtmlScanner } from '../../src/server/proxy/html'
@@ -10,7 +12,10 @@ import type { Scenario, ScenarioContext } from '../lib/scenario'
 // In process: the proxy's HTML scanner (and the page reader over its tokens) on big pages, fed in 16 KiB chunks as a
 // response arrives, and the render service (`createMarinerRenderer` from the built `mariner-fe/server`) over the bench
 // build: each app alone, the three-app page, ten islands, with the backend's cargo and without (a run per app per
-// call), the heavy apps at their two sizes, and the streamed call's first part and end
+// call), the heavy apps at their two sizes, and the streamed call's first part and end; then the kept renders (caching
+// per microfrontend, `ssr: { cache }`) over a copy of the build whose apps keep them: a call whose cargo changes per
+// run (every island a miss: what the cache costs a render) and calls with the backend's cargo and the heavy apps (every
+// island a hit: what a kept render costs)
 
 const CHUNK = 16 * 1024
 
@@ -57,8 +62,47 @@ const islandsInput = (islands: typeof THREE, cargo?: Record<string, unknown>): R
   ...(cargo && { cargo }),
 })
 
-/** Its cases: two scans, nine renders, the streamed call */
-const CASES = 12
+/** Its cases: two scans, nine renders, the streamed call, four kept renders */
+const CASES = 16
+
+/** The policy the kept cases' copy of the build gives every app: kept an hour, varying on the language */
+const KEPT_POLICY = { maxAge: 3600, vary: { headers: ['accept-language'] } }
+
+/** What the copy changes of a manifest: its `ssr` */
+type ManifestJson = { ssr?: Record<string, unknown> }
+
+/** A JSON file of the copy changed by `change` (which returns whether it changed it) */
+const rewriteJson = <T>(file: string, change: (value: T) => boolean) => {
+  const value = JSON.parse(fs.readFileSync(file, 'utf8')) as T
+  if (change(value)) fs.writeFileSync(file, JSON.stringify(value, null, 2))
+}
+
+/**
+ * A copy of the bench build whose `ssr` apps keep their renders: the render service reads an app's policy from the
+ * manifest it renders (the live one, or its release record's), so the copy needs no build of its own
+ */
+const keptCopy = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-bench-kept-'))
+  fs.cpSync(DIST, dir, { recursive: true })
+  const root = path.join(dir, ROOT_BASE)
+  let kept = 0
+  const keep = (manifest: ManifestJson | undefined) => {
+    if (!manifest?.ssr) return false
+    manifest.ssr.cache = KEPT_POLICY
+    kept++
+    return true
+  }
+  for (const file of fs.readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    const parts = file.split(path.sep)
+    if (parts.length === 2 && parts[1] === 'mariner-manifest.json')
+      rewriteJson<ManifestJson>(path.join(root, file), keep)
+    if (parts.length === 4 && parts[0] === '_releases' && parts[1] !== '_shared' && parts[3] === 'release.json') {
+      rewriteJson<{ manifest?: ManifestJson }>(path.join(root, file), (record) => keep(record.manifest))
+    }
+  }
+  if (kept === 0) throw new Error('the bench build has no ssr app to keep the renders of')
+  return dir
+}
 
 export const inProcess: Scenario = {
   id: 'in-process',
@@ -137,6 +181,37 @@ export const inProcess: Scenario = {
       })
       ms('in-process.stream.three.start.p50', percentile(Float64Array.from(firsts).sort(), 0.5), true)
       ms('in-process.stream.three.end.p50', end, true)
+
+      // The kept renders: the same calls over a copy whose apps keep their renders
+      const copy = keptCopy()
+      const keeping = createMarinerRenderer({ dist: copy, rootBase: ROOT_BASE, timeout: 10_000 })
+      try {
+        const kept: [string, RenderIslandsInput, boolean][] = [
+          // Their own cargo runs per call, and its values change (the time, a count): every island a miss
+          ['three-kept', islandsInput(THREE), false],
+          ['three-cargo-kept', islandsInput(THREE, cargo), true],
+          ['ten-cargo-kept', islandsInput(TEN, cargo), true],
+          ['heavy-kept', islandsInput(HEAVY), true],
+        ]
+        for (const [name, input, hits] of kept) {
+          const call = async () => {
+            const result = await keeping.renderIslands(input)
+            const failed = result.islands.find((island) => island.error || !island.html)
+            if (failed) throw new Error(`${failed.app}: ${failed.error ?? 'no HTML'}`)
+            return result
+          }
+          await call()
+          const { p50, p95 } = await measure(context, call)
+          const last = await call()
+          const other = last.islands.find((island) => (island.cached === true) !== hits)
+          if (other) throw new Error(`${name}: ${other.app}'s island ${hits ? 'was rendered' : 'was kept'}`)
+          ms(`in-process.render.${name}.p50`, p50, true)
+          ms(`in-process.render.${name}.p95`, p95, false)
+        }
+      } finally {
+        keeping.close()
+        fs.rmSync(copy, { recursive: true, force: true })
+      }
     } finally {
       renderer.close()
     }

@@ -537,3 +537,57 @@ describe('Lighthouse on the server (server rendering, experimental)', () => {
     delete holder[HELM]
   })
 })
+
+describe('recorded islands (the render cache, server rendering, experimental)', () => {
+  it("records what an island left in its graph and replays it: the page's state as the render gave it", async () => {
+    const { cart } = shopModule()
+    const theme = runtime.forApp('shop').defineBeacon('theme', { initial: 'light', owner: 'shop', persist: 'local' })
+    noteBeacons({ initial: { cart: ['noted'] }, actions: { cart: ['add', 'clear'] } })
+    const scope: RenderScope = { state: { shop: { cart: ['kept'] } } }
+    const left = await runRender(scope, () =>
+      Promise.all([
+        renderIsland(scope, { index: 0, app: 'shop' }, async () => {
+          cart.add('a')
+          theme.get()
+          return runtime.islandState()
+        }),
+        renderIsland(scope, { index: 1, app: 'badge' }, async () => {
+          badgeIsland()
+          return runtime.islandState()
+        }),
+        renderIsland(scope, { index: 2, app: 'shop' }, async () => runtime.islandState()),
+      ]),
+    )
+    expect(left).toEqual([
+      { writes: [['cart', ['kept', 'a']]], reads: [], unset: ['theme'] },
+      { writes: [], reads: [['cart', ['noted'], false]], unset: [] },
+      { writes: [], reads: [], unset: [] },
+    ])
+    // Outside an island: nothing to record
+    expect(runtime.islandState()).toBeUndefined()
+
+    const again: RenderScope = { state: { shop: { cart: ['kept'] } } }
+    await runRender(again, async () => {
+      runtime.replayIsland(again, { index: 1, app: 'badge' }, left[1]!)
+      runtime.replayIsland(again, { index: 0, app: 'shop' }, left[0]!)
+      runtime.replayIsland(again, { index: 2, app: 'shop' }, left[2]!)
+    })
+    expect(pageState(again)).toEqual(pageState(scope))
+    expect(pageState(scope)).toEqual({
+      shop: { state: { cart: ['kept', 'a'] }, changed: { cart: ['kept', 'a'] }, seen: [['theme']] },
+      badge: { state: {}, changed: {}, seen: [['cart', ['noted']]] },
+    })
+  })
+
+  it("gives an app's islands' inputs: its snapshot, and the notes' version, which changes with what is noted", async () => {
+    shopModule()
+    noteBeacons({ initial: { cart: [] }, actions: {} })
+    const scope: RenderScope = { state: { shop: { cart: ['x'] } } }
+    const inputs = await runRender(scope, async () => runtime.islandInputs(scope, 'shop'))
+    expect(inputs.snapshot).toEqual({ cart: ['x'] })
+    noteBeacons({ initial: { cart: [] }, actions: {} })
+    expect(runtime.islandInputs({}, 'shop')).toEqual({ snapshot: {}, notes: inputs.notes })
+    noteBeacons({ initial: { cart: ['other'] }, actions: {} })
+    expect(runtime.islandInputs({}, 'shop').notes).toBe(inputs.notes + 1)
+  })
+})

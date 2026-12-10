@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { base64url } from '../utils/sha256'
-import { checkRenderInput, decodeContext, decodeContexts, encodeContext, sentCargo } from './call'
+import {
+  checkRenderInput,
+  decodeContext,
+  decodeContexts,
+  encodeContext,
+  narrowedRequest,
+  sentCargo,
+  varyCookies,
+} from './call'
 
 const token = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)))
 const context = { v: 1, releases: {}, cargo: {}, apps: [] }
@@ -85,5 +93,49 @@ describe("a call's cargo (server rendering, experimental)", () => {
     expect(sentCargo(input, 'other')).toBeUndefined()
     expect(sentCargo({}, 'shop')).toBeUndefined()
     expect(sentCargo({ cargo: { toString: 1 } }, 'valueOf')).toBeUndefined()
+  })
+})
+
+describe('the request of an app whose renders are kept (server rendering, experimental)', () => {
+  const headers = new Map([
+    ['accept-language', 'hr'],
+    ['authorization', 'Bearer t'],
+    ['cookie', 'session=s1; region=eu%20west; theme=dark'],
+  ])
+  const vary = { headers: ['accept-language', 'x-device'], cookies: ['region', 'missing'] }
+
+  it('keeps the origin, the path and query only for an app with routes, and the headers and cookies it varies on', () => {
+    const plain = narrowedRequest('https://shop.test/p/q?x=1#h', headers, vary, false)!
+    expect(plain.url).toBe('https://shop.test/')
+    expect([...plain.headers]).toEqual([
+      ['accept-language', 'hr'],
+      ['cookie', 'region=eu%20west'],
+    ])
+    expect(narrowedRequest('https://shop.test/p/q?x=1#h', headers, vary, true)!.url).toBe('https://shop.test/p/q?x=1')
+    expect([...narrowedRequest('https://shop.test/', headers, undefined, false)!.headers]).toEqual([])
+  })
+
+  it('gives none without an absolute URL', () => {
+    expect(narrowedRequest(undefined, headers, vary, false)).toBeUndefined()
+    expect(narrowedRequest('/p', headers, vary, false)).toBeUndefined()
+  })
+
+  it('reads the cookies it varies on as they were sent, null for one not sent', () => {
+    expect({ ...varyCookies(headers.get('cookie'), ['region', 'missing']) }).toEqual({
+      region: 'eu%20west',
+      missing: null,
+    })
+    expect({ ...varyCookies(undefined, ['region']) }).toEqual({ region: null })
+    expect({ ...varyCookies('region=eu', undefined) }).toEqual({})
+    // No prototype: a cookie named like an object's member is a cookie
+    expect(varyCookies('constructor=x', ['constructor', 'toString'])).toMatchObject({
+      constructor: 'x',
+      toString: null,
+    })
+  })
+
+  it("checks the call's cache as a boolean", () => {
+    expect(checkRenderInput({ islands: [], cache: false }).cache).toBe(false)
+    expect(() => checkRenderInput({ islands: [], cache: 'no' })).toThrow('cache: a boolean')
   })
 })

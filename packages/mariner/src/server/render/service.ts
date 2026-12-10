@@ -1,7 +1,8 @@
 import { LRUCache } from 'lru-cache'
 import { FILES } from '../../constants'
 import { takesCallCargo } from '../../config/cargo'
-import { CARGO_PAGE_PARAMETER, SERVER_MODULE_SOURCE } from '../../constants/render'
+import type { SsrCachePolicy } from '../../config/ssr'
+import { CARGO_PAGE_PARAMETER, PINIA_STATE, SERVER_MODULE_SOURCE } from '../../constants/render'
 import type { AnyProps, RenderContext, RenderResult } from '../../navigator/types'
 import type { AppManifest } from '../build/manifest'
 import { pageRoutesOf } from '../helm/tables'
@@ -15,10 +16,20 @@ import { insideDist, type MarinerFileInfo, type MarinerFiles } from '../serve/fi
 import { liveCargoFile, releaseCargoFile, type ServeState, type ServedApp } from '../serve/state'
 import { urlBase } from '../utils/url'
 import {
+  createRenderCache,
+  type IslandRecord,
+  islandKey,
+  type RenderCacheOptions,
+  type RenderCacheStats,
+  recordSize,
+  renderCacheProblem,
+} from './cache'
+import {
   checkRenderInput,
   decodeContexts,
   encodeContext,
   headersOf,
+  narrowedRequest,
   type PageViewContext,
   type RenderedApp,
   type RenderedIsland,
@@ -26,7 +37,9 @@ import {
   type RenderIslandsResult,
   requestOf,
   sentCargo,
+  varyCookies,
 } from './call'
+import { jsonLoss } from './json'
 import {
   CARGO_NOT_TAKEN,
   cssLink,
@@ -40,14 +53,21 @@ import {
   renderOrigin,
   within,
 } from './page'
+import { islandPinias, replayPinias } from './pinia'
 import {
+  appRouteData,
   installServerRuntimes,
+  islandInputs,
+  islandState,
+  type IslandState,
   noteBeacons,
   noteRoutes,
   pageState,
   prepareRoutes,
   renderRedirect,
+  replayIsland,
   routesRan,
+  usesRoutes,
 } from './runtimes'
 import { renderIsland, type RenderScope, runRender, setRenderOrigin } from './scope'
 import { checkStreamInput, streamParts } from './stream'
@@ -114,6 +134,11 @@ export type RenderServiceOptions = {
   timeout?: number
   /** Each cargo run */
   onCargoRun?: (app: string, run: ServiceCargoRun) => void
+  /**
+   * The cache of islands' renders, for the apps whose release keeps them (`ssr: { cache }`): `false` none, else its size
+   * in bytes (`{ maxSize }`, default 64 MiB). In the process: each process fills its own
+   */
+  cache?: RenderCacheOptions
 }
 
 /** How long a call may take by default (ms): past it, the islands not rendered keep their fallbacks */
@@ -169,11 +194,46 @@ type AppPlan =
       given: boolean
       /** The module's navigator (and its source, `__mariner_source__`), or why it could not be loaded */
       module: { navigator: ServerNavigator; source?: string } | { error: string }
+      /** The server module's path */
+      file: string
       ms: number
     }
 
-/** One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took */
-type IslandRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number }
+/**
+ * One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took, and
+ * whether it is a kept render replayed
+ */
+type IslandRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number; cached?: true }
+
+/**
+ * An island's Lighthouse state as the cache keeps it: each value a copy JSON gives back (`undefined` kept), so what
+ * the app does with its objects later never changes it; undefined when a value is not JSON (not kept)
+ */
+const keptState = (state: IslandState | undefined): IslandState | undefined => {
+  if (!state) return undefined
+  const copy = (value: unknown) =>
+    value === undefined ? { value } : jsonLoss(value) === undefined ? { value: structuredJson(value) } : undefined
+  const writes: IslandState['writes'] = []
+  for (const [key, value] of state.writes) {
+    const kept = copy(value)
+    if (!kept) return undefined
+    writes.push([key, kept.value])
+  }
+  const reads: IslandState['reads'] = []
+  for (const [key, value, own] of state.reads) {
+    const kept = copy(value)
+    if (!kept) return undefined
+    reads.push([key, kept.value, own])
+  }
+  return { writes, reads, unset: [...state.unset] }
+}
+
+/** A JSON value's copy */
+const structuredJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown
+
+/** A cacheable island's empty state: kept as none */
+const emptyState = (state: IslandState) =>
+  state.writes.length === 0 && state.reads.length === 0 && state.unset.length === 0
 
 /**
  * One app's part of a call: its plan, its islands (rendered, at `indexes` in the call), its head part, and its state for
@@ -230,6 +290,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
     live: createCargoCache(options.cargo, 256),
     releases: createCargoCache(options.cargo, 32),
   }
+  // The islands' renders the apps let it keep (`ssr: { cache }`)
+  const cacheProblem = renderCacheProblem(options.cache)
+  if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
+  const cache = options.cache === false ? undefined : createRenderCache(options.cache ?? {})
 
   // Each server module, imported once (content-hashed: a new build is a new file), the 64 most recently used kept; a
   // failed import is tried again
@@ -360,7 +424,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
         // the browser mounts them with the app's own data. No cargo run, no import
         if (sent && !takesCallCargo(mode)) {
           const module = { error: CARGO_NOT_TAKEN(app, mode) }
-          const refused = { manifest, perRequest: false, cargo: null, given, module, ms: elapsed() }
+          const refused = { manifest, perRequest: false, cargo: null, given, module, file, ms: elapsed() }
           return { app, ok: true, ...(record && { record }), ...refused }
         }
         // The page view's cargo: the call's, else the value an earlier call embedded, else a run of the release's
@@ -405,6 +469,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
           cargo: data,
           given,
           module: loaded,
+          file,
           ms: elapsed(),
         }
       }
@@ -473,6 +538,64 @@ export const createRenderService = (options: RenderServiceOptions) => {
         ...(input.base !== undefined && { base: input.base }),
       }
 
+      /** A kept render replayed for an island of the page view: its state in its app's, its HTML as it rendered */
+      const replayed = (record: IslandRecord, where: { index: number; app: string; id?: string }, begin: number) => {
+        if (record.lighthouse) replayIsland(scope, where, record.lighthouse)
+        if (record.pinias) replayPinias(scope, where.app, where.index, record.pinias)
+        cache!.hit()
+        const render: IslandRender = {
+          html: record.html,
+          ...(record.head !== undefined && { head: record.head }),
+          ms: since(begin),
+          cached: true,
+        }
+        return render
+      }
+
+      /**
+       * The cache's id of what an app's islands render from in this page view, besides their props and ids (its key's
+       * JSON text: never a hash): its server module (the release), the page's origin, for an app with routes its path,
+       * search, base and Helm data, its cargo, its Lighthouse snapshot and the beacons noted, the Pinia state the
+       * context carried, and the request parts its `vary` names. Undefined when one of them is not JSON: not kept
+       */
+      const partOf = (app: string, file: string, policy: SsrCachePolicy, routed: boolean) => {
+        const inputs = islandInputs(scope, app)
+        if (!inputs || jsonLoss(inputs.snapshot) !== undefined) return undefined
+        const cargo = scope.cargo?.[app] ?? null
+        if (jsonLoss(cargo) !== undefined) return undefined
+        let page: URL | undefined
+        try {
+          page = input.request?.url ? new URL(input.request.url) : undefined
+        } catch {
+          page = undefined
+        }
+        const route = routed
+          ? [page ? `${page.pathname}${page.search}` : null, input.base ?? '', appRouteData(scope, app) ?? null]
+          : null
+        const carried = scope.state?.[app]
+        const pinia = carried && Object.hasOwn(carried, PINIA_STATE) ? carried[PINIA_STATE] : null
+        const varied = (policy.vary?.headers ?? []).map((name) => headers.get(name) ?? null)
+        const cookies = varyCookies(headers.get('cookie'), policy.vary?.cookies)
+        try {
+          return cache!.part(
+            JSON.stringify([
+              app,
+              file,
+              page?.origin ?? null,
+              route,
+              cargo,
+              inputs.snapshot,
+              inputs.notes,
+              pinia,
+              varied,
+              (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
+            ]),
+          )
+        } catch {
+          return undefined
+        }
+      }
+
       /**
        * One app's part of the page view, on its own (as a call for that app alone renders it): its plan, its routes
        * (its loaders, its router's preparation), its islands, each in a snapshot of its app's Lighthouse, and its head
@@ -485,42 +608,84 @@ export const createRenderService = (options: RenderServiceOptions) => {
         if (one.ok && one.perRequest) scope.cargo![app] = one.cargo
         if (one.ok && 'source' in one.module && one.module.source) scope.sources![app] = one.module.source
         if (failed === undefined) await prepareRoutes({ apps: [app], signal, ...(request && { request }) })
+        // Its release keeps its renders (`ssr: { cache }`): they see only the request parts its key holds, and with
+        // the cache on, each island's render is looked up by its inputs
+        const policy = failed === undefined && one.ok && input.cache !== false ? one.manifest.ssr?.cache : undefined
+        const routed = one.ok && one.manifest.helm !== undefined
+        const appRequest = policy ? narrowedRequest(input.request?.url, headers, policy.vary, routed) : request
+        const part = policy && cache && one.ok ? partOf(app, one.file, policy, routed) : undefined
         const renders = await Promise.all(
           indexes.map(async (index): Promise<IslandRender> => {
             if (failed !== undefined || !one.ok || 'error' in one.module) return { error: failed, ms: one.ms }
             const island = input.islands[index]!
             const { navigator } = one.module
             const begin = performance.now()
+            const where = { index, app: island.app, ...(island.id !== undefined && { id: island.id }) }
+            // Kept for its inputs: a render kept, or one in flight (another page view's, or an island of this one
+            // with the same props), is replayed as if it had rendered here
+            const props = island.props ?? {}
+            const key =
+              part !== undefined && jsonLoss(props) === undefined ? islandKey(part, props, island.id) : undefined
+            let settle: ((record: IslandRecord | undefined, maxAge: number) => void) | undefined
+            if (key !== undefined) {
+              const kept = cache!.get(key)
+              if (kept) return replayed(kept, where, begin)
+              const waiting = cache!.pending(key)
+              if (waiting) {
+                const record = await within(signal, waiting).catch(() => undefined)
+                if (record) return replayed(record, where, begin)
+              } else settle = cache!.claim(key)
+              cache!.miss()
+            }
+            let record: IslandRecord | undefined
             try {
               const context: RenderContext = {
                 signal,
                 ...(island.id !== undefined && { id: island.id }),
-                ...(request && { request }),
+                ...(appRequest && { request: appRequest }),
               }
               // In a snapshot of its app's Lighthouse: never another island's writes, nor another app's state. A
               // redirect (its app's preparation, a navigation while it rendered) leaves the island to the browser
-              const { result, redirect } = await within(
+              const { result, redirect, left } = await within(
                 signal,
-                renderIsland(
-                  scope,
-                  { index, app: island.app, ...(island.id !== undefined && { id: island.id }) },
-                  async () => {
-                    const before = renderRedirect(island.app)
-                    if (before) return { redirect: before }
-                    const result = await navigator.render(island.props ?? {}, context)
-                    return { result, redirect: renderRedirect(island.app) }
-                  },
-                ),
+                renderIsland(scope, where, async () => {
+                  const before = renderRedirect(island.app)
+                  if (before) return { redirect: before }
+                  const result = await navigator.render(props, context)
+                  const redirect = renderRedirect(island.app)
+                  // What it left, for the cache: its Lighthouse state and the pinias it made. Not kept when the app
+                  // read a route while its key holds none (no table or link in its manifest): it depends on the URL
+                  const left = settle &&
+                    !redirect &&
+                    (routed || !usesRoutes(scope, island.app)) && {
+                      lighthouse: islandState(),
+                      pinias: islandPinias(scope, island.app, index),
+                    }
+                  return { result, redirect, left }
+                }),
               )
               if (redirect) return { error: REDIRECTED(redirect), redirect, ms: since(begin) }
               if (typeof result?.html !== 'string') throw new Error(`${island.app}'s render gave no html`)
-              return {
-                html: result.html,
-                ...(typeof result.head === 'string' && { head: result.head }),
-                ms: since(begin),
+              const head = typeof result.head === 'string' ? result.head : undefined
+              if (left && left.pinias) {
+                const lighthouse =
+                  left.lighthouse && !emptyState(left.lighthouse) ? keptState(left.lighthouse) : undefined
+                if (!left.lighthouse || emptyState(left.lighthouse) || lighthouse) {
+                  const made = {
+                    html: result.html,
+                    ...(head !== undefined && { head }),
+                    ...(lighthouse && { lighthouse }),
+                    ...(left.pinias.length > 0 && { pinias: left.pinias }),
+                  }
+                  const size = recordSize(made)
+                  if (size !== undefined) record = { ...made, size }
+                }
               }
+              return { html: result.html, ...(head !== undefined && { head }), ms: since(begin) }
             } catch (error) {
               return { error: describeError(error), ms: since(begin) }
+            } finally {
+              settle?.(record, policy!.maxAge)
             }
           }),
         )
@@ -553,6 +718,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
             ms: render.ms,
             ...(render.error !== undefined && { error: render.error }),
             ...(render.redirect !== undefined && { redirect: render.redirect }),
+            ...(render.cached && { cached: true as const }),
           }
         })
         // Streamed: the app's part as soon as it is done, whatever the others are doing
@@ -704,8 +870,13 @@ export const createRenderService = (options: RenderServiceOptions) => {
     renderIslands,
     renderIslandsStream,
     warm,
-    /** Forgets the server modules it imported (a new call imports them again) */
-    close: () => modules.clear(),
+    /** The render cache's counts (undefined: no cache) */
+    cacheStats: (): RenderCacheStats | undefined => cache?.stats(),
+    /** Forgets the server modules it imported and the renders it kept (a new call imports and renders them again) */
+    close: () => {
+      modules.clear()
+      cache?.clear()
+    },
   }
 }
 

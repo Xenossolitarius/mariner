@@ -28,6 +28,8 @@ export const ENV = {
   renderOrigin: 'SAIL_RENDER_ORIGIN',
   /** `sail serve --render-timeout`: how long a call of the render service may take, in ms */
   renderTimeout: 'SAIL_RENDER_TIMEOUT',
+  /** `sail serve --render-cache`: the render cache's size in each process (`off`: none) */
+  renderCache: 'SAIL_RENDER_CACHE',
   /** `sail serve --proxy`, `sail dev --proxy`: the site's origin Mariner stands in front of */
   proxy: 'SAIL_PROXY',
   /** `--proxy-mode`: `buffered`, `in-order` or `any-order` */
@@ -77,6 +79,26 @@ export const parseTimeout = (value: string) => {
     throw new InvalidArgumentError('A timeout is a whole number of milliseconds from 1.')
   }
   return ms
+}
+
+/** Binary units a size may end with (`64m`: 64 MiB) */
+const SIZE_UNITS: Record<string, number> = { '': 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }
+
+/**
+ * `--render-cache` (and `SAIL_RENDER_CACHE`): a size in bytes, or a number with `k`, `m` or `g` (`kb`, `kib`, … too:
+ * binary units), at least 1 KiB; `off` (`none`, `false`, `no`, `0`): no cache
+ */
+export const parseCacheSize = (value: string): number | false => {
+  const trimmed = value.trim().toLowerCase()
+  if (/^(off|none|false|no|0)$/.test(trimmed)) return false
+  const match = /^(\d+(?:\.\d+)?)\s*([kmg]?)(?:i?b)?$/.exec(trimmed)
+  const bytes = match ? Math.floor(Number(match[1]) * SIZE_UNITS[match[2]!]!) : Number.NaN
+  if (!(bytes >= 1024)) {
+    throw new InvalidArgumentError(
+      'A cache size is a number of bytes from 1024, or with k, m or g (64m: 64 MiB), or off.',
+    )
+  }
+  return bytes
 }
 
 /** `--threads`: a whole number from 1 */
@@ -214,8 +236,9 @@ export const distOption = (command: Command) =>
 
 /**
  * `sail serve --render` (server rendering, experimental; no env var for the flag, as the other on/off flags) with
- * `--render-origin <url>` and `--render-timeout <ms>`. `SAIL_RENDER_SECRET` (a value) is read from the environment
- * only: a flag would show in the process list
+ * `--render-origin <url>`, `--render-timeout <ms>` and `--render-cache <size>` (the render service's, which the proxy
+ * and the preview pages use too). `SAIL_RENDER_SECRET` (a value) is read from the environment only: a flag would show
+ * in the process list
  */
 export const renderOptions = (command: Command) =>
   command
@@ -235,6 +258,14 @@ export const renderOptions = (command: Command) =>
       new Option('--render-timeout <ms>', 'With --render: how long a call may take (default 3000)')
         .env(ENV.renderTimeout)
         .argParser(parseTimeout),
+    )
+    .addOption(
+      new Option(
+        '--render-cache <size>',
+        "The render service's cache of islands' renders, for the apps whose config keeps them (ssr: { cache }), in each process: a size (default 64m) or off",
+      )
+        .env(ENV.renderCache)
+        .argParser(parseCacheSize),
     )
 
 /**

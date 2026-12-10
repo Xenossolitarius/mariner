@@ -1,7 +1,7 @@
 # Server Rendering
 
 ::: warning Experimental
-Server rendering is being built, one step at a time, and what is here may change in a minor release. Done: the navigator contract's `render` and `hydrate` (the Vue and React adapters', and [plain JavaScript](#plain-javascript-apps) navigators' own), `<mariner-island ssr>`, `ssr: true`, whose build writes a server module and a CSS file per app, server rendering in `sail dev`'s [preview pages](#in-the-dev-preview-pages), the render service in your server's process ([`createMarinerRenderer`](#rendering-a-page-in-your-server-createmarinerrenderer)) and over HTTP ([`sail serve --render`](#the-render-service-over-http), and [`sail dev`](#the-endpoint-in-sail-dev) while you develop), `sail serve --preview` rendering a build's previews, and apps with routes ([Helm](#helm-on-the-server), [vue-router and Pinia](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server)) with a [Lighthouse](#lighthouse-on-the-server) graph per app and page view, [one call per microfrontend](#one-call-per-microfrontend), [streamed pages](#streamed-pages), and Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy): buffered, in order and in any order). Not yet: helpers for the other backends (Laravel's is [Laravel](./laravel)), caching per microfrontend.
+Server rendering is being built, one step at a time, and what is here may change in a minor release. Done: the navigator contract's `render` and `hydrate` (the Vue and React adapters', and [plain JavaScript](#plain-javascript-apps) navigators' own), `<mariner-island ssr>`, `ssr: true`, whose build writes a server module and a CSS file per app, server rendering in `sail dev`'s [preview pages](#in-the-dev-preview-pages), the render service in your server's process ([`createMarinerRenderer`](#rendering-a-page-in-your-server-createmarinerrenderer)) and over HTTP ([`sail serve --render`](#the-render-service-over-http), and [`sail dev`](#the-endpoint-in-sail-dev) while you develop), `sail serve --preview` rendering a build's previews, and apps with routes ([Helm](#helm-on-the-server), [vue-router and Pinia](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server)) with a [Lighthouse](#lighthouse-on-the-server) graph per app and page view, [one call per microfrontend](#one-call-per-microfrontend), [streamed pages](#streamed-pages), Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy): buffered, in order and in any order), and [caching per microfrontend](#caching-per-microfrontend) in each process. Not yet: helpers for the other backends (Laravel's is [Laravel](./laravel)), a store of kept renders shared between processes.
 :::
 
 A server-rendered app is on the page before its code loads: the page sends the app's HTML inside its island, the visitor sees it at once, and the island hydrates it in the browser (the framework adopts the nodes it finds instead of rendering them again). The host keeps the page: Mariner renders islands in it, never the whole document.
@@ -34,9 +34,9 @@ export default defineMarinerConfig({
 })
 ```
 
-`ssr` is a boolean (Vite's own `ssr` options go in `environments.ssr`). With it, `sail build` builds the app twice, in the same task: its server module first, then its browser build as always. An app without it builds exactly as before.
+`ssr` is a boolean, or `{ cache }` to let the render service keep the app's renders ([Caching per microfrontend](#caching-per-microfrontend)); Vite's own `ssr` options go in `environments.ssr`. With it, `sail build` builds the app twice, in the same task: its server module first, then its browser build as always. An app without it builds exactly as before.
 
-A new app starts this way with `sail create --ssr` (Vue, React and plain JavaScript; the guided `sail create` asks): its `mariner.config` says `ssr: true`, and its component renders the same on the server and in the browser (a plain app's navigator has its own `render` and `hydrate`, [below](#plain-javascript-apps)) ([`sail create`](../api/cli#sail-create)). `sail doctor` checks what the server build would refuse before you build (an `ssr` that is no boolean, an import of another app) and a build made before `ssr: true` ([`sail doctor`](../api/cli#sail-doctor)).
+A new app starts this way with `sail create --ssr` (Vue, React and plain JavaScript; the guided `sail create` asks): its `mariner.config` says `ssr: true`, and its component renders the same on the server and in the browser (a plain app's navigator has its own `render` and `hydrate`, [below](#plain-javascript-apps)) ([`sail create`](../api/cli#sail-create)). `sail doctor` checks what the server build would refuse before you build (an `ssr` that is neither a boolean nor `{ cache }`, an import of another app) and a build made before `ssr: true` ([`sail doctor`](../api/cli#sail-doctor)).
 
 ```bash
 sail create catalog --framework vue --ssr --yes
@@ -561,6 +561,43 @@ A call that gives an app a value answers `no-store`, as per-request cargo does: 
 
 `sail dev`'s endpoint and the streamed calls (NDJSON) follow the same rules; the early head (the start line) is unchanged, as it runs no cargo. The [Laravel package](./laravel#cargo-from-the-backend) sends it with `Mariner::cargo()` and writes the scripts no answer brought.
 
+## Caching per microfrontend
+
+An app's islands can have their renders kept by the render service (experimental): the next page view that gives an island the same inputs gets the kept HTML instead of a new render. Most of a server-rendered page's CPU is the apps' own renders, so a kept island costs a lookup instead. Mariner cannot see everything a render reads, so each app opts in with its policy:
+
+```ts
+// catalog/mariner.config.ts
+export default defineMarinerConfig({
+  mariner: 'catalog',
+  ssr: { cache: { maxAge: 300, vary: { headers: ['accept-language'], cookies: ['region'] } } },
+  plugins: [vue()],
+})
+```
+
+- **`maxAge`**: how long a render is kept, in seconds (default 60). **`vary`**: the request headers and cookies the render reads (default none). `ssr: { cache: true }` takes both defaults; `ssr: true` and `ssr: {}` keep nothing
+- **The release's policy**: the build writes it into the manifest (`"ssr": { …, "cache": { "maxAge": 300, "vary": { "headers": ["accept-language"], "cookies": ["region"] } } }`: header names lower case, names sorted), so a rollback brings its own back. `sail doctor` lists the apps that keep their renders, and warns when a build has another policy than the config (rebuild it)
+
+**The key** is everything Mariner gives the render: the server module (so the release: a deploy, a rollback, a canary's side or an override never share a render), the island's props and `id`, the page's origin, the app's cargo value in the page view (`runtime` and `inline` cargo still runs per page view; only the render is skipped when its value repeats), the app's Lighthouse state and the beacons the import map notes, the Pinia state the context carried, for an app with routes (its manifest has `helm`) the page's path and query, the base and the app's Helm data (its loaders still run per page view), and the headers and cookies `vary` names. The key is that JSON text itself, never a hash of it: two inputs never share a render.
+
+**What the render sees** is only what the key holds: its `context.request` has the page's origin as its URL (with the path and query for an app with routes) and only the headers and cookies `vary` names, so a read of anything else finds nothing instead of keeping one visitor's HTML for the next. What Mariner cannot narrow is the app's to keep out of its render: module-scope state, a `fetch` inside the render, `Date.now()`, `Math.random()`. `maxAge` bounds what slips through, and `sail dev` checks for it (below). The renders see the narrowed request whether or not the server keeps them, so an app renders alike with the cache on or off.
+
+**A kept render is replayed**: its HTML, its head tags, what it wrote and read in Lighthouse and its Pinia state go into the page view as if the island had rendered there, so the HTML, the head part (the state and Pinia scripts), `context` and `Cache-Control` are what a render would have given. The island's answer says `"cached": true` (in the JSON, the NDJSON lines and the preview panel's `server-rendered in 1 ms (kept)`). Page views asking for the same render at once wait for one render. **Never kept**: a render that failed, timed out or redirected; props or state that are not JSON; an island of an app whose pinia is made at module scope and shared by its renders; an app that read a route while its manifest has no `helm` (a route handle of another app: its render depends on the URL its key does not hold).
+
+**A call opts out** with `"cache": false` in its input (`renderIslands({ islands, cache: false })`): nothing looked up or kept, and its renders see the whole request. For a page behind a login, or to compare.
+
+**The cache** is the render service's own, in each process: 64 MiB of records by default (`RENDER_CACHE_SIZE`; each `--workers` process its own), the least recently used dropped past it. Size it, or turn it off (the narrowed request stays):
+
+| Where                                         | Option                                                                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `sail serve --render`, `--proxy`, `--preview` | `--render-cache <size>` (`SAIL_RENDER_CACHE`): `64m`, `512k`, `1g`, a number of bytes, or `off`                     |
+| `createMarinerHandler`                        | `renderCache: false \| { maxSize }`                                                                                 |
+| `createMarinerRenderer`                       | `cache: false \| { maxSize }`                                                                                       |
+| [The Nitro module](./nitro#server-rendering)  | `renderCache: false \| { maxSize }` (8 MiB on the presets whose server does not listen itself: serverless and edge) |
+
+`renderer.cacheStats()` and `handler.renderCacheStats()` give `{ hits, misses, entries, size, maxSize }` (undefined with the cache off).
+
+**In `sail dev`** nothing is kept (the sources change), but an app with `ssr: { cache }` renders with the narrowed request, as in production, and each island's render is compared with the last one for the same inputs: other HTML, head or state warns once per version of the app's code (`catalog: an island rendered other HTML or state than an earlier page view with the same inputs …`) and lists the app in the preview panel's errors as `catalog · server cache`. Render the same page twice to check an app before turning its cache on.
+
 ## The endpoint in `sail dev`
 
 `sail dev` answers `POST /{rootBase}/_mariner/render` too, with the same JSON in and out, so the backend's helper works against it while you develop: point it at the dev server, and the pages your backend renders run the apps from their sources, with HMR. Its ready lines mark the `ssr` apps and name the endpoint (`_render   POST /cdn/_mariner/render`).
@@ -618,12 +655,13 @@ http://localhost:3000/_preview/catalog?instances=2   two islands of the app, one
 - **Asset URLs** are on the dev server's origin (Vite's `server.origin`), the same in the server's HTML and in the browser
 - **A render that fails**, or a page view that takes longer than 5 seconds, leaves the island its fallback: the app mounts in the browser, and the panel lists why. Neither the page nor the dev server goes down
 - **Routed apps**: Helm's `defineRoutes` tables, vue-router and React Router render on the server. An app whose server render fails on another router (TanStack Router: no `window` on the server) mounts in the browser, and the panel says so
+- **Apps that keep their renders** (`ssr: { cache }`): rendered with the request a build's render service gives them, and checked for renders that differ for the same inputs ([above](#caching-per-microfrontend))
 
 The [panel](./preview#server-rendering) shows each instance as server-rendered (with the render's time), then hydrated or mounted, with the `hydrate` measure among its times; a server render's failure and every hydration mismatch are in its error list, the mismatches labelled as such. `sail serve --preview` renders a build's previews the same way, with the build's server modules through the render service ([Preview pages](./preview#server-rendering)): each island pinned to its release, the canary seed drawn as for a page.
 
 ## What is left
 
-Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)); caching per microfrontend (an app whose render depends only on its release, props and route); a step deciding a streamed page's `Cache-Control` before it renders, so a streamed page may be cached; Laravel's streamed mode tested behind PHP-FPM and nginx and on Octane (it is tested on PHP's built-in server); React's HTML streamed into its island (`render` reads React's stream whole, Suspense resolved). Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order); left there: caching. See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
+Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)); a store of kept renders shared between processes ([caching per microfrontend](#caching-per-microfrontend) keeps them in each process); a step deciding a streamed page's `Cache-Control` before it renders, so a streamed page may be cached; Laravel's streamed mode tested behind PHP-FPM and nginx and on Octane (it is tested on PHP's built-in server); React's HTML streamed into its island (`render` reads React's stream whole, Suspense resolved). Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order); left there: a cache of whole pages. See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
 
 Limits today:
 

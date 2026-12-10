@@ -60,6 +60,7 @@ The module's options are `sail serve`'s, under the same names as the handler's (
 | `render`         | `--render`                                              | `false`                                     | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render`: `true` or `{ origin, timeout, secret }`. The secret left out is `SAIL_RENDER_SECRET`, read at run time                                               |
 | `proxy`          | `--proxy`                                               | none                                        | [Mariner in front of the page](#mariner-in-front-of-the-page): the site's origin, or `{ origin, mode, base, timeout, maxBody }`. Needs a `rootBase`                                                                                   |
 | `serverModules`  | (every one in the dir)                                  | `'all'`                                     | With `render` or `proxy`: which [server modules](#the-server-modules-in-the-build) go into the server build, `'all'` (every kept release's) or `'live'` (the live and canary releases')                                               |
+| `renderCache`    | `--render-cache`                                        | 64 MiB; 8 MiB on serverless and edge        | With `render` or `proxy`: the cache of the apps' kept renders, per instance ([`ssr: { cache }`](./server-rendering#caching-per-microfrontend)): `{ maxSize }` in bytes, or `false` for none                                           |
 | `warm`           | `--warm`                                                | `'modules'` where the server listens itself | What the server imports as it starts, before `/{rootBase}/_mariner/ready` says ready: `'none'`, `'modules'` or `'render'` ([Health and Readiness](#health-and-readiness)). Serverless and edge presets: none, with a warning when set |
 
 ```ts
@@ -143,6 +144,10 @@ Which ones go in (`serverModules`):
 Each server module bundles its framework (Vue's or React's server renderer), so they are large next to the browser files: past 10 MiB of them the build warns. `sail link --prune` keeps fewer releases; `'live'` keeps one or two per app.
 
 With [`origin`](#an-origin-instead-of-the-files), the files come from the static host and the server modules from the local `{dist}/{rootBase}`, as the cargo modules do: the server never imports code from the origin. Build the server where the build is.
+
+### Kept Renders
+
+An app built with [`ssr: { cache }`](./server-rendering#caching-per-microfrontend) has its islands' renders kept for their inputs in each instance's memory: 64 MiB on the presets whose server listens itself (`node`, `node-cluster`: each worker its own, `bun`, `deno-server`), 8 MiB on the serverless and edge presets, whose instances are many, small and short-lived (a Worker's isolate has 128 MB in all). `renderCache: { maxSize }` sets it, `renderCache: false` turns it off. No instance shares its renders with another: a shared store is planned.
 
 ### On Workers
 

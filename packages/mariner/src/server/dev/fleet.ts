@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { createServer as createViteServer } from 'vite'
+import { serverRendered } from '../../config/ssr-cache'
 import { FLEET_DEV_DIR, MARINER_ENV_PREFIX } from '../../constants'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { type DevServerOptions, navigatorNames } from '../options'
@@ -47,7 +48,7 @@ export const createFleetNavServers = async (
     group.projects.map((project) => ({ name: project.mariner!, root: project.root })),
   )
   // Server rendering in the preview pages: the SSR environment resolves each `ssr` app as its server module is built
-  const ssr = group.projects.filter((project) => project.configFile?.config?.ssr === true)
+  const ssr = group.projects.filter((project) => serverRendered(project.configFile?.config?.ssr))
   const render = ssr.length > 0 ? await import('./render-plugins') : undefined
   const cargo = resolveCargo({
     projects: group.projects,

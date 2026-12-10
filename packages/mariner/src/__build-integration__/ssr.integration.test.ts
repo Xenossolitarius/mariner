@@ -32,7 +32,7 @@ const cli = path.join(pkgDir, 'bin/index.mjs')
 const ROOT_BASE = 'cdn'
 const ORIGIN = 'https://mariner.example'
 const SSR_APPS = ['vue-shop', 'vue-build', 'react-app', 'plain-ssr']
-const ISOLATED = [...SSR_APPS, 'page-ssr', 'plain-app', 'lh-app', 'routes-app', 'vr-app', 'rr-app']
+const ISOLATED = [...SSR_APPS, 'page-ssr', 'plain-app', 'lh-app', 'routes-app', 'vr-app', 'rr-app', 'cache-ssr']
 
 let workspace: string
 let report: BuildReport
@@ -280,6 +280,56 @@ const renderer = createMarinerRenderer({ dist, rootBase: '${ROOT_BASE}', origin:
 const result = await renderer.renderIslands({ islands: [{ app: 'plain-ssr', props: { title: 'A <b> & "c"' }, id: 'p1' }] })
 await renderer.close()
 process.stdout.write(JSON.stringify(result))
+`,
+  )
+
+  // Its renders kept by the render service (ssr: { cache }): what each saw of the request, and how many ran
+  write(
+    'cache-ssr/mariner.config.js',
+    `export default {
+  mariner: 'cache-ssr',
+  ssr: { cache: { maxAge: 30, vary: { headers: ['Accept-Language'], cookies: ['region'] } } },
+  cargo: { mode: 'runtime' },
+}
+`,
+  )
+  write(
+    'cache-ssr/navigator.js',
+    `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
+export const navigator = defineNavigator({
+  mount(target) {
+    resolveTarget(target).textContent = 'browser'
+    return { update() {}, unmount() {} }
+  },
+  render: async (props = {}, context = {}) => {
+    globalThis.cacheRenders = (globalThis.cacheRenders ?? 0) + 1
+    const seen = context.request ? [context.request.url, ...context.request.headers].join(' | ') : 'none'
+    return { html: \`<p>\${escapeHtml(props.title)} \${escapeHtml(useCargo()?.note)} \${escapeHtml(seen)}</p>\`, head: '<meta name="cache-ssr">' }
+  },
+  hydrate: () => ({ update() {}, unmount() {} }),
+})
+`,
+  )
+  write('cache-ssr/cargo.js', "export const cargo = () => ({ note: 'kept' })\n")
+  write(
+    'cached.mjs',
+    `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const renderer = createMarinerRenderer({ dist, rootBase: '${ROOT_BASE}', origin: '${ORIGIN}' })
+const call = (language, more = {}) =>
+  renderer.renderIslands({
+    islands: [{ app: 'cache-ssr', props: { title: 'T' }, id: 'k1' }],
+    request: {
+      url: 'https://shop.example/products/1?x=1',
+      headers: { 'accept-language': language, cookie: 'region=eu; session=s1', authorization: 'Bearer t' },
+    },
+    ...more,
+  })
+const results = []
+for (const [language, more] of [['de'], ['de'], ['fr'], ['de', { cache: false }]]) results.push(await call(language, more))
+const stats = renderer.cacheStats()
+await renderer.close()
+process.stdout.write(JSON.stringify({ results, renders: globalThis.cacheRenders, stats }))
 `,
   )
 
@@ -568,7 +618,7 @@ process.stdout.write(JSON.stringify(views))
 
   write(
     'fleet-ssr/mariner.config.js',
-    "import vue from '@vitejs/plugin-vue'\nexport default { mariner: 'fleet-ssr', ssr: true, plugins: [vue()] }\n",
+    "import vue from '@vitejs/plugin-vue'\nexport default { mariner: 'fleet-ssr', ssr: { cache: true }, plugins: [vue()] }\n",
   )
   write(
     'fleet-ssr/navigator.ts',
@@ -1077,6 +1127,8 @@ describe('what the browser build agrees with', () => {
     expect(manifest.ssr).toMatchObject({
       server: expect.stringMatching(/^server-[\w-]{8}\.mjs$/),
       css: [expect.any(String)],
+      // ssr: { cache: true }: the default policy
+      cache: { maxAge: 60 },
     })
     expect(manifestOf('fleet-plain')).not.toHaveProperty('ssr')
     const mark = manifest.files.find((file) => /^\.\.\/chunks\/mark-[\w-]{8}\.svg$/.test(file))!
@@ -1404,6 +1456,47 @@ export const cargo = () => ({ greeting: 'inline cargo', run: (runs.__reactRuns =
     const seed = /^mariner_seed=([\w-]+);/.exec(cookie[0])![1]
     const side = canaryBucket(seed, 'react-app') < 50 ? 'r2' : 'r1'
     expect(await react.text()).toContain(`src="/${RS}/react-app/${entryOf('react-app', side)}?mariner_cargo=page" ssr>`)
+  })
+})
+
+describe('the render cache (ssr: { cache })', () => {
+  it("records the app's policy in its manifest and release, which the render service keeps its renders by", () => {
+    const policy = { maxAge: 30, vary: { headers: ['accept-language'], cookies: ['region'] } }
+    expect(manifestOf('cache-ssr').ssr?.cache).toEqual(policy)
+    expect(recordOf('cache-ssr', 'v1').manifest.ssr?.cache).toEqual(policy)
+    expect(manifestOf('vue-shop').ssr).not.toHaveProperty('cache')
+  })
+
+  it('replays a kept render for the same inputs: the request narrowed to the origin and the parts it varies on', () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(workspace, 'cached.mjs'),
+        pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href,
+        path.join(workspace, 'dist'),
+      ],
+      { cwd: workspace, encoding: 'utf-8', timeout: 60_000, env: ENV },
+    )
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+    const { results, renders, stats } = JSON.parse(result.stdout) as {
+      results: RenderIslandsResult[]
+      renders: number
+      stats: { hits: number; misses: number; entries: number }
+    }
+    const islands = results.map((one) => one.islands[0]!)
+    expect(islands.map((island) => island.cached ?? false)).toEqual([false, true, false, false])
+    // The render saw the origin, its vary header and cookie: no path, no other header or cookie
+    expect(islands[0]!.html).toBe('<p>T kept https://shop.example/ | accept-language,de | cookie,region=eu</p>')
+    expect(islands[1]!.html).toBe(islands[0]!.html)
+    expect(results[1]!.head).toBe(results[0]!.head)
+    expect(results[1]!.head).toContain('<meta name="cache-ssr">')
+    expect(islands[1]!.attributes).toEqual(islands[0]!.attributes)
+    expect(islands[2]!.html).toContain('accept-language,fr')
+    // cache: false: rendered with the whole request, never looked up
+    expect(islands[3]!.html).toContain('https://shop.example/products/1?x=1')
+    expect(islands[3]!.html).toContain('session=s1')
+    expect(renders).toBe(3)
+    expect(stats).toMatchObject({ hits: 1, misses: 2, entries: 2 })
   })
 })
 

@@ -61,6 +61,10 @@ export type IslandRender = {
   error?: string
   note?: string
   attributes?: Record<string, string>
+  /** A kept render the render service replayed (`ssr: { cache }`) */
+  cached?: true
+  /** Why a kept render would not stand for it (`sail dev`: other HTML or state for the same inputs) */
+  varies?: string
 }
 
 /**
@@ -225,7 +229,12 @@ export const createPreviewHandler = (options: PreviewHandlerOptions): PreviewHan
     for (const island of islands) {
       const one = result.islands.get(island.id)
       if (!one) continue
-      renders[island.id] = { ms: one.ms, ...(one.error !== undefined && { error: renderFailure(one) }) }
+      renders[island.id] = {
+        ms: one.ms,
+        ...(one.error !== undefined && { error: renderFailure(one) }),
+        ...(one.cached && { cached: true }),
+        ...(one.varies !== undefined && { varies: one.varies }),
+      }
       // The renderer's attributes (a build's pinned `src`), and `ssr` for an island holding the server HTML
       if (one.attributes) island.attributes = { ...island.attributes, ...one.attributes }
       if (one.html !== undefined) island.attributes = { ...island.attributes, ssr: '' }

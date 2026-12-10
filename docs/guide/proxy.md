@@ -189,7 +189,7 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 
 ## Limits
 
-- No rendered page or microfrontend is cached: each page view renders its islands. Caching per microfrontend is planned ([roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md))
+- No rendered page is cached whole: each page view renders its islands, except the renders an app keeps ([caching per microfrontend](./server-rendering#caching-per-microfrontend): `ssr: { cache }` in its config, `--render-cache` here). A cache of whole pages is left ([roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md))
 - WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
 - A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written

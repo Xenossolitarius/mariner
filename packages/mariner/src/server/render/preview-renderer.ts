@@ -29,6 +29,7 @@ export const servicePreviewRenderer = (service: RenderService, renders: (app: st
           ...(one.html !== undefined && { html: one.html }),
           ...(one.error !== undefined && { error: one.error }),
           ...(Object.keys(one.attributes).length > 0 && { attributes: one.attributes }),
+          ...(one.cached && { cached: true }),
         })
       })
       return { head: result.head, islands: rendered, cookies: result.cookies }

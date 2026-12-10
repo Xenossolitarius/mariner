@@ -56,6 +56,10 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     ...(options.renderTimeout !== undefined && !options.proxy ? ['--render-timeout'] : []),
   ]
   if (!options.render && renderOnly.length > 0) ui.warn(OPTIONS_UNUSED(renderOnly, 'the render endpoint', '--render'))
+  // The render service's: the endpoint's, the proxy's and the preview pages'
+  if (options.renderCache !== undefined && !options.render && !options.proxy && !options.preview) {
+    ui.warn(OPTIONS_UNUSED(['--render-cache'], 'the render service', '--render, --proxy <origin> or --preview'))
+  }
   const proxyOnly = [
     ...(options.proxyMode !== undefined ? ['--proxy-mode'] : []),
     ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
@@ -88,6 +92,9 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
       },
     }),
     ...(options.warm && { warm: options.warm }),
+    ...(options.renderCache !== undefined && {
+      renderCache: options.renderCache === false ? false : { maxSize: options.renderCache },
+    }),
   }
   const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs

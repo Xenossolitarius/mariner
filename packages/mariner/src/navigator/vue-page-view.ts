@@ -12,7 +12,7 @@ type Scope = {
   parent?: Scope
   island?: { index: number; app?: string }
   state?: Record<string, unknown>
-  pinias?: Record<string, { index: number; state: () => unknown }[]>
+  pinias?: Record<string, { index: number; state: () => unknown; shared?: true }[]>
 }
 
 type Members = Record<string, unknown>
@@ -162,7 +162,9 @@ type Pinia = Members & { state: { value: unknown }; use(plugin: unknown): unknow
  */
 export const pageViewPinia = <F extends () => unknown>(pinia: { createPinia: F }): F => {
   const create = pinia.createPinia as unknown as () => Pinia
-  const make = (plugins: unknown[]) => {
+  // `shared`: the page view's pinia of a pinia made at module scope, which the app's islands share (one render's own
+  // otherwise)
+  const make = (plugins: unknown[], shared: boolean) => {
     const made = create()
     for (const plugin of plugins) made.use(plugin)
     const scope = scopeNow()
@@ -171,19 +173,23 @@ export const pageViewPinia = <F extends () => unknown>(pinia: { createPinia: F }
       const page = scope.parent ?? scope
       const carried = (page.state?.[app] as Members | undefined)?.[PINIA_STATE]
       if (carried && typeof carried === 'object') made.state.value = JSON.parse(JSON.stringify(carried))
-      ;((page.pinias ??= {})[app] ??= []).push({ index: scope.island!.index, state: () => made.state.value })
+      ;((page.pinias ??= {})[app] ??= []).push({
+        index: scope.island!.index,
+        state: () => made.state.value,
+        ...(shared && { shared: true as const }),
+      })
     }
     return made
   }
   return (() => {
-    if (scopeNow()) return make([])
+    if (scopeNow()) return make([], false)
     const plugins: unknown[] = []
     const inert = create()
     const stable: Members = { __v_skip: true }
     return perPageView(
       inert,
       new Set([...Object.keys(inert).filter((key) => key !== '__v_skip'), 'install', 'use']),
-      () => make(plugins),
+      () => make(plugins, true),
       (key, args) => {
         if (key !== 'use') return Reflect.apply(inert[key] as Method, inert, args)
         plugins.push(args[0])

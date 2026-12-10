@@ -2,7 +2,8 @@ import path from 'node:path'
 import { build, type Logger } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { appCargoMode, type CargoMode } from '../../config/cargo'
-import { rendersOnServer } from '../../config/ssr'
+import { rendersOnServer, type SsrCachePolicy } from '../../config/ssr'
+import { ssrCachePolicy } from '../../config/ssr-cache'
 import type { MarinerProject } from '../../setup'
 import { MARINER_ENV_PREFIX } from '../../constants'
 import { loadMarinerConfigFile } from '../../setup'
@@ -46,12 +47,18 @@ export const buildFleet = async (
   const cargo: Record<string, CargoMode> = {}
   // Server rendering (experimental): the apps with `ssr: true`
   const rendered: MarinerProject[] = []
+  // Their cache policies (`ssr: { cache }`), for their manifests
+  const ssrCache: Record<string, SsrCachePolicy> = {}
   for (const project of group.projects) {
     const config = (await loadMarinerConfigFile(options.env, project.root))?.config
     if (!config) continue
     configs.push(config)
     cargo[project.mariner!] = appCargoMode(config.cargo, options.cargo)
-    if (rendersOnServer(config)) rendered.push(project)
+    if (rendersOnServer(config)) {
+      rendered.push(project)
+      const policy = ssrCachePolicy(config)
+      if (policy) ssrCache[project.mariner!] = policy
+    }
   }
   const postcssDir = findPostcssConfigDir(group.projects)
 
@@ -129,7 +136,7 @@ export const buildFleet = async (
         lighthouseUsage: lighthouse.usage,
         helmUsage: helm.usage,
         links: options.importMap ? 'pointer' : 'pinned',
-        ...(css && { serverModules, cssFiles: css.api }),
+        ...(css && { serverModules, cssFiles: css.api, ssrCache }),
       }),
     ],
     build: {

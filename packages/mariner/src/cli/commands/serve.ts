@@ -30,6 +30,8 @@ export type ServeCommandOptions = {
   renderOrigin?: string
   /** `--render-timeout <ms>`: how long a call (and a proxied page's renders) may take (default 3000) */
   renderTimeout?: number
+  /** `--render-cache <size|off>`: the render service's cache of islands' renders, in bytes, or none (default 64 MiB) */
+  renderCache?: number | false
   /** `--proxy <origin>`: Mariner in front of the site (server rendering, experimental; off by default) */
   proxy?: string
   /** `--proxy-mode <mode>`: a page's mode when its `Mariner-Stream` header says nothing (default `buffered`) */

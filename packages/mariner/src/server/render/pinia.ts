@@ -47,3 +47,30 @@ export const pagePinia = (scope: RenderScope, apps?: readonly string[]) => {
   }
   return result
 }
+
+/**
+ * The pinias the island at `index` made for itself (a `createPinia` in its render), their stores' state as JSON
+ * gives it back, for a cached render to replay (`replayPinias`). Undefined when that cannot stand for the island: the
+ * app's islands share a pinia in the page view (one made at module scope: an island's render may read what another
+ * wrote), or a store JSON does not keep
+ */
+export const islandPinias = (scope: RenderScope, app: string, index: number): unknown[] | undefined => {
+  const pinias = (scope.parent ?? scope).pinias?.[app]
+  const states: unknown[] = []
+  for (const one of pinias ?? []) {
+    if (one.shared) return undefined
+    if (one.index !== index) continue
+    const state = one.state()
+    if (jsonLoss(state) !== undefined) return undefined
+    states.push(JSON.parse(JSON.stringify(state ?? {})))
+  }
+  return states
+}
+
+/** Notes a cached island's pinias on the page view of `scope`, as its render noted them (`islandPinias`) */
+export const replayPinias = (scope: RenderScope, app: string, index: number, states: readonly unknown[]) => {
+  if (states.length === 0) return
+  const page = scope.parent ?? scope
+  const notes = ((page.pinias ??= {})[app] ??= [])
+  for (const state of states) notes.push({ index, state: () => state })
+}

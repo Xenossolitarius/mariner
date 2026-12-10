@@ -460,6 +460,25 @@ describe('startPreviewPanel — server rendering (sail dev)', () => {
     expect(mountedState(false, undefined, false)).toBe('mounted')
     expect(mountedState(true, undefined, false)).toBe('hydrated')
     expect(mountedState(true, { ms: 4 }, true)).toBe('hydrated with a mismatch · server 4 ms')
+    // A kept render the render service replayed (ssr: { cache })
+    expect(renderedState({ ms: 1, cached: true })).toBe('server-rendered in 1 ms (kept)')
+    expect(mountedState(true, { ms: 1, cached: true }, false)).toBe('hydrated · server 1 ms (kept)')
+  })
+
+  it("lists an app whose renders differ for the same inputs once (sail dev's check of ssr: { cache })", () => {
+    const varies = 'app1: an island rendered other HTML'
+    const root = page(island('app1', 1) + island('app1', 2), {
+      ...config,
+      ssr: {
+        on: true,
+        apps: ['app1'],
+        renders: { 'mariner-preview-app1-1': { ms: 2, varies }, 'mariner-preview-app1-2': { ms: 1, varies } },
+      },
+    })
+    expect(states(root)).toEqual(['server-rendered in 2 ms', 'server-rendered in 1 ms'])
+    expect([...root.querySelectorAll('.errors li')].map((li) => li.textContent)).toEqual([
+      `app1 · server cache ${varies}`,
+    ])
   })
 
   it('keeps the hydrate measure as the other phases', () => {

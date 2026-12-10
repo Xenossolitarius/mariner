@@ -50,6 +50,8 @@ export { installServerRuntimes, prepareRoutes, renderRedirect } from './render/r
 export type { PrepareRoutesOptions } from './render/helm-runtime'
 /** Server rendering (experimental): the render service in your server's process, over a built dist dir */
 export { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from './render/renderer'
+/** Server rendering (experimental): the render cache's options and counts (`ssr: { cache }` apps) */
+export { RENDER_CACHE_SIZE, type RenderCacheOptions, type RenderCacheStats } from './render/cache'
 /**
  * Server rendering (experimental): a microfrontend's result as a page streamed in any order appends it, and one island
  * of a page streamed in order

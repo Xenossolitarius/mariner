@@ -8,6 +8,7 @@ import { type AppManifest, SERVER_MODULE_FILE, serverOnlyFiles } from '../server
 import { type MarinerProxyOptions, proxySettings } from '../server/proxy/options'
 import { RELEASE_COOKIE, RELEASE_HEADER, SEED_COOKIE } from '../server/releases/choice'
 import type { CanaryConfig, ReleaseRecord } from '../server/releases/types'
+import { type RenderCacheOptions, renderCacheProblem } from '../server/render/cache'
 import { renderOrigin } from '../server/render/page'
 import { previewPanelFile } from '../server/preview/panel-file'
 import { isBuiltCargoName } from '../server/serve/cargo-file'
@@ -105,7 +106,17 @@ export type MarinerNitroOptions = {
    * answers as `/health`
    */
   warm?: WarmLevel
+  /**
+   * With `render` or `proxy` (server rendering, experimental): the render service's cache of islands' renders, for
+   * the apps whose release keeps them (`ssr: { cache }` in their `mariner.config`), in each process or isolate (`sail
+   * serve --render-cache`): `false` none, else `{ maxSize }` in bytes. Default 64 MiB on the presets whose server
+   * listens itself, 8 MiB elsewhere (a Workers isolate has 128 MB in all)
+   */
+  renderCache?: RenderCacheOptions
 }
+
+/** The render cache's size by default on serverless and edge presets, in bytes: an isolate's memory is small */
+export const EDGE_RENDER_CACHE_SIZE = 8 * 1024 * 1024
 
 /**
  * A dist dir as the server build takes it: each file the handler reads (size, tag, and its content as text or
@@ -330,6 +341,10 @@ export const routeOptions = (
     ...(options.render && { render: options.render }),
     ...(options.proxy !== undefined && { proxy: options.proxy }),
     ...(renders(options) && { serverModulesScope: options.serverModules ?? 'all' }),
+    ...(renders(options) &&
+      (options.renderCache !== undefined
+        ? { renderCache: options.renderCache }
+        : !server && { renderCache: { maxSize: EDGE_RENDER_CACHE_SIZE } })),
     // A server warms as it starts (the plugin); elsewhere each instance's platform owns readiness
     warm: server ? (options.warm ?? 'modules') : 'none',
   }
@@ -466,6 +481,8 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
     const rendering = renders(options)
     const scope = options.serverModules ?? 'all'
     checkProxy(options.proxy, options.rootBase)
+    const cacheProblem = renderCacheProblem(options.renderCache)
+    if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
     if (options.serverModules !== undefined && scope !== 'all' && scope !== 'live') {
       throw new TypeError(`[mariner] serverModules: all or live, got "${String(options.serverModules)}"`)
     }

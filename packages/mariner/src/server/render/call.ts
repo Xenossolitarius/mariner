@@ -1,3 +1,4 @@
+import { parse as parseCookies } from 'cookie-es'
 import { base64url, bytesOfBase64url } from '../utils/sha256'
 import { jsonLoss } from './json'
 
@@ -62,6 +63,11 @@ export type RenderIslandsInput = {
    * the URL's path under it. The browser's Helm takes it from the state when the page gives none
    */
   base?: string
+  /**
+   * `false`: no island of the call is taken from the render cache or kept in it (a preview, a page behind a login), and
+   * the apps' renders see the whole request. Default: the apps whose release keeps its renders (`ssr: { cache }`) use it
+   */
+  cache?: boolean
 }
 
 export type RenderedIsland = {
@@ -84,6 +90,8 @@ export type RenderedIsland = {
    * the browser renders it. The backend may answer the page with a redirect there
    */
   redirect?: string
+  /** Its HTML is a render the service kept (its app's `ssr: { cache }`), replayed for the same inputs */
+  cached?: true
 }
 
 /**
@@ -230,7 +238,7 @@ const isStringMap = (value: unknown) => {
 export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   if (!isRecord(input))
     throw new TypeError(
-      'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base? }',
+      'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base?, cache? }',
     )
   if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
   const given = input.islands as unknown[]
@@ -275,6 +283,7 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
     throw new TypeError('embedded: an array of app names (the apps whose cargo script the page has)')
   }
   if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
+  if (input.cache !== undefined && typeof input.cache !== 'boolean') throw new TypeError('cache: a boolean')
   const base = input.base
   if (base !== undefined && (typeof base !== 'string' || (base !== '' && !BASE_PATH.test(base)))) {
     throw new TypeError("base: a path starting with / (no query or hash), or ''")
@@ -312,6 +321,54 @@ export const headersOf = (request: RenderRequestInfo | undefined) => {
     headers.set(key, earlier === undefined ? text : `${earlier}${separator}${text}`)
   }
   return headers
+}
+
+/**
+ * The page's request as an app whose renders are kept sees it (`ssr: { cache }`): the URL's origin, its path and
+ * search only for an app with routes (Helm's: the key holds them), and only the headers and cookies its `vary` names
+ * (each in the key). Undefined without an absolute URL
+ */
+export const narrowedRequest = (
+  url: string | undefined,
+  headers: Map<string, string>,
+  vary: { headers?: readonly string[]; cookies?: readonly string[] } | undefined,
+  routed: boolean,
+) => {
+  if (!url) return undefined
+  let page: URL
+  try {
+    page = new URL(url)
+  } catch {
+    return undefined
+  }
+  const kept: [string, string][] = []
+  for (const name of vary?.headers ?? []) {
+    const value = headers.get(name)
+    if (value !== undefined) kept.push([name, value])
+  }
+  const cookies = varyCookies(headers.get('cookie'), vary?.cookies)
+  const cookie = Object.entries(cookies)
+    .filter((entry): entry is [string, string] => entry[1] !== null)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ')
+  if (cookie) kept.push(['cookie', cookie])
+  try {
+    return new Request(routed ? `${page.origin}${page.pathname}${page.search}` : `${page.origin}/`, { headers: kept })
+  } catch {
+    return undefined
+  }
+}
+
+/** Leaves a cookie's value as it was sent: the narrowed request sends it on as it came */
+const raw = (value: string) => value
+
+/** The values of the cookies `names` lists in a `Cookie` header, as sent (null: not sent), by name */
+export const varyCookies = (header: string | undefined, names: readonly string[] | undefined) => {
+  const found: Record<string, string | null> = Object.create(null)
+  if (!names?.length) return found
+  const sent = header ? parseCookies(header, { decode: raw }) : {}
+  for (const name of names) found[name] = Object.hasOwn(sent, name) ? sent[name]! : null
+  return found
 }
 
 /** The page's request as a `Request` for the renders' `context.request` (none without an absolute URL) */

@@ -7,6 +7,7 @@ import type { AppManifest } from '../build/manifest'
 import { builtCargoIn } from '../utils/built-cargo'
 import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions, WarmLevel } from './handler'
 import type { MarinerProxyOptions } from '../proxy/options'
+import type { RenderCacheOptions } from '../render/cache'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
 import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
@@ -65,6 +66,11 @@ export type ServeOptions = {
    * every live and canary release's cargo and server modules), `render` (then each `ssr` app rendered once), `none`
    */
   warm?: WarmLevel
+  /**
+   * `--render-cache` (`SAIL_RENDER_CACHE`; server rendering, experimental): the render service's cache of islands'
+   * renders, for the apps whose release keeps them (`ssr: { cache }`), in each process: `false` none, else its size
+   */
+  renderCache?: RenderCacheOptions
 }
 
 /** How long a graceful stop lets the requests being answered finish, in ms */
@@ -107,6 +113,7 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
   ...(options.render && { render: options.render }),
   ...(options.proxy && { proxy: options.proxy }),
   ...(options.warm && { warm: options.warm }),
+  ...(options.renderCache !== undefined && { renderCache: options.renderCache }),
 })
 
 /**

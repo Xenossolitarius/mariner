@@ -1,3 +1,4 @@
+import type { SsrCachePolicy } from '../../config/ssr'
 import type { CargoMode } from '../../config/cargo'
 import type { NavigatorImports } from '../check/imports'
 import type { HelmUsage } from '../helm/types'
@@ -118,6 +119,11 @@ export type AppSsr = {
   server: string
   /** `style-[hash].css`: the app's CSS, the same its `navigator.js` injects on a page without the link; none without CSS */
   css: string[]
+  /**
+   * Its cache policy (`ssr: { cache }`): the render service keeps its islands' renders `maxAge` seconds, each for the
+   * inputs that gave it, and its renders see only the request parts `vary` names. Absent: never kept
+   */
+  cache?: SsrCachePolicy
 }
 
 /** What `sail build --types` records of an app's declarations (paths relative to its dir, as `files`) */

@@ -46,10 +46,12 @@ export const CSS_DEV_LINK = 'data-mariner-dev'
 export const SSR_PARAM = 'ssr'
 
 /**
- * One island's server render (`sail dev`): how long it took, or why the island renders in the browser instead (the
- * error, what may explain it, and that the island fell back)
+ * One island's server render: how long it took, or why the island renders in the browser instead (the error, what may
+ * explain it, and that the island fell back); `cached`: the render service gave a kept render (`sail serve --preview`,
+ * `ssr: { cache }`); `varies`: `sail dev` found it rendered other HTML or state for the same inputs (a kept render
+ * would not stand for it)
  */
-export type PanelRender = { ms: number; error?: string }
+export type PanelRender = { ms: number; error?: string; cached?: true; varies?: string }
 
 /**
  * Server rendering on a preview page: whether it was on for this page view (`sail dev`'s default, `--no-ssr`, the

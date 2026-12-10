@@ -47,8 +47,12 @@ export type RenderScope = {
   island?: PageIsland
 }
 
-/** A pinia an island of the app rendered with: the island's `index`, and its stores' state (`pinia.state.value`) */
-export type PagePinia = { index: number; state: () => unknown }
+/**
+ * A pinia an island of the app rendered with: the island's `index` (the first island that used it, when `shared`), its
+ * stores' state (`pinia.state.value`), and whether it is the page view's pinia of a pinia made at module scope, which
+ * the app's islands share (else one render's own)
+ */
+export type PagePinia = { index: number; state: () => unknown; shared?: true }
 
 /**
  * An island of a page view, as `renderIsland` is told: its position in the page view's call (a later island's writes

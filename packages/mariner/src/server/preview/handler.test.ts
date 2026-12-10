@@ -444,4 +444,24 @@ describe('createPreviewHandler — server rendering (sail dev)', () => {
     ])
     expect(renderFailure({ ms: 1, error: 'x' })).toBe('x. The island fell back to rendering in the browser')
   })
+
+  it('tells the panel a kept render and one that differs for the same inputs (ssr: { cache })', async () => {
+    const { options } = renderer({
+      render: async (islands) => ({
+        head: '',
+        islands: new Map(
+          islands.map((island, i) => [
+            island.id,
+            i === 0 ? { html: '<b>kept</b>', ms: 1, cached: true as const } : { html: '<b>x</b>', ms: 2, varies: 'v' },
+          ]),
+        ),
+      }),
+    })
+    await start({ renderer: options })
+    const html = await (await fetch(`${origin}/_preview/app1?instances=2`)).text()
+    expect(panelConfig(html).ssr.renders).toEqual({
+      'mariner-preview-app1-1': { ms: 1, cached: true },
+      'mariner-preview-app1-2': { ms: 2, varies: 'v' },
+    })
+  })
 })

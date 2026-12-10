@@ -47,12 +47,14 @@ type MarinerUserConfig = {
   /** How sail build delivers the app's cargo; wins over sail build --cargo */
   cargo?: CargoConfig
   /** Server rendering (experimental): sail build also writes the app's server module and CSS file */
-  ssr?: boolean
+  ssr?: SsrConfig
 } & Omit<UserConfig, 'ssr'>
 
 type SharedConfig = string[] | Record<string, string>
 type CargoConfig = { mode?: CargoMode }
 type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
+type SsrConfig = boolean | { cache?: true | SsrCacheConfig }
+type SsrCacheConfig = { maxAge?: number; vary?: { headers?: string[]; cookies?: string[] } }
 ```
 
 | Field     | Type           | Required | Description                                                                                    |
@@ -61,7 +63,7 @@ type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
 | `mountId` | `string`       | No       | Reserved for the mount element ID; not read by Mariner yet.                                    |
 | `shared`  | `SharedConfig` | No       | Dependencies to load from `/_shared/` instead of bundling. Default: none.                      |
 | `cargo`   | `CargoConfig`  | No       | `{ mode }`: how a build delivers the app's cargo. Default: `sail build --cargo`, else `build`. |
-| `ssr`     | `boolean`      | No       | Server rendering (experimental): also build the app's server module and CSS file.              |
+| `ssr`     | `SsrConfig`    | No       | Server rendering (experimental): also build the app's server module and CSS file.              |
 
 ### shared
 
@@ -97,9 +99,10 @@ Set, it wins over `sail build --cargo` (`SAIL_CARGO`), which is the mode of the 
 
 ```ts
 ssr: true // experimental
+ssr: { cache: { maxAge: 300, vary: { headers: ['accept-language'], cookies: ['region'] } } } // and keep its renders
 ```
 
-[Server rendering](../guide/server-rendering) (experimental): `sail build` builds the app's server module first, `{app}/server-[hash].mjs` (one self-contained ES module whose navigator has `render`), then its browser build, which also writes its CSS as `{app}/style-[hash].css`; the manifest names both in `ssr` (`{ server, css }`, the type `AppSsr` from `mariner-fe`). An `ssr` app may not import another app (`navigator:*`) yet: its build fails, naming the import. A boolean only: any other value fails the app's build. Vite's own `ssr` options are not taken here (the key is Mariner's): put them in `environments.ssr`. In `sail dev` its [preview pages](../guide/server-rendering#in-the-dev-preview-pages) render the app's islands on the server (`--no-ssr` turns that off).
+[Server rendering](../guide/server-rendering) (experimental): `sail build` builds the app's server module first, `{app}/server-[hash].mjs` (one self-contained ES module whose navigator has `render`), then its browser build, which also writes its CSS as `{app}/style-[hash].css`; the manifest names both in `ssr` (`{ server, css }`, the type `AppSsr` from `mariner-fe`). An `ssr` app may not import another app (`navigator:*`) yet: its build fails, naming the import. `{ cache }` does the same and lets the render service keep the app's islands' renders for their inputs ([Caching per microfrontend](../guide/server-rendering#caching-per-microfrontend)): `maxAge` in seconds above 0 (default 60), `vary` the request headers and cookies its renders read (HTTP token names; the `cookie` header is refused: name the cookies), `cache: true` both defaults; the manifest records the policy (`ssr.cache`, header names lower case, names sorted). Any other value fails the app's build, naming what is wrong (`ssr.cache.maxAge must be a number of seconds above 0, got 0`), and `sail doctor` reports it first; `SsrConfig`, `SsrCacheConfig` and `SsrCachePolicy` are exported from `mariner-fe` as types. Vite's own `ssr` options are not taken here (the key is Mariner's): put them in `environments.ssr`. In `sail dev` its [preview pages](../guide/server-rendering#in-the-dev-preview-pages) render the app's islands on the server (`--no-ssr` turns that off).
 
 All standard Vite config fields (`plugins`, `build`, `css`, `resolve`, etc.) are also accepted, except `ssr` (above).
 

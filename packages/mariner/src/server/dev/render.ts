@@ -1,5 +1,7 @@
 import { FILES } from '../../constants'
 import { type CargoMode, takesCallCargo } from '../../config/cargo'
+import type { SsrCachePolicy } from '../../config/ssr'
+import { PINIA_STATE } from '../../constants/render'
 import type { AnyProps, RenderContext, RenderResult } from '../../navigator/types'
 import type { ResolveCargoApi } from '../plugins/resolve-cargo'
 import type { IslandRender, PreviewRenderer } from '../preview/handler'
@@ -8,6 +10,7 @@ import {
   decodeContexts,
   encodeContext,
   headersOf,
+  narrowedRequest,
   type PageViewContext,
   type RenderedApp,
   type RenderedIsland,
@@ -15,6 +18,7 @@ import {
   type RenderIslandsResult,
   requestOf,
   sentCargo,
+  varyCookies,
 } from '../render/call'
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import {
@@ -29,14 +33,19 @@ import {
   RENDER_TIMED_OUT,
   within,
 } from '../render/page'
+import { islandPinias } from '../render/pinia'
 import {
+  appRouteData,
   installServerRuntimes,
+  islandInputs,
+  islandState,
   noteBeacons,
   noteRoutes,
   type PageState,
   pageState,
   prepareRoutes,
   renderRedirect,
+  usesRoutes,
 } from '../render/runtimes'
 import { renderIsland, type RenderScope, runRender } from '../render/scope'
 import { checkStreamInput, type RenderStreamPart, streamParts } from '../render/stream'
@@ -102,6 +111,13 @@ export type DevRendererOptions = {
    * has them too (`href` and route handles to an app not rendered)
    */
   routes?: () => Promise<Record<string, Record<string, string>> | undefined>
+  /**
+   * The app's render cache policy (its config's `ssr: { cache }`): its renders see the request a build's render
+   * service gives them (the origin, the path only with routes, the headers and cookies its `vary` names), and an island
+   * that renders other HTML or state for the same inputs as an earlier page view is warned about (a kept render would
+   * show the earlier one). `sail dev` keeps no render
+   */
+  cachePolicy?: (app: string) => SsrCachePolicy | undefined
 }
 
 type ServerNavigator = { render?: (props: AnyProps, context: RenderContext) => Promise<RenderResult> }
@@ -168,8 +184,21 @@ type Prepared =
 /** An island as the renderer renders it: its app, its props, its id (the app's `useId` ids include it) */
 type ViewIsland = { app: string; props: AnyProps; id?: string }
 
-/** One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took */
-type ViewRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number }
+/**
+ * One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took, and
+ * for an app whose renders a build keeps, why a kept one would not stand for it (`varies`)
+ */
+type ViewRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number; varies?: string }
+
+/**
+ * An island of an app whose renders a build keeps (`ssr: { cache }`) rendered other HTML or state than an earlier page
+ * view with the same inputs: the panel's and the console's words
+ */
+export const NOT_CACHEABLE = (app: string) =>
+  `${app}: an island rendered other HTML or state than an earlier page view with the same inputs (its props, id, cargo, state, route and the request parts its ssr.cache varies on), so a kept render would show the earlier one: its render reads something else (Date.now(), Math.random(), a fetch, a header or cookie not in ssr.cache.vary)`
+
+/** How many renders per module the check of kept renders remembers */
+const REMEMBERED = 256
 
 /** The app is not running in `sail dev`, or its config has no `ssr: true` */
 export const NOT_RUNNING = (app: string) => `${app} is not running`
@@ -218,6 +247,12 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
   const timeout = options.timeout ?? RENDER_TIMEOUT
   // Lighthouse per page view, before any app's server render imports its core (each copy keeps the runtime it finds)
   installServerRuntimes()
+  /**
+   * The check of kept renders: per navigator module (a code change makes a new one), what each island's inputs
+   * rendered last, as JSON text; the apps warned about, per module
+   */
+  const remembered = new WeakMap<object, Map<string, string>>()
+  const warned = new WeakMap<object, true>()
 
   /** The beacons and routes the apps' source defines now, for the page view's Lighthouse and Helm */
   const note = async () => {
@@ -292,6 +327,8 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       base?: string
       state?: Record<string, Record<string, unknown>>
       timeout?: number
+      /** `false`: the call says `cache: false` (its renders see the whole request) */
+      cache?: boolean
     } = {},
     done?: (part: AppDone) => void,
   ): Promise<{ renders: ViewRender[]; state: PageState; prepared: Map<string, Prepared> }> => {
@@ -304,31 +341,103 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       ...(url && { url }),
       ...(base !== undefined && { base }),
     }
+    const headers = new Map<string, string>(request ? [...request.headers] : [])
+    /**
+     * What an island of an app whose renders a build keeps renders from, as the render service's key holds it (its
+     * props and id, the page's origin, with routes its path, search, base and Helm data, its cargo, its Lighthouse
+     * snapshot and the notes, the carried Pinia state, the request parts it varies on); undefined when one is not JSON
+     */
+    const keyOf = (island: ViewIsland, policy: SsrCachePolicy, routed: boolean) => {
+      const app = island.app
+      const inputs = islandInputs(scope, app)
+      let at: URL | undefined
+      try {
+        at = url ? new URL(url) : undefined
+      } catch {
+        at = undefined
+      }
+      const route = routed
+        ? [at ? `${at.pathname}${at.search}` : null, base ?? '', appRouteData(scope, app) ?? null]
+        : null
+      const carried = scope.state?.[app]
+      const cookies = varyCookies(headers.get('cookie'), policy.vary?.cookies)
+      try {
+        return JSON.stringify([
+          island.props ?? {},
+          island.id ?? null,
+          at?.origin ?? null,
+          route,
+          scope.cargo?.[app] ?? null,
+          inputs?.snapshot ?? null,
+          inputs?.notes ?? null,
+          carried && Object.hasOwn(carried, PINIA_STATE) ? carried[PINIA_STATE] : null,
+          (policy.vary?.headers ?? []).map((name) => headers.get(name) ?? null),
+          (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
+        ])
+      } catch {
+        return undefined
+      }
+    }
+    /** Whether the island's render matches what the same inputs rendered before (remembered now); the warning once */
+    const checked = (one: Prepared & { ok: true }, island: ViewIsland, made: { key: string; value: string }) => {
+      const module = one.navigator as object
+      let renders = remembered.get(module)
+      if (!renders) remembered.set(module, (renders = new Map()))
+      const before = renders.get(made.key)
+      renders.delete(made.key)
+      renders.set(made.key, made.value)
+      if (renders.size > REMEMBERED) renders.delete(renders.keys().next().value!)
+      if (before === undefined || before === made.value) return undefined
+      if (!warned.has(module)) {
+        warned.set(module, true)
+        console.warn(`[mariner] ${NOT_CACHEABLE(island.app)}`)
+      }
+      return NOT_CACHEABLE(island.app)
+    }
     /** One island, in a snapshot of its app's Lighthouse */
     const renderOne = async (one: Prepared, island: ViewIsland, index: number): Promise<ViewRender> => {
       if (!one.ok) return { ms: one.ms, error: timedOut() ?? one.error }
       const { navigator } = one
       const started = performance.now()
+      // An app whose renders a build keeps sees the request its render service gives it (with routes, its path), and
+      // what it renders is checked against what the same inputs rendered before
+      const policy = page.cache === false ? undefined : options.cachePolicy?.(island.app)
+      const routed = policy !== undefined && usesRoutes(scope, island.app)
+      const seen = policy ? narrowedRequest(url, headers, policy.vary, routed) : request
+      const key = policy && keyOf(island, policy, routed)
       try {
         const context: RenderContext = {
           signal,
           ...(island.id !== undefined && { id: island.id }),
-          ...(request && { request }),
+          ...(seen && { request: seen }),
         }
         const info = { index, app: island.app, ...(island.id !== undefined && { id: island.id }) }
         // A redirect (a navigation while it rendered) leaves the island to the browser
-        const { result, redirect } = await within(
+        const { result, redirect, made } = await within(
           signal,
           renderIsland(scope, info, async () => {
             const before = renderRedirect(island.app)
             if (before) return { redirect: before }
             const result = await navigator.render!(island.props, context)
-            return { result, redirect: renderRedirect(island.app) }
+            const redirect = renderRedirect(island.app)
+            // What it gave, for the check of kept renders (none when it read a route its key holds none of: the
+            // render service never keeps it)
+            let made: { key: string; value: string } | undefined
+            if (key && !redirect && (routed || !usesRoutes(scope, island.app))) {
+              try {
+                const given = [result.html, result.head ?? null, islandState() ?? null]
+                made = { key, value: JSON.stringify([...given, islandPinias(scope, island.app, index) ?? null]) }
+              } catch {
+                made = undefined
+              }
+            }
+            return { result, redirect, made }
           }),
         )
         const ms = Math.round(performance.now() - started)
         if (redirect) return { error: REDIRECTED(redirect), redirect, ms }
-        return { html: result!.html, head: result!.head, ms }
+        const varies = made && checked(one, island, made)
+        return { html: result!.html, head: result!.head, ms, ...(varies && { varies }) }
       } catch (error) {
         return { ms: Math.round(performance.now() - started), error: timedOut() ?? describe(error) }
       }
@@ -562,6 +671,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         ...(input.base !== undefined && { base: input.base }),
         ...(previous?.state && { state: previous.state }),
         timeout: ms,
+        ...(input.cache === false && { cache: false }),
       },
       partOf,
     )

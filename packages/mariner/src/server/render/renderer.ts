@@ -1,3 +1,4 @@
+import type { RenderCacheOptions, RenderCacheStats } from './cache'
 import { createCargoCache, type CargoLoader } from '../serve/cargo-cache'
 import type { MarinerFiles } from '../serve/files'
 import { onDisk } from '../serve/on-disk'
@@ -50,6 +51,11 @@ export type MarinerRendererOptions = {
   timeout?: number
   /** Each cargo run (an app, its data, how long it took, its error) */
   onCargoRun?: (app: string, run: ServiceCargoRun) => void
+  /**
+   * The cache of islands' renders, for the apps whose release keeps them (`ssr: { cache }`): `false` none, else its size
+   * in bytes (`{ maxSize }`, default 64 MiB)
+   */
+  cache?: RenderCacheOptions
 }
 
 export type MarinerRenderer = {
@@ -72,7 +78,9 @@ export type MarinerRenderer = {
     input: RenderIslandsInput,
     options?: RenderStreamOptions,
   ) => AsyncIterableIterator<RenderStreamPart>
-  /** Forgets the server modules it imported */
+  /** The render cache's counts: renders replayed (`hits`) and made to be kept (`misses`), entries, bytes; none without */
+  cacheStats: () => RenderCacheStats | undefined
+  /** Forgets the server modules it imported and the renders it kept */
   close: () => void
 }
 
@@ -116,10 +124,12 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
     ...(options.overrideSecret !== undefined && { overrideSecret: options.overrideSecret }),
     ...(options.timeout !== undefined && { timeout: options.timeout }),
     ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
+    ...(options.cache !== undefined && { cache: options.cache }),
   })
   return {
     renderIslands: service.renderIslands,
     renderIslandsStream: service.renderIslandsStream,
+    cacheStats: service.cacheStats,
     close: service.close,
   }
 }
