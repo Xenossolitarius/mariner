@@ -51,7 +51,7 @@ pnpm check:full            # check + integration tests + E2E tests
 pnpm lint                  # oxlint (type-aware) across entire project
 pnpm format                # oxfmt (format:check to verify only)
 pnpm typecheck             # TypeScript 7 check of mariner-fe and every playground app (Golar for Vue apps)
-pnpm test                  # Unit tests (fast, 2335 tests)
+pnpm test                  # Unit tests (fast, 2344 tests)
 pnpm test:coverage         # Unit tests with V8 coverage
 pnpm test:integration      # Build integration tests (needs `pnpm build` first)
 pnpm test:e2e              # Playwright E2E tests (342 tests, 26 projects; auto-starts servers; Chromium only; needs `pnpm build` and both playground builds)
@@ -64,6 +64,7 @@ pnpm bench:update          # The full set, then the baseline merged per scenario
 pnpm bench --profile mariner.proxy-any-order.light.w1  # One scenario's CPU window profiled in every server process: its hot spots by self, owned and total time, its allocations (bench/results/profiles/)
 pnpm bench:ab save         # Before a change: keep the built package to compare with (bench/results/ab/before/)
 pnpm bench:ab [ids] [--label <name>] [--profile]  # After it: before against after in alternating CPU windows, the change with a 95% interval (default: the optimization set, ~11 min; --label keeps it in bench/history/)
+pnpm bench:results         # The baseline as markdown: packages/mariner/bench/RESULTS.md (bench:update writes it with the baseline; every run writes results/latest.md)
 pnpm client:index          # Serve static test client
 pnpm client:build          # Serve built playground on port 3000
 pnpm client:harbor         # Serve Harbor's host page on port 8081 (with pnpm dev)

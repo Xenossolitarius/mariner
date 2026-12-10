@@ -138,7 +138,8 @@
     "bench": "tsx bench/run.ts",
     "bench:capacity": "tsx bench/run.ts --full",
     "bench:update": "tsx bench/run.ts --full --update",
-    "bench:ab": "tsx bench/ab.ts"
+    "bench:ab": "tsx bench/ab.ts",
+    "bench:results": "tsx bench/results.ts"
   },
   "dependencies": {
     "ajv": "^8.20.0",

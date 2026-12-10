@@ -4,6 +4,8 @@ Every server-rendering mode measured with the built package and CLI, and compare
 
 The bench is a list of **scenarios**: one mode, one page, one worker count or PHP setup each, each done within **2 minutes**. k6 sends all the HTTP load.
 
+The numbers themselves: [RESULTS.md](RESULTS.md), the committed baseline as tables.
+
 ```bash
 pnpm --filter mariner-fe build              # the bench measures the built package and CLI
 pnpm bench                                  # the fast check, about 3 min (exit 1 on a regression)
@@ -12,6 +14,7 @@ pnpm bench 'mariner.*.light.w1' laravel.front-buffered
 pnpm bench --list                           # what a run would have, with estimated times (--full, ids)
 pnpm bench:capacity                         # the full set (about 2 h); --quick: 1 and 4 workers, short (about 40 min)
 pnpm bench:update                           # the full set, then the baseline written (ids: those scenarios only)
+pnpm bench:results                          # the baseline as markdown: RESULTS.md (a file: its tables)
 pnpm bench --profile mariner.proxy-any-order.light.w1   # one scenario's hot spots, see Profiling
 pnpm bench:ab save                          # before a change: keep the build to compare with
 pnpm bench:ab --label <name>                # after it (built): before against after, see A/B
@@ -27,7 +30,7 @@ Flags:
 - `--no-fail`: report regressions without exit 1. `--clean`: build the workspace again. `--force`: `--update` writes the baseline even with contaminated, failed or timed-out scenarios (their metrics left as they were for the last two).
 - `--profile <id>`, `--profile-interval <µs>`: see [Profiling](#profiling).
 
-The run writes `bench/results/latest.json` (in the baseline's format, with each scenario's status and time, the verify's checks and the knees) and `bench/results/known.json` (the last knee each scenario found: the next ramp's guide). Both are gitignored.
+The run writes `bench/results/latest.json` (in the baseline's format, with each scenario's status and time, the verify's checks and the knees), the same as markdown in `bench/results/latest.md` (see [Results as markdown](#results-as-markdown)), and `bench/results/known.json` (the last knee each scenario found: the next ramp's guide). All three are gitignored.
 
 **One run at a time.** Every run holds the bench's lock: the directory `$TMPDIR/mariner-bench.lock`, made with `mkdir` (atomic), with the run's pid in it (`lib/lock.ts`). A second run prints one line and waits; a lock whose pid is gone (or that never got one in 10 s) is taken over; the run removes it when it exits, on Ctrl+C and SIGTERM too. A load you run by hand should hold it as well (`acquireBenchLock()` from a script): two loads on one machine measure nothing.
 
@@ -154,7 +157,7 @@ What a view costs in CPU is what ranks the modes and what catches a slower code 
 
 **Read it at one rate only.** A view costs more when the server idles between views (timers, the event loop waking, GC with nothing to amortize it over): the same mode reads more ms per view at 15 views/s than at 400. So every mode compared on a page is read at that page's one rate, and a number from another rate is not comparable: each reading records its rate, and the comparison leaves out one whose baseline was read at another (`not compared`). The knee never gives CPU numbers.
 
-The run ends with a table per page: each mode's CPU per view (Mariner + the site), Mariner's instructions per view, its p50 at the fixed rate and its knee at 1 and 4 workers; then Laravel's setups the same way (PHP + nginx + Mariner).
+The run ends with a table per page: each mode's CPU per view (Mariner + the site), Mariner's instructions per view, its p50 at the fixed rate and its knee at 1 and 4 workers (2 and 8 too when the run had them); then Laravel's setups the same way (PHP + nginx + Mariner). [RESULTS.md](RESULTS.md) has the baseline's.
 
 ## The knee
 
@@ -326,6 +329,20 @@ What it needs:
 - a quiet, plugged-in machine: no dev servers, emulators, builds or test runs; as few browser tabs as you can; `caffeinate -i` on a Mac; at least a few GB of memory available, no heavy swapping;
 - the TCP limits it should be compared under (the defaults, or the raised ones above: say which in the commit).
 
+It writes [RESULTS.md](RESULTS.md) with the baseline: commit both.
+
+## Results as markdown
+
+[RESULTS.md](RESULTS.md) is `baseline.json` as tables (`lib/results-md.ts`), in this order:
+
+- the lead tables a run ends with, a section each: each mode of each page at one process (CPU ms per view by party and in all, Mariner's instructions per view, the p50 at the page's fixed rate, a streamed page's first byte instead) with its knee by worker count; then Laravel's setups;
+- every load scenario a row, by family (Mariner's server, Nitro, Laravel): its rate, its CPU window's readings (CPU per party, instructions, RSS, p50 and p99, first byte, connections per view, the bytes of a view) and its knee with the window before it;
+- every other metric by family (sizes, in-process, startup, head-of-line blocking, the browser, `sail dev`, the ratios), with whether it is gated;
+- what the baseline still holds of the suites before the scenarios (the next `bench:update` drops it);
+- the last update's notes: failed, skipped and contaminated scenarios, the verify's checks.
+
+Marks: `≥` a knee the ramp did not reach (a lower bound), `≤` one below the ramp's start, `†` a streamed page's first byte, `!` a scenario that ran beside other work, `·` not measured. `bench:update` writes it with the baseline, every run writes its own results the same way into `results/latest.md` (with its links), and `pnpm bench:results <file> [--out <file>|-]` writes any bench file's. A test (`lib/results-md.test.ts`) fails when RESULTS.md is not what `pnpm bench:results` writes from `baseline.json`: after changing either, or the tables, run it again.
+
 ## Noise
 
 To check that the bench catches a slowdown, hold every answer of the site: `BENCH_SITE_DELAY_MS=2 pnpm bench 'mariner.proxy-*.light.w1'` raises every proxied view's time by 2 ms (their fixed-rate p50s regress). Or add CPU to every request of the servers under test (`sail serve` and the Nitro servers, not the site): `BENCH_SERVER_SPIN_MS=1 pnpm bench` (a busy wait of 1 ms per request, `servers/slowdown.mjs`, preloaded with `NODE_OPTIONS`) raises every view's CPU by about 1 ms per request in it and fails the verify.
@@ -334,7 +351,7 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
 
 ## Files
 
-- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files). `ab.ts`: `bench:ab` (save, the pairs, the record).
+- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files). `ab.ts`: `bench:ab` (save, the pairs, the record). `results.ts`: `bench:results`.
 - `scenarios/`: `index.ts` (every scenario in the full set's order, the fast check, the patterns), one module per family: `sizes.ts`, `in-process.ts`, `startup.ts`, `mariner.ts` (the modes and head-of-line blocking), `browser.ts`, `nitro.ts`, `dev.ts`, `laravel.ts`.
 - `k6/views.js`: the one k6 script.
 - `lib/`:
@@ -352,6 +369,6 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
   - `ab.ts` (+ test): `bench:ab`'s order, its statistics over the pairs, the history's lines;
   - `load.ts`: one request, its whole answer (checks and probes);
   - `pages.mjs`: the site's pages and the scanner's;
-  - `ratios.ts`, `compare.ts` (+ test), `report.ts` (the comparison, the lead tables), `stats.ts`.
+  - `ratios.ts`, `compare.ts` (+ test), `report.ts` (the comparison, the lead tables), `results-md.ts` (+ test): a bench file as markdown, `stats.ts`.
 - `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/connections.mjs`: the connection counter; `servers/php/`: nginx's and PHP-FPM's config templates.
-- `baseline.json`: the committed numbers. `history/`: the labeled A/Bs (committed with their changes). `results/`: each run's, the A/B's copy and profiles (gitignored).
+- `baseline.json`: the committed numbers; `RESULTS.md`: the same as tables. `history/`: the labeled A/Bs (committed with their changes). `results/`: each run's, the A/B's copy and profiles (gitignored).

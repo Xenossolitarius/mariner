@@ -24,7 +24,20 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { compare, contaminatedCell, mergeBaseline, type BenchFile, type Check, type Metric } from './lib/compare'
-import { BASELINE_FILE, CHECK, FULL, KNOWN_FILE, PKG_DIR, PORTS, QUICK, RESULTS_FILE, WORKSPACE } from './lib/config'
+import {
+  BASELINE_FILE,
+  CHECK,
+  FULL,
+  KNOWN_FILE,
+  PKG_DIR,
+  PORTS,
+  QUICK,
+  README_FILE,
+  RESULTS_FILE,
+  RESULTS_LATEST_MARKDOWN,
+  RESULTS_MARKDOWN,
+  WORKSPACE,
+} from './lib/config'
 import { foreignLine } from './lib/cpu'
 import { BACKGROUND_SAMPLE, createForeignGuard, FOREIGN_MARGIN, sampleForeign } from './lib/foreign'
 import { k6Missing, k6Version } from './lib/k6'
@@ -34,6 +47,7 @@ import { PHP_PORTS } from './lib/php-stack'
 import { ensureFree, listening, stopAll } from './lib/processes'
 import { ratios } from './lib/ratios'
 import { formatValue, printComparison, printLeadTables } from './lib/report'
+import { writeResultsMarkdown } from './lib/results-md'
 import {
   createServerPool,
   duration,
@@ -44,7 +58,16 @@ import {
   type ScenarioContext,
 } from './lib/scenario'
 import { prepareWorkspace } from './lib/workspace'
-import { byPatterns, fastCheck, fullSet, knownMetric, MARINER_LOAD, scenarioOf, type Planned } from './scenarios'
+import {
+  byPatterns,
+  fastCheck,
+  fullSet,
+  knownMetric,
+  MARINER_LOAD,
+  scenarioOf,
+  SCENARIOS,
+  type Planned,
+} from './scenarios'
 import { laravelRate } from './scenarios/laravel'
 import { FIXED_RATE } from './scenarios/mariner'
 
@@ -347,6 +370,14 @@ const main = async () => {
   if (Object.keys(contaminated).length) result.contaminated = contaminated
   fs.mkdirSync(path.dirname(RESULTS_FILE), { recursive: true })
   fs.writeFileSync(RESULTS_FILE, `${JSON.stringify(result, null, 2)}\n`)
+  const scenarioIds = SCENARIOS.map((scenario) => scenario.id)
+  writeResultsMarkdown(result, {
+    from: RESULTS_FILE,
+    to: RESULTS_LATEST_MARKDOWN,
+    readme: README_FILE,
+    baseline: false,
+    scenarios: scenarioIds,
+  })
 
   const comparison = compare(baseline, result)
   printComparison(comparison, log, scenarioOf)
@@ -391,7 +422,10 @@ const main = async () => {
         .map(([id, why]) => `${id} (${why})`)
         .join(', ')}`,
     )
-  log(`Results: ${path.relative(process.cwd(), RESULTS_FILE)} · ${duration((performance.now() - started) / 1000)}`)
+  log(
+    `Results: ${path.relative(process.cwd(), RESULTS_FILE)} (as markdown: ` +
+      `${path.relative(process.cwd(), RESULTS_LATEST_MARKDOWN)}) · ${duration((performance.now() - started) / 1000)}`,
+  )
 
   const stillListening = (await Promise.all(ports.map(async (port) => ((await listening(port)) ? port : null)))).filter(
     (port) => port !== null,
@@ -416,11 +450,19 @@ const main = async () => {
       return 1
     }
     const ran = runs.filter(([, run]) => run.status === 'ok').map(([id]) => id)
-    fs.writeFileSync(
-      BASELINE_FILE,
-      `${JSON.stringify(mergeBaseline(baseline, result, { ran, known: knownMetric, ratios }), null, 2)}\n`,
+    const merged = mergeBaseline(baseline, result, { ran, known: knownMetric, ratios })
+    fs.writeFileSync(BASELINE_FILE, `${JSON.stringify(merged, null, 2)}\n`)
+    writeResultsMarkdown(merged, {
+      from: BASELINE_FILE,
+      to: RESULTS_MARKDOWN,
+      readme: README_FILE,
+      baseline: true,
+      scenarios: scenarioIds,
+    })
+    log(
+      `Baseline written: ${path.relative(process.cwd(), BASELINE_FILE)} (${ran.length} scenarios), with ` +
+        `${path.relative(process.cwd(), RESULTS_MARKDOWN)}`,
     )
-    log(`Baseline written: ${path.relative(process.cwd(), BASELINE_FILE)} (${ran.length} scenarios)`)
     return 0
   }
   const failedChecks = checks.filter((check) => !check.pass && !contaminatedCell(contaminated, check.id))

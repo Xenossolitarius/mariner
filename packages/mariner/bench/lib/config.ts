@@ -8,6 +8,10 @@ export const CLI = path.join(PKG_DIR, 'bin/index.mjs')
 export const BENCH_DIR = path.join(PKG_DIR, 'bench')
 export const BASELINE_FILE = path.join(BENCH_DIR, 'baseline.json')
 export const RESULTS_FILE = path.join(BENCH_DIR, 'results/latest.json')
+/** The baseline as markdown (`pnpm bench:results`, written by `bench:update` with the baseline) and the last run's */
+export const RESULTS_MARKDOWN = path.join(BENCH_DIR, 'RESULTS.md')
+export const RESULTS_LATEST_MARKDOWN = path.join(BENCH_DIR, 'results/latest.md')
+export const README_FILE = path.join(BENCH_DIR, 'README.md')
 /** `bench:ab`'s dir: the saved build it compares with (`before/`), its last result, its profiles */
 export const AB_DIR = path.join(BENCH_DIR, 'results/ab')
 /** `bench:ab save`'s copy of the package's `bin/`, `dist/` and `package.json` (its own scope for `mariner-fe/…`) */
