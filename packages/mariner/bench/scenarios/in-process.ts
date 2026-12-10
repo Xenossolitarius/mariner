@@ -41,11 +41,12 @@ const measure = async (
   return { p50: median(p50s), p95: median(p95s) }
 }
 
-const scan = (page: string) => {
+/** A page's bytes read as the proxy reads them, in chunks as they would arrive */
+const scan = (page: Uint8Array) => {
   const scanner = createHtmlScanner()
   const reader = createPageReader()
   for (let at = 0; at < page.length; at += CHUNK)
-    for (const token of scanner.write(page.slice(at, at + CHUNK))) reader.read(token)
+    for (const token of scanner.write(page.subarray(at, at + CHUNK))) reader.read(token)
   for (const token of scanner.end()) reader.read(token)
   return reader.islands.length
 }
@@ -76,7 +77,7 @@ export const inProcess: Scenario = {
       ['50k', 50 * 1024],
       ['500k', 500 * 1024],
     ] as const) {
-      const page = scannerPage(size)
+      const page = new TextEncoder().encode(scannerPage(size))
       const found = scan(page)
       if (found < 3) throw new Error(`the scanner found ${found} islands in the ${name} page`)
       const { p50 } = await measure(context, () => scan(page))

@@ -3,7 +3,8 @@ import { describeError, headTemplate, SWAP_MARKER } from '../render/page'
 import type { RenderService } from '../render/service'
 import { newSeed, pageSeedCookie, parseCookies, SEED_COOKIE } from '../releases/choice'
 import { bytesResponse } from '../serve/bytes-response'
-import { attributeOf, createHtmlScanner, type HtmlStartTag } from './html'
+import { createPageBytes, joinedBytes } from './bytes'
+import { attributeOf, createHtmlScanner, type HtmlStartTag, mentionsTag, tagAttribute } from './html'
 import { BASE_HEADER, isPageBase, PROXY_HEADER, type ProxyMode, type ProxySettings, STREAM_HEADER } from './options'
 import {
   applyEdits,
@@ -13,7 +14,7 @@ import {
   islandInput,
   type PageIsland,
   removeSsr,
-  scriptMarkup,
+  replaceContent,
   setAttributes,
 } from './page'
 
@@ -22,7 +23,9 @@ import {
 // buffered (the page read whole, one call), streamed in order (each island held until its app rendered it) or in any
 // order (the islands waiting with their fallback, each app's result before `</body>` as it ends). Anything else passes
 // through as it came. A failure leaves the page as the origin sent it (the islands that could not render
-// without `ssr`: they mount in the browser). No imports of Node: Workers run it too
+// without `ssr`: they mount in the browser). A page is read and edited as bytes (`html.ts`, `bytes.ts`): what the site
+// sent goes out byte for byte, only the islands' HTML and the head parts encoded in. No imports of Node: Workers run
+// it too
 
 /** What renders the proxy's pages: the render service (`sail serve`, Nitro), or `sail dev`'s renderer */
 export type ProxyRenderer = Pick<RenderService, 'renderIslands' | 'renderIslandsStream'>
@@ -118,7 +121,10 @@ const clientHeaders = (response: Response) => {
   return headers
 }
 
-/** A page the proxy reads: a 200 HTML answer to a GET, in UTF-8 (or no charset said) */
+/**
+ * A page the proxy reads: a 200 HTML answer to a GET, in UTF-8 (or no charset said: its bytes go out as they came, the
+ * HTML written in is UTF-8)
+ */
 const isPage = (request: Request, response: Response) => {
   if (request.method !== 'GET' || response.status !== 200 || !response.body) return false
   const type = (response.headers.get('content-type') ?? '').toLowerCase()
@@ -192,7 +198,9 @@ const secureRequest = (request: Request, url: URL) =>
 
 /** An island the proxy renders: `ssr`, not one a backend rendered (`data-mariner-rendered`) or streams (`stream`) */
 const rendersHere = (tag: HtmlStartTag) =>
-  tag.attributes.has('ssr') && !tag.attributes.has('data-mariner-rendered') && !tag.attributes.has('stream')
+  tagAttribute(tag, 'ssr') !== undefined &&
+  tagAttribute(tag, 'data-mariner-rendered') === undefined &&
+  tagAttribute(tag, 'stream') === undefined
 
 /**
  * The page's embedded cargo of the apps it renders, as the call takes it: `cargo` (each app's value, its script's JSON)
@@ -213,8 +221,6 @@ const pageCargo = (scripts: ReadonlyMap<string, string>, apps: Iterable<string>)
   return embedded.length ? { cargo, embedded } : {}
 }
 
-const textDecoder = () => new TextDecoder('utf-8', { ignoreBOM: true })
-
 /** A body read up to `limit` bytes: its chunks, and the rest of the stream when it is longer */
 const readUpTo = async (body: ReadableStream<Uint8Array>, limit: number) => {
   const reader = body.getReader()
@@ -230,6 +236,7 @@ const readUpTo = async (body: ReadableStream<Uint8Array>, limit: number) => {
 }
 
 const joined = (chunks: Uint8Array[], size: number) => {
+  if (chunks.length === 1) return chunks[0]!
   const bytes = new Uint8Array(size)
   let at = 0
   for (const chunk of chunks) {
@@ -274,13 +281,11 @@ export const createProxy = (context: ProxyContext) => {
     const bytes = joined(chunks, size)
     const asItCame = () => bytesResponse(bytes, { ...status, headers })
     let page: ReturnType<typeof createPageReader>
-    let text: string
     try {
-      text = textDecoder().decode(bytes)
-      if (!/<mariner-island/i.test(text)) return asItCame()
+      if (!mentionsTag(bytes, 'mariner-island')) return asItCame()
       page = createPageReader()
       const scanner = createHtmlScanner()
-      for (const token of [...scanner.write(text), ...scanner.end()]) page.read(token)
+      for (const token of [...scanner.write(bytes), ...scanner.end()]) page.read(token)
     } catch (error) {
       console.error(`[mariner] proxy ${url.pathname}: the page could not be read, sent as it came:`, error)
       return asItCame()
@@ -299,7 +304,7 @@ export const createProxy = (context: ProxyContext) => {
       } catch (error) {
         const app = attributeOf(island.tag, 'name')?.trim()
         failed.push(`${app || 'an island'} (${describeError(error)})`)
-        removeSsr(edits, island.tag, text)
+        removeSsr(edits, island.tag, bytes)
       }
     }
     const changed = (head?: string) => {
@@ -309,7 +314,7 @@ export const createProxy = (context: ProxyContext) => {
       }
       headers.delete('content-length')
       headers.delete('etag')
-      return bytesResponse(applyEdits(text, edits), { ...status, headers })
+      return bytesResponse(applyEdits(bytes, edits), { ...status, headers })
     }
     if (sent.length === 0) {
       report(url.pathname, failed)
@@ -336,7 +341,7 @@ export const createProxy = (context: ProxyContext) => {
     } catch (error) {
       // The call failed (never for what an app does): every island mounts in the browser
       report(url.pathname, [`every island (${describeError(error)})`])
-      for (const island of sent) removeSsr(edits, island.tag, text)
+      for (const island of sent) removeSsr(edits, island.tag, bytes)
       return changed()
     }
     sent.forEach((island, i) => {
@@ -344,10 +349,8 @@ export const createProxy = (context: ProxyContext) => {
       const attributes = { ...answer?.attributes }
       // Nothing to hydrate: the app mounts over the fallback
       if (answer?.html === undefined) delete attributes.ssr
-      setAttributes(edits, island.tag, attributes, text)
-      if (answer?.html !== undefined) {
-        edits.push({ start: island.tag.end, end: island.contentEnd, text: scriptMarkup(island, text) + answer.html })
-      }
+      setAttributes(edits, island.tag, attributes, bytes)
+      if (answer?.html !== undefined) replaceContent(edits, island, answer.html)
       if (answer?.error !== undefined && answer.redirect === undefined) failed.push(`${answer.app}: ${answer.error}`)
     })
     report(url.pathname, failed)
@@ -398,7 +401,6 @@ export const createProxy = (context: ProxyContext) => {
     if (request.signal.aborted) stop()
     else request.signal.addEventListener('abort', stop, { once: true })
     const source = response.body!.getReader()
-    const encoder = new TextEncoder()
     /** Nothing more goes out: the body ended, failed, or its reader went away (`cancel`: the visitor left) */
     let closed = false
 
@@ -406,24 +408,25 @@ export const createProxy = (context: ProxyContext) => {
     type Held = {
       tag: HtmlStartTag
       island?: PageIsland
+      /** Its bytes as the page has them, from its tag's `<` to after its end tag */
+      bytes?: Uint8Array
       app?: string
       props?: Record<string, unknown>
       id?: string
       /** Its id is the proxy's (`mariner-{n}`): the tag gets it */
       assigned?: boolean
-      /** Written as this (its result in place, or the page's text); undefined while it waits */
-      markup?: string
+      /** Written as this (its result in place, or the page's bytes); undefined while it waits */
+      markup?: Uint8Array
       /** Any order: its `stream` island, written once its app's early head came */
-      streamed?: string
+      streamed?: Uint8Array
     }
 
     const body = new ReadableStream<Uint8Array>({
       start: (output) => {
-        const decoder = textDecoder()
         const scanner = createHtmlScanner()
         const reader = createPageReader()
-        /** The page's text from `written` on: what is not sent yet */
-        let text = ''
+        /** The page's bytes from `written` on: what is not sent yet */
+        const page = createPageBytes()
         let written = 0
         const queue: Held[] = []
         const used = new Set<string>()
@@ -445,12 +448,25 @@ export const createProxy = (context: ProxyContext) => {
         let holdAt: number | undefined
         /** Any order: the origin's body ended (the results go out at `holdAt`, else at the end) */
         let ended = false
+        /** What goes out next, as one chunk (`send`) */
+        const parts: (Uint8Array | string)[] = []
 
-        const send = (part: string) => {
-          if (part && !closed) output.enqueue(encoder.encode(part))
+        const out = (part: Uint8Array | string) => {
+          if (part.length > 0) parts.push(part)
+        }
+        /** The parts so far as one chunk (the page's own bytes as they came when they are all of it) */
+        const send = () => {
+          if (parts.length > 0 && !closed) output.enqueue(joinedBytes(parts))
+          parts.length = 0
+        }
+        /** The page's bytes up to `until` out, as they came */
+        const pass = (until: number) => {
+          for (const part of page.range(written, until)) out(part)
+          written = until
+          page.drop(written)
         }
         /**
-         * The text up to the first island still waiting (all that is read when none; in any order, never past the
+         * The page up to the first island still waiting (all that is read when none; in any order, never past the
          * held `</body>`), and each island ready; in any order, once the page ended and every island is out, the
          * early heads left and the results
          */
@@ -460,33 +476,32 @@ export const createProxy = (context: ProxyContext) => {
             const first = queue[0]
             let until = first ? first.tag.start : scanner.safe
             if (holdAt !== undefined && holdAt < until) until = holdAt
-            if (until > written) {
-              send(text.slice(0, until - written))
-              text = text.slice(until - written)
-              written = until
-            }
+            if (until > written) pass(until)
             if (!first || first.markup === undefined) break
-            send(heads + first.markup)
+            out(heads)
             heads = ''
-            const end = first.island!.end
-            text = text.slice(end - written)
-            written = end
+            out(first.markup)
+            written = first.island!.end
+            page.drop(written)
             queue.shift()
           }
-          if (queue.length > 0) return
-          if (ended) {
-            send(heads + results.join(''))
+          if (queue.length === 0 && ended) {
+            out(heads)
             heads = ''
+            for (const result of results) out(result)
             results.length = 0
           }
-          idle?.()
+          send()
+          if (queue.length === 0) idle?.()
         }
 
         /** An island written as the page has it, without `ssr` (no call, or none that answered it) */
         const fallback = (held: Held, marker: boolean) => {
+          const island = held.island!
           const edits: Edit[] = []
-          removeSsr(edits, held.tag, text, written)
-          held.markup = applyEdits(text, edits, held.tag.start, held.island!.end, written) + (marker ? SWAP_MARKER : '')
+          removeSsr(edits, held.tag, held.bytes!, held.tag.start)
+          if (marker) edits.push({ start: island.end, end: island.end, text: SWAP_MARKER })
+          held.markup = applyEdits(held.bytes!, edits, held.tag.start, island.end, held.tag.start)
         }
 
         /** In order: an island with its app's part, the part's head before the part's first island, its result in place */
@@ -496,18 +511,13 @@ export const createProxy = (context: ProxyContext) => {
           const attributes: Record<string, string> = { ...(held.assigned && { id: held.id! }), ...result?.attributes }
           if (result?.html === undefined) delete attributes.ssr
           const edits: Edit[] = []
-          setAttributes(edits, held.tag, attributes, text, written)
-          if (result?.html !== undefined) {
-            edits.push({
-              start: held.tag.end,
-              end: island.contentEnd,
-              text: scriptMarkup(island, text, written) + result.html,
-            })
+          if (first && part.head) {
+            edits.push({ start: held.tag.start, end: held.tag.start, text: headTemplate(part.app, part.head) })
           }
-          held.markup =
-            (first && part.head ? headTemplate(part.app, part.head) : '') +
-            applyEdits(text, edits, held.tag.start, island.end, written) +
-            SWAP_MARKER
+          setAttributes(edits, held.tag, attributes, held.bytes!, held.tag.start)
+          if (result?.html !== undefined) replaceContent(edits, island, result.html)
+          edits.push({ start: island.end, end: island.end, text: SWAP_MARKER })
+          held.markup = applyEdits(held.bytes!, edits, held.tag.start, island.end, held.tag.start)
         }
 
         /** Any order: the app's early head came (or its call ended without one): its islands read so far go out */
@@ -544,7 +554,10 @@ export const createProxy = (context: ProxyContext) => {
                 } else if (part.head) {
                   // Its stylesheets and module, where the page is: before the first island still waiting
                   flush()
-                  if (!broken) send(part.head)
+                  if (!broken) {
+                    out(part.head)
+                    send()
+                  }
                 }
               } else if (part.type === 'app') {
                 got = true
@@ -586,6 +599,7 @@ export const createProxy = (context: ProxyContext) => {
         /** An `ssr` island read whole: sent to its app's call, or written as the page has it */
         const closedIsland = (held: Held, island: PageIsland) => {
           held.island = island
+          held.bytes = page.slice(held.tag.start, island.end)
           let input: ReturnType<typeof islandInput>
           try {
             input = islandInput(island)
@@ -609,12 +623,12 @@ export const createProxy = (context: ProxyContext) => {
           used.add(held.id)
           if (anyOrder) {
             // `ssr` becomes `stream`: the island waits for its result, showing its fallback
-            const ssr = held.tag.attributes.get('ssr')!
+            const ssr = tagAttribute(held.tag, 'ssr')!
             const edits: Edit[] = [{ start: ssr.start, end: ssr.end, text: 'stream' }]
             if (held.assigned) {
               edits.push({ start: held.tag.close, end: held.tag.close, text: ` ${attributeText('id', held.id)}` })
             }
-            held.streamed = applyEdits(text, edits, held.tag.start, island.end, written)
+            held.streamed = applyEdits(held.bytes, edits, held.tag.start, island.end, held.tag.start)
             if (started.has(input.app)) held.markup = held.streamed
           }
           const one = calls.get(input.app) ?? { running: false, waiting: [] }
@@ -623,11 +637,11 @@ export const createProxy = (context: ProxyContext) => {
           if (!one.running) start(input.app)
         }
 
-        const read = (chunk: string, final: boolean) => {
-          text += chunk
-          if (broken) return
+        /** The page's next bytes (none: it ended) read: its islands queued, sent to their calls, the page flushed */
+        const read = (chunk: Uint8Array | null) => {
+          if (chunk) page.push(chunk)
           try {
-            const tokens = final ? [...scanner.write(chunk), ...scanner.end()] : scanner.write(chunk)
+            const tokens = chunk ? scanner.write(chunk) : scanner.end()
             for (const token of tokens) {
               const event = reader.read(token)
               if (event?.opened && rendersHere(event.opened)) {
@@ -641,8 +655,8 @@ export const createProxy = (context: ProxyContext) => {
                 if (held) closedIsland(held, event.closed)
               }
             }
-            // An island the page never closed is no island: its text goes out as it came
-            if (final) {
+            // An island the page never closed is no island: its bytes go out as they came
+            if (!chunk) {
               const open = queue.findIndex((one) => !one.island)
               if (open >= 0) queue.splice(open)
             }
@@ -655,8 +669,8 @@ export const createProxy = (context: ProxyContext) => {
             )
             broken = true
             controller.abort(error)
-            send(text)
-            text = ''
+            pass(page.received)
+            send()
           }
         }
 
@@ -665,14 +679,13 @@ export const createProxy = (context: ProxyContext) => {
             for (;;) {
               const { done, value } = await source.read()
               if (done) break
-              const chunk = decoder.decode(value, { stream: true })
-              if (broken) send(chunk)
-              else read(chunk, false)
+              if (broken) {
+                out(value)
+                send()
+              } else read(value)
             }
-            const last = decoder.decode()
-            if (broken) send(last)
-            else {
-              read(last, true)
+            if (!broken) {
+              read(null)
               // Every island written
               if (queue.length > 0) await new Promise<void>((resolve) => (idle = resolve))
               if (anyOrder) {
@@ -683,8 +696,10 @@ export const createProxy = (context: ProxyContext) => {
                   await new Promise<void>((resolve) => (callsDone = resolve))
                 }
                 flush()
-                if (!broken) send(text)
-                text = ''
+                if (!broken) {
+                  pass(page.received)
+                  send()
+                }
               } else flush()
             }
             // A visitor who left (closed by `cancel`) took no island to the browser: nothing to report

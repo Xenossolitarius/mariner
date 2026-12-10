@@ -552,6 +552,46 @@ describe('the proxy: pages streamed in any order', () => {
   })
 })
 
+describe('the proxy: a page whose bytes are no UTF-8', () => {
+  // windows-1252, said only by its meta tag (no charset in its Content-Type): é is 0xE9, à 0xE0. The page's bytes go
+  // out as they came; the HTML written in is UTF-8 (Zoë's ë: C3 AB, read as windows-1252 Ã«)
+  const page = Uint8Array.from(
+    `<html><head><meta charset="windows-1252"><title>Caf\xe9</title></head><body><p>\xe9t\xe9</p>` +
+      `<mariner-island ssr name="shop" props='{"name":"Zo\\u00eb"}' id="one"><p>\xe0 venir</p></mariner-island>` +
+      `<p>fin \xe9</p></body></html>`,
+    (char) => char.charCodeAt(0),
+  )
+  /** The page cut every 5 bytes */
+  const chunks = () =>
+    new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        for (let at = 0; at < page.length; at += 5) controller.enqueue(page.slice(at, at + 5))
+        controller.close()
+      },
+    })
+  const windows1252 = new TextDecoder('windows-1252')
+  const replacement = (bytes: Uint8Array) =>
+    bytes.some((byte, at) => byte === 0xef && bytes[at + 1] === 0xbf && bytes[at + 2] === 0xbd)
+
+  it.each(['buffered', 'in-order', 'any-order'])(
+    '%s: the page byte for byte, the rendered HTML in UTF-8',
+    async (mode) => {
+      const { get } = proxied(
+        () => new Response(chunks(), { headers: { 'Content-Type': 'text/html', 'Mariner-Stream': mode } }),
+      )
+      const out = new Uint8Array(await (await get('/')).arrayBuffer())
+      expect(replacement(out)).toBe(false)
+      const text = windows1252.decode(out)
+      expect(text).toContain('<title>Caf\xe9</title>')
+      expect(text).toContain('<p>\xe9t\xe9</p>')
+      expect(text).toContain('<p>fin \xe9</p>')
+      expect(text).toContain('<p class="shop">Zo\xc3\xab cargo={"from":"run"} base=- #one</p>')
+      if (mode === 'any-order') expect(text).toContain('<p>\xe0 venir</p>')
+      else expect(text).not.toContain('\xe0 venir')
+    },
+  )
+})
+
 describe('the proxy: a visitor who leaves a streamed page', () => {
   it.each(['in-order', 'any-order'])(
     '%s: the calls end, nothing more is written, nothing is thrown (the server goes on)',

@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { htmlTokens } from './html'
-import { applyEdits, createPageReader, type Edit, islandInput, removeSsr, scriptMarkup, setAttributes } from './page'
+import { attributeOf, htmlTokens, scriptText } from './html'
+import { applyEdits, createPageReader, type Edit, islandInput, removeSsr, replaceContent, setAttributes } from './page'
 
-const read = (html: string) => {
+const read = (html: string | Uint8Array) => {
   const page = createPageReader()
   for (const token of htmlTokens(html)) page.read(token)
   return page
 }
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+/** The edits applied to a page given as text, read back as text */
+const edited = (html: string, edits: Edit[]) => decoder.decode(applyEdits(encoder.encode(html), edits))
 
 const PAGE = `<html><head><title>t</title>
 <script type="application/json" data-mariner="cargo" data-app="shop">{"n":1}</script>
@@ -30,14 +35,14 @@ describe('createPageReader', () => {
   const page = read(PAGE)
 
   it("finds the islands (not inside a template, an island's own islands its content), their props script, the ids", () => {
-    expect(page.islands.map((island) => island.tag.attributes.get('name')?.value)).toEqual([
+    expect(page.islands.map((island) => attributeOf(island.tag, 'name'))).toEqual([
       ' shop ',
       'cart',
       'broken',
       undefined,
     ])
     const [shop] = page.islands
-    expect(shop!.script?.text).toBe('{"name":"child"}')
+    expect(scriptText(shop!.script!)).toBe('{"name":"child"}')
     expect(PAGE.slice(shop!.contentEnd, shop!.end)).toBe('</mariner-island>')
     expect(PAGE.slice(shop!.tag.end, shop!.contentEnd)).toContain('<p>fallback</p>')
     expect([...page.ids.keys()]).toEqual(['a', 'cart-props'])
@@ -84,33 +89,70 @@ describe('createPageReader', () => {
 
 describe('edits', () => {
   const html = '<mariner-island ssr name="a" src="old.js"><script type="application/json">{}</script>x</mariner-island>'
+  const bytes = encoder.encode(html)
   const [island] = read(html).islands
 
   it("sets the answer's attributes (in place, else before >) and drops ssr unless it is given", () => {
     const edits: Edit[] = []
-    setAttributes(edits, island!.tag, { src: '/m/a/navigator-1.js?x=1&y="2"', 'data-new': '' }, html)
-    expect(applyEdits(html, edits)).toBe(
+    setAttributes(edits, island!.tag, { src: '/m/a/navigator-1.js?x=1&y="2"', 'data-new': '' }, bytes)
+    expect(edited(html, edits)).toBe(
       '<mariner-island name="a" src="/m/a/navigator-1.js?x=1&#38;y=&#34;2&#34;" data-new><script type="application/json">{}</script>x</mariner-island>',
     )
     const kept: Edit[] = []
-    setAttributes(kept, island!.tag, { ssr: '', 'bad name': 'x', 'a"b': 'y' }, html)
-    expect(applyEdits(html, kept)).toBe(html)
+    setAttributes(kept, island!.tag, { ssr: '', 'bad name': 'x', 'a"b': 'y' }, bytes)
+    expect(edited(html, kept)).toBe(html)
   })
 
   it('replaces the content keeping the props script; applies a range of the page from an offset', () => {
-    const edits: Edit[] = [
-      { start: island!.tag.end, end: island!.contentEnd, text: scriptMarkup(island!, html) + '<p>server</p>' },
-    ]
-    removeSsr(edits, island!.tag, html)
-    const out = applyEdits(html, edits)
+    const edits: Edit[] = []
+    replaceContent(edits, island!, '<p>server</p>')
+    removeSsr(edits, island!.tag, bytes)
+    const out = edited(html, edits)
     expect(out).toBe(
       '<mariner-island name="a" src="old.js"><script type="application/json">{}</script><p>server</p></mariner-island>',
     )
-    // The same from a buffer that starts at offset 10 of a longer page
-    const page = '0123456789' + html + 'tail'
+    // Without a props script, all of the content
+    const bare = '<mariner-island ssr name="b"> <p>fallback</p> </mariner-island>'
+    const plain: Edit[] = []
+    replaceContent(plain, read(bare).islands[0]!, '<p>server</p>')
+    expect(edited(bare, plain)).toBe('<mariner-island ssr name="b"><p>server</p></mariner-island>')
+    // The same from bytes that start at offset 10 of a longer page
+    const page = encoder.encode('0123456789' + html + 'tail')
     const shifted = edits.map((edit) => ({ ...edit, start: edit.start + 10, end: edit.end + 10 }))
-    const [moved] = read(page).islands
-    expect(scriptMarkup(moved!, page.slice(10), 10)).toBe('<script type="application/json">{}</script>')
-    expect(applyEdits(page.slice(10), shifted, 10, 10 + html.length, 10)).toBe(out)
+    expect(decoder.decode(applyEdits(page.subarray(10), shifted, 10, 10 + bytes.length, 10))).toBe(out)
+  })
+
+  it('edits bytes that are no UTF-8 as they came, and writes its text as UTF-8', () => {
+    // windows-1252: é is 0xE9 in the fallback, and in a value
+    const page = Uint8Array.from([
+      ...encoder.encode('<mariner-island ssr name="a" title="caf'),
+      0xe9,
+      ...encoder.encode('"><p>'),
+      0xe9,
+      ...encoder.encode('</p></mariner-island><p>'),
+      0xe9,
+      ...encoder.encode('</p>'),
+    ])
+    const [only] = read(page).islands
+    const edits: Edit[] = []
+    setAttributes(edits, only!.tag, { src: '/a/navigator.js' }, page)
+    const out = applyEdits(page, edits)
+    // Every byte of the page as it was: the attribute written in is UTF-8, ssr gone
+    const expected = Uint8Array.from([
+      ...encoder.encode('<mariner-island name="a" title="caf'),
+      0xe9,
+      ...encoder.encode('" src="/a/navigator.js"><p>'),
+      0xe9,
+      ...encoder.encode('</p></mariner-island><p>'),
+      0xe9,
+      ...encoder.encode('</p>'),
+    ])
+    expect([...out]).toEqual([...expected])
+    const written: Edit[] = [{ start: only!.tag.end, end: only!.contentEnd, text: '<p>é ☕</p>' }]
+    const utf8 = encoder.encode('<p>é ☕</p>')
+    expect([...applyEdits(page, written).subarray(only!.tag.end, only!.tag.end + utf8.length + 1)]).toEqual([
+      ...utf8,
+      0x3c,
+    ])
   })
 })

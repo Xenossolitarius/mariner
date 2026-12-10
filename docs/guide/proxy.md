@@ -28,6 +28,8 @@ Mariner forwards a request with its method, its body (streamed) and its headers,
 
 Redirects are not followed: a `302` goes to the browser as the site sent it. Mariner reads only a `200` answer to a `GET` whose type is `text/html` in UTF-8 (or with no charset). Everything else passes through untouched: JSON, files, a `404` page, a `HEAD`, a `POST`'s answer. A page with no `ssr` island goes out byte for byte as it came.
 
+Mariner reads a page as bytes and never decodes it whole: every byte the site sent goes out as it came, and only what Mariner writes in (an island's attributes and HTML, the head part) is new, in UTF-8. A page with no charset in its `Content-Type` that is in another encoding (its own `<meta charset>`) keeps its bytes.
+
 ## What the site writes
 
 The islands are the tags of the [Islands guide](./islands), with `ssr` and their fallback:
@@ -187,6 +189,6 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 
 - No rendered page or microfrontend is cached: each page view renders its islands. Caching per microfrontend is planned ([roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md))
 - WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
-- A page in another charset than UTF-8 passes through without its islands rendered
+- A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written
 - A buffered page is read whole: a page that streams on purpose should say `Mariner-Stream: in-order`

@@ -478,13 +478,13 @@ type MarinerProxyOptions = {
 
 A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes and `PROXY_MAX_BODY` is the default limit; both are exported.
 
-| The site's page                                   | What Mariner does                                                                                                                                                                             |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Not a `200` `text/html` (UTF-8) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                              |
-| No `ssr` island                                   | Its bytes as they came                                                                                                                                                                        |
-| Buffered                                          | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; the site's `Content-Length` and `ETag` dropped; `Cookie` in `Vary`; the render's cookies after the site's |
-| `Mariner-Stream: in-order`                        | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor      |
-| `Mariner-Stream: any-order`                       | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers          |
+| The site's page                                                 | What Mariner does                                                                                                                                                                             |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not a `200` `text/html` (UTF-8 or no charset) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                              |
+| No `ssr` island                                                 | Its bytes as they came                                                                                                                                                                        |
+| Buffered                                                        | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; the site's `Content-Length` and `ETag` dropped; `Cookie` in `Vary`; the render's cookies after the site's |
+| `Mariner-Stream: in-order`                                      | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor      |
+| `Mariner-Stream: any-order`                                     | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers          |
 
 ## Constants
 

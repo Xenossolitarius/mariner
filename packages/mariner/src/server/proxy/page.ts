@@ -1,11 +1,12 @@
 import { EMBEDDED_CARGO } from '../../constants/render'
 import { escapeHtml } from '../utils/html'
-import { attributeOf, type HtmlStartTag, type HtmlToken, selfContained } from './html'
+import { ByteWriter } from './bytes'
+import { attributeOf, type HtmlStartTag, type HtmlToken, scriptText, selfContained, tagAttribute } from './html'
 
 // Mariner in front of the page (server rendering, experimental): what the proxy reads of a page's tokens (its islands,
 // the elements by id for `props-from`, where its head ends and its body starts, the cargo scripts it embeds) and how
-// it edits the page in place. The Laravel package's `Html\Page` and `PageRenderer` (PHP) do the same. No imports of
-// Node
+// it edits the page's bytes in place (byte offsets: the page as the site sent it, only the text written in encoded).
+// The Laravel package's `Html\Page` and `PageRenderer` (PHP) do the same. No imports of Node
 
 /**
  * A `<mariner-island>` of the page: its start tag, where its content ends (its end tag's `<`), the offset after its
@@ -90,7 +91,7 @@ export const createPageReader = () => {
       }
       if (token.name === 'body') bodyStart ??= token.end
       const app = cargoScriptApp(token)
-      if (app !== undefined && !cargo.has(app)) cargo.set(app, token.text ?? '')
+      if (app !== undefined && !cargo.has(app)) cargo.set(app, scriptText(token))
       return undefined
     }
     // Inside an island: its direct children are the tags met while no element of its content is open
@@ -150,32 +151,41 @@ export const islandInput = (island: PageIsland, ids?: ReadonlyMap<string, HtmlSt
     const found = ids.get(from)
     if (!found || !isPropsScript(found))
       throw new TypeError(`props-from: no <script type="application/json"> with id "${from}"`)
-    props = jsonObject(found.text ?? '', `the script #${from}`)
-  } else if (island.script) props = jsonObject(island.script.text ?? '', 'its JSON script')
+    props = jsonObject(scriptText(found), `the script #${from}`)
+  } else if (island.script) props = jsonObject(scriptText(island.script), 'its JSON script')
   const id = attributeOf(tag, 'id')
   return { app, ...(props && { props }), ...(id && { id }) }
 }
 
-/** A replacement of the page's text between two offsets (an insertion when they are the same) */
+/** A replacement of the page's bytes between two offsets with a text (an insertion when they are the same) */
 export type Edit = { start: number; end: number; text: string }
 
-/** The page's text from `from` to `to` with the edits inside that range applied (offsets are the page's) */
-export const applyEdits = (text: string, edits: readonly Edit[], from = 0, to = from + text.length, base = 0) => {
+/**
+ * The page's bytes from `from` to `to` with the edits inside that range applied, the edits' text as UTF-8 (offsets
+ * are the page's; `bytes` holds the page from `base`)
+ */
+export const applyEdits = (bytes: Uint8Array, edits: readonly Edit[], from = 0, to = from + bytes.length, base = 0) => {
   const sorted = edits
     .map((edit, order) => ({ edit, order }))
     .filter(({ edit }) => edit.start >= from && edit.end <= to)
     .sort((a, b) => a.edit.start - b.edit.start || a.order - b.order)
-  let out = ''
+  let size = to - from
+  for (const { edit } of sorted) size += edit.text.length
+  const writer = new ByteWriter(size)
   let at = from
   for (const { edit } of sorted) {
     if (edit.start < at) continue
-    out += text.slice(at - base, edit.start - base) + edit.text
+    writer.bytes(bytes.subarray(at - base, edit.start - base))
+    writer.text(edit.text)
     at = edit.end
   }
-  return out + text.slice(at - base, to - base)
+  writer.bytes(bytes.subarray(at - base, to - base))
+  return writer.done()
 }
 
-const SPACE = /[ \t\n\f\r]/
+/** A space in HTML: tab, line feed, form feed, carriage return, space */
+const isSpace = (byte: number | undefined) =>
+  byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0c || byte === 0x0d
 
 /** An attribute as a tag takes it: the name alone for an empty value, else the value escaped and quoted */
 export const attributeText = (name: string, value: string) => (value === '' ? name : `${name}="${escapeHtml(value)}"`)
@@ -183,12 +193,12 @@ export const attributeText = (name: string, value: string) => (value === '' ? na
 /** An attribute name the page may take from an answer: no space, quote, `=`, `<`, `>` or `/` */
 const ATTRIBUTE_NAME = /^[^\s"'<>/=]+$/
 
-/** Removes a tag's `ssr` attribute and the space before it (`text` from the page's offset `base`) */
-export const removeSsr = (edits: Edit[], tag: HtmlStartTag, text: string, base = 0) => {
-  const ssr = tag.attributes.get('ssr')
+/** Removes a tag's `ssr` attribute and the space before it (`bytes` from the page's offset `base`) */
+export const removeSsr = (edits: Edit[], tag: HtmlStartTag, bytes: Uint8Array, base = 0) => {
+  const ssr = tagAttribute(tag, 'ssr')
   if (!ssr) return
   let start = ssr.start
-  while (start > tag.start && SPACE.test(text[start - 1 - base] ?? '')) start--
+  while (start > tag.start && isSpace(bytes[start - 1 - base])) start--
   edits.push({ start, end: ssr.end, text: '' })
 }
 
@@ -200,20 +210,32 @@ export const setAttributes = (
   edits: Edit[],
   tag: HtmlStartTag,
   attributes: Record<string, string>,
-  text: string,
+  bytes: Uint8Array,
   base = 0,
 ) => {
   let added = ''
   for (const [name, value] of Object.entries(attributes)) {
     if (!ATTRIBUTE_NAME.test(name) || typeof value !== 'string') continue
-    const existing = tag.attributes.get(name.toLowerCase())
+    const existing = tagAttribute(tag, name.toLowerCase())
     if (existing) edits.push({ start: existing.start, end: existing.end, text: attributeText(name, value) })
     else added += ` ${attributeText(name, value)}`
   }
-  if (!Object.hasOwn(attributes, 'ssr')) removeSsr(edits, tag, text, base)
+  if (!Object.hasOwn(attributes, 'ssr')) removeSsr(edits, tag, bytes, base)
   if (added) edits.push({ start: tag.close, end: tag.close, text: added })
 }
 
-/** The markup of an island's props script, as written (`text` from the page's offset `base`) */
-export const scriptMarkup = (island: PageIsland, text: string, base = 0) =>
-  island.script ? text.slice(island.script.start - base, (island.script.elementEnd ?? island.script.end) - base) : ''
+/**
+ * The island's content replaced by its HTML, its props script kept before it as written (the island runtime reads its
+ * props there): the bytes before the script and after it replaced
+ */
+export const replaceContent = (edits: Edit[], island: PageIsland, html: string) => {
+  const { tag, script, contentEnd } = island
+  if (!script) {
+    edits.push({ start: tag.end, end: contentEnd, text: html })
+    return
+  }
+  edits.push(
+    { start: tag.end, end: script.start, text: '' },
+    { start: script.elementEnd ?? script.end, end: contentEnd, text: html },
+  )
+}
