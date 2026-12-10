@@ -145,8 +145,8 @@ const pipelined = (delay: number, during: () => void) =>
     socket.setEncoding('utf-8')
     socket.on('data', (chunk: string) => {
       text += chunk
-      // Both answers in: the second one's body (chunked) ended
-      if ((text.match(/HTTP\/1\.1 /g) ?? []).length === 2 && /\{"status":"\w+"\}\r\n0\r\n\r\n$/.test(text)) {
+      // Both answers in: the second one's body ended (sent with its length; chunked, it ends with a last chunk)
+      if ((text.match(/HTTP\/1\.1 /g) ?? []).length === 2 && /\{"status":"\w+"\}(\r\n0\r\n\r\n)?$/.test(text)) {
         socket.destroy()
         resolve(text)
       }

@@ -224,8 +224,8 @@ function toNodeListener(handler: (request: Request) => Promise<Response>): http.
 - A request body (`POST` and the other methods but `GET` and `HEAD`) is the `Request`'s body stream, read from the socket as the handler reads it; a body the handler stops reading (it cancels the stream) flows away, so the connection goes on.
 - When the client goes away, the request's `signal` aborts and the body stream is cancelled.
 - Headers keep their usual spelling (`Content-Type`, `ETag`), each `Set-Cookie` on its own line.
-- No body for `HEAD`, `204` and `304`; the body streams, waiting for the socket to drain.
-- A handler that throws is a `500` (logged); a method fetch has no `Request` for (`TRACE`, `CONNECT`) is a `405`.
+- No body for `HEAD`, `204` and `304`. A body Mariner's handler already holds (its files, import maps, the render endpoint's JSON, a page the proxy rewrote) goes out at once with its `Content-Length`; any other body streams (chunked), waiting for the socket to drain.
+- A handler that throws is a `500` (logged), and so is a response whose body was read before it could be sent; a method fetch has no `Request` for (`TRACE`, `CONNECT`) is a `405`.
 
 ## Bun and Deno
 

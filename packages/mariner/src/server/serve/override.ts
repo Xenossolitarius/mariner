@@ -3,6 +3,7 @@ import { CURRENT } from '../releases/ids'
 import type { AcceptRelease } from '../releases/signing'
 import { escapeHtml } from '../utils/html'
 import { MIME_TYPES } from '../utils/mime'
+import { bytesResponse } from './bytes-response'
 import type { ServeState } from './state'
 
 export type OverrideRequest = {
@@ -51,7 +52,7 @@ export const answerOverride = ({
   headers.set('Cache-Control', 'no-store')
   headers.set('Content-Type', MIME_TYPES['.html'])
   const page = (status: number, html: string) =>
-    new Response(request.method === 'HEAD' ? null : html, { status, headers })
+    bytesResponse(request.method === 'HEAD' ? null : html, { status, headers })
   if (problems.length > 0) {
     return page(404, overridePage('Nothing changed', problems, current, cookie, undefined, accept, signed))
   }

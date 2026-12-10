@@ -4,6 +4,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { bytesResponse } from './bytes-response'
 import { headerName, toNodeListener, type FetchHandler } from './node-adapter'
 import { createServeServer } from './serve'
 
@@ -119,6 +120,19 @@ describe('toNodeListener', () => {
       await reader.cancel()
       return new Response('too large', { status: 413 })
     }
+    if (pathname === '/held') return bytesResponse('héllo bytes', { headers: { 'Content-Type': 'text/plain' } })
+    if (pathname === '/held-sized') {
+      return bytesResponse('sized', { headers: { 'Content-Type': 'text/plain', 'Content-Length': '5' } })
+    }
+    if (pathname === '/held-read') {
+      const response = bytesResponse('read already', { headers: { 'Content-Type': 'text/plain' } })
+      await response.text()
+      return response
+    }
+    if (pathname === '/held-wrapped') {
+      const response = bytesResponse('wrapped', { headers: { 'Content-Type': 'text/plain' } })
+      return new Response(response.body, response)
+    }
     if (pathname === '/not-modified') return new Response(null, { status: 304, headers: { ETag: '"abc"' } })
     if (pathname === '/throws') throw new Error('boom')
     return new Response('body', { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-cache' } })
@@ -146,6 +160,28 @@ describe('toNodeListener', () => {
     const answer = await call(port, '/stream')
     expect(answer.body).toBe('chunk0;chunk1;chunk2;')
     expect(answer.headers['transfer-encoding']).toBe('chunked')
+  })
+
+  it('writes the bytes a bytesResponse holds at once, with their length, not chunked', async () => {
+    const held = await call(port, '/held')
+    expect(held.body).toBe('héllo bytes')
+    expect(held.headers['content-length']).toBe(String(Buffer.byteLength('héllo bytes')))
+    expect(held.headers['transfer-encoding']).toBeUndefined()
+    expect(held.raw.filter((_, i) => i % 2 === 0)).toContain('Content-Length')
+    // A length the response says itself is the one sent, once
+    const sized = await call(port, '/held-sized')
+    expect(sized.body).toBe('sized')
+    expect(sized.raw.filter((value) => value.toLowerCase() === 'content-length')).toHaveLength(1)
+    // A body the handler read is not sent again from the bytes (a 500, as for a handler that throws); a response made
+    // over the body streams it
+    const read = await call(port, '/held-read')
+    expect(read.status).toBe(500)
+    expect(read.body).toBe('')
+    const wrapped = await call(port, '/held-wrapped')
+    expect(wrapped.body).toBe('wrapped')
+    expect(wrapped.headers['transfer-encoding']).toBe('chunked')
+    const head = await call(port, '/held', { method: 'HEAD' })
+    expect(head.body).toBe('')
   })
 
   it('answers HEAD and 304 without a body', async () => {

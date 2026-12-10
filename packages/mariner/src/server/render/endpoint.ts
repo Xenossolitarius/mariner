@@ -1,3 +1,4 @@
+import { bytesResponse } from '../serve/bytes-response'
 import { MIME_TYPES } from '../utils/mime'
 import { base64url, constantTimeEqual, sha256 } from '../utils/sha256'
 import { checkRenderInput, type RenderIslandsInput, type RenderIslandsResult } from './call'
@@ -35,7 +36,7 @@ export type RenderEndpointOptions = {
 
 /** A problem as the endpoint answers it: `{ error }`, never stored */
 const problem = (status: number, error: string, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify({ error }), {
+  bytesResponse(JSON.stringify({ error }), {
     status,
     headers: { 'Content-Type': MIME_TYPES['.json'], 'Cache-Control': 'no-store', ...headers },
   })
@@ -92,7 +93,7 @@ export const createRenderEndpoint = (options: RenderEndpointOptions) => {
     }
     if (streamed) return ndjson(await options.stream(checked, request.signal))
     const result = await options.render(checked)
-    return new Response(JSON.stringify(result), {
+    return bytesResponse(JSON.stringify(result), {
       status: 200,
       headers: { 'Content-Type': MIME_TYPES['.json'], 'Cache-Control': result.cacheControl },
     })

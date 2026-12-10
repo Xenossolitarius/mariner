@@ -2,6 +2,7 @@ import type { RenderedApp, RenderIslandsInput } from '../render/call'
 import { describeError, headTemplate, SWAP_MARKER } from '../render/page'
 import type { RenderService } from '../render/service'
 import { newSeed, pageSeedCookie, parseCookies, SEED_COOKIE } from '../releases/choice'
+import { bytesResponse } from '../serve/bytes-response'
 import { attributeOf, createHtmlScanner, type HtmlStartTag } from './html'
 import { BASE_HEADER, isPageBase, PROXY_HEADER, type ProxyMode, type ProxySettings, STREAM_HEADER } from './options'
 import {
@@ -271,7 +272,7 @@ export const createProxy = (context: ProxyContext) => {
       return new Response(replayed(chunks, rest), { ...status, headers })
     }
     const bytes = joined(chunks, size)
-    const asItCame = () => new Response(bytes, { ...status, headers })
+    const asItCame = () => bytesResponse(bytes, { ...status, headers })
     let page: ReturnType<typeof createPageReader>
     let text: string
     try {
@@ -308,7 +309,7 @@ export const createProxy = (context: ProxyContext) => {
       }
       headers.delete('content-length')
       headers.delete('etag')
-      return new Response(applyEdits(text, edits), { ...status, headers })
+      return bytesResponse(applyEdits(text, edits), { ...status, headers })
     }
     if (sent.length === 0) {
       report(url.pathname, failed)

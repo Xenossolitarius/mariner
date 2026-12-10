@@ -1,4 +1,5 @@
 import type http from 'node:http'
+import { heldBytes } from './bytes-response'
 
 // node:http in front of a fetch handler, written out by hand (no dependency): what `sail serve` is. Only
 // types come from Node here, so the public `mariner-fe/server` entry imports nothing of it at run time
@@ -388,20 +389,40 @@ export const toRequest = (req: http.IncomingMessage, signal?: AbortSignal): Requ
 
 /**
  * Writes a Response to a ServerResponse: the status, the headers with their usual spelling (every
- * `Set-Cookie` on its own), then the body as it streams (none for HEAD, 204 and 304), waiting for the socket
- * to drain. A client that goes away cancels the body
+ * `Set-Cookie` on its own), then the body (none for HEAD, 204 and 304): the bytes a `bytesResponse` holds at once
+ * with their `Content-Length`, any other body as it streams, waiting for the socket to drain. A client that goes away
+ * cancels the body
  */
 export const writeResponse = async (response: Response, req: http.IncomingMessage, res: http.ServerResponse) => {
   const raw: string[] = []
-  for (const [name, value] of response.headers) if (name !== 'set-cookie') raw.push(headerName(name), value)
+  let sized = false
+  for (const [name, value] of response.headers) {
+    if (name === 'set-cookie') continue
+    raw.push(headerName(name), value)
+    if (name === 'content-length' || name === 'transfer-encoding') sized = true
+  }
   for (const cookie of response.headers.getSetCookie()) raw.push('Set-Cookie', cookie)
-  res.writeHead(response.status, raw)
   const body = response.body
   if (!body || req.method === 'HEAD' || response.status === 204 || response.status === 304) {
+    res.writeHead(response.status, raw)
     res.end()
     await body?.cancel().catch(() => {})
     return
   }
+  // Bytes the server held (a file, a map, JSON, a rewritten page): written as they are in one `end`, with their length.
+  // Through the body's stream they took a reader, a promise per read and a copy of the bytes (undici's), and went out
+  // chunked
+  const bytes = heldBytes(response)
+  if (bytes) {
+    if (!sized) raw.push('Content-Length', String(bytes.byteLength))
+    res.writeHead(response.status, raw)
+    if (!res.destroyed) res.end(bytes)
+    return
+  }
+  // A body something read already (a handler reading its own response): no reader can take it. Thrown before the head
+  // goes out, so the listener answers 500 (a reader asked for here threw where nothing caught it: the client hung)
+  if (body.locked) throw new TypeError('The response body was read before it could be sent')
+  res.writeHead(response.status, raw)
   const reader = body.getReader()
   const gone = () => {
     reader.cancel().catch(() => {})
@@ -463,6 +484,12 @@ export const toNodeListener =
         if (!res.headersSent) res.writeHead(500).end()
         return
       }
-      await writeResponse(response, req, res)
+      try {
+        await writeResponse(response, req, res)
+      } catch (error) {
+        console.error('[mariner]', error)
+        if (!res.headersSent) res.writeHead(500).end()
+        else res.destroy()
+      }
     })()
   }

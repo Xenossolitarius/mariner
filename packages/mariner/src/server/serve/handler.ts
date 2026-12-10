@@ -31,6 +31,7 @@ import type { CanaryConfig, ReleaseRecord } from '../releases/types'
 import { JS, MIME_TYPES } from '../utils/mime'
 import { bytesOf, contentTag } from '../utils/sha256'
 import { escapeRegExp, urlBase } from '../utils/url'
+import { bytesResponse } from './bytes-response'
 import { callCargo, type CargoLoader, createCargoCache } from './cargo-cache'
 import { releaseIndexOf } from './release-index'
 import { insideDist, type MarinerFiles } from './files'
@@ -279,9 +280,6 @@ const notModified = (request: Request, etag: string) => {
     return trimmed === '*' || trimmed.replace(/^W\//, '') === etag
   })
 }
-
-/** Bytes as a body: the handler's never sit in a SharedArrayBuffer */
-const asBody = (bytes: Uint8Array) => bytes as Uint8Array<ArrayBuffer>
 
 /** How many import maps the handler keeps per reading of the dir (one per set of releases requests run) */
 const MAPS_KEPT = 64
@@ -633,7 +631,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     headers.set('Content-Type', 'application/json; charset=utf-8')
     if (!up) headers.set('Retry-After', '1')
     const body = request.method === 'HEAD' ? null : JSON.stringify({ status })
-    return new Response(body, { status: up ? 200 : 503, headers })
+    return bytesResponse(body, { status: up ? 200 : 503, headers })
   }
 
   const answer = async (request: Request, context: MarinerHandlerContext | undefined): Promise<Response> => {
@@ -712,7 +710,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     const send = (body: Uint8Array | string, type: string, cache: string, vary: string | undefined, etag?: string) => {
       const bytes = bytesOf(body)
       if (unchanged(type, cache, vary, `"${etag ?? contentTag(bytes)}"`)) return empty(304)
-      return new Response(head ? null : asBody(bytes), { status: 200, headers })
+      return bytesResponse(head ? null : bytes, { status: 200, headers })
     }
 
     // The release a request gets for each app: an override it names, a canary, or the live one
@@ -780,7 +778,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
           )
         }
       }
-      return new Response(head ? null : asBody(body), { status: 200, headers })
+      return bytesResponse(head ? null : body, { status: 200, headers })
     }
     /** A release's `navigator.js`: its entry module's code (linked, and inline cargo), or a pointer to it */
     const releaseNavigator = async (record: ReleaseRecord) => {
@@ -915,7 +913,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       if (options.releaseIndex !== true) return empty(404)
       headers.set('Content-Type', MIME_TYPES['.json'])
       headers.set('Cache-Control', 'no-store')
-      return new Response(head ? null : JSON.stringify(releaseIndexOf(current)), { status: 200, headers })
+      return bytesResponse(head ? null : JSON.stringify(releaseIndexOf(current)), { status: 200, headers })
     }
 
     if (pathname === choicePath) {
@@ -939,7 +937,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       headers.set('Content-Type', MIME_TYPES['.json'])
       headers.set('Cache-Control', 'no-store')
       headers.set('Vary', releaseVary)
-      return new Response(head ? null : body, { status: 200, headers })
+      return bytesResponse(head ? null : body, { status: 200, headers })
     }
 
     const mapMatch = importMapFile.exec(pathname)
@@ -977,7 +975,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     if (revalidated) return empty(304)
     const content = await files.read(file)
     if (!content) return empty(404)
-    return new Response(head ? null : asBody(content), { status: 200, headers })
+    return bytesResponse(head ? null : content, { status: 200, headers })
   }
 
   /**

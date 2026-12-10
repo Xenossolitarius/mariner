@@ -451,7 +451,10 @@ describe('createHandler', () => {
         setHeader: vi.fn(),
         writeHead: vi.fn(),
         write: vi.fn((chunk: Uint8Array) => chunks.push(Buffer.from(chunk))),
-        end: vi.fn(() => ended()),
+        end: vi.fn((chunk?: Uint8Array) => {
+          if (chunk) chunks.push(Buffer.from(chunk))
+          ended()
+        }),
         once: vi.fn(),
         off: vi.fn(),
       }
@@ -472,11 +475,14 @@ describe('createHandler', () => {
       handler(nodeReq('/cdn/_mariner/render', 'POST', '{"islands":[{"app":"app1"}]}'), res)
       await done
       expect(render).toHaveBeenCalledWith({ islands: [{ app: 'app1' }] })
+      // The JSON as it was made, with its length (`bytesResponse`)
       expect(mock.writeHead).toHaveBeenCalledWith(200, [
         'Cache-Control',
         'no-store',
         'Content-Type',
         'application/json; charset=utf-8',
+        'Content-Length',
+        String(Buffer.byteLength(JSON.stringify(RESULT))),
       ])
       expect(JSON.parse(body())).toEqual(RESULT)
       expect(mock.setHeader).not.toHaveBeenCalled()

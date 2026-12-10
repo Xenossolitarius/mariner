@@ -65,7 +65,8 @@ test('renders the islands of a page as it passes: hydrated with no error, the CS
   expect(headers['cache-control']).toBe('no-store, private')
   expect(headers['set-cookie']).toContain('site_session=abc')
   expect(headers.etag).toBeUndefined()
-  expect(headers['content-length']).toBeUndefined()
+  // The rewritten page's own length, never the site's
+  expect(Number(headers['content-length'])).toBe((await response.body()).byteLength)
 
   const recorded = await mounted(page, ['react', 'shop'])
   expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
