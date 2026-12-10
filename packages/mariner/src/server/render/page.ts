@@ -62,8 +62,8 @@ export const within = <T>(signal: AbortSignal, promise: Promise<T>) =>
 /** The `nonce` attribute of a tag the page's CSP allows (none without a nonce) */
 const nonceAttribute = (nonce = '') => (nonce ? ` nonce="${escapeHtml(nonce)}"` : '')
 
-const UNSAFE_IN_SCRIPT = /[<\u2028\u2029]/
-const UNSAFE_IN_SCRIPT_ALL = /[<\u2028\u2029]/g
+const TO_ESCAPE_IN_SCRIPT = /[<\u2028\u2029]/
+const TO_ESCAPE_IN_SCRIPT_ALL = /[<\u2028\u2029]/g
 const ESCAPED_IN_SCRIPT: Record<string, string> = { '<': '\\u003c', '\u2028': '\\u2028', '\u2029': '\\u2029' }
 
 /**
@@ -78,7 +78,9 @@ const scriptJson = (data: unknown) => {
     json = 'null'
   }
   // One test, and one pass only when a character needs it (most cargo has none), not three passes over every value
-  return UNSAFE_IN_SCRIPT.test(json) ? json.replace(UNSAFE_IN_SCRIPT_ALL, (char) => ESCAPED_IN_SCRIPT[char]!) : json
+  return TO_ESCAPE_IN_SCRIPT.test(json)
+    ? json.replace(TO_ESCAPE_IN_SCRIPT_ALL, (char) => ESCAPED_IN_SCRIPT[char]!)
+    : json
 }
 
 /** An app's cargo embedded in the page (what its browser module reads first) */
