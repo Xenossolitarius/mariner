@@ -1,6 +1,6 @@
 import './production-env'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { buildNavigator, createBuildServer } from '../server/build/build'
 import { buildCargo } from '../server/build/build-cargo'
 import { getMarinerSetup } from '../setup'
@@ -20,6 +20,7 @@ import realFs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 // Integration tests for the cargo modes:
 // 1. build (the default): useCargo() replaced with the data, no built cargo
@@ -510,4 +511,176 @@ describe('cargo — mixed modes (sail build)', () => {
     expect(result.stderr).toContain('--cargo runtime')
     expect(realFs.existsSync(outOf('it-cargo-ssr'))).toBe(false)
   })
+})
+
+// --- The server's environment: a runtime or inline cargo reads process.env when it runs, a build cargo when it builds
+
+/** Read where the cargo runs; NODE_ENV stays the build's (replaced in cargo.mjs) */
+const ENV_CARGO = `export const cargo = () => ({
+  probe: process.env.CARGO_PROBE ?? null,
+  global: globalThis.process.env.CARGO_PROBE ?? null,
+  nodeEnv: process.env.NODE_ENV ?? null,
+})
+`
+/** A plain server-rendered app (no import: the plugin rewrites useCargo()), its cargo as text in its HTML */
+const ENV_SSR_NAVIGATOR = `const text = () => JSON.stringify(useCargo())
+const escape = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+export const navigator = {
+  mount: (element) => {
+    element.textContent = text()
+    return { update() {}, unmount() {} }
+  },
+  render: async () => ({ html: \`<p class="env">\${escape(text())}</p>\` }),
+}
+`
+
+describe("cargo — the server's environment (process.env read when the cargo runs)", () => {
+  const ENV_BASE = 'it-cargo-env'
+  /** sail serve's port (the range this suite's servers take) */
+  const PORT = 4940
+  let workspace: string
+  let server: ChildProcess | undefined
+  let output = ''
+  // As a user runs it: NODE_ENV unset, and no CARGO_PROBE when building
+  const env = (extra: Record<string, string> = {}) => {
+    const values: Record<string, string | undefined> = {
+      ...process.env,
+      NO_COLOR: '1',
+      FORCE_COLOR: undefined,
+      CI: '1',
+      NODE_ENV: undefined,
+      CARGO_PROBE: undefined,
+      ...extra,
+    }
+    return values as NodeJS.ProcessEnv
+  }
+  const write = (file: string, content: string) => {
+    realFs.mkdirSync(path.dirname(path.join(workspace, file)), { recursive: true })
+    realFs.writeFileSync(path.join(workspace, file), content)
+  }
+  const sailBuild = (names: string, extra?: Record<string, string>) =>
+    spawnSync(process.execPath, [path.join(pkgDir, 'bin/index.mjs'), 'build', '-n', names, '--rootBase', ENV_BASE], {
+      cwd: workspace,
+      encoding: 'utf-8',
+      timeout: 120_000,
+      env: env(extra),
+    })
+  const fetchServed = async (url: string) => {
+    const response = await fetch(`http://127.0.0.1:${PORT}/${ENV_BASE}${url}`)
+    return { status: response.status, text: await response.text(), cache: response.headers.get('cache-control') }
+  }
+
+  beforeAll(async () => {
+    workspace = realFs.realpathSync(realFs.mkdtempSync(path.join(os.tmpdir(), 'mariner-it-cargo-env-')))
+    write('package.json', '{ "name": "it-cargo-env", "private": true, "type": "module" }\n')
+    realFs.mkdirSync(path.join(workspace, 'node_modules'))
+    realFs.symlinkSync(pkgDir, path.join(workspace, 'node_modules/mariner-fe'), 'junction')
+    for (const [name, config] of [
+      ['env-runtime', "cargo: { mode: 'runtime' }"],
+      ['env-inline', "cargo: { mode: 'inline' }"],
+      ['env-build', "cargo: { mode: 'build' }"],
+      ['env-ssr', "ssr: true, cargo: { mode: 'runtime' }"],
+    ]) {
+      write(`${name}/mariner.config.js`, `export default { mariner: '${name}', ${config} }\n`)
+      write(`${name}/navigator.js`, name === 'env-ssr' ? ENV_SSR_NAVIGATOR : NAVIGATOR)
+      write(`${name}/cargo.js`, ENV_CARGO)
+    }
+    const built = sailBuild('env-runtime,env-inline,env-ssr')
+    if (built.status !== 0) throw new Error(`sail build failed:\n${built.stdout}\n${built.stderr}`)
+    // A build cargo runs in the build: its value is the build's environment
+    const baked = sailBuild('env-build', { CARGO_PROBE: 'build-time' })
+    if (baked.status !== 0) throw new Error(`sail build failed:\n${baked.stdout}\n${baked.stderr}`)
+
+    // sail serve with the variable set only now, and another NODE_ENV than the build's
+    server = spawn(
+      process.execPath,
+      [
+        path.join(pkgDir, 'bin/index.mjs'),
+        'serve',
+        '--rootBase',
+        ENV_BASE,
+        '--hostname',
+        '127.0.0.1',
+        '--port',
+        `${PORT}`,
+      ],
+      { cwd: workspace, env: env({ CARGO_PROBE: 'run-time', NODE_ENV: 'development' }) },
+    )
+    server.stdout!.on('data', (chunk: Buffer) => (output += chunk.toString()))
+    server.stderr!.on('data', (chunk: Buffer) => (output += chunk.toString()))
+    for (let tries = 0; ; tries++) {
+      if (server.exitCode !== null) throw new Error(`sail serve exited (${server.exitCode}):\n${output}`)
+      if (tries > 300) throw new Error(`sail serve did not start:\n${output}`)
+      const ready = await fetch(`http://127.0.0.1:${PORT}/${ENV_BASE}/_mariner/ready`).catch(() => undefined)
+      if (ready?.status === 200) break
+      await sleep(100)
+    }
+  }, 240_000)
+
+  afterAll(async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((resolve) => server!.once('exit', resolve))
+      server.kill('SIGTERM')
+      await exited
+    }
+    if (workspace) realFs.rmSync(workspace, { recursive: true, force: true })
+  }, 30_000)
+
+  it('cargo.mjs keeps process.env (and globalThis.process.env) as written, NODE_ENV replaced', () => {
+    for (const name of ['env-runtime', 'env-inline', 'env-ssr']) {
+      const code = realFs.readFileSync(path.join(workspace, 'dist', ENV_BASE, name, 'cargo.mjs'), 'utf-8')
+      expect(code).toContain('process.env.CARGO_PROBE')
+      expect(code).toContain('globalThis.process.env.CARGO_PROBE')
+      expect(code).not.toContain('{}.CARGO_PROBE')
+      expect(code).not.toContain('process.env.NODE_ENV')
+    }
+  })
+
+  it("a runtime cargo's cargo-data.js carries sail serve's value", async () => {
+    const data = await fetchServed('/env-runtime/cargo-data.js')
+    expect(data.status, output).toBe(200)
+    expect(data.cache).toBe('no-store')
+    expect(data.text).toBe('export default {"probe":"run-time","global":"run-time","nodeEnv":"production"};\n')
+  })
+
+  it("an inline cargo's navigator.js carries sail serve's value", async () => {
+    const code = await fetchServed('/env-inline/navigator.js')
+    expect(code.status, output).toBe(200)
+    expect(code.text.split('\n')[0]).toBe(
+      'const __MARINER_CARGO__={"probe":"run-time","global":"run-time","nodeEnv":"production"};',
+    )
+  })
+
+  it("a build cargo's data is the build's environment, whatever the server's", async () => {
+    const code = await fetchServed('/env-build/navigator.js')
+    expect(code.status, output).toBe(200)
+    expect(code.text).toContain('build-time')
+    expect(code.text).not.toContain('run-time')
+  })
+
+  it("createMarinerRenderer's cargo run reads its own process's environment", () => {
+    write(
+      'render.mjs',
+      `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const renderer = createMarinerRenderer({ dist, rootBase: '${ENV_BASE}' })
+const result = await renderer.renderIslands({ islands: [{ app: 'env-ssr', id: 'e1' }] })
+await renderer.close()
+process.stdout.write(JSON.stringify(result))
+`,
+    )
+    const rendered = spawnSync(
+      process.execPath,
+      ['render.mjs', path.join(pkgDir, 'dist/server/index.mjs'), path.join(workspace, 'dist')],
+      { cwd: workspace, encoding: 'utf-8', timeout: 60_000, env: env({ CARGO_PROBE: 'render-time' }) },
+    )
+    expect(rendered.status, rendered.stderr).toBe(0)
+    const result = JSON.parse(rendered.stdout) as { islands: { html?: string; error?: string }[]; head: string }
+    expect(result.islands[0]!.error).toBeUndefined()
+    expect(result.islands[0]!.html).toBe(
+      '<p class="env">{&quot;probe&quot;:&quot;render-time&quot;,&quot;global&quot;:&quot;render-time&quot;,&quot;nodeEnv&quot;:&quot;production&quot;}</p>',
+    )
+    // The embedded cargo the browser reads is the same run's
+    expect(result.head).toContain('{"probe":"render-time","global":"render-time","nodeEnv":"production"}')
+  }, 60_000)
 })

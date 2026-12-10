@@ -44,6 +44,31 @@ const prices = new PriceClient(process.env.PRICES_URL) // once per version of ca
 export const cargo = async () => ({ prices: await prices.current() }) // per request
 ```
 
+### Environment Variables
+
+`process.env` in a cargo is the environment of the process that runs it, at the time it runs:
+
+| Mode                | Whose environment                                                                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime`, `inline` | The server's, when the cargo runs: `sail serve`, [`mariner-fe/server`](../api/server)'s handler and renderer, the [Nitro module](./nitro)'s server (on Cloudflare Workers, `process.env` comes with `nodejs_compat`) |
+| `build`             | The build's: the cargo runs once in `sail build`, and what it read is in the app's code until the next build                                                                                                         |
+| `page`              | None in a build (no cargo is built); its sample `cargo.ts` reads `sail dev`'s                                                                                                                                        |
+| Dev (every mode)    | `sail dev`'s                                                                                                                                                                                                         |
+
+So a `runtime` or `inline` cargo takes its secrets and URLs from where it is deployed: the build needs none of them, and one build runs against staging and production alike. `cargo.mjs` keeps `process.env` (and `globalThis.process.env`) as you wrote it; only `process.env.NODE_ENV` is replaced, with the build's (`production` under `sail build`), as in the app's code. Inside the function or at the top of the file, it is the server's either way.
+
+`import.meta.env` is different: it is always the build's (the mode, and the `MARINER_` variables of the [`.env` files](./environment)), replaced as the code is built, in every mode.
+
+```ts
+// cargo.ts (runtime): API_URL and API_TOKEN are the server's, set where sail serve runs
+export const cargo = async () => {
+  const response = await fetch(`${process.env.API_URL}/flags`, {
+    headers: { Authorization: `Bearer ${process.env.API_TOKEN}` },
+  })
+  return response.json()
+}
+```
+
 ### Return Value Requirements
 
 The cargo function must return **JSON-serializable data**. The result is serialized with `JSON.stringify`: into the app's code (`build`), or into the response that carries it (`runtime`, `inline`).

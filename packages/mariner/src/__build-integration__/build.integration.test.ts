@@ -9,7 +9,7 @@ import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { readAppManifest, readNavigatorCode, releaseEntries } from './navigator-code'
+import { readAppManifest, readNavigatorCode, releaseHistory } from './navigator-code'
 import type { SharedManifest } from '../server/shared/types'
 import { compatibilityLine } from '../server/shared/packages'
 import { LIGHTHOUSE_PACKAGE } from '../lighthouse/exports'
@@ -190,11 +190,15 @@ describe('build integration', () => {
         const files = await fs.readdir(path.join(distDir, app))
         const jsFiles = files.filter((f) => f.endsWith('.js'))
         expect(jsFiles).toContain('navigator.js')
-        // navigator-[hash].js: the releases' copies of navigator.js (what a rollback puts back), nothing else
-        expect(jsFiles.filter((f) => /^navigator-[\w-]{8}\.js$/.test(f)).sort()).toEqual(
-          await releaseEntries(path.join(distDir, app)),
-        )
-        expect((await readAppManifest(path.join(distDir, app))).entry).toBe('navigator.js')
+        // navigator-[hash].js: the release history's copies of navigator.js (what a rollback puts back, each
+        // release's as linked and as built; none in a dir the tests built), nothing of the live build's
+        const history = await releaseHistory(path.join(distDir, app))
+        for (const copy of history.copies) expect(jsFiles).toContain(copy)
+        const hashed = jsFiles.filter((f) => /^navigator-[\w-]{8}\.js$/.test(f))
+        expect(hashed.filter((f) => !history.files.has(f))).toEqual([])
+        const manifest = await readAppManifest(path.join(distDir, app))
+        expect(manifest.entry).toBe('navigator.js')
+        expect(manifest.files.filter((f) => f.startsWith('navigator'))).toEqual([])
         const chunks = jsFiles.filter((f) => f !== 'navigator.js')
         for (const chunk of chunks) {
           // Rolldown hashes are base64url: `_` and `-` too (app1's cargo bakes Date.now(), so they vary per build)

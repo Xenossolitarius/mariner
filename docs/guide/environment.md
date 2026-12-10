@@ -29,6 +29,10 @@ Do not use `MARINER_`-prefixed variables for application logic. They are reserve
 
 Variables prefixed with `SAIL_` set the defaults of `sail` options, such as `SAIL_PORT=4000` for `--port 4000` (a flag on the command line wins). They are read by the CLI only and never reach your apps: unlike `MARINER_` variables, Vite does not expose them. See [Environment Variables](../api/cli#environment-variables) in the CLI reference for the list.
 
+### In Cargo
+
+A [cargo](./cargo#environment-variables) function reads `process.env` where it runs: a `runtime` or `inline` cargo the server's environment on each request (`sail serve`, the Nitro module's server), a `build` cargo the build's, once. Its `import.meta.env` is the build's, as in the app's code.
+
 ## `.env` File Loading
 
 Mariner loads environment files in the following order, where later files override earlier ones:

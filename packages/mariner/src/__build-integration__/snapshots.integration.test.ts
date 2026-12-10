@@ -10,7 +10,7 @@ import type { ServerOptions } from '../server/options'
 import type { MarinerProject } from '../setup'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { readNavigatorCode, releaseEntries } from './navigator-code'
+import { readNavigatorCode, releaseHistory } from './navigator-code'
 
 // Snapshot tests for generated files.
 // Requires mariner-fe to be built first (pnpm --filter mariner-fe build).
@@ -200,12 +200,12 @@ describe('snapshot tests', () => {
   })
 
   describe('dist file listing per app', () => {
-    // The app's files, without its releases' copies of navigator.js (`sail build` records them, a dist dir
-    // these tests built has none)
+    // The live build's files, without the release history `sail build` keeps (a dist dir these tests built has none):
+    // the releases' copies of navigator.js and their files as linked and as built, what no manifest lists any more
     const listing = async (app: string) => {
-      const releases = await releaseEntries(path.join(distDir, app))
+      const history = await releaseHistory(path.join(distDir, app))
       return (await fs.readdir(path.join(distDir, app)))
-        .filter((file) => !releases.includes(file))
+        .filter((file) => !history.files.has(file))
         .sort()
         .map(normalizeHashes)
         .map(normalizeChunkHashes)

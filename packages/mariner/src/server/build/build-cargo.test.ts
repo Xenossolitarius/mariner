@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { buildCargo } from './build-cargo'
+import { buildCargo, cargoEnvOptions } from './build-cargo'
 import type { MarinerProject } from '../../setup'
 
 vi.mock('vite', () => ({ build: vi.fn() }))
@@ -76,5 +76,44 @@ describe('buildCargo', () => {
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     expect(callArgs.customLogger).toBe(customLogger)
     expect(callArgs.logLevel).toBe('warn')
+  })
+
+  it("leaves process.env to the server that runs it, NODE_ENV replaced as the build's", async () => {
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
+
+    await buildCargo(makeProject('app1'), '/dist/app1')
+
+    const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
+    // Vite's client build would replace process.env (and globalThis.process.env) with {}
+    expect(callArgs.environments).toEqual({ client: { keepProcessEnv: true } })
+    const value = JSON.stringify(process.env.NODE_ENV || 'production')
+    expect(callArgs.define).toEqual({
+      'process.env.NODE_ENV': value,
+      'global.process.env.NODE_ENV': value,
+      'globalThis.process.env.NODE_ENV': value,
+    })
+  })
+})
+
+describe('cargoEnvOptions', () => {
+  it('replaces each spelling of NODE_ENV with the value given', () => {
+    expect(cargoEnvOptions('development').define).toEqual({
+      'process.env.NODE_ENV': '"development"',
+      'global.process.env.NODE_ENV': '"development"',
+      'globalThis.process.env.NODE_ENV': '"development"',
+    })
+  })
+
+  it("takes the build process's NODE_ENV, else production", () => {
+    const before = process.env.NODE_ENV
+    try {
+      process.env.NODE_ENV = 'staging'
+      expect(cargoEnvOptions().define['process.env.NODE_ENV']).toBe('"staging"')
+      delete process.env.NODE_ENV
+      expect(cargoEnvOptions().define['process.env.NODE_ENV']).toBe('"production"')
+    } finally {
+      if (before === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = before
+    }
   })
 })
