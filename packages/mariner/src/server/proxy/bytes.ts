@@ -7,7 +7,19 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 const encoder = new TextEncoder()
 
 /** UTF-8 bytes as text (a byte that is no UTF-8 is U+FFFD) */
-export const utf8Text = (bytes: Uint8Array) => decoder.decode(bytes)
+export const utf8Text = (bytes: Uint8Array) => {
+  // Names and attribute values: short and ASCII, read faster than the decoder's call (which answers the rest)
+  if (bytes.length <= 24) {
+    let text = ''
+    for (let i = 0; i < bytes.length; i++) {
+      const byte = bytes[i]!
+      if (byte > 0x7f) return decoder.decode(bytes)
+      text += String.fromCharCode(byte)
+    }
+    return text
+  }
+  return decoder.decode(bytes)
+}
 
 /**
  * Bytes written one part after another into one buffer: page bytes as they are, text as UTF-8 (encoded in place, no
@@ -36,6 +48,7 @@ export class ByteWriter {
   }
 
   text(part: string) {
+    if (part.length === 0) return
     let rest = part
     // First as if every character were a byte; what did not fit then takes at most three bytes a character
     this.#room(rest.length)

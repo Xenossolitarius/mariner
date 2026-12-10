@@ -177,7 +177,8 @@ export const createScopedHelm = (): ScopedHelm => {
   /** An island's redirect (`renderIsland`'s scope) */
   const islandRedirects = new WeakMap<RenderScope, string>()
   const apis = new Map<string, Helm>()
-  const handles = new Map<string, RouteHandle>()
+  /** By app, then key: a lookup per `helm(key)` call, no string made to find it */
+  const handles = new Map<string | null, Map<string, RouteHandle>>()
   const warned = new Set<string>()
   /** The process's own Helm: what is used outside any page view (no URL, every table) */
   let outside: AppView | undefined
@@ -402,8 +403,8 @@ export const createScopedHelm = (): ScopedHelm => {
 
   /** A route handle for every page view: each call acts on the handle in the Helm being rendered */
   const handleOf = (app: string | null, key: string): RouteHandle => {
-    const id = JSON.stringify([app, key])
-    let handle = handles.get(id)
+    let ofApp = handles.get(app)
+    let handle = ofApp?.get(key)
     if (handle) return handle
     if (!NAME.test(key)) throw new Error(`mariner helm: "${key}" is not a route key ('app:name')`)
     const now = () => helmNow(app).helm(key)
@@ -425,7 +426,8 @@ export const createScopedHelm = (): ScopedHelm => {
         return () => {}
       },
     } as unknown as RouteHandle
-    handles.set(id, handle)
+    if (!ofApp) handles.set(app, (ofApp = new Map()))
+    ofApp.set(key, handle)
     return handle
   }
 
@@ -530,9 +532,11 @@ export const createScopedHelm = (): ScopedHelm => {
     if (view.apps.has(app)) return
     const source = view.sources[app]
     // The app's router (React Router's server entry): its preparation for this URL
-    const preparer = [...preparers.values()].findLast(
-      (one) => one.app === app && (one.source === undefined || source === undefined || one.source === source),
-    )
+    let preparer: { preparer: RouterPreparer } | undefined
+    // The last one that fits (the Map's order), found without copying the Map to an array
+    for (const one of preparers.values()) {
+      if (one.app === app && (one.source === undefined || source === undefined || one.source === source)) preparer = one
+    }
     const prepareRouter = (carried?: unknown) =>
       within(
         options.signal,
@@ -629,13 +633,13 @@ export const createScopedHelm = (): ScopedHelm => {
     const scope = renderScope()
     if (!scope) throw new Error('prepareRoutes runs inside runRender (the page view it prepares)')
     const view = viewOf(scope.parent ?? scope)
-    await Promise.all(
-      [...new Set(options.apps)].map((app) => {
-        let preparing = view.preparing.get(app)
-        if (!preparing) view.preparing.set(app, (preparing = prepareApp(view, app, options)))
-        return preparing
-      }),
-    )
+    const waits: Promise<void>[] = []
+    for (const app of new Set(options.apps)) {
+      let preparing = view.preparing.get(app)
+      if (!preparing) view.preparing.set(app, (preparing = prepareApp(view, app, options)))
+      waits.push(preparing)
+    }
+    await Promise.all(waits)
   }
 
   const pageRoutes = (scope: RenderScope, only?: readonly string[]): PageRoutes => {
@@ -678,7 +682,8 @@ export const createScopedHelm = (): ScopedHelm => {
     forApp,
     inspect: () => helmNow(null).inspect(),
     noteRoutes: (routes) => {
-      if (JSON.stringify(routes ?? {}) === JSON.stringify(notes)) return
+      // The same object as the last call: equal, without serializing both
+      if (routes === notes || JSON.stringify(routes ?? {}) === JSON.stringify(notes)) return
       notes = routes ?? {}
       outside = undefined
     },

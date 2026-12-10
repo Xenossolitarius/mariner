@@ -32,9 +32,10 @@ export const nodeFiles = (dist: string, options: NodeFilesOptions = {}): Mariner
   const root = path.resolve(dist)
   const maxBytes = options.maxBytes ?? 32 * 1024 * 1024
   const tags = new Map<string, { mtimeMs: number; size: number; etag: string }>()
+  const inside = root + path.sep
   const resolve = (file: string) => {
     const full = path.resolve(root, file)
-    return full === root || full.startsWith(root + path.sep) ? full : null
+    return full === root || full.startsWith(inside) ? full : null
   }
   const tagOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('base64url').slice(0, 8)
 
@@ -53,8 +54,10 @@ export const nodeFiles = (dist: string, options: NodeFilesOptions = {}): Mariner
     if (!hashed && !rereads) return
     const old = kept.get(file)
     if (old) drop(file, old)
-    kept.set(file, { ...entry, hashed })
+    // Every entry the same shape (a spread of a `stat`'s entry had no `bytes` key)
+    kept.set(file, { info: entry.info, bytes: entry.bytes, hashed })
     held += entry.bytes?.length ?? 0
+    if (held <= maxBytes) return
     for (const [oldest, one] of kept) {
       if (held <= maxBytes) break
       if (oldest !== file && one.bytes) drop(oldest, one)

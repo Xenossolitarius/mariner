@@ -38,7 +38,8 @@ const indexed = (manifest: AppManifest): IndexedManifest => ({
 /** The index of what the handler read of the dir */
 export const releaseIndexOf = (state: ServeState): ReleaseIndexAnswer => {
   const apps: Record<string, IndexedApp> = {}
-  for (const [app, served] of [...state.apps].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const app of [...state.apps.keys()].sort((a, b) => a.localeCompare(b))) {
+    const served = state.apps.get(app)!
     apps[app] = {
       manifest: served.manifest ? indexed(served.manifest) : null,
       live: served.live,

@@ -18,10 +18,20 @@ export const jsonLoss = (value: unknown, path = ''): string | undefined => {
   }
   const record = value as Record<string, unknown>
   for (const key of Object.keys(record)) {
-    const found = jsonLoss(record[key], Array.isArray(value) ? `${path}[${key}]` : path ? `${path}.${key}` : key)
+    // The path is built only for a value that has members or is lost: most leaves are plain
+    const leaf = record[key]
+    if (leaf === null || typeof leaf === 'string' || typeof leaf === 'boolean') continue
+    if (typeof leaf === 'number' && Number.isFinite(leaf)) continue
+    const found = jsonLoss(leaf, Array.isArray(value) ? `${path}[${key}]` : path ? `${path}.${key}` : key)
     if (found) return found
   }
   return undefined
+}
+
+/** Whether an object has an own enumerable key, as `Object.keys(value).length` says (no array of keys made) */
+export const hasKeys = (value: object) => {
+  for (const key in value) if (Object.hasOwn(value, key)) return true
+  return false
 }
 
 /** The same value as the page gets it: the same object, or the same JSON */

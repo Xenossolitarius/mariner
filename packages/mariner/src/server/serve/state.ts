@@ -153,7 +153,10 @@ export const loadServeState = async (
   const immutable = new Set<string>()
   const serverOnly = new Set<string>()
   const addFiles = (app: string, manifest: Partial<Pick<AppManifest, 'entry' | 'files' | 'ssr'>>) => {
-    for (const file of [manifest.entry ?? '', ...(manifest.files ?? [])]) {
+    // The entry and the files, none copied into a list
+    const entry = manifest.entry ? insideDist(app, manifest.entry) : null
+    if (entry) immutable.add(entry)
+    for (const file of manifest.files ?? []) {
       const inside = file ? insideDist(app, file) : null
       if (inside) immutable.add(inside)
     }
@@ -193,7 +196,9 @@ export const loadServeState = async (
       const copy = record.manifest.cargo === 'inline' ? insideDist(app, record.manifest.entry) : null
       if (!copy) continue
       immutable.delete(copy)
-      inlineCopies.set(copy, [...(inlineCopies.get(copy) ?? []), record])
+      const holders = inlineCopies.get(copy)
+      if (holders) holders.push(record)
+      else inlineCopies.set(copy, [record])
     }
   }
   // Each app's releases as they run (an app live with its own shared modules: those)
@@ -229,6 +234,8 @@ export const loadServeState = async (
           ),
         )
       : undefined
+  const cargoOf = new Map<string, string>()
+  for (const one of found) if (one.cargo) cargoOf.set(one.app, one.cargo)
   const lighthouse = lighthouseEntryOf(shared?.packages ?? [])
   const helm = helmEntryOf(shared?.packages ?? [])
   return {
@@ -236,7 +243,7 @@ export const loadServeState = async (
     ...(overlay && { overlay }),
     apps,
     navigators: found.filter((one) => one.navigator).map((one) => one.app),
-    cargo: new Map(found.flatMap((one) => (one.cargo ? [[one.app, one.cargo] as const] : []))),
+    cargo: cargoOf,
     immutable,
     serverOnly,
     inlineCopies,
@@ -256,10 +263,11 @@ export const loadServeState = async (
  * The cargo modules the dir has: the live apps' (`{app}/cargo.mjs`) and the releases' (what the cargo caches keep),
  * by the name each has
  */
-export const servedCargoFiles = (read: ServeState) => ({
-  live: new Set(read.cargo.values()),
-  releases: new Set([...read.apps.values()].flatMap((served) => [...served.cargo.values()])),
-})
+export const servedCargoFiles = (read: ServeState) => {
+  const releases = new Set<string>()
+  for (const served of read.apps.values()) for (const file of served.cargo.values()) releases.add(file)
+  return { live: new Set(read.cargo.values()), releases }
+}
 
 /**
  * The built cargo the live app runs: the one its dir has, else where a build writes it (a run of a file that is not
@@ -272,12 +280,17 @@ export const liveCargoFile = (read: Pick<ServeState, 'cargo'>, app: string) =>
 export const releaseCargoFile = (served: Pick<ServedApp, 'cargo'> | undefined, app: string, id: string) =>
   served?.cargo.get(id) ?? builtCargoPath(`${FILES.releasesDir}/${app}/${id}`)
 
+const withAll = (into: Set<string>, more: Iterable<string>) => {
+  for (const one of more) into.add(one)
+  return into
+}
+
 /**
  * The files of the dir whose bytes never change, for `MarinerFiles.immutable`: the immutable ones, and the server
  * modules with their maps (content-hashed too, though no browser gets them: the render service stats them per call)
  */
 export const unchangingFiles = (state: Pick<ServeState, 'immutable' | 'serverOnly'>): ReadonlySet<string> =>
-  state.serverOnly.size === 0 ? state.immutable : new Set([...state.immutable, ...state.serverOnly])
+  state.serverOnly.size === 0 ? state.immutable : withAll(new Set(state.immutable), state.serverOnly)
 
 /**
  * The state, read again at most once per `ttl` ms (a rollback or a canary change shows within it). Requests

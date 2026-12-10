@@ -1,5 +1,5 @@
 import { PINIA_STATE } from '../../constants/render'
-import { jsonLoss, sameValue } from './json'
+import { hasKeys, jsonLoss, sameValue } from './json'
 import type { RenderScope } from './scope'
 
 // Server rendering (experimental): Pinia's state after a page view's renders. A server build gives an `ssr` app's
@@ -42,7 +42,7 @@ export const pagePinia = (scope: RenderScope, apps?: readonly string[]) => {
       }
     }
     const carried = result[app]?.state
-    if (!carried && !Object.keys(state).length) continue
+    if (!carried && !hasKeys(state)) continue
     result[app] = { state, changed: !sameValue(carried ?? {}, state) }
   }
   return result

@@ -25,7 +25,8 @@ export const pageSeedCookie = (seed: string, secure: boolean) =>
  */
 export const parseReleaseList = (text: string | undefined, accept: AcceptRelease = plainRelease) => {
   const releases = new Map<string, string>()
-  for (const item of (text ?? '').split(',')) {
+  if (!text) return releases // no header, no cookie: the usual request
+  for (const item of text.split(',')) {
     const trimmed = item.trim()
     const at = trimmed.indexOf('@')
     if (at < 1) continue
@@ -90,11 +91,14 @@ export type ChoiceInput = {
  * one. Null: the app has no release to give
  */
 export const chooseRelease = (input: ChoiceInput): ReleaseChoice | null => {
-  for (const named of [input.header, input.cookie]) {
-    const id = named?.get(input.app)
-    if (id === undefined) continue
-    if (id === CURRENT) break // dropped: the live one, as anyone gets it (a canary still applies)
-    if (input.has(id)) return { id, why: 'override' }
+  const fromHeader = input.header?.get(input.app)
+  if (fromHeader !== CURRENT) {
+    if (fromHeader !== undefined && input.has(fromHeader)) return { id: fromHeader, why: 'override' }
+    const fromCookie = input.cookie?.get(input.app)
+    // A dropped one is the live one, as anyone gets it (a canary still applies)
+    if (fromCookie !== undefined && fromCookie !== CURRENT && input.has(fromCookie)) {
+      return { id: fromCookie, why: 'override' }
+    }
   }
   const { canary } = input
   if (canary && canary.release !== input.live && input.has(canary.release)) {

@@ -80,9 +80,11 @@ const renderApp = async (
  * beacons or the route yet
  */
 export const createReactNavigator = ((component: JSXElementConstructor<AnyProps>, options?: ReactNavigatorOptions) => {
+  // Once, not an empty object in every render
+  const own = options ?? {}
   const navigator: Navigator<AnyProps> = {
     ...(createBrowserNavigator(component, options) as Navigator<AnyProps>),
-    render: (props, context) => renderApp(component, options ?? {}, props, context),
+    render: (props, context) => renderApp(component, own, props, context),
   }
   return navigator
 }) as typeof createBrowserNavigator

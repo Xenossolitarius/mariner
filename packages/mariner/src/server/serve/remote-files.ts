@@ -51,6 +51,8 @@ const DATE_CLOCK = { now: () => Date.now() }
 /** Asked of the origin each time (a `ttl` of 0) */
 const REVALIDATE = { forceRefresh: true } as const
 
+const decoder = new TextDecoder()
+
 /** A path as a URL path: each segment encoded, `@` kept (`_shared/vue@3/…`) */
 const urlPath = (file: string) =>
   file
@@ -137,7 +139,7 @@ export const remoteFiles = (origin: string | URL, options: RemoteFilesOptions = 
 
   const text = async (file: string) => {
     const { bytes } = await entryOf(file)
-    return bytes ? new TextDecoder().decode(bytes) : null
+    return bytes ? decoder.decode(bytes) : null
   }
   const json = async <T>(file: string): Promise<T | null> => {
     const source = await text(file)

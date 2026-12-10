@@ -18,11 +18,12 @@ type Scope = {
 type Members = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown
 
+/** The render global's key: looked up once, since every member of a router or pinia reads the scope */
+const RENDER = Symbol.for('mariner.render')
+
 /** The scope of the page view being rendered (`globalThis[Symbol.for('mariner.render')]`), undefined outside one */
 const scopeNow = () =>
-  (globalThis as unknown as Record<symbol, { scope?: () => Scope | undefined } | undefined>)[
-    Symbol.for('mariner.render')
-  ]?.scope?.()
+  (globalThis as unknown as Record<symbol, { scope?: () => Scope | undefined } | undefined>)[RENDER]?.scope?.()
 
 /**
  * A stable object over `inert`'s members (`keys`): inside a render each goes to the page view's own instance for the

@@ -43,15 +43,16 @@ export type PartsRender = (hooks: PartsHooks, signal: AbortSignal) => Promise<Re
 export const checkStreamInput = (input: unknown): RenderIslandsInput => {
   const checked = checkRenderInput(input)
   const ids = new Set<string>()
-  checked.islands.forEach((island, i) => {
-    if (!island.id) {
+  for (let i = 0; i < checked.islands.length; i++) {
+    const id = checked.islands[i]!.id
+    if (!id) {
       throw new TypeError(
         `islands[${i}].id: a streamed call needs each island's id (the page's <mariner-island id stream>)`,
       )
     }
-    if (ids.has(island.id)) throw new TypeError(`islands[${i}].id: ${island.id} is given twice`)
-    ids.add(island.id)
-  })
+    if (ids.has(id)) throw new TypeError(`islands[${i}].id: ${id} is given twice`)
+    ids.add(id)
+  }
   return checked
 }
 
@@ -93,7 +94,13 @@ export const streamParts = (render: PartsRender, signal?: AbortSignal): AsyncIte
   const hooks: PartsHooks = {
     onStart: start,
     onApp: (part) => {
-      const app: RenderStreamApp = { type: 'app', ...part, markup: streamedMarkup(part) }
+      const app: RenderStreamApp = {
+        type: 'app',
+        app: part.app,
+        islands: part.islands,
+        head: part.head,
+        markup: streamedMarkup(part),
+      }
       if (early) early.push(app)
       else add(app)
     },

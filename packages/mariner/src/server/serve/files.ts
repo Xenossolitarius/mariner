@@ -49,6 +49,7 @@ export type BundledFile = {
 }
 
 const encoder = new TextEncoder()
+const decoder = new TextDecoder()
 
 /**
  * Files from a table a bundler wrote (path → its size, tag and a lazy import of its content): what the Nitro
@@ -95,19 +96,25 @@ export const readJson = async <T>(files: MarinerFiles, file: string): Promise<T 
   const bytes = await files.read(file)
   if (!bytes) return null
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as T
+    return JSON.parse(decoder.decode(bytes)) as T
   } catch {
     return null
   }
 }
+
+/** Every segment holds a character and none starts with `.`: nothing for `insideDist` to normalize */
+const PLAIN_PATH = /^[^/.][^/]*(?:\/[^/.][^/]*)*$/
 
 /**
  * A path inside the dist dir, from segments that may hold `.` and `..` (a manifest's `../chunks/…`, a request's
  * path): normalized, or null when it leaves the dir or is the dir itself
  */
 export const insideDist = (...parts: string[]): string | null => {
+  const joined = parts.length === 1 ? parts[0] : parts.join('/')
+  // Already normal (the usual request path): no segment empty or starting with a dot, so none to drop or resolve
+  if (PLAIN_PATH.test(joined)) return joined
   const segments: string[] = []
-  for (const segment of parts.join('/').split('/')) {
+  for (const segment of joined.split('/')) {
     if (segment === '' || segment === '.') continue
     if (segment === '..') {
       if (segments.length === 0) return null

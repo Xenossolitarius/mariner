@@ -12,7 +12,7 @@ import { BEACON_MEMBERS, LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from '../../li
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import { createScopedHelm, type PrepareRoutesOptions, type ScopedHelm } from './helm-runtime'
 import { PINIA_STATE } from '../../constants/render'
-import { jsonLoss, sameValue } from './json'
+import { hasKeys, jsonLoss, sameValue } from './json'
 import { pagePinia } from './pinia'
 import { development, type PageIsland, renderScope, type RenderScope } from './scope'
 
@@ -64,7 +64,7 @@ const graphApi = (runtime: LighthouseRuntime, app: string | null) => runtime.for
 type Registration = {
   app: string | null
   /** The module it came from (a server module's URL); undefined: not said (`sail dev`, a hand-written module) */
-  source?: string
+  source: string | undefined
   /** Its options without `persist` and `sync` (what the process's own graph gets) */
   options: Options
   /** What an app's graph gets: no action named like a member (the process's graph warned of it once) */
@@ -91,8 +91,8 @@ type Graph = {
   reads: Set<string>
   /** The persisted beacons read in this graph (`undefined` on the server) */
   unset: Set<string>
-  /** An island's graph: which island */
-  island?: PageIsland
+  /** An island's graph: which island (undefined: an app's prepared graph) */
+  island: PageIsland | undefined
 }
 
 /** One app of a page view */
@@ -102,7 +102,7 @@ type AppView = {
   /** Its graph in the page view's scope: the seed, and what the app wrote before its islands rendered */
   prepared: Graph
   /** Its prepared graph's written values when its first island's graph was made: every island of it starts there */
-  snapshot?: Record<string, unknown>
+  snapshot: Record<string, unknown> | undefined
   /** Its islands' graphs, as they were made */
   islands: Graph[]
 }
@@ -212,8 +212,8 @@ export const createScopedRuntime = (): ScopedRuntime => {
       written: new Set(),
       reads: new Set(),
       unset: new Set(),
+      island,
     }
-    if (island) made.island = island
     return made
   }
 
@@ -231,7 +231,7 @@ export const createScopedRuntime = (): ScopedRuntime => {
     if (!found) {
       const carried = app === null ? undefined : view.state[app]
       const seed = Object.fromEntries(Object.entries(isRecord(carried) ? carried : {}).filter(([key]) => kept(key)))
-      found = { seed, prepared: graph(view, app, seed), islands: [] }
+      found = { seed, prepared: graph(view, app, seed), snapshot: undefined, islands: [] }
       for (const key of Object.keys(seed)) found.prepared.written.add(key)
       view.apps.set(app, found)
     }
@@ -267,11 +267,13 @@ export const createScopedRuntime = (): ScopedRuntime => {
       const owner = scope.island.app ?? app
       const appView = appViewOf(view, owner)
       // Every island of the app starts from the same values: its prepared ones when its first island's graph is made
-      appView.snapshot ??= Object.fromEntries(
-        [...appView.prepared.written]
-          .filter((key) => !isPersisted(key))
-          .map((key) => [key, valueIn(appView.prepared, key)]),
-      )
+      if (!appView.snapshot) {
+        const entries: [string, unknown][] = []
+        for (const key of appView.prepared.written) {
+          if (!isPersisted(key)) entries.push([key, valueIn(appView.prepared, key)])
+        }
+        appView.snapshot = Object.fromEntries(entries)
+      }
       one = graph(view, owner, appView.snapshot, scope.island)
       appView.islands.push(one)
       islands.set(scope, one)
@@ -412,11 +414,11 @@ export const createScopedRuntime = (): ScopedRuntime => {
     const owners = ownersOf(options.owner)
     const registration: Registration = {
       app,
+      source,
       options,
       replay: { ...options, actions },
       owned: app === null || owners === null || owners.includes(app),
     }
-    if (source !== undefined) registration.source = source
     let list = registry.get(key)
     if (!list) registry.set(key, (list = []))
     const at = list.findIndex((one) => one.app === app && one.source === source)
@@ -525,7 +527,11 @@ export const createScopedRuntime = (): ScopedRuntime => {
     for (const one of graphs) {
       for (const key of one.written) {
         merged.set(key, valueIn(one, key))
-        if (one.island) writers.set(key, [...(writers.get(key) ?? []), one])
+        if (one.island) {
+          const list = writers.get(key)
+          if (list) list.push(one)
+          else writers.set(key, [one])
+        }
       }
     }
     if (development()) raced(view, app, appView, writers)
@@ -558,10 +564,12 @@ export const createScopedRuntime = (): ScopedRuntime => {
       }
       for (const key of one.unset) read.set(key, undefined)
     }
-    const seen = [...read.keys()]
-      .sort()
-      .map((key): SeenEntry => (read.get(key) === undefined ? [key] : [key, read.get(key)]))
-    if (!Object.keys(state).length && !seen.length) return undefined
+    const seen: SeenEntry[] = []
+    for (const key of [...read.keys()].sort()) {
+      const value = read.get(key)
+      seen.push(value === undefined ? [key] : [key, value])
+    }
+    if (!hasKeys(state) && !seen.length) return undefined
     return { state, changed, seen }
   }
 
@@ -574,7 +582,7 @@ export const createScopedRuntime = (): ScopedRuntime => {
     for (const [app, carried] of Object.entries(page.state ?? {})) {
       if (!asked(app) || view?.apps.has(app) || !isRecord(carried)) continue
       const state = Object.fromEntries(Object.entries(carried).filter(([key]) => kept(key)))
-      if (Object.keys(state).length) result[app] = { state, changed: {}, seen: [] }
+      if (hasKeys(state)) result[app] = { state, changed: {}, seen: [] }
     }
     if (view) {
       for (const [app, appView] of view.apps) {
@@ -670,7 +678,7 @@ export const pageState = (scope: RenderScope, apps?: readonly string[]): PageSta
   if (found) Object.assign(result, found.pageState(scope, apps))
   else {
     for (const [app, state] of Object.entries(scope.state ?? {})) {
-      if ((!apps || apps.includes(app)) && isRecord(state) && Object.keys(state).length) {
+      if ((!apps || apps.includes(app)) && isRecord(state) && hasKeys(state)) {
         result[app] = { state, changed: {}, seen: [] }
       }
     }

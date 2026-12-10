@@ -51,6 +51,8 @@ const untilAborted = <T>(render: Promise<T>, signal: AbortSignal | undefined) =>
 
 /** Where Helm's vue-router history keeps its link (`helm/history.ts` `HISTORY`) */
 const HISTORY = Symbol.for('mariner.helm.history')
+/** What `mariner-fe/lighthouse/vue` injects the app's name by: looked up once, not in every render */
+const APP = Symbol.for('mariner.app')
 
 type HelmRouter = {
   isReady(): Promise<unknown>
@@ -82,7 +84,7 @@ const renderApp = async (
   checkSignal(context?.signal)
   const app = createSSRApp({ render: () => h(component, { ...props }) })
   // As in the browser: the app's name for `mariner-fe/lighthouse/vue`. No element here, so only `name` gives it
-  app.provide(Symbol.for('mariner.app'), options.name ?? null)
+  app.provide(APP, options.name ?? null)
   options.setup?.(app)
   // As in the browser, where the target's `id` is the island's: `useId`'s prefix with the island's id
   app.config.idPrefix = vueIdPrefix(app.config.idPrefix, context?.id)
@@ -117,9 +119,11 @@ const renderApp = async (
  * `pageViewRouter`, `pageViewPinia`), and with `installServerRuntimes()` so are Lighthouse and Helm
  */
 export const createVueNavigator = ((component: Component, options?: VueNavigatorOptions) => {
+  // Once, not an empty object in every render
+  const own = options ?? {}
   const navigator: Navigator<AnyProps> = {
     ...(createBrowserNavigator(component, options) as Navigator<AnyProps>),
-    render: (props, context) => renderApp(component, options ?? {}, props, context),
+    render: (props, context) => renderApp(component, own, props, context),
   }
   return navigator
 }) as typeof createBrowserNavigator

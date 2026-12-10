@@ -119,6 +119,13 @@ export type RenderServiceOptions = {
 /** How long a call may take by default (ms): past it, the islands not rendered keep their fallbacks */
 export const RENDER_SERVICE_TIMEOUT = 3000
 
+/** The page's request came over HTTPS (the seed cookie is `Secure`): its forwarded protocol, else its URL */
+const secureRequest = (headers: Map<string, string>, input: RenderIslandsInput) =>
+  headers.get('x-forwarded-proto') === 'https' || (input.request?.url ?? '').toLowerCase().startsWith('https:')
+
+/** Whole milliseconds since `begin` (a `performance.now()` reading) */
+const since = (begin: number) => Math.round(performance.now() - begin)
+
 /** A canary of the app is on: who gets which release depends on the seed */
 const canaryOn = (served: ServedApp) =>
   !!served.canary &&
@@ -318,8 +325,9 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const known = previous && Object.hasOwn(previous.releases, app) ? previous.releases[app] : undefined
         let record: ReleaseRecord | undefined
         let fromContext = false
-        if (typeof known === 'string' && served.records.has(known)) {
-          record = served.records.get(known)
+        const kept = typeof known === 'string' ? served.records.get(known) : undefined
+        if (kept) {
+          record = kept
           fromContext = true
         } else if (known === null && served.records.size === 0 && served.manifest) fromContext = true
         else {
@@ -403,15 +411,22 @@ export const createRenderService = (options: RenderServiceOptions) => {
 
       // Each app's islands, by their position in the call (an app's islands keep their order)
       const positions = new Map<string, number[]>()
-      input.islands.forEach((island, index) => positions.set(island.app, [...(positions.get(island.app) ?? []), index]))
+      for (let index = 0; index < input.islands.length; index++) {
+        const app = input.islands[index]!.app
+        const at = positions.get(app)
+        if (at) at.push(index)
+        else positions.set(app, [index])
+      }
       const apps = [...positions.keys()]
       const nonce = input.nonce ?? ''
       // The apps whose cargo script the page has: their head part leaves it out
-      const embedded = new Set(input.embedded)
+      const embedded = input.embedded
       // Every app's plan at once, started outside the page view's scope: a server module's first evaluation (its
       // module-scope code) never runs inside a page view
-      const choices = new Map(apps.map((app) => [app, choose(app)]))
-      const plans = new Map(apps.map((app) => [app, plan(choices.get(app)!)]))
+      const choices = new Map<string, Promise<AppChoice>>()
+      for (const app of apps) choices.set(app, choose(app))
+      const plans = new Map<string, Promise<AppPlan>>()
+      for (const app of apps) plans.set(app, plan(choices.get(app)!))
 
       /** The module an app's islands load: its release's entry, pinned (an inline app's without another cargo run) */
       const srcOf = (app: string, manifest: AppManifest) => {
@@ -420,27 +435,29 @@ export const createRenderService = (options: RenderServiceOptions) => {
         return `${base}/${entry}${flag}`
       }
       /** An app's stylesheets: its release's CSS files, linked */
-      const stylesheets = (app: string, manifest: AppManifest) =>
-        (manifest.ssr?.css ?? []).flatMap((css) => {
+      const stylesheets = (app: string, manifest: AppManifest) => {
+        const links: string[] = []
+        for (const css of manifest.ssr?.css ?? []) {
           const path = insideDist(app, css)
-          return path ? [cssLink(app, `${base}/${path}`, nonce)] : []
-        })
+          if (path) links.push(cssLink(app, `${base}/${path}`, nonce))
+        }
+        return links
+      }
 
       // Streamed: the start part once every release is chosen (no cargo run, no render): each app's stylesheets and
       // its islands' module, in first-island order, for the apps that can render and that no earlier call gave
       const { onStart } = call
       if (onStart) {
         void Promise.all(choices.values()).then(
-          (chosen) =>
-            onStart(
-              chosen
-                .flatMap((one) =>
-                  one.ok && !one.given
-                    ? [...stylesheets(one.app, one.manifest), modulePreload(srcOf(one.app, one.manifest), nonce)]
-                    : [],
-                )
-                .join('\n'),
-            ),
+          (chosen) => {
+            const early: string[] = []
+            for (const one of chosen) {
+              if (!one.ok || one.given) continue
+              for (const link of stylesheets(one.app, one.manifest)) early.push(link)
+              early.push(modulePreload(srcOf(one.app, one.manifest), nonce))
+            }
+            onStart(early.join('\n'))
+          },
           () => {},
         )
       }
@@ -474,7 +491,6 @@ export const createRenderService = (options: RenderServiceOptions) => {
             const island = input.islands[index]!
             const { navigator } = one.module
             const begin = performance.now()
-            const ms = () => Math.round(performance.now() - begin)
             try {
               const context: RenderContext = {
                 signal,
@@ -496,11 +512,15 @@ export const createRenderService = (options: RenderServiceOptions) => {
                   },
                 ),
               )
-              if (redirect) return { error: REDIRECTED(redirect), redirect, ms: ms() }
+              if (redirect) return { error: REDIRECTED(redirect), redirect, ms: since(begin) }
               if (typeof result?.html !== 'string') throw new Error(`${island.app}'s render gave no html`)
-              return { html: result.html, ...(typeof result.head === 'string' && { head: result.head }), ms: ms() }
+              return {
+                html: result.html,
+                ...(typeof result.head === 'string' && { head: result.head }),
+                ms: since(begin),
+              }
             } catch (error) {
-              return { error: describeError(error), ms: ms() }
+              return { error: describeError(error), ms: since(begin) }
             }
           }),
         )
@@ -511,20 +531,19 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const head: string[] = []
         if (one.ok && !one.given) {
           if (!onStart) head.push(...stylesheets(one.app, one.manifest))
-          if (one.perRequest && !embedded.has(one.app)) head.push(embeddedCargo(one.app, one.cargo, nonce))
+          if (one.perRequest && !embedded?.includes(one.app)) head.push(embeddedCargo(one.app, one.cargo, nonce))
         }
         const lighthouse = lighthouseParts(pageState(scope, [app]), [app], nonce)
         head.push(...lighthouse.head)
         for (const render of renders) if (render.head) head.push(render.head)
 
+        // The island's module is the app's: one `src` for all its islands
+        const src = one.ok ? srcOf(one.app, one.manifest) : undefined
         const islands = indexes.map((index, i): RenderedIsland => {
           const island = input.islands[index]!
           const render = renders[i]!
-          const attributes: Record<string, string> = {}
-          if (one.ok) {
-            attributes.src = srcOf(one.app, one.manifest)
-            if (render.html !== undefined) attributes.ssr = ''
-          }
+          const attributes: Record<string, string> =
+            src === undefined ? {} : render.html !== undefined ? { src, ssr: '' } : { src }
           return {
             app: island.app,
             ...(island.id !== undefined && { id: island.id }),
@@ -553,32 +572,39 @@ export const createRenderService = (options: RenderServiceOptions) => {
       // The call's answer: each island in its place, the apps' head parts in the page's app order (one call per
       // microfrontend, joined in that order, gives the same head), the page view's context
       const islands: RenderedIsland[] = []
-      for (const part of parts) part.indexes.forEach((index, i) => (islands[index] = part.islands[i]!))
-      const ready = parts.flatMap((part) => (part.plan.ok ? [part.plan] : []))
-      const cargo = Object.fromEntries(ready.flatMap((one) => (one.perRequest ? [[one.app, one.cargo]] : [])))
-      // The state: each app of the call's, and what the context carried of the apps it has not
-      const others = Object.keys(previous?.state ?? {}).filter((app) => !positions.has(app))
-      const state = {
-        ...lighthouseParts(pageState(scope, others), others).state,
-        ...Object.fromEntries(parts.flatMap((part) => (part.state ? [[part.app, part.state]] : []))),
+      // The context's releases, cargo and apps: what the context carried, then each app of the call that could render.
+      // Without a prototype, an app's name is always an own key (`__proto__` too, as the spreads made it)
+      const releases: Record<string, string | null> = Object.assign(Object.create(null), previous?.releases)
+      const cargo: Record<string, unknown> = Object.assign(Object.create(null), previous?.cargo)
+      const contextApps = new Set(previous?.apps)
+      for (const part of parts) {
+        const { indexes, islands: rendered, plan: one } = part
+        for (let i = 0; i < indexes.length; i++) islands[indexes[i]!] = rendered[i]!
+        if (!one.ok) continue
+        releases[one.app] = one.record?.id ?? null
+        contextApps.add(one.app)
+        if (one.perRequest) cargo[one.app] = one.cargo
       }
+      // The state: each app of the call's, and what the context carried of the apps it has not
+      const others: string[] = []
+      for (const app of Object.keys(previous?.state ?? {})) if (!positions.has(app)) others.push(app)
+      const state: Record<string, Record<string, unknown>> = Object.assign(
+        Object.create(null),
+        lighthouseParts(pageState(scope, others), others).state,
+      )
+      for (const part of parts) if (part.state) state[part.app] = part.state
       const seed = requested.seed() ?? previous?.seed
       const context: PageViewContext = {
         v: 1,
-        releases: {
-          ...previous?.releases,
-          ...Object.fromEntries(ready.map((one) => [one.app, one.record?.id ?? null])),
-        },
-        cargo: { ...previous?.cargo, ...cargo },
-        apps: [...new Set([...(previous?.apps ?? []), ...ready.map((one) => one.app)])],
+        releases,
+        cargo,
+        apps: [...contextApps],
         ...(seed !== undefined && { seed }),
         ...(varies && { varies: true }),
         ...(Object.keys(state).length > 0 && { state }),
       }
       const drew = requested.drewSeed()
-      const perRequest = Object.keys(context.cargo).length > 0
-      const secure =
-        headers.get('x-forwarded-proto') === 'https' || (input.request?.url ?? '').toLowerCase().startsWith('https:')
+      const perRequest = Object.keys(cargo).length > 0
       return {
         islands,
         head: parts.flatMap((part) => part.head).join('\n'),
@@ -587,7 +613,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
         context: call.context === false ? '' : encodeContext(context),
         // A loader ran: the page is this request's
         cacheControl: perRequest || varies || drew || routesRan(scope) ? 'no-store' : 'no-cache',
-        cookies: drew ? [pageSeedCookie(requested.seed()!, secure)] : [],
+        cookies: drew ? [pageSeedCookie(requested.seed()!, secureRequest(headers, input))] : [],
       }
     } finally {
       clearTimeout(timer)

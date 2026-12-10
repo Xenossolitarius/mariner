@@ -65,10 +65,23 @@ const DECODED = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd'])
 /** Statuses whose responses have no body */
 const NO_BODY = new Set([101, 103, 204, 205, 304])
 
-const connectionHeaders = (headers: Headers) => {
+const HOP_BY_HOP_NAMES: ReadonlySet<string> = new Set(HOP_BY_HOP)
+
+const connectionHeaders = (headers: Headers): ReadonlySet<string> => {
+  const listed = headers.get('connection')
+  // Nearly every message names none: the shared set, nothing made per request
+  if (!listed) return HOP_BY_HOP_NAMES
   const names = new Set(HOP_BY_HOP)
-  for (const name of (headers.get('connection') ?? '').split(',')) if (name.trim()) names.add(name.trim().toLowerCase())
+  for (const name of listed.split(',')) if (name.trim()) names.add(name.trim().toLowerCase())
   return names
+}
+
+const NO_ATTRIBUTES: Readonly<Record<string, string>> = {}
+
+/** An answer's attributes without `ssr` (a copy: the rest of an object pattern, no `delete`) */
+const withoutSsr = (attributes: Readonly<Record<string, string>> | undefined) => {
+  const { ssr: _ssr, ...rest } = attributes ?? NO_ATTRIBUTES
+  return rest
 }
 
 /** Said once per process */
@@ -139,10 +152,11 @@ const isPage = (request: Request, response: Response) => {
 }
 
 /** The page's CSP nonce, from its policy (the first `'nonce-…'`) */
-const nonceOf = (headers: Headers) =>
-  /'nonce-([^']+)'/.exec(
-    headers.get('content-security-policy') ?? headers.get('content-security-policy-report-only') ?? '',
-  )?.[1]
+const nonceOf = (headers: Headers) => {
+  const policy = headers.get('content-security-policy') ?? headers.get('content-security-policy-report-only')
+  // Most pages have no policy: no match to try
+  return policy ? /'nonce-([^']+)'/.exec(policy)?.[1] : undefined
+}
 
 /** The page's mode and Helm base: the origin's headers, else the options */
 const pageSettings = (response: Response, settings: ProxySettings) => {
@@ -165,14 +179,16 @@ const pageSettings = (response: Response, settings: ProxySettings) => {
 }
 
 /** Cache directives by name */
-const directives = (value: string) =>
-  new Set(
-    value
-      .toLowerCase()
-      .split(',')
-      .map((one) => one.trim().split('=')[0]!)
-      .filter(Boolean),
-  )
+const directives = (value: string) => {
+  const names = new Set<string>()
+  for (const one of value.toLowerCase().split(',')) {
+    const trimmed = one.trim()
+    const eq = trimmed.indexOf('=')
+    const name = eq < 0 ? trimmed : trimmed.slice(0, eq)
+    if (name) names.add(name)
+  }
+  return names
+}
 const strictness = (names: Set<string>) => (names.has('no-store') ? 2 : names.has('no-cache') ? 1 : 0)
 
 /** The stricter of the origin's `Cache-Control` and the render's (`no-store`, `no-cache`), the origin's `private` kept */
@@ -183,13 +199,20 @@ export const strictestCache = (origin: string | null, render: string) => {
 }
 
 /** Adds names to `Vary` that it lacks */
-const addVary = (headers: Headers, names: string[]) => {
+const addVary = (headers: Headers, names: readonly string[]) => {
   const vary = headers.get('vary')
-  if (vary?.trim() === '*') return
-  const have = new Set((vary ?? '').split(',').map((one) => one.trim().toLowerCase()))
+  if (!vary) {
+    // The usual page: the origin said none
+    headers.set('vary', names.join(', '))
+    return
+  }
+  if (vary.trim() === '*') return
+  const have = new Set(vary.split(',').map((one) => one.trim().toLowerCase()))
   const added = names.filter((name) => !have.has(name.toLowerCase()))
-  if (added.length) headers.set('vary', [vary, ...added].filter(Boolean).join(', '))
+  if (added.length) headers.set('vary', `${vary}, ${added.join(', ')}`)
 }
+const VARY_COOKIE = ['Cookie'] as const
+const VARY_OVERRIDES = ['Cookie', 'Mariner-Release'] as const
 
 /** The page's request as the renders get it: its URL and headers */
 const requestInfo = (request: Request) => ({
@@ -212,6 +235,7 @@ const rendersHere = (tag: HtmlStartTag) =>
  * and `embedded` (those apps: their head part leaves the script out). A script that is no JSON is left to the browser
  */
 const pageCargo = (scripts: ReadonlyMap<string, string>, apps: Iterable<string>) => {
+  if (scripts.size === 0) return {} // no cargo script on the page: the usual one
   const cargo: Record<string, unknown> = {}
   for (const app of new Set(apps)) {
     const text = scripts.get(app)
@@ -290,7 +314,8 @@ export const createProxy = (context: ProxyContext) => {
       if (!mentionsTag(bytes, 'mariner-island')) return asItCame()
       page = createPageReader()
       const scanner = createHtmlScanner()
-      for (const token of [...scanner.write(bytes), ...scanner.end()]) page.read(token)
+      for (const token of scanner.write(bytes)) page.read(token)
+      for (const token of scanner.end()) page.read(token)
     } catch (error) {
       console.error(`[mariner] proxy ${url.pathname}: the page could not be read, sent as it came:`, error)
       return asItCame()
@@ -330,10 +355,11 @@ export const createProxy = (context: ProxyContext) => {
       islands: asked,
       request: requestInfo(request),
       ...(base !== undefined && { base }),
-      ...pageCargo(
-        page.cargo,
-        asked.map((island) => island.app),
-      ),
+      ...(page.cargo.size > 0 &&
+        pageCargo(
+          page.cargo,
+          asked.map((island) => island.app),
+        )),
     }
     const nonce = nonceOf(headers)
     if (nonce) input.nonce = nonce
@@ -349,19 +375,21 @@ export const createProxy = (context: ProxyContext) => {
       for (const island of sent) removeSsr(edits, island.tag, bytes)
       return changed()
     }
-    sent.forEach((island, i) => {
+    for (let i = 0; i < sent.length; i++) {
+      const island = sent[i]!
       const answer = result.islands[i]
-      const attributes = { ...answer?.attributes }
       // Nothing to hydrate: the app mounts over the fallback
-      if (answer?.html === undefined) delete attributes.ssr
+      const attributes =
+        answer?.html === undefined ? withoutSsr(answer?.attributes) : (answer.attributes ?? NO_ATTRIBUTES)
       setAttributes(edits, island.tag, attributes, bytes)
       if (answer?.html !== undefined) replaceContent(edits, island, answer.html)
       if (answer?.error !== undefined && answer.redirect === undefined) failed.push(`${answer.app}: ${answer.error}`)
-    })
+    }
     report(url.pathname, failed)
-    headers.set('cache-control', strictestCache(headers.get('cache-control'), result.cacheControl))
-    if (!directives(headers.get('cache-control')!).has('no-store')) {
-      addVary(headers, context.overrides ? ['Cookie', 'Mariner-Release'] : ['Cookie'])
+    const cacheControl = strictestCache(headers.get('cache-control'), result.cacheControl)
+    headers.set('cache-control', cacheControl)
+    if (!directives(cacheControl).has('no-store')) {
+      addVary(headers, context.overrides ? VARY_OVERRIDES : VARY_COOKIE)
     }
     for (const cookie of result.cookies) headers.append('set-cookie', cookie)
     return changed(result.head)
@@ -395,9 +423,9 @@ export const createProxy = (context: ProxyContext) => {
     headers.set('x-accel-buffering', 'no')
     headers.delete('content-length')
     headers.delete('etag')
+    const cookie = request.headers.get('cookie')
     const seed =
-      context.releases === false ||
-      marinerCookies(request.headers.get('cookie') ?? undefined)[SEED_COOKIE] !== undefined
+      context.releases === false || (cookie !== null && marinerCookies(cookie)[SEED_COOKIE] !== undefined)
         ? undefined
         : newSeed()
     if (seed) headers.append('set-cookie', pageSeedCookie(seed, secureRequest(request, url)))
@@ -514,8 +542,10 @@ export const createProxy = (context: ProxyContext) => {
         const rendered = (held: Held, part: RenderedApp, first: boolean) => {
           const island = held.island!
           const result = part.islands.find((one) => one.id === held.id)
-          const attributes: Record<string, string> = { ...(held.assigned && { id: held.id! }), ...result?.attributes }
-          if (result?.html === undefined) delete attributes.ssr
+          const attributes: Record<string, string> = {
+            ...(held.assigned && { id: held.id! }),
+            ...(result?.html === undefined ? withoutSsr(result?.attributes) : result.attributes),
+          }
           const edits: Edit[] = []
           if (first && part.head) {
             edits.push({ start: held.tag.start, end: held.tag.start, text: headTemplate(part.app, part.head) })

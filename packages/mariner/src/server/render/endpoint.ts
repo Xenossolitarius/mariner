@@ -34,6 +34,9 @@ export type RenderEndpointOptions = {
   secret?: string
 }
 
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
 /** A problem as the endpoint answers it: `{ error }`, never stored */
 const problem = (status: number, error: string, headers: Record<string, string> = {}) =>
   bytesResponse(JSON.stringify({ error }), {
@@ -105,7 +108,6 @@ export const createRenderEndpoint = (options: RenderEndpointOptions) => {
  * gone) ends the iterator, which cancels the renders. Never stored, and told to proxies not to be buffered
  */
 const ndjson = (parts: AsyncIterableIterator<RenderStreamPart>) => {
-  const encoder = new TextEncoder()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const { done, value } = await parts.next()
@@ -149,11 +151,13 @@ export const readBody = async (request: Request, limit: number): Promise<string 
     }
     chunks.push(value)
   }
+  // One chunk (the usual body): decoded as it is, no copy
+  if (chunks.length === 1) return decoder.decode(chunks[0])
   const bytes = new Uint8Array(size)
   let at = 0
   for (const chunk of chunks) {
     bytes.set(chunk, at)
     at += chunk.byteLength
   }
-  return new TextDecoder().decode(bytes)
+  return decoder.decode(bytes)
 }

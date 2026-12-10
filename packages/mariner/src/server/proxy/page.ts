@@ -56,7 +56,7 @@ export const createPageReader = () => {
   const pop = (name: string) => {
     const at = stack.lastIndexOf(name)
     if (at < 0) return false
-    stack = stack.slice(0, at)
+    stack.length = at
     return true
   }
 
@@ -165,15 +165,13 @@ export type Edit = { start: number; end: number; text: string }
  * are the page's; `bytes` holds the page from `base`)
  */
 export const applyEdits = (bytes: Uint8Array, edits: readonly Edit[], from = 0, to = from + bytes.length, base = 0) => {
-  const sorted = edits
-    .map((edit, order) => ({ edit, order }))
-    .filter(({ edit }) => edit.start >= from && edit.end <= to)
-    .sort((a, b) => a.edit.start - b.edit.start || a.order - b.order)
+  // `sort` is stable: edits at one offset stay in the order they were made
+  const sorted = edits.filter((edit) => edit.start >= from && edit.end <= to).sort((a, b) => a.start - b.start)
   let size = to - from
-  for (const { edit } of sorted) size += edit.text.length
+  for (const edit of sorted) size += edit.text.length
   const writer = new ByteWriter(size)
   let at = from
-  for (const { edit } of sorted) {
+  for (const edit of sorted) {
     if (edit.start < at) continue
     writer.bytes(bytes.subarray(at - base, edit.start - base))
     writer.text(edit.text)

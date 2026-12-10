@@ -7,6 +7,7 @@ import {
 } from '../../constants/render'
 import { escapeHtml } from '../utils/html'
 import type { RenderedApp } from './call'
+import { hasKeys } from './json'
 import type { PageState } from './runtimes'
 
 // Server rendering (experimental): what a page view's render gives the page, the same from `sail dev`'s preview
@@ -83,11 +84,17 @@ const scriptJson = (data: unknown) => {
     : json
 }
 
+/** The start of an embedded script's tag up to the app's name: the same text every call, made once */
+const scriptStart = ({ attribute, value, app }: { attribute: string; value: string; app: string }) =>
+  `<script type="application/json" ${attribute}="${value}" ${app}="`
+
+const CARGO_START = scriptStart(EMBEDDED_CARGO)
+const STATE_START = scriptStart(EMBEDDED_STATE)
+const PINIA_START = scriptStart(EMBEDDED_PINIA)
+
 /** An app's cargo embedded in the page (what its browser module reads first) */
-export const embeddedCargo = (app: string, data: unknown, nonce = '') => {
-  const { attribute, value, app: name } = EMBEDDED_CARGO
-  return `<script type="application/json" ${attribute}="${value}" ${name}="${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(data)}</script>`
-}
+export const embeddedCargo = (app: string, data: unknown, nonce = '') =>
+  `${CARGO_START}${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(data)}</script>`
 
 /**
  * One app's Lighthouse state embedded in the page (`<script type="application/json" data-mariner="lighthouse"
@@ -102,12 +109,11 @@ export const embeddedState = (
   seen: readonly unknown[] = [],
   nonce = '',
 ) => {
-  const data: Record<string, unknown> = {}
-  if (Object.keys(state).length) data.state = state
-  if (seen.length) data.seen = seen
-  if (!Object.keys(data).length) return ''
-  const { attribute, value, app: name } = EMBEDDED_STATE
-  return `<script type="application/json" ${attribute}="${value}" ${name}="${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(data)}</script>`
+  const hasState = hasKeys(state)
+  if (!hasState && !seen.length) return ''
+  // One literal per shape, not properties added to an empty object
+  const data = hasState ? (seen.length ? { state, seen } : { state }) : { seen }
+  return `${STATE_START}${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(data)}</script>`
 }
 
 /**
@@ -115,27 +121,28 @@ export const embeddedState = (
  * store id → state): what its stores held after its islands rendered, which the Vue adapter's `hydrate` gives the app's
  * pinia before it mounts
  */
-export const embeddedPinia = (app: string, state: Record<string, unknown>, nonce = '') => {
-  const { attribute, value, app: name } = EMBEDDED_PINIA
-  return `<script type="application/json" ${attribute}="${value}" ${name}="${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(state)}</script>`
-}
+export const embeddedPinia = (app: string, state: Record<string, unknown>, nonce = '') =>
+  `${PINIA_START}${escapeHtml(app)}"${nonceAttribute(nonce)}>${scriptJson(state)}</script>`
 
 /**
  * A page view's Lighthouse for the page (`pageState`'s): each app's state script (and its Pinia script), in `order`
  * (the call's islands' apps) then the others, and each app's state for the next call's `context` (the apps with one)
  */
 export const lighthouseParts = (states: PageState, order: readonly string[], nonce = '') => {
-  const apps = [...new Set([...order, ...Object.keys(states)])].filter((app) => Object.hasOwn(states, app))
-  return {
-    head: apps.flatMap((app) => {
-      const { changed, seen, pinia } = states[app]!
-      const lighthouse = embeddedState(app, changed, seen, nonce)
-      return [...(lighthouse ? [lighthouse] : []), ...(pinia ? [embeddedPinia(app, pinia, nonce)] : [])]
-    }),
-    state: Object.fromEntries(
-      apps.flatMap((app) => (Object.keys(states[app]!.state).length ? [[app, states[app]!.state]] : [])),
-    ),
+  // The call's apps first, then the others, each once (a Set keeps the first place)
+  const apps = new Set<string>()
+  for (const app of order) if (Object.hasOwn(states, app)) apps.add(app)
+  for (const app of Object.keys(states)) apps.add(app)
+  const head: string[] = []
+  const entries: [string, Record<string, unknown>][] = []
+  for (const app of apps) {
+    const { changed, seen, pinia, state } = states[app]!
+    const lighthouse = embeddedState(app, changed, seen, nonce)
+    if (lighthouse) head.push(lighthouse)
+    if (pinia) head.push(embeddedPinia(app, pinia, nonce))
+    if (hasKeys(state)) entries.push([app, state])
   }
+  return { head, state: Object.fromEntries(entries) }
 }
 
 /**
@@ -153,10 +160,16 @@ export const modulePreload = (href: string, nonce = '') =>
   `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttribute(nonce)}>`
 
 /** Attributes as a tag takes them: `name` alone for an empty value */
-const attributesOf = (attributes: Record<string, string>) =>
-  Object.entries(attributes)
-    .map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${escapeHtml(value)}"`))
-    .join('')
+const attributesOf = (attributes: Record<string, string>) => {
+  let text = ''
+  // for...in over the own keys, as Object.entries: no array of [name, value] pairs
+  for (const name in attributes) {
+    if (!Object.hasOwn(attributes, name)) continue
+    const value = attributes[name]!
+    text += value === '' ? ` ${name}` : ` ${name}="${escapeHtml(value)}"`
+  }
+  return text
+}
 
 /**
  * The marker after a streamed result or an in-order island, with which the island runtime swaps it in or begins it.
@@ -179,18 +192,15 @@ export const headTemplate = (app: string, content: string) =>
  * HTML), then the `<mariner-swap>` marker with which the island runtime swaps it in. The head part carries the page's
  * nonce already; no inline script. An island without an `id` is left out: the page finds a streamed island by its id
  */
-export const streamedMarkup = (part: RenderedApp) =>
-  headTemplate(
-    part.app,
-    part.head +
-      part.islands
-        .map(({ id, attributes, html }) =>
-          id === undefined
-            ? ''
-            : `<template data-mariner-island="${escapeHtml(id)}"${attributesOf(attributes)}>${html ?? ''}</template>`,
-        )
-        .join(''),
-  )
+export const streamedMarkup = (part: RenderedApp) => {
+  let content = part.head
+  for (const { id, attributes, html } of part.islands) {
+    if (id !== undefined) {
+      content += `<template data-mariner-island="${escapeHtml(id)}"${attributesOf(attributes)}>${html ?? ''}</template>`
+    }
+  }
+  return headTemplate(part.app, content)
+}
 
 /** An island of an in-order streamed page, as the page writes it (`inOrderMarkup`) */
 export type InOrderIsland = {

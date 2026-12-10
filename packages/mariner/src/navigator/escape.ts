@@ -1,3 +1,6 @@
+// Not global: `test` keeps no `lastIndex`
+const SPECIAL = /[&<>"']/
+const SPECIAL_ALL = /[&<>"']/g
 const REFERENCES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
 /**
@@ -8,5 +11,7 @@ const REFERENCES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&g
 export const escapeHtml = (value: unknown): string => {
   if (value === null || value === undefined) return ''
   // oxlint-disable-next-line typescript/no-base-to-string -- any value, as a template string takes it (its toString())
-  return String(value).replace(/[&<>"']/g, (char) => REFERENCES[char] ?? char)
+  const text = String(value)
+  // Most text has none of the five: one scan, no callback, the same string back
+  return SPECIAL.test(text) ? text.replace(SPECIAL_ALL, (char) => REFERENCES[char] ?? char) : text
 }

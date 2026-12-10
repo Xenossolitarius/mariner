@@ -73,6 +73,7 @@ export const requestChoice = (input: RequestChoiceInput): RequestChoice => {
   const cookie = input.overrides ? parseReleaseList(cookies[RELEASE_COOKIE], input.accept) : null
   let seed = cookies[SEED_COOKIE] ?? input.urlSeed
   const hadSeed = seed !== undefined
+  const drawSeed = () => (seed ??= input.drawnSeed ?? newSeed())
   return {
     cookies,
     header,
@@ -87,7 +88,7 @@ export const requestChoice = (input: RequestChoiceInput): RequestChoice => {
         canary: served.canary,
         header,
         cookie,
-        seed: () => (seed ??= input.drawnSeed ?? newSeed()),
+        seed: drawSeed,
       })
     },
     seed: () => seed,

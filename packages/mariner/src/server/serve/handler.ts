@@ -275,10 +275,14 @@ const seedInUrl = (url: URL) => {
 const notModified = (request: Request, etag: string) => {
   const header = request.headers.get('if-none-match')
   if (!header) return false
-  return header.split(',').some((tag) => {
-    const trimmed = tag.trim()
-    return trimmed === '*' || trimmed.replace(/^W\//, '') === etag
-  })
+  // One tag (what a browser sends): no list to split
+  if (!header.includes(',')) return namesTag(header, etag)
+  return header.split(',').some((tag) => namesTag(tag, etag))
+}
+
+const namesTag = (tag: string, etag: string) => {
+  const trimmed = tag.trim()
+  return trimmed === '*' || (trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed) === etag
 }
 
 /** How many import maps the handler keeps per reading of the dir (one per set of releases requests run) */
@@ -327,6 +331,10 @@ const INLINE_NAVIGATOR_READS: RequestReads = { query: true, seed: true }
 const INLINE_COPY_READS: RequestReads = { query: false, seed: false }
 /** No cargo run (HEAD, or a release without one): the data is `null` */
 const NO_RUN = { literal: 'null', failed: false }
+/** The release records' dir with its slash: a file under it is never served */
+const RELEASES_PREFIX = `${FILES.releasesDir}/`
+/** An app's entry file name */
+const NAVIGATOR_JS = `${FILES.navigator}.js`
 
 /**
  * The handler of a built dist dir, as `sail serve` answers it: the apps' files (content-hashed ones
@@ -347,6 +355,10 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     : (options.files ?? disk!.files)
   const load = options.cargo ?? disk?.cargo ?? noCargo
   const root = urlBase(options.rootBase)
+  // Made once: `answer()` compares every request's path with them
+  const rootPrefix = `${root}/`
+  const releasesPath = `${root}/${FILES.releasesDir}`
+  const releasesPrefix = `${releasesPath}/`
   const overrides = options.overrides === true
   const secret = overrides && options.overrideSecret ? options.overrideSecret : undefined
   const accept = secret ? signedRelease(secret) : plainRelease
@@ -372,7 +384,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const builtCargo = new RegExp(`^[^/]+/${BUILT_CARGO_PATTERN}$`)
   const isServerOnly = (file: string, current: Pick<ServeState, 'serverOnly' | 'immutable'>) =>
     file === FILES.releasesDir ||
-    file.startsWith(`${FILES.releasesDir}/`) ||
+    file.startsWith(RELEASES_PREFIX) ||
     builtCargo.test(file) ||
     current.serverOnly.has(file) ||
     (SERVER_MODULE_FILE.test(file) && !current.immutable.has(file))
@@ -606,17 +618,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
           ...(client && { client }),
         }),
     ))
-  /** The request's decoded path; null when it cannot be read */
-  const pathOf = (request: Request) => {
-    try {
-      return decodeURIComponent(new URL(request.url).pathname)
-    } catch {
-      return null
-    }
-  }
   /** A path of the site's: outside the root (an unreadable path too: the site answers it) */
   const forSite = (pathname: string | null) =>
-    pathname === null || (pathname !== root && !pathname.startsWith(`${root}/`))
+    pathname === null || (pathname !== root && !pathname.startsWith(rootPrefix))
 
   // Warming and stopping: what `/ready` says
   let warm = warmLevel === 'none'
@@ -642,7 +646,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   }
 
   const answer = async (request: Request, context: MarinerHandlerContext | undefined): Promise<Response> => {
-    const asked = pathOf(request)
+    // The URL is parsed once for the whole request; `asked` is its decoded path, null when it cannot be read
+    let parsed: URL | undefined
+    let asked: string | null = null
+    try {
+      parsed = new URL(request.url)
+      asked = decodeURIComponent(parsed.pathname)
+    } catch {
+      // `asked` stays null: the site answers it (proxy), else a 400 below
+    }
     if (asked === healthPath || asked === readyPath) return probe(request, asked === healthPath)
     // The render endpoint: any method (it answers them all, without CORS)
     if (asked === renderPath) return renderEndpoint(request)
@@ -678,14 +690,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     }
     if (request.method !== 'GET' && !head) return empty(405)
 
-    let url: URL
-    let pathname: string
-    try {
-      url = new URL(request.url)
-      pathname = decodeURIComponent(url.pathname)
-    } catch {
-      return empty(400)
-    }
+    if (parsed === undefined || asked === null) return empty(400)
+    const url = parsed
+    const pathname = asked
 
     const current = await state.get()
 
@@ -741,14 +748,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
      * module request of another origin, which sends no cookie, gets the same release
      */
     const inlineEntry = (app: string, choice: ReleaseChoice) => {
-      const navigator = `${FILES.navigator}.js`
       if (choice.why === 'override') {
         const asGiven = (text: string | undefined) => parseReleaseList(text, (_app, value) => value).get(app)
         const value = header?.get(app) === choice.id ? asGiven(headerText) : asGiven(cookies[RELEASE_COOKIE])
-        if (value !== undefined) return `${navigator}?${OVERRIDE_PARAMETER}=${encodeURIComponent(`${app}@${value}`)}`
+        if (value !== undefined) return `${NAVIGATOR_JS}?${OVERRIDE_PARAMETER}=${encodeURIComponent(`${app}@${value}`)}`
       }
       const seed = requested.seed()
-      return current.apps.get(app)?.canary && seed !== undefined ? `${navigator}?${SEED_COOKIE}=${seed}` : navigator
+      return current.apps.get(app)?.canary && seed !== undefined
+        ? `${NAVIGATOR_JS}?${SEED_COOKIE}=${seed}`
+        : NAVIGATOR_JS
     }
     /** The cookie attributes of the cookies it sets: its own path, same-site, never read by scripts */
     const cookieAttributes = () => {
@@ -765,7 +773,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
      * The module of an `inline` app on a page that embeds its cargo (`?mariner_cargo=page`, the render service's
      * pinned `src`): `null` for the data, its cargo not run again (the app reads the page's)
      */
-    const pageCargo = url.searchParams.get(CARGO_PAGE_PARAMETER.name) === CARGO_PAGE_PARAMETER.value
+    // No query (most requests): no URLSearchParams made
+    const pageCargo =
+      url.search !== '' && url.searchParams.get(CARGO_PAGE_PARAMETER.name) === CARGO_PAGE_PARAMETER.value
     /**
      * A response made for this request (`cargo-data.js`, an inline cargo `navigator.js`): never kept, or under a
      * cache that keys everything its choice read (and when it set no cookie and its cargo ran), left to it. One
@@ -837,9 +847,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       })
     }
     // The release records are the CLI's (a runtime or inline release's cargo is server code)
-    if (pathname === `${root}/${FILES.releasesDir}` || pathname.startsWith(`${root}/${FILES.releasesDir}/`)) {
-      return empty(404)
-    }
+    if (pathname === releasesPath || pathname.startsWith(releasesPrefix)) return empty(404)
     // An app's built cargo is server code too: the server runs it, a browser never gets it
     if (appCargoFile.test(pathname)) return empty(404)
 
@@ -876,7 +884,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       // (but by a cache in front that keys the choice), never with an entity tag: the next request runs it again
       if ((live ? served.manifest : chosen?.manifest)?.cargo === 'inline') {
         const code = live
-          ? await files.read(`${app}/${FILES.navigator}.js`)
+          ? await files.read(`${app}/${NAVIGATOR_JS}`)
           : chosen
             ? ((await releaseNavigator(chosen))?.body ?? null)
             : null
@@ -960,10 +968,11 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       if (map) return send(map.bytes, kind === 'js' ? JS : MIME_TYPES['.json'], CACHE_REVALIDATE, releaseVary, map.etag)
     }
 
-    if (!pathname.startsWith(`${root}/`)) return empty(404)
+    if (!pathname.startsWith(rootPrefix)) return empty(404)
 
-    // Inside the dir only: a request like /app1/../../etc/passwd must not leave it
-    const file = insideDist(pathname.slice(root.length))
+    // Inside the dir only: a request like /app1/../../etc/passwd must not leave it. Without the leading slash, so
+    // `insideDist` finds a normal path (the usual one) as it is
+    const file = insideDist(pathname.slice(rootPrefix.length))
     // Checked again on the resolved path: `/app1/x%2f..%2fcargo.mjs` only becomes `app1/cargo.mjs` here
     if (file && isServerOnly(file, current)) return empty(404)
     const copies = file ? current.inlineCopies.get(file) : undefined

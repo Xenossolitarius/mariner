@@ -147,15 +147,27 @@ export const encodeContext = (context: PageViewContext) => base64url(encoder.enc
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const allStrings = (values: unknown[]) => {
+  for (const one of values) if (typeof one !== 'string') return false
+  return true
+}
+
 /** A context token as a page view's context; null when it is not one (ignored: the call chooses afresh) */
 export const decodeContext = (token: string | undefined): PageViewContext | null => {
   if (!token) return null
   try {
     const value = JSON.parse(decoder.decode(bytesOfBase64url(token))) as unknown
     if (!isRecord(value) || value.v !== 1 || !isRecord(value.releases) || !isRecord(value.cargo)) return null
-    if (!Array.isArray(value.apps) || !value.apps.every((app) => typeof app === 'string')) return null
-    if (!Object.values(value.releases).every((id) => id === null || typeof id === 'string')) return null
-    if (value.state !== undefined && !(isRecord(value.state) && Object.values(value.state).every(isRecord))) return null
+    if (!Array.isArray(value.apps) || !allStrings(value.apps)) return null
+    // Plain JSON: a loop, not a closure per check, and no array of the values
+    for (const app in value.releases) {
+      const id = value.releases[app]
+      if (id !== null && typeof id !== 'string') return null
+    }
+    if (value.state !== undefined) {
+      if (!isRecord(value.state)) return null
+      for (const app in value.state) if (!isRecord(value.state[app])) return null
+    }
     return {
       v: 1,
       releases: value.releases as Record<string, string | null>,
@@ -176,29 +188,40 @@ export const decodeContext = (token: string | undefined): PageViewContext | null
  * first token's seed; `varies` when any says so). Null when no token is one (the call chooses afresh)
  */
 export const decodeContexts = (given: string | readonly string[] | undefined): PageViewContext | null => {
-  const tokens = given === undefined ? [] : typeof given === 'string' ? [given] : given
-  const contexts = tokens.map(decodeContext).filter((one): one is PageViewContext => one !== null)
+  if (given === undefined) return null
+  // One token (the usual call): no list made
+  if (typeof given === 'string') return decodeContext(given)
+  const tokens = given
+  const contexts: PageViewContext[] = []
+  for (const token of tokens) {
+    const one = decodeContext(token)
+    if (one !== null) contexts.push(one)
+  }
   if (contexts.length <= 1) return contexts[0] ?? null
   const merged: PageViewContext = { v: 1, releases: {}, cargo: {}, apps: [] }
   const state: Record<string, Record<string, unknown>> = {}
+  const apps = new Set<string>()
   for (const one of contexts) {
     Object.assign(merged.releases, one.releases)
     Object.assign(merged.cargo, one.cargo)
-    merged.apps = [...new Set([...merged.apps, ...one.apps])]
+    for (const app of one.apps) apps.add(app)
     if (one.seed !== undefined) merged.seed ??= one.seed
     if (one.varies) merged.varies = true
     Object.assign(state, one.state)
   }
+  merged.apps = [...apps]
   if (Object.keys(state).length) merged.state = state
   return merged
 }
 
-const isStringMap = (value: unknown) =>
-  isRecord(value) &&
-  Object.values(value).every(
-    (one) =>
-      one === undefined || typeof one === 'string' || (Array.isArray(one) && one.every((v) => typeof v === 'string')),
-  )
+const isStringMap = (value: unknown) => {
+  if (!isRecord(value)) return false
+  for (const one of Object.values(value)) {
+    if (one === undefined || typeof one === 'string') continue
+    if (!Array.isArray(one) || !allStrings(one)) return false
+  }
+  return true
+}
 
 /**
  * Checks what a call was given (a backend's JSON): the islands (each an `app`, an object of `props`, a string `id`),
@@ -210,7 +233,9 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
       'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base? }',
     )
   if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
-  input.islands.forEach((island: unknown, i) => {
+  const given = input.islands as unknown[]
+  for (let i = 0; i < given.length; i++) {
+    const island = given[i]
     if (!isRecord(island) || typeof island.app !== 'string' || island.app === '') {
       throw new TypeError(`islands[${i}]: { app, props?, id? } with the app's name`)
     }
@@ -218,7 +243,7 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
       throw new TypeError(`islands[${i}].props: an object`)
     }
     if (island.id !== undefined && typeof island.id !== 'string') throw new TypeError(`islands[${i}].id: a string`)
-  })
+  }
   const request = input.request
   if (request !== undefined) {
     if (!isRecord(request)) throw new TypeError('request: { url?, headers? }')
@@ -228,11 +253,7 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
     }
   }
   const context = input.context
-  if (
-    context !== undefined &&
-    typeof context !== 'string' &&
-    !(Array.isArray(context) && context.every((token) => typeof token === 'string'))
-  ) {
+  if (context !== undefined && typeof context !== 'string' && !(Array.isArray(context) && allStrings(context))) {
     throw new TypeError("context: a string, or an array of strings (the tokens of the page view's earlier calls)")
   }
   if (input.seed !== undefined && (typeof input.seed !== 'string' || !SEED_PATTERN.test(input.seed))) {
@@ -250,28 +271,34 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
     }
   }
   const embedded = input.embedded
-  if (
-    embedded !== undefined &&
-    !(Array.isArray(embedded) && embedded.every((app) => typeof app === 'string' && APP_NAME.test(app)))
-  ) {
+  if (embedded !== undefined && !(Array.isArray(embedded) && validAppNames(embedded))) {
     throw new TypeError('embedded: an array of app names (the apps whose cargo script the page has)')
   }
   if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
   const base = input.base
-  if (base !== undefined && (typeof base !== 'string' || (base !== '' && !/^\/[^?#]*$/.test(base)))) {
+  if (base !== undefined && (typeof base !== 'string' || (base !== '' && !BASE_PATH.test(base)))) {
     throw new TypeError("base: a path starting with / (no query or hash), or ''")
   }
   return input as RenderIslandsInput
 }
 
 /** An app's cargo a call gives (undefined: none; `undefined` is no value) */
-export const sentCargo = (input: Pick<RenderIslandsInput, 'cargo'>, app: string) =>
-  input.cargo && Object.hasOwn(input.cargo, app) && input.cargo[app] !== undefined
-    ? { value: input.cargo[app] }
-    : undefined
+export const sentCargo = (input: Pick<RenderIslandsInput, 'cargo'>, app: string) => {
+  if (!input.cargo || !Object.hasOwn(input.cargo, app)) return undefined
+  const value = input.cargo[app]
+  return value === undefined ? undefined : { value }
+}
 
 /** An app's name, as a call's `cargo` keys name one: no slash, whitespace, `?` or `#` */
 const APP_NAME = /^[^\s/?#]+$/
+
+const validAppNames = (apps: unknown[]) => {
+  for (const app of apps) if (typeof app !== 'string' || !APP_NAME.test(app)) return false
+  return true
+}
+
+/** A page base: a path starting with `/`, no query or hash */
+const BASE_PATH = /^\/[^?#]*$/
 
 /** The forwarded headers, by lower-case name (a list joined: `; ` for cookies, else `, `) */
 export const headersOf = (request: RenderRequestInfo | undefined) => {
@@ -279,8 +306,10 @@ export const headersOf = (request: RenderRequestInfo | undefined) => {
   for (const [name, value] of Object.entries(request?.headers ?? {})) {
     if (value === undefined) continue
     const key = name.toLowerCase()
-    const text = Array.isArray(value) ? value.join(key === 'cookie' ? '; ' : ', ') : value
-    headers.set(key, headers.has(key) ? `${headers.get(key)}${key === 'cookie' ? '; ' : ', '}${text}` : text)
+    const separator = key === 'cookie' ? '; ' : ', '
+    const text = Array.isArray(value) ? value.join(separator) : value
+    const earlier = headers.get(key)
+    headers.set(key, earlier === undefined ? text : `${earlier}${separator}${text}`)
   }
   return headers
 }
