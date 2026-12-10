@@ -4,7 +4,7 @@ import {
   canaryBucket,
   chooseRelease,
   formatReleaseList,
-  parseCookies,
+  marinerCookies,
   parseReleaseList,
   type ChoiceInput,
 } from './choice'
@@ -30,13 +30,12 @@ describe('release lists (the header, the cookie)', () => {
     ).toBe('a@1,b@2')
   })
 
-  it('read cookies, decoded, the first of a name winning', () => {
-    expect(parseCookies('mariner_release=app1%40pr-1; mariner_seed=abc; mariner_seed=other; x')).toEqual(
-      new Map([
-        ['mariner_release', 'app1@pr-1'],
-        ['mariner_seed', 'abc'],
-      ]),
-    )
+  it("reads Mariner's cookies, decoded, the first of a name winning; no other", () => {
+    expect({
+      ...marinerCookies('session=a%2Fb; mariner_release=app1%40pr-1; mariner_seed=abc; mariner_seed=other; x'),
+    }).toEqual({ mariner_release: 'app1@pr-1', mariner_seed: 'abc' })
+    expect({ ...marinerCookies('mariner_release=%E0%A4%A; mariner_seed') }).toEqual({ mariner_release: '%E0%A4%A' })
+    expect({ ...marinerCookies(undefined) }).toEqual({})
   })
 })
 

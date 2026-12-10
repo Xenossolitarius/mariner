@@ -364,4 +364,4 @@ The dev server sets CORS headers to allow all origins (`*`), all methods, and al
 
 ## Node.js Version
 
-Mariner requires **Node.js 22.18+, 24.11+ or 26+** (`^22.18.0 || ^24.11.0 || >=26.0.0`). This is enforced in `package.json` via the `engines` field; the repository itself develops on the version in `.nvmrc`. Older Node.js versions are not supported.
+Mariner requires **Node.js 22.19+, 24.11+ or 26+** (`^22.19.0 || ^24.11.0 || >=26.0.0`). This is enforced in `package.json` via the `engines` field; the repository itself develops on the version in `.nvmrc`. Older Node.js versions are not supported.

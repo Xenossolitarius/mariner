@@ -906,7 +906,7 @@ sail doctor [options]
 
 ```
 ◇  Environment
-│  ✔ Node 26.14.0 (mariner-fe needs ^22.18.0 || ^24.11.0 || >=26.0.0)
+│  ✔ Node 26.14.0 (mariner-fe needs ^22.19.0 || ^24.11.0 || >=26.0.0)
 │  ✔ TypeScript 7.0.2 for 7 TypeScript apps
 │
 ◇  Workspace

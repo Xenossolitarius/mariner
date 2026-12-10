@@ -1345,6 +1345,13 @@ describe('package build — the serve handler and the Nitro module', () => {
   const cliCode = (file: string) =>
     file.startsWith('cli/') || (file.startsWith('_chunks/') && !file.startsWith('_chunks/library/'))
   const CLI_PACKAGES = ['commander', '@clack/prompts', '@bomb.sh/tab', 'semver', 'selfsigned', 'vite', 'rolldown']
+  /**
+   * The dependencies the handler's Node-free code imports, plain JavaScript a Workers bundle takes as it is: its caches
+   * (lru-cache: its default build reaches `node:diagnostics_channel` only by a dynamic import that may fail), the
+   * request's cookies, SHA-256 and HMAC
+   */
+  const PORTABLE_PACKAGES = ['@noble/hashes/hmac.js', '@noble/hashes/sha2.js', 'cookie-es', 'lru-cache']
+  const notPortable = (name: string) => !PORTABLE_PACKAGES.includes(name)
 
   it('mariner-fe/server and mariner-fe/nitro carry no CLI code', () => {
     for (const entry of [
@@ -1363,22 +1370,24 @@ describe('package build — the serve handler and the Nitro module', () => {
     }
   })
 
-  it('the handler imports no Node module until a dir on disk or the preview pages need one', () => {
+  it("the handler imports no Node module until a dir on disk, the preview pages or the proxy's client need one", () => {
     const graph = staticGraph('server/index.mjs')
     console.log(
       `    📄 mariner-fe/server at startup: ${formatKB(graph.reduce((sum, file) => sum + fileSize(file), 0))}`,
     )
     expect(graph.flatMap(packageImports).filter((name) => name.startsWith('node:'))).toEqual([])
-    // node-files and preview-fetch: dynamic imports
+    // node-files, preview-fetch and the proxy's client on Node (node-fetch, over undici): dynamic imports
     const lazy = relativeImports('server/index.mjs').dynamic
     expect(lazy.some((file) => fileContent(file).includes('node:fs'))).toBe(true)
+    expect(lazy.some((file) => packageImports(file).includes('undici'))).toBe(true)
+    expect(graph.flatMap(packageImports)).not.toContain('undici')
   })
 
   it('the Nitro runtime imports nothing of Node, not even lazily (Workers bundle all of it)', () => {
     const graph = fullGraph('nitro/runtime.mjs')
     expect(graph.flatMap((file) => relativeImports(file).dynamic)).toEqual([])
     for (const file of graph) {
-      expect(packageImports(file), file).toEqual([])
+      expect(packageImports(file).filter(notPortable), file).toEqual([])
       expect(fileContent(file), file).not.toMatch(/["']node:/)
     }
   })
@@ -1389,9 +1398,13 @@ describe('package build — the serve handler and the Nitro module', () => {
       console.log(
         `    📄 ${entry} with what it may load: ${formatKB(graph.reduce((sum, file) => sum + fileSize(file), 0))}`,
       )
-      // The scoped runtimes' cores, mariner-fe's own (the server build bundles them)
+      // The scoped runtimes' cores, mariner-fe's own (the server build bundles them), and the portable packages
       const packages = new Set(graph.flatMap(packageImports))
-      expect([...packages].filter((name) => name !== 'mariner-fe/lighthouse' && name !== 'mariner-fe/helm')).toEqual([])
+      expect(
+        [...packages].filter(
+          (name) => name !== 'mariner-fe/lighthouse' && name !== 'mariner-fe/helm' && notPortable(name),
+        ),
+      ).toEqual([])
       // A Workers bundle takes it with nodejs_compat (Nitro's cloudflare presets), else globalThis.AsyncLocalStorage
       const lazyNode = graph.flatMap((file) =>
         [...fileContent(file).matchAll(/import\(\s*["'](node:[^"']+)["']\s*\)/g)].map((match) => match[1]),

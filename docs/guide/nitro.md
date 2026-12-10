@@ -39,7 +39,7 @@ node .output/server/index.mjs    # PORT and HOST set where it listens
 
 Build the apps first: the Nitro build reads `{dist}/{rootBase}` and bundles it. After each `sail build` (and each `sail rollback`, `sail promote` or canary change, which change the dir), build the server again. The module fails the build when the dir is not there.
 
-Nitro 3 needs Node `>=22.22.0` (its `engines`); mariner-fe itself supports `^22.18.0 || ^24.11.0 || >=26.0.0`.
+Nitro 3 needs Node `>=22.22.0` (its `engines`); mariner-fe itself supports `^22.19.0 || ^24.11.0 || >=26.0.0`.
 
 ## Options
 

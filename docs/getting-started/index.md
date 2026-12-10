@@ -13,7 +13,7 @@ Traditional microfrontend setups require complex build tooling, shared dependenc
 
 ## Prerequisites
 
-- **Node.js 22.18+, 24.11+ or 26+** (`^22.18.0 || ^24.11.0 || >=26.0.0`)
+- **Node.js 22.19+, 24.11+ or 26+** (`^22.19.0 || ^24.11.0 || >=26.0.0`)
 - **pnpm** is the recommended package manager, especially for monorepo setups
 
 ## Installation

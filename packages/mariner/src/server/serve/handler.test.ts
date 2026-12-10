@@ -1187,4 +1187,40 @@ describe('createHandler: health and readiness (experimental)', () => {
     // The site's own /health is the site's
     expect(await (await probe(handler, '/health')).text()).toBe('site')
   })
+
+  it("asks the site with the runtime's client unless the proxy's options name a fetch", async () => {
+    const options = {
+      files: bundledFiles(table(DIST)),
+      cargo: held().cargo,
+      rootBase: 'mfe',
+      warm: 'none' as const,
+      serverModules: () => Promise.reject(new Error('none')),
+    }
+    const client = vi.fn(async (request: Request) => new Response(`client ${new URL(request.url).pathname}`))
+    const originFetch = vi.fn(async () => client)
+    const parts = { ...RENDER_PART, proxy: () => import('../proxy/handler-part'), originFetch }
+    const viaClient = createHandler({ ...options, proxy: 'http://site.test' }, parts)
+    expect(await (await probe(viaClient, '/a')).text()).toBe('client /a')
+    expect(await (await probe(viaClient, '/b')).text()).toBe('client /b')
+    expect(originFetch).toHaveBeenCalledOnce()
+
+    // The options' fetch wins: the client is never loaded
+    const site = vi.fn(async () => new Response('site'))
+    originFetch.mockClear()
+    const viaOption = createHandler({ ...options, proxy: { origin: 'http://site.test', fetch: site } }, parts)
+    expect(await (await probe(viaOption, '/a')).text()).toBe('site')
+    expect(originFetch).not.toHaveBeenCalled()
+
+    // None where the runtime has no client of its own: the global fetch
+    const global = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('global'))
+    try {
+      const viaGlobal = createHandler(
+        { ...options, proxy: 'http://site.test' },
+        { ...parts, originFetch: async () => undefined },
+      )
+      expect(await (await probe(viaGlobal, '/a')).text()).toBe('global')
+    } finally {
+      global.mockRestore()
+    }
+  })
 })

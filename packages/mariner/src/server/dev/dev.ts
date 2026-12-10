@@ -653,14 +653,16 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
   let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
   const proxyFetch: FetchHandler = async (request, context) =>
     (
-      await (proxying ??= import('../proxy/proxy').then(({ createProxy }) =>
-        createProxy({
-          settings: proxy!,
-          service: async () => renderer,
-          ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
-          overrides: false,
-          releases: false,
-        }),
+      await (proxying ??= Promise.all([import('../proxy/proxy'), import('../serve/node-fetch')]).then(
+        ([{ createProxy }, { nodeFetch }]) =>
+          createProxy({
+            settings: proxy!,
+            service: async () => renderer,
+            ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
+            overrides: false,
+            releases: false,
+            client: nodeFetch,
+          }),
       ))
     )(request, context?.address)
 

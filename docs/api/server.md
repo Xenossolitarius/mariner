@@ -472,7 +472,7 @@ type MarinerProxyOptions = {
   base?: string // the pages' Helm base, when their Mariner-Base header says nothing
   timeout?: number // ms a page's renders may take (default: the render option's, else 3000)
   maxBody?: number // the largest page a buffered render reads (default PROXY_MAX_BODY, 4 MiB)
-  fetch?: (request: Request) => Promise<Response> // how the site is fetched (default: the global fetch)
+  fetch?: (request: Request) => Promise<Response> // how the site is fetched (default: undici's request() on Node, else the global fetch)
 }
 ```
 

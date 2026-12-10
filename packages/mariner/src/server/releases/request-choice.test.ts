@@ -40,7 +40,7 @@ describe('requestChoice', () => {
     const off = choiceOf(input)
     expect([off.header, off.cookie]).toEqual([null, null])
     expect(off.headerText).toBe('app1@v1, app2@v1')
-    expect(off.cookies.get('other')).toBe('1')
+    expect({ ...off.cookies }).toEqual({ mariner_release: 'app3@v1' })
     expect(off.choose('app1', app('v2', ['v1', 'v2']))).toEqual({ id: 'v2', why: 'live' })
 
     const on = choiceOf({ ...input, overrides: true })

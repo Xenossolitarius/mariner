@@ -1,3 +1,4 @@
+import { LRUCache } from 'lru-cache'
 import type { MarinerFileInfo } from './files'
 
 /** A built cargo (`cargo.mjs`): its `cargo` or default export is the function each request runs */
@@ -16,26 +17,18 @@ export type CargoLoader = (file: string, info: MarinerFileInfo) => Promise<Cargo
  * it drops is imported again when asked for (Node keeps a module it imported: each new version costs one)
  */
 export const createCargoCache = (load: CargoLoader, max: number) => {
-  const modules = new Map<string, { etag: string; module: Promise<CargoModule> }>()
+  const modules = new LRUCache<string, { etag: string; module: Promise<CargoModule> }>({ max })
   return {
     get: (file: string, info: MarinerFileInfo) => {
       const known = modules.get(file)
-      modules.delete(file)
-      if (known && known.etag === info.etag) {
-        modules.set(file, known)
-        return known.module
-      }
+      if (known && known.etag === info.etag) return known.module
       const module = load(file, info)
       modules.set(file, { etag: info.etag, module })
-      for (const oldest of modules.keys()) {
-        if (modules.size <= max) break
-        modules.delete(oldest)
-      }
       return module
     },
     /** Drops every module but those of these files */
     keep: (files: Set<string>) => {
-      for (const file of modules.keys()) if (!files.has(file)) modules.delete(file)
+      for (const file of [...modules.keys()]) if (!files.has(file)) modules.delete(file)
     },
     get size() {
       return modules.size

@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Requires Node.js `^22.19.0 || ^24.11.0 || >=26.0.0` (was `^22.18.0 || …`): the proxy's client on Node (`sail serve --proxy`, `sail dev --proxy`, `createMarinerHandler({ proxy })`) is undici 8's `request()`, which needs Node 22.19. It speaks HTTP/1.1 to the site, as before
 - `pnpm client:ssr` (`playground/client/ssr/server.mjs`) renders its page through the render service (`createMarinerRenderer`, one `renderIslands` call per page view) instead of calling the server modules itself: each island loads the module of the release that rendered it (the page's table shows it in a new Code column), the head part, `Cache-Control` and cookies come from the answer, and logbook's cargo (inline) runs once per server-rendered view, not twice
 - The preview panel removes only `sail dev`'s CSS links (`data-mariner-dev`) once an app mounted: in `sail serve --preview` a build's CSS file links stay, since the app's code skipped its own `<style>` for them (removing them left the islands unstyled)
 - The render endpoint's checks and answers are one module that `sail serve` and `sail dev` share (`src/server/render/endpoint.ts`, `createRenderEndpoint`; `RENDER_MAX_ISLANDS` and `RENDER_MAX_BODY` move there, still exported from `mariner-fe/server`), and a call's types, input check, context token and forwarded request another (`src/server/render/call.ts`), both Node-free; what `sail serve --render` answers is unchanged

@@ -57,21 +57,22 @@ describe('remoteFiles', () => {
   })
 
   it('asks again after ttl (a 304 keeps what it has); a content-hashed file the handler names, never', async () => {
-    vi.useFakeTimers({ now: 0 })
+    // Not at 0: lru-cache takes a start of 0 for no time at all
+    vi.useFakeTimers({ now: 100_000 })
     const origin = originOf({ 'app1/navigator.js': 'v1', 'app1/chunk-AbCd1234.js': 'chunk' })
     const files = remoteFiles('https://origin.test/cdn/', { fetch: origin.fetch, ttl: 1000 })
     files.immutable?.(new Set(['app1/chunk-AbCd1234.js']))
     await files.read('app1/navigator.js')
     await files.read('app1/chunk-AbCd1234.js')
-    vi.setSystemTime(500)
+    vi.setSystemTime(100_500)
     await files.read('app1/navigator.js')
     expect(origin.requests).toHaveLength(2)
-    vi.setSystemTime(1500)
+    vi.setSystemTime(101_500)
     expect(decode(await files.read('app1/navigator.js'))).toBe('v1')
     expect(origin.requests).toHaveLength(3)
     expect(origin.requests[2].headers.get('if-none-match')).toBe(`"${contentTag('v1')}"`)
     origin.texts['app1/navigator.js'] = 'v2'
-    vi.setSystemTime(3000)
+    vi.setSystemTime(103_000)
     expect(decode(await files.read('app1/navigator.js'))).toBe('v2')
     expect(decode(await files.read('app1/chunk-AbCd1234.js'))).toBe('chunk')
     expect(origin.requests.filter((request) => request.path.endsWith('chunk-AbCd1234.js'))).toHaveLength(1)
@@ -123,6 +124,30 @@ describe('remoteFiles', () => {
     expect(origin.requests.map((request) => request.path)).toEqual(['/cdn/a', '/cdn/b', '/cdn/c'])
     await files.read('b')
     expect(origin.requests).toHaveLength(4)
+  })
+
+  it('gives a file to whoever waits for it though the cache dropped it meanwhile; one past maxBytes is not kept', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const requests: string[] = []
+    const fetch = async (input: URL) => {
+      requests.push(input.pathname)
+      if (input.pathname.endsWith('/slow')) await held
+      return new Response(input.pathname.endsWith('/big') ? 'bigger than four' : 'abcd')
+    }
+    const files = remoteFiles('https://origin.test/cdn/', { fetch, ttl: 60_000, maxBytes: 4 })
+    const slow = files.read('slow')
+    // b fills the cache: the oldest entry, slow's, still being asked for, goes
+    expect(decode(await files.read('b'))).toBe('abcd')
+    release()
+    expect(decode(await slow)).toBe('abcd')
+    expect(decode(await files.read('big'))).toBe('bigger than four')
+    expect(decode(await files.read('big'))).toBe('bigger than four')
+    expect(requests.filter((path) => path.endsWith('/big'))).toHaveLength(2)
+    // No room at all, or a fraction of a byte: still a cache
+    for (const maxBytes of [0, 0.5]) {
+      expect(decode(await remoteFiles('https://origin.test/cdn/', { fetch, maxBytes }).read('b'))).toBe('abcd')
+    }
   })
 
   it('lists what the dir says of itself: the release index, the import maps, the island runtime, the apps given', async () => {

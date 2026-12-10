@@ -1,3 +1,4 @@
+import { LRUCache } from 'lru-cache'
 import { FILES } from '../../constants'
 import { takesCallCargo } from '../../config/cargo'
 import { CARGO_PAGE_PARAMETER, SERVER_MODULE_SOURCE } from '../../constants/render'
@@ -223,28 +224,25 @@ export const createRenderService = (options: RenderServiceOptions) => {
     releases: createCargoCache(options.cargo, 32),
   }
 
-  // Each server module, imported once (content-hashed: a new build is a new file); a failed import is tried again
-  const modules = new Map<string, Promise<ServerModule>>()
+  // Each server module, imported once (content-hashed: a new build is a new file), the 64 most recently used kept; a
+  // failed import is tried again
+  const modules = new LRUCache<string, Promise<ServerModule>>({ max: 64 })
   let originSet = false
   const loadModule = (file: string, info: MarinerFileInfo) => {
     let loading = modules.get(file)
-    if (loading) {
-      modules.delete(file)
-      modules.set(file, loading)
-      return loading
-    }
+    if (loading) return loading
     // The asset URLs a server module builds when it is first evaluated are on the origin: set it before
     if (origin && !originSet) {
       setRenderOrigin(origin)
       originSet = true
     }
     loading = options.serverModules(file, info)
-    loading.catch(() => modules.delete(file))
+    const loaded = loading
+    // Only this import: a later one of the same file stays
+    loading.catch(() => {
+      if (modules.peek(file) === loaded) modules.delete(file)
+    })
     modules.set(file, loading)
-    for (const oldest of modules.keys()) {
-      if (modules.size <= 64) break
-      modules.delete(oldest)
-    }
     return loading
   }
 

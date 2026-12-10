@@ -1,3 +1,4 @@
+import { LRUCache } from 'lru-cache'
 import { FILES } from '../../constants'
 import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import { SERVER_MODULE_FILE } from '../build/manifest'
@@ -38,11 +39,17 @@ export type RemoteFilesOptions = {
 type Entry = {
   bytes: Uint8Array | null
   info: MarinerFileInfo | null
-  /** When the origin last said so (ms) */
-  checked: number
   etag?: string
   lastModified?: string
 }
+
+/** A file the origin does not have (or refuses) */
+const MISSING: Entry = { bytes: null, info: null }
+
+/** The cache's clock: `Date.now`, as a test's fake timers move it (`performance` may be another object then) */
+const DATE_CLOCK = { now: () => Date.now() }
+/** Asked of the origin each time (a `ttl` of 0) */
+const REVALIDATE = { forceRefresh: true } as const
 
 /** A path as a URL path: each segment encoded, `@` kept (`_shared/vue@3/…`) */
 const urlPath = (file: string) =>
@@ -65,58 +72,34 @@ export const remoteFiles = (origin: string | URL, options: RemoteFilesOptions = 
   const request = options.fetch ?? ((input: URL, init: RequestInit) => fetch(input, init))
   const ttl = options.ttl ?? 1000
   const maxBytes = options.maxBytes ?? 32 * 1024 * 1024
-  const entries = new Map<string, Entry>()
-  const pending = new Map<string, Promise<Entry>>()
   let immutable: ReadonlySet<string> = new Set()
-  let held = 0
   const refused = new Set<number>()
-
-  const sizeOf = (entry: Entry) => entry.bytes?.length ?? 0
-  /** Keeps an entry as the most recently used, dropping the least recently used past `maxBytes` */
-  const keep = (file: string, entry: Entry) => {
-    const old = entries.get(file)
-    if (old) {
-      held -= sizeOf(old)
-      entries.delete(file)
-    }
-    entries.set(file, entry)
-    held += sizeOf(entry)
-    for (const [oldest, kept] of entries) {
-      if (held <= maxBytes) break
-      if (oldest === file) continue
-      entries.delete(oldest)
-      held -= sizeOf(kept)
-    }
-  }
-
   const ask = async (file: string, known: Entry | undefined): Promise<Entry> => {
     const url = new URL(urlPath(file), base)
     const given = typeof options.headers === 'function' ? await options.headers() : options.headers
     const headers = new Headers(given)
     if (known?.bytes && known.etag) headers.set('If-None-Match', known.etag)
     else if (known?.bytes && known.lastModified) headers.set('If-Modified-Since', known.lastModified)
-    const now = Date.now()
     let response: Response
     try {
       response = await request(url, { headers })
     } catch (error) {
       // Unreachable: the copy it has, else the failure
-      if (known) return { ...known, checked: now }
+      if (known) return known
       throw error
     }
-    if (response.status === 304 && known) return { ...known, checked: now }
+    if (response.status === 304 && known) return known
     if (response.ok) {
       const bytes = new Uint8Array(await response.arrayBuffer())
       return {
         bytes,
         info: { size: bytes.length, etag: contentTag(bytes) },
-        checked: now,
         ...(response.headers.get('etag') && { etag: response.headers.get('etag')! }),
         ...(response.headers.get('last-modified') && { lastModified: response.headers.get('last-modified')! }),
       }
     }
     await response.body?.cancel()
-    if (response.status === 404 || response.status === 410) return { bytes: null, info: null, checked: now }
+    if (response.status === 404 || response.status === 410) return MISSING
     if (response.status === 401 || response.status === 403) {
       if (!refused.has(response.status)) {
         refused.add(response.status)
@@ -124,36 +107,33 @@ export const remoteFiles = (origin: string | URL, options: RemoteFilesOptions = 
           `[mariner] The origin refused ${url.href} (${response.status}): a private bucket needs its credentials in the origin's headers`,
         )
       }
-      return { bytes: null, info: null, checked: now }
+      return MISSING
     }
-    if (known) return { ...known, checked: now }
+    if (known) return known
     throw new Error(`[mariner] The origin answered ${url.href} with ${response.status}`)
   }
 
-  /** The file as the origin has it: kept, or asked for (once, however many requests want it at the time) */
-  const entryOf = (file: string): Promise<Entry> => {
-    const known = entries.get(file)
-    if (known && ((known.bytes && immutable.has(file)) || Date.now() - known.checked < ttl)) {
-      keep(file, known)
-      return Promise.resolve(known)
-    }
-    let asking = pending.get(file)
-    if (!asking) {
-      asking = ask(file, known).then(
-        (entry) => {
-          keep(file, entry)
-          pending.delete(file)
-          return entry
-        },
-        (error: unknown) => {
-          pending.delete(file)
-          throw error
-        },
-      )
-      pending.set(file, asking)
-    }
-    return asking
-  }
+  // Each file as the origin last answered it, the least recently used dropped past `maxBytes` (a file larger
+  // than that is never kept). A file asked for while stale is asked of the origin once, however many requests
+  // want it at the time, with the copy to revalidate; a content-hashed file the handler names, with bytes, is
+  // kept without asking again (no `ttl`)
+  const files = new LRUCache<string, Entry>({
+    // lru-cache takes a positive integer: none at all is one byte (only what is asked for now is kept)
+    maxSize: Math.max(1, Math.floor(maxBytes)),
+    sizeCalculation: (entry) => Math.max(1, entry.bytes?.length ?? 0),
+    ...(ttl > 0 && Number.isFinite(ttl) && { ttl: Math.ceil(ttl) }),
+    ttlResolution: 0,
+    perf: DATE_CLOCK,
+    // A file dropped while asked for is still given to whoever waits for it
+    ignoreFetchAbort: true,
+    fetchMethod: async (file, known, { options }) => {
+      const entry = known?.bytes && immutable.has(file) ? known : await ask(file, known)
+      if (entry.bytes && immutable.has(file)) options.ttl = 0
+      return entry
+    },
+  })
+  const entryOf = async (file: string): Promise<Entry> =>
+    (await (ttl > 0 ? files.fetch(file) : files.fetch(file, REVALIDATE))) ?? MISSING
 
   const text = async (file: string) => {
     const { bytes } = await entryOf(file)

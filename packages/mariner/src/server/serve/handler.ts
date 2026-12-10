@@ -306,6 +306,11 @@ export type HandlerParts = {
   render?: () => Promise<RenderPart>
   /** Mariner in front of the page (`proxy`): its module, loaded when first used */
   proxy?: () => Promise<ProxyPart>
+  /**
+   * How the proxy asks the site when its options name no `fetch`: Node's client (`node-fetch.ts`), loaded when first
+   * used; undefined (or none) where the runtime is not Node: the global `fetch`
+   */
+  originFetch?: () => Promise<((request: Request) => Promise<Response>) | undefined>
 }
 
 /** The render service's module, as the handler loads it */
@@ -591,13 +596,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   /** The proxy, made on first use */
   let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
   const proxyHandler = () =>
-    (proxying ??= parts.proxy!().then(({ createProxy }) =>
-      createProxy({
-        settings: proxy!,
-        service: async () => (await renderService!()).service,
-        ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
-        overrides,
-      }),
+    (proxying ??= Promise.all([parts.proxy!(), proxy!.fetch ? undefined : parts.originFetch?.()]).then(
+      ([{ createProxy }, client]) =>
+        createProxy({
+          settings: proxy!,
+          service: async () => (await renderService!()).service,
+          ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
+          overrides,
+          ...(client && { client }),
+        }),
     ))
   /** The request's decoded path; null when it cannot be read */
   const pathOf = (request: Request) => {
@@ -737,7 +744,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const navigator = `${FILES.navigator}.js`
       if (choice.why === 'override') {
         const asGiven = (text: string | undefined) => parseReleaseList(text, (_app, value) => value).get(app)
-        const value = header?.get(app) === choice.id ? asGiven(headerText) : asGiven(cookies.get(RELEASE_COOKIE))
+        const value = header?.get(app) === choice.id ? asGiven(headerText) : asGiven(cookies[RELEASE_COOKIE])
         if (value !== undefined) return `${navigator}?${OVERRIDE_PARAMETER}=${encodeURIComponent(`${app}@${value}`)}`
       }
       const seed = requested.seed()
@@ -815,7 +822,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     if (pathname === overridePath) {
       if (!overrides) return empty(404)
       // The cookie's values as they are (signed ones stay signed: every request checks them again)
-      const kept = parseReleaseList(cookies.get(RELEASE_COOKIE), (app, value) =>
+      const kept = parseReleaseList(cookies[RELEASE_COOKIE], (app, value) =>
         accept(app, value) === undefined ? undefined : value,
       )
       return answerOverride({

@@ -1,7 +1,7 @@
 import type { RenderedApp, RenderIslandsInput } from '../render/call'
 import { describeError, headTemplate, SWAP_MARKER } from '../render/page'
 import type { RenderService } from '../render/service'
-import { newSeed, pageSeedCookie, parseCookies, SEED_COOKIE } from '../releases/choice'
+import { marinerCookies, newSeed, pageSeedCookie, SEED_COOKIE } from '../releases/choice'
 import { bytesResponse } from '../serve/bytes-response'
 import { createPageBytes, joinedBytes } from './bytes'
 import { attributeOf, createHtmlScanner, type HtmlStartTag, mentionsTag, tagAttribute } from './html'
@@ -41,6 +41,11 @@ export type ProxyContext = {
   overrides: boolean
   /** Releases are chosen (default): a streamed page draws a seed for a visitor without one. `sail dev` has none */
   releases?: boolean
+  /**
+   * How the site is asked when the settings name no `fetch`: on Node, undici's `request()` behind fetch's shape
+   * (`serve/node-fetch.ts`: fewer instructions than fetch); default the global `fetch`
+   */
+  client?: (request: Request) => Promise<Response>
 }
 
 /** Headers that belong to one connection, never forwarded (and those its `Connection` names) */
@@ -263,7 +268,7 @@ const replayed = (chunks: Uint8Array[], rest: ReadableStreamDefaultReader<Uint8A
 /** Mariner in front of the page: `(request, address?) => Promise<Response>` for every request not under the root */
 export const createProxy = (context: ProxyContext) => {
   const { settings } = context
-  const fetchOrigin = settings.fetch ?? ((request: Request) => fetch(request))
+  const fetchOrigin = settings.fetch ?? context.client ?? ((request: Request) => fetch(request))
 
   /** The islands that could not render, said once per page view */
   const report = (url: string, failed: string[]) => {
@@ -391,7 +396,8 @@ export const createProxy = (context: ProxyContext) => {
     headers.delete('content-length')
     headers.delete('etag')
     const seed =
-      context.releases === false || parseCookies(request.headers.get('cookie') ?? undefined).has(SEED_COOKIE)
+      context.releases === false ||
+      marinerCookies(request.headers.get('cookie') ?? undefined)[SEED_COOKIE] !== undefined
         ? undefined
         : newSeed()
     if (seed) headers.append('set-cookie', pageSeedCookie(seed, secureRequest(request, url)))

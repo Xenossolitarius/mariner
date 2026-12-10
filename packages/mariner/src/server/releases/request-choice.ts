@@ -1,7 +1,7 @@
 import {
   chooseRelease,
+  marinerCookies,
   newSeed,
-  parseCookies,
   parseReleaseList,
   RELEASE_COOKIE,
   type ReleaseChoice,
@@ -42,8 +42,8 @@ export type ChoosableApp = {
 }
 
 export type RequestChoice = {
-  /** The request's cookies, by name */
-  cookies: Map<string, string>
+  /** The request's Mariner cookies (the seed, the overrides), by name */
+  cookies: Record<string, string | undefined>
   /** The releases the request names in its header (with `named` over it); null with overrides off */
   header: Map<string, string> | null
   /** Its `Mariner-Release` header as it came */
@@ -66,12 +66,12 @@ export type RequestChoice = {
  * about is chosen with the same seed
  */
 export const requestChoice = (input: RequestChoiceInput): RequestChoice => {
-  const cookies = parseCookies(input.cookie)
+  const cookies = marinerCookies(input.cookie)
   const named = input.overrides && input.named ? parseReleaseList(input.named, input.accept) : null
   const asked = input.overrides ? parseReleaseList(input.header, input.accept) : null
   const header = named?.size ? new Map([...(asked ?? []), ...named]) : asked
-  const cookie = input.overrides ? parseReleaseList(cookies.get(RELEASE_COOKIE), input.accept) : null
-  let seed = cookies.get(SEED_COOKIE) ?? input.urlSeed
+  const cookie = input.overrides ? parseReleaseList(cookies[RELEASE_COOKIE], input.accept) : null
+  let seed = cookies[SEED_COOKIE] ?? input.urlSeed
   const hadSeed = seed !== undefined
   return {
     cookies,

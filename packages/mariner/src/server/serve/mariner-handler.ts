@@ -1,6 +1,15 @@
 import { createHandler, type MarinerHandler, type MarinerHandlerOptions } from './handler'
 import { onDisk } from './on-disk'
 
+/**
+ * Node itself, whose `navigator.userAgent` is `Node.js/{major}`: not Bun, Deno or Workers, whose `node:http` (when
+ * they have one) is no faster than their fetch
+ */
+const onNode = () => {
+  const agent = (globalThis as { navigator?: { userAgent?: unknown } }).navigator?.userAgent
+  return typeof agent === 'string' && agent.startsWith('Node.js/')
+}
+
 // `createMarinerHandler`: the handler with what Node (Bun, Deno) gives it: a dist dir on disk, the preview pages and
 // the render service. All are dynamic imports, loaded when first used, so the module imports no Node module itself:
 // given `files` and `cargo`, it runs where only fetch's Request and Response are (Workers)
@@ -19,4 +28,6 @@ export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHan
     preview: () => import('./preview-fetch'),
     render: () => import('../render/handler-part'),
     proxy: () => import('../proxy/handler-part'),
+    // The proxy's client on Node: the site asked over `node:http` (fetch elsewhere)
+    originFetch: async () => (onNode() ? (await import('./node-fetch')).nodeFetch : undefined),
   })

@@ -1,9 +1,12 @@
+import { decode, encode } from '@jridgewell/sourcemap-codec'
+
 /**
  * Sourcemaps of the modules the link step rewrites. A rewrite replaces import specifiers (the text
  * between the quotes) with longer or shorter ones, so everything after one on its line moves: the map's
  * generated columns there move by as much, and it maps to the same original positions as before. The
  * original map is shifted rather than composed with a second one, which is exact for these edits (none
- * crosses a line), and needs no dependency: only the generated columns are decoded and encoded again.
+ * crosses a line): its mappings decoded and encoded again with `@jridgewell/sourcemap-codec`, only the
+ * generated columns changed.
  */
 
 /** One rewritten specifier: offsets in the module's code before the link, and the text put there */
@@ -12,63 +15,17 @@ export type Edit = { start: number; end: number; text: string }
 /** A sourcemap's JSON (the fields the link step reads; the rest is kept as it is) */
 export type RawSourceMap = { version: number; file?: string; mappings: string; [key: string]: unknown }
 
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-const BASE64_VALUE = new Map(Array.from({ length: BASE64.length }, (_, i) => [BASE64[i]!, i]))
-
-/** The first field of a segment (its generated column, relative to the previous segment of the line) and its length */
-const firstField = (segment: string) => {
-  let value = 0
-  let shift = 0
-  for (let i = 0; i < segment.length; i++) {
-    const digit = BASE64_VALUE.get(segment[i]!)
-    if (digit === undefined) break
-    value += (digit & 31) * 2 ** shift
-    if (digit & 32) {
-      shift += 5
-      continue
-    }
-    return { value: value % 2 === 1 ? -Math.floor(value / 2) : value / 2, length: i + 1 }
-  }
-  throw new Error(`invalid sourcemap segment: ${segment}`)
-}
-
-const encodeValue = (value: number) => {
-  let vlq = value < 0 ? -value * 2 + 1 : value * 2
-  let text = ''
-  do {
-    let digit = vlq % 32
-    vlq = Math.floor(vlq / 32)
-    if (vlq > 0) digit += 32
-    text += BASE64[digit]
-  } while (vlq > 0)
-  return text
-}
-
 /**
  * The mappings with each generated column moved to `columnOf(line, column)` (which must keep their
- * order). A segment's other fields are kept as they are: they are relative to the previous segment, not
- * to its generated column
+ * order); every other field as it was
  */
-export const mapGeneratedColumns = (mappings: string, columnOf: (line: number, column: number) => number) =>
-  mappings
-    .split(';')
-    .map((line, index) => {
-      if (line === '') return line
-      let column = 0
-      let moved = 0
-      return line
-        .split(',')
-        .map((segment) => {
-          const first = firstField(segment)
-          column += first.value
-          const next = columnOf(index, column)
-          const text = encodeValue(next - moved) + segment.slice(first.length)
-          moved = next
-          return text
-        })
-        .join(',')
-    })
-    .join(';')
+export const mapGeneratedColumns = (mappings: string, columnOf: (line: number, column: number) => number) => {
+  const lines = decode(mappings)
+  for (let line = 0; line < lines.length; line++) {
+    for (const segment of lines[line]!) segment[0] = columnOf(line, segment[0])
+  }
+  return encode(lines)
+}
 
 /** The line and column of each offset of `code` (0-based, columns in UTF-16 units as in a sourcemap) */
 const lineIndex = (code: string) => {

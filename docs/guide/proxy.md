@@ -135,9 +135,11 @@ http.createServer(toNodeListener(handler)).listen(3000)
 | `base`    | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                         |
 | `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                            |
 | `maxBody` | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                           |
-| `fetch`   | the global `fetch`               | How the site is fetched (a Workers service binding's, a test's)                                    |
+| `fetch`   | undici on Node, else `fetch`     | How the site is fetched (a Workers service binding's, a test's)                                    |
 
 `toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
+
+On Node, `createMarinerHandler` (and so `sail serve --proxy`) and `sail dev --proxy` ask the site with undici's `request()` (the engine of Node's `fetch`, without fetch's own layers), with its connections kept open between requests (HTTP/1.1, as a site's reverse proxy speaks), and give the proxy what fetch would (the body decoded as fetch decodes it, redirects left to the browser): through the handler, about 45 µs of CPU per proxied request where `fetch` took about 75. Bun, Deno and Workers use their `fetch`.
 
 ## Every core: `--workers`
 

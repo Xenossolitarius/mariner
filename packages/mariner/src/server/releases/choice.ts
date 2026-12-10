@@ -1,3 +1,4 @@
+import { parse } from 'cookie-es'
 import { base64url, sha256 } from '../utils/sha256'
 import { CURRENT } from './ids'
 import { plainRelease, type AcceptRelease } from './signing'
@@ -42,22 +43,14 @@ export const formatReleaseList = (releases: Map<string, string>) =>
     .map(([app, id]) => `${app}@${id}`)
     .join(',')
 
-/** The cookies of a request, by name (values decoded) */
-export const parseCookies = (header: string | undefined) => {
-  const cookies = new Map<string, string>()
-  for (const part of (header ?? '').split(';')) {
-    const eq = part.indexOf('=')
-    if (eq < 1) continue
-    const name = part.slice(0, eq).trim()
-    if (cookies.has(name)) continue // the most specific path comes first
-    try {
-      cookies.set(name, decodeURIComponent(part.slice(eq + 1).trim()))
-    } catch {
-      cookies.set(name, part.slice(eq + 1).trim())
-    }
-  }
-  return cookies
-}
+const isMarinerCookie = (name: string) => name === SEED_COOKIE || name === RELEASE_COOKIE
+
+/**
+ * Mariner's cookies of a request (the seed, the overrides), by name, values decoded: `cookie-es` (h3's), the first
+ * of a name winning (the most specific path comes first); the others never decoded
+ */
+export const marinerCookies = (header: string | undefined): Record<string, string | undefined> =>
+  header ? parse(header, { filter: isMarinerCookie }) : {}
 
 /** A new canary seed: random, URL-safe (Web Crypto: there in Node, Deno, Bun and Workers) */
 export const newSeed = () => base64url(globalThis.crypto.getRandomValues(new Uint8Array(12)))
