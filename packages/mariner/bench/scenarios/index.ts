@@ -27,6 +27,9 @@ export const SCENARIOS: Scenario[] = [
 /** What a run does with a scenario: the parts of a load scenario (the others run whole) */
 export type Planned = { scenario: Scenario; parts: ReadonlySet<Part> }
 
+/** Mariner's and Laravel's load scenarios with Mariner's server: `--profile` and `bench:ab` take them */
+export const MARINER_LOAD = /^(mariner\.[^.]+\.(light|heavy)\.w\d+|laravel\.(front|mariner)-.+)$/
+
 const WHOLE: ReadonlySet<Part> = new Set(['cpu', 'ramp'])
 const CPU: ReadonlySet<Part> = new Set(['cpu'])
 const CPU_VERIFY: ReadonlySet<Part> = new Set(['cpu', 'verify'])

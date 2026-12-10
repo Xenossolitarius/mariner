@@ -39,16 +39,18 @@ const PORTS: { id: PortId; name: string; offset: number; mean: number; range: nu
 
 const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16)
 const round = (value: number, digits = 1) => Math.round(value * 10 ** digits) / 10 ** digits
+/** Made once: a formatter costs far more to make than to use, and the cargo runs per page view */
+const dayFormat = new Intl.DateTimeFormat('en-GB', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'UTC',
+})
 
 /** The ports' tides on the day of `at` (UTC): illustrative, not for navigation */
 export const tidesOn = (at: number): Pick<TidesCargo, 'day' | 'dayStart' | 'ports'> => {
   const dayStart = Math.floor(at / DAY) * DAY
-  const day = new Intl.DateTimeFormat('en-GB', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    timeZone: 'UTC',
-  }).format(dayStart)
+  const day = dayFormat.format(dayStart)
   const ports = PORTS.map(({ id, name, offset, mean, range }) => {
     const tides: Tide[] = []
     const half = PERIOD / 2

@@ -198,12 +198,15 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
       const stack = await context.servers.use(phpKey, () => startPhpStack({ children: DEFAULT_CHILDREN }))
       let mariner: Server | undefined
       if (setup !== 'alone') {
+        // With a variant (`bench:ab`): its build, under a key of its own (the runner stops it before the other's starts)
+        const variant = context.variant
+        const key = `${marinerKey(workers)}${variant ? `:${variant.name}` : ''}`
         if (context.profile) {
-          await context.servers.drop(marinerKey(workers))
-          mariner = await context.servers.use(`${marinerKey(workers)}:profile`, () =>
-            startMarinerServer(workers, { profile: profileTarget(id, context.profile!.intervalUs) }),
+          await context.servers.drop(key)
+          mariner = await context.servers.use(`${key}:profile`, () =>
+            startMarinerServer(workers, { profile: profileTarget(context, id), cli: variant?.cli }),
           )
-        } else mariner = await context.servers.use(marinerKey(workers), () => startMarinerServer(workers))
+        } else mariner = await context.servers.use(key, () => startMarinerServer(workers, { cli: variant?.cli }))
       }
       const requestPath = route(page, mode)
       const expect = setup === 'alone' ? ['</html>'] : [...marks(APPS[page]), '</html>']
@@ -219,7 +222,7 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
         id,
         port,
         view: { parts: [{ path: requestPath, expect }], ttfb: mode === 'any-order' || mode === 'in-order' },
-        rate: LARAVEL_RATE[page],
+        rate: context.rate ?? LARAVEL_RATE[page],
         parties: () => [
           { name: 'php', pids: [stack.fpm.child.pid!] },
           { name: 'nginx', pids: [stack.nginx.child.pid!] },

@@ -44,7 +44,7 @@ import {
   type ScenarioContext,
 } from './lib/scenario'
 import { prepareWorkspace } from './lib/workspace'
-import { byPatterns, fastCheck, fullSet, knownMetric, scenarioOf, type Planned } from './scenarios'
+import { byPatterns, fastCheck, fullSet, knownMetric, MARINER_LOAD, scenarioOf, type Planned } from './scenarios'
 import { LARAVEL_RATE } from './scenarios/laravel'
 import { FIXED_RATE } from './scenarios/mariner'
 
@@ -70,14 +70,11 @@ const { values, positionals } = parseArgs({
 const log = (line: string) => console.log(line)
 const list = (value: string | undefined) => (value ? value.split(',').map((name) => name.trim()) : [])
 
-/** Mariner's and Laravel's load scenarios: the ones `--profile` can profile (their Mariner server has the agent) */
-const PROFILED = /^(mariner\.[^.]+\.(light|heavy)\.w\d+|laravel\.(front|mariner)-.+)$/
-
 /** The run's plan, from its arguments */
 const planOf = (): { planned: Planned[]; kind: string } => {
   if (values.profile) {
     const planned = byPatterns([values.profile], new Set<Part>(['cpu']))
-    if (planned.length !== 1 || !PROFILED.test(planned[0]!.scenario.id))
+    if (planned.length !== 1 || !MARINER_LOAD.test(planned[0]!.scenario.id))
       throw new Error(
         `--profile takes one of Mariner's or Laravel's load scenarios (mariner.render.light.w1, laravel.front-buffered.light.w1), not ${values.profile}`,
       )

@@ -8,6 +8,12 @@ export const CLI = path.join(PKG_DIR, 'bin/index.mjs')
 export const BENCH_DIR = path.join(PKG_DIR, 'bench')
 export const BASELINE_FILE = path.join(BENCH_DIR, 'baseline.json')
 export const RESULTS_FILE = path.join(BENCH_DIR, 'results/latest.json')
+/** `bench:ab`'s dir: the saved build it compares with (`before/`), its last result, its profiles */
+export const AB_DIR = path.join(BENCH_DIR, 'results/ab')
+/** `bench:ab save`'s copy of the package's `bin/`, `dist/` and `package.json` (its own scope for `mariner-fe/…`) */
+export const AB_BEFORE_DIR = path.join(AB_DIR, 'before')
+/** A labeled A/B (`bench:ab --label <name>`), kept with the code: one JSON file per optimization */
+export const HISTORY_DIR = path.join(BENCH_DIR, 'history')
 
 /**
  * The bench's workspace (the system's temp dir): copies of the playground's `ssr` fleet (tides, logbook, buoy) and a

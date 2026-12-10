@@ -21,6 +21,7 @@
     "bench": "pnpm --filter mariner-fe bench",
     "bench:capacity": "pnpm --filter mariner-fe bench:capacity",
     "bench:update": "pnpm --filter mariner-fe bench:update",
+    "bench:ab": "pnpm --filter mariner-fe bench:ab",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
     "check:full": "pnpm check && pnpm test:integration && pnpm test:e2e",
     "client:index": "sirv ./playground/client/index",

@@ -52,11 +52,11 @@ const answers = (port: number, path: string, includes?: string) => async () => {
   return answer.status === 200 && (!includes || answer.body.includes(includes))
 }
 
-const sailServe = (name: string, port: number, extra: string[], env: Record<string, string> = {}) => {
+const sailServe = (name: string, port: number, extra: string[], env: Record<string, string> = {}, cli = CLI) => {
   const server = start(
     name,
     process.execPath,
-    [CLI, 'serve', '--rootBase', ROOT_BASE, '--dist', DIST, '--port', String(port), ...extra],
+    [cli, 'serve', '--rootBase', ROOT_BASE, '--dist', DIST, '--port', String(port), ...extra],
     { cwd: WORKSPACE, env: serverEnv(env) },
   )
   return server
@@ -180,6 +180,9 @@ export const profileEnv = (profile: ProfileAgent | undefined): Record<string, st
   }
 }
 
+/** How a server under test starts: the profiling agent in it, the CLI it runs (`bench:ab`'s variants; the package's) */
+export type ServerOptions = { profile?: ProfileAgent; cli?: string }
+
 /**
  * Mariner's server under test, started and not waited for: `sail serve --render --proxy <site> --workers <n>` over the
  * bench build (Mariner's scenarios on its port; the startup scenarios on theirs); with `profile`, the profiling agent in
@@ -187,19 +190,20 @@ export const profileEnv = (profile: ProfileAgent | undefined): Record<string, st
  */
 export const spawnCapacityServer = (
   workers: number,
-  { port = PORTS.capacity, profile }: { port?: number; profile?: ProfileAgent } = {},
+  { port = PORTS.capacity, profile, cli }: ServerOptions & { port?: number } = {},
 ) =>
   sailServe(
-    `sail serve --workers ${workers}`,
+    `sail serve --workers ${workers}${cli && cli !== CLI ? ' (saved build)' : ''}`,
     port,
     ['--render', '--proxy', `http://localhost:${PORTS.site}`, '--workers', String(workers)],
     { SAIL_RENDER_SECRET: RENDER_SECRET, ...profileEnv(profile) },
+    cli,
   )
 
 /** Mariner's server under test (spawnCapacityServer), ready once every worker listens and a page came back rendered */
-export const capacityServer = async (workers: number, { profile }: { profile?: ProfileAgent } = {}) => {
+export const capacityServer = async (workers: number, options: ServerOptions = {}) => {
   await site()
-  const server = spawnCapacityServer(workers, { profile })
+  const server = spawnCapacityServer(workers, options)
   const page = answers(PORTS.capacity, '/three', 'data-testid="tides-status"')
   await waitFor(
     server,

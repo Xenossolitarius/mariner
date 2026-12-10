@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import path from 'node:path'
 import { promisify } from 'node:util'
 
 // The CPU a process tree has used, from `ps`: the bench's efficiency measure (the CPU a page view costs every process
@@ -64,6 +65,66 @@ export const processTreesCpu = async (groups: number[][]): Promise<Array<{ cpuMs
       rssKb: tree.reduce((sum, row) => sum + row.rssKb, 0),
     }
   })
+}
+
+/** What a process tree did, from macOS's counters (lib/rusage.py): CPU time, the part on performance cores, the work */
+export type Usage = { cpuMs: number; pCpuMs: number; instructions: number; cycles: number }
+
+const RUSAGE = path.join(import.meta.dirname, 'rusage.py')
+/** Whether the counters can be read here (macOS with python3): known after the first try */
+let counters: boolean | undefined
+
+/** Each pid's counters (macOS: lib/rusage.py), or undefined where there are none */
+export const processUsage = async (pids: number[]): Promise<Map<number, Usage> | undefined> => {
+  if (process.platform !== 'darwin' || counters === false || !pids.length) return undefined
+  try {
+    const { stdout } = await run('python3', [RUSAGE, ...pids.map(String)])
+    const read = JSON.parse(stdout) as Record<
+      string,
+      { cpuNs: number; pCpuNs: number; instructions: number; cycles: number }
+    >
+    counters = true
+    return new Map(
+      Object.entries(read).map(([pid, usage]) => [
+        Number(pid),
+        {
+          cpuMs: usage.cpuNs / 1e6,
+          pCpuMs: usage.pCpuNs / 1e6,
+          instructions: usage.instructions,
+          cycles: usage.cycles,
+        },
+      ]),
+    )
+  } catch {
+    counters = false
+    return undefined
+  }
+}
+
+/**
+ * The counters of several process trees (each root and its descendants), from one table: summed per tree. Undefined
+ * where they cannot be read (not macOS, no python3): CPU time from `ps` is all there is then
+ */
+export const processTreesUsage = async (groups: number[][]): Promise<Usage[] | undefined> => {
+  const rows = await processTable()
+  const trees = groups.map((roots) => treeOf(rows, roots).map((row) => row.pid))
+  const usage = await processUsage(trees.flat())
+  if (!usage) return undefined
+  return trees.map((pids) =>
+    pids.reduce<Usage>(
+      (sum, pid) => {
+        const one = usage.get(pid)
+        if (!one) return sum
+        return {
+          cpuMs: sum.cpuMs + one.cpuMs,
+          pCpuMs: sum.pCpuMs + one.pCpuMs,
+          instructions: sum.instructions + one.instructions,
+          cycles: sum.cycles + one.cycles,
+        }
+      },
+      { cpuMs: 0, pCpuMs: 0, instructions: 0, cycles: 0 },
+    ),
+  )
 }
 
 type NamedRow = Row & { name: string }

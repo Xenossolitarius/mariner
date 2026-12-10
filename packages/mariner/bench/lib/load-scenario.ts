@@ -3,11 +3,11 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Kind } from './compare'
 import { BENCH_DIR } from './config'
-import { processTable, processTreesCpu, treeOf } from './cpu'
+import { processTable, processTreesCpu, processTreesUsage, treeOf } from './cpu'
 import { fixedRate, kneeOf, ramp, runK6, SLO, type K6Plan, type K6Result, type View, type ViewStats } from './k6'
 import { networkLimits } from './machine'
 import { timeWaits } from './ports'
-import { profileLines, summarizeProfiles } from './profile'
+import { profileLines, storedSummary, summarizeProfiles } from './profile'
 import { metricOf, ms, type ScenarioContext } from './scenario'
 
 // A load scenario's parts, with k6 (lib/k6.ts) sending the views:
@@ -150,9 +150,13 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
   }
   await runK6(plan(target, { warm: fixedRate(rate, durations.warmup) }), { signal })
   const parties = target.parties()
-  const before = await processTreesCpu(parties.map((party) => party.pids))
+  const roots = parties.map((party) => party.pids)
+  const before = await processTreesCpu(roots)
+  // `bench:ab`'s: the counters (instructions, the performance cores' share), where macOS gives them
+  const countersBefore = context.onWindow ? await processTreesUsage(roots) : undefined
   const result = await runK6(plan(target, { window: fixedRate(rate, durations.window) }), { signal })
-  const after = await processTreesCpu(parties.map((party) => party.pids))
+  const after = await processTreesCpu(roots)
+  const countersAfter = countersBefore && (await processTreesUsage(roots))
   const stats = result.scenarios.window!
   const views = Math.max(1, stats.views)
   const clean = kept(stats)
@@ -166,6 +170,34 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
       metricOf(target.cpuKind, 'ms', 'lower', clean && party.name === target.main && party.ms >= 200),
     )
   record(`${id}.cpu.total`, total / views, metricOf(target.cpuKind, 'ms', 'lower', false))
+  context.onWindow?.({
+    id,
+    rate,
+    views: stats.views,
+    cpu: Object.fromEntries(cpu.map((party) => [party.name, party.ms])),
+    main: target.main,
+    p50: stats.p50,
+    p99: stats.p99,
+    failed: stats.failed,
+    kept: clean,
+    ...(countersBefore &&
+      countersAfter && {
+        usage: Object.fromEntries(
+          parties.map((party, index) => {
+            const [from, to] = [countersBefore[index]!, countersAfter[index]!]
+            return [
+              party.name,
+              {
+                cpuMs: to.cpuMs - from.cpuMs,
+                pCpuMs: to.pCpuMs - from.pCpuMs,
+                instructions: to.instructions - from.instructions,
+                cycles: to.cycles - from.cycles,
+              },
+            ]
+          }),
+        ),
+      }),
+  })
   const main = parties.findIndex((party) => party.name === target.main)
   record(`${id}.rss`, after[main]!.rssKb / 1024, metricOf(target.cpuKind, 'MB', 'lower', false))
   record(`${id}.fixed.p50`, stats.p50, ms(target.latencyKind, clean))
@@ -325,22 +357,29 @@ const rampKnee = async (context: ScenarioContext, target: LoadTarget) => {
 
 const PROFILE_DIR = path.join(BENCH_DIR, 'results/profiles')
 
-/** Waits until the agent wrote its `{name}-{role}-{pid}.{suffix}` file for every pid; whether it did in time */
-const agentWrote = async (name: string, pids: number[], suffix: string, timeout: number) => {
+/** Waits until the agent wrote its `{dir}/{name}-{role}-{pid}.{suffix}` file for every pid; whether it did in time */
+const agentWrote = async (dir: string, name: string, pids: number[], suffix: string, timeout: number) => {
   const until = Date.now() + timeout
   while (Date.now() < until) {
-    const names = fs.readdirSync(PROFILE_DIR).filter((file) => file.startsWith(`${name}-`))
+    const names = fs.readdirSync(dir).filter((file) => file.startsWith(`${name}-`))
     if (pids.every((pid) => names.some((file) => file.endsWith(`-${pid}.${suffix}`)))) return true
     await sleep(100)
   }
   return false
 }
 
-/** Where a scenario's profile goes (its server started with the agent writes there) */
-export const profileTarget = (id: string, intervalUs: number) => {
-  fs.mkdirSync(PROFILE_DIR, { recursive: true })
-  for (const file of fs.readdirSync(PROFILE_DIR)) if (file.startsWith(`${id}-`)) fs.rmSync(path.join(PROFILE_DIR, file))
-  return { dir: PROFILE_DIR, cell: id, intervalUs }
+/** Where a profiled server's files go: `{dir}/{cell}-…` (default results/profiles/, the scenario's id) */
+const profilePlace = (context: ScenarioContext, id: string) => ({
+  dir: context.profile?.dir ?? PROFILE_DIR,
+  cell: context.profile?.cell ?? id,
+})
+
+/** Where a scenario's profile goes (its server started with the agent writes there), its earlier files removed */
+export const profileTarget = (context: ScenarioContext, id: string) => {
+  const { dir, cell } = profilePlace(context, id)
+  fs.mkdirSync(dir, { recursive: true })
+  for (const file of fs.readdirSync(dir)) if (file.startsWith(`${cell}-`)) fs.rmSync(path.join(dir, file))
+  return { dir, cell, intervalUs: context.profile!.intervalUs }
 }
 
 /**
@@ -350,31 +389,32 @@ export const profileTarget = (id: string, intervalUs: number) => {
  */
 const profileWindow = async (context: ScenarioContext, target: LoadTarget) => {
   const { durations, log, signal } = context
+  const { dir, cell } = profilePlace(context, target.id)
   const roots = target.parties().find((party) => party.name === target.main)!.pids
   await settle(context, target, 10_000, 'before it')
   await runK6(plan(target, { warm: fixedRate(target.rate, durations.warmup) }), { signal })
   const pids = treeOf(await processTable(), roots).map((row) => row.pid)
   for (const pid of pids) process.kill(pid, 'SIGUSR2')
-  if (!(await agentWrote(target.id, pids, 'started', 5000)))
+  if (!(await agentWrote(dir, cell, pids, 'started', 5000)))
     throw new Error(`--profile ${target.id}: the profiling agent did not start in every process (${pids.join(', ')})`)
   const result = await runK6(plan(target, { window: fixedRate(target.rate, durations.window) }), { signal })
   for (const pid of pids) process.kill(pid, 'SIGUSR2')
-  log(`    profiled ${target.rate} views/s: ${statsLine(result.scenarios.window!)}`)
-  if (!(await agentWrote(target.id, pids, 'loop.json', 30_000)))
+  const stats = result.scenarios.window!
+  log(`    profiled ${target.rate} views/s: ${statsLine(stats)}`)
+  if (!(await agentWrote(dir, cell, pids, 'loop.json', 30_000)))
     throw new Error(`--profile ${target.id}: not every process wrote its profile in 30 s`)
   const files = fs
-    .readdirSync(PROFILE_DIR)
-    .filter((file) => file.startsWith(`${target.id}-`) && file.endsWith('.cpuprofile'))
-    .map((file) => path.join(PROFILE_DIR, file))
-  const summary = summarizeProfiles(files)
-  fs.writeFileSync(
-    path.join(PROFILE_DIR, `${target.id}-summary.json`),
-    `${JSON.stringify({ ...summary, spots: summary.spots.slice(0, 200) }, null, 2)}\n`,
-  )
+    .readdirSync(dir)
+    .filter((file) => file.startsWith(`${cell}-`) && file.endsWith('.cpuprofile'))
+    .map((file) => path.join(dir, file))
+  const summary = summarizeProfiles(files, { views: stats.views })
+  fs.writeFileSync(path.join(dir, `${cell}-summary.json`), `${JSON.stringify(storedSummary(summary), null, 2)}\n`)
+  if (context.onProfile) return context.onProfile(summary)
   for (const line of profileLines(summary)) log(line)
   log(
-    `  ${files.length} profiles in ${path.relative(process.cwd(), PROFILE_DIR)}/${target.id}-*.cpuprofile: VS Code ` +
-      `opens them (its .cpuprofile viewer), so does https://www.speedscope.app`,
+    `  ${files.length} profile${files.length > 1 ? 's' : ''} in ${path.relative(process.cwd(), dir)}/${cell}-*: ` +
+      `VS Code opens the .cpuprofile and .heapprofile files (its profile viewers), so does https://www.speedscope.app ` +
+      `(the CPU); ${cell}-summary.json has the tables`,
   )
 }
 

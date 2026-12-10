@@ -6,7 +6,7 @@ import { BENCH_DIR, CLI, DIST, REPO_ROOT, RENDER_SECRET, ROOT, ROOT_BASE, WORKSP
 import { fetchOnce } from './load'
 import { HEAVY_ROWS, ROW_WORK } from './pages.mjs'
 import { start, waitFor, type Server } from './processes'
-import { profileEnv, type ProfileAgent } from './servers'
+import { profileEnv, type ServerOptions } from './servers'
 
 // Laravel as a production site runs it, for Laravel's scenarios (scenarios/laravel.ts): nginx in front of PHP-FPM (a fixed pool of
 // children, OPcache on, timestamps not checked), Laravel's workbench (integrations/laravel: the package's preview page)
@@ -300,12 +300,12 @@ export const startPhpStack = async ({
  * `sail serve --render --proxy http://localhost:4990 --workers <n>` on its port over the bench build: Laravel's render
  * service (Laravel in front) and Mariner in front of Laravel, at once; with `profile`, the profiling agent preloaded
  */
-export const startMarinerServer = async (workers: number, { profile }: { profile?: ProfileAgent } = {}) => {
+export const startMarinerServer = async (workers: number, { profile, cli = CLI }: ServerOptions = {}) => {
   const server = start(
-    `sail serve --workers ${workers} (Laravel)`,
+    `sail serve --workers ${workers} (Laravel${cli !== CLI ? ', saved build' : ''})`,
     process.execPath,
     [
-      CLI,
+      cli,
       'serve',
       '--rootBase',
       ROOT_BASE,

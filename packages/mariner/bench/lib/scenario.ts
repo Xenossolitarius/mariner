@@ -1,5 +1,7 @@
 import type { Check, Kind, Metric } from './compare'
 import type { Durations } from './config'
+import type { Usage } from './cpu'
+import type { ProfileSummary } from './profile'
 import { round } from './stats'
 
 // The bench is a list of scenarios: one mode, one page, one worker count or PHP setup each, with a budget (2 minutes:
@@ -24,8 +26,19 @@ export type ScenarioContext = {
   baseline?: Record<string, Metric>
   /** The last knee each scenario found here (results/known.json), when the baseline has none */
   known: Record<string, { knee: number; bound?: boolean; below?: boolean }>
-  /** `--profile`: profile this scenario's CPU window instead of measuring it (every server process of it) */
-  profile?: { intervalUs: number }
+  /**
+   * `--profile`: profile this scenario's CPU window instead of measuring it (every server process of it); `dir` and
+   * `cell` where the files go (default results/profiles/, the scenario's id)
+   */
+  profile?: { intervalUs: number; dir?: string; cell?: string }
+  /** The CPU window's rate in place of the page's fixed rate, views/s (`bench:ab`: one rate for every setup of a page) */
+  rate?: number
+  /** `bench:ab`: the build whose CLI runs Mariner's server (its own pool key: `mariner:w1:before`) */
+  variant?: Variant
+  /** Each CPU window's measurement as it ends (`bench:ab`) */
+  onWindow?: (window: WindowMeasure) => void
+  /** A profiled window's summary, in place of printing it (`bench:ab --profile`) */
+  onProfile?: (summary: ProfileSummary) => void
   /** The budget: aborted when the scenario's time is up (k6 is stopped, the scenario ends with what it has) */
   signal: AbortSignal
   /** ms left in the budget */
@@ -36,6 +49,26 @@ export type ScenarioContext = {
   check: (check: Check) => void
   /** A knee this scenario found: kept for the next run's ramp (results/known.json) */
   knee: (id: string, found: KneeFound) => void
+}
+
+/** A build of mariner-fe to run the servers under test with (`bench:ab`): the saved one or the package's own */
+export type Variant = { name: 'before' | 'after'; cli: string }
+
+/** One CPU window at a fixed rate: each party's CPU (ms, the whole window), the views and how they went */
+export type WindowMeasure = {
+  id: string
+  rate: number
+  views: number
+  cpu: Record<string, number>
+  /** The party whose CPU per view is the scenario's (Mariner's) */
+  main: string
+  p50: number
+  p99: number
+  failed: number
+  /** The views kept the SLO at this rate (else the window measured an overload) */
+  kept: boolean
+  /** Each party's counters over the window (macOS: instructions, cycles, the performance cores' CPU), when read */
+  usage?: Record<string, Usage>
 }
 
 /** A knee as a run keeps it: `bound` a lower bound (no window broke the SLO), `below` an upper one (the first did) */

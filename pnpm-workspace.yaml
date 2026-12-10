@@ -2,6 +2,9 @@ packages:
   - packages/**
   - playground/**
   - docs
+  # The bench's runs: `pnpm bench:ab save` keeps a copy of mariner-fe there (its package.json is its own scope for
+  # `mariner-fe/…`), never a workspace project
+  - '!packages/mariner/bench/results/**'
 
 # pnpm blocks dependency install/build scripts unless they are allowed here
 # (strictDepBuilds is on by default since pnpm 11, so an unlisted one fails the install).

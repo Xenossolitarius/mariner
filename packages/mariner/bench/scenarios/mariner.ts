@@ -121,16 +121,21 @@ export const probeOf = (port: number, workers: number) => async () => {
 /** The pool's key for Mariner's server at a worker count (a profiled one is a server of its own) */
 const serverKey = (workers: number) => `mariner:w${workers}`
 
-/** Mariner's server for a scenario: the pool's, or with --profile one with the agent in every process */
+/**
+ * Mariner's server for a scenario: the pool's, or with --profile one with the agent in every process; with a variant
+ * (`bench:ab`) one of its build, under a key of its own (the runner stops it before the other variant's starts)
+ */
 export const marinerServer = async (context: ScenarioContext, workers: number, id: string): Promise<Server> => {
+  const variant = context.variant
+  const key = `${serverKey(workers)}${variant ? `:${variant.name}` : ''}`
   if (context.profile) {
     // On the same port: the pool's server goes first
-    await context.servers.drop(serverKey(workers))
-    return context.servers.use(`${serverKey(workers)}:profile`, () =>
-      capacityServer(workers, { profile: profileTarget(id, context.profile!.intervalUs) }),
+    await context.servers.drop(key)
+    return context.servers.use(`${key}:profile`, () =>
+      capacityServer(workers, { profile: profileTarget(context, id), cli: variant?.cli }),
     )
   }
-  return context.servers.use(serverKey(workers), () => capacityServer(workers))
+  return context.servers.use(key, () => capacityServer(workers, { cli: variant?.cli }))
 }
 
 const modeScenario = (mode: Mode, page: Page, workers: number): Scenario => {
@@ -152,7 +157,7 @@ const modeScenario = (mode: Mode, page: Page, workers: number): Scenario => {
         id,
         port: PORTS.capacity,
         view,
-        rate: FIXED_RATE[page],
+        rate: context.rate ?? FIXED_RATE[page],
         parties: () => [
           { name: 'mariner', pids: [server.child.pid!] },
           ...(proxied ? [{ name: 'site', pids: [siteServer.child.pid!] }] : []),

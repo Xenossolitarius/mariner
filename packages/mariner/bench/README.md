@@ -13,6 +13,8 @@ pnpm bench --list                           # what a run would have, with estima
 pnpm bench:capacity                         # the full set (about 2 h); --quick: 1 and 4 workers, short (about 40 min)
 pnpm bench:update                           # the full set, then the baseline written (ids: those scenarios only)
 pnpm bench --profile mariner.proxy-any-order.light.w1   # one scenario's hot spots, see Profiling
+pnpm bench:ab save                          # before a change: keep the build to compare with
+pnpm bench:ab --label <name>                # after it (built): before against after, see A/B
 ```
 
 Flags:
@@ -225,16 +227,50 @@ Then take a baseline of its own: one taken with the defaults is not compared wit
 
 ```bash
 pnpm bench --profile mariner.proxy-any-order.light.w1
-pnpm bench --profile laravel.front-buffered.light.w1 --profile-interval 200
+pnpm bench --profile laravel.mariner-buffered.light.w1 --profile-interval 200
 ```
 
-It runs that one scenario's warm-up and CPU window at its page's fixed rate (never at the knee) with `lib/profile-agent.mjs` preloaded into every process of Mariner's server (`NODE_OPTIONS=--import …`; `node:cluster` passes it to the workers, no product code changes). After the warm-up the bench sends each process SIGUSR2: the agent starts `node:inspector`'s sampling profiler (every 100 µs, `--profile-interval`) and an event-loop delay histogram; at the window's end, SIGUSR2 again: each process writes `bench/results/profiles/{id}-{role}-{pid}.cpuprofile` and `.loop.json`. The run prints the CPU by package (`mariner-fe`, each app's server module, Node's internals, GC, V8), mariner-fe's top functions by self time with their `file:line` in `dist/`, the top of everything, each process's event loop, and writes `{id}-summary.json`. VS Code opens a `.cpuprofile`; so does [speedscope](https://www.speedscope.app). A profiled run records no metric. Mariner's and Laravel's load scenarios can be profiled (Laravel's: Mariner's server, not PHP).
+It runs that one scenario's warm-up and CPU window at its page's fixed rate (never at the knee) with `lib/profile-agent.mjs` preloaded into every process of Mariner's server (`NODE_OPTIONS=--import …`; `node:cluster` passes it to the workers, no product code changes). After the warm-up the bench sends each process SIGUSR2: the agent starts `node:inspector`'s sampling CPU profiler (every 100 µs, `--profile-interval`), its sampling heap profiler (every 32 KiB allocated on average, `BENCH_PROFILE_HEAP_BYTES`; the objects already collected counted too: what makes the GC's work) and an event-loop delay histogram; at the window's end, SIGUSR2 again: each process writes `bench/results/profiles/{id}-{role}-{pid}.cpuprofile`, `.heapprofile` and `.loop.json`. A profiled run records no metric. Mariner's and Laravel's load scenarios can be profiled (Laravel's: Mariner's server, not PHP).
+
+What it prints (`lib/profile.ts`, also in `{id}-summary.json`), per view where it says so (the window's views divide):
+
+- **By package, self time**: the function on top of the stack, grouped (`mariner-fe`, each app's server module and cargo, `node internals`, a dependency, GC, V8). Most of a request is Node's own work (building a `Request`, writing headers, `stat`), which this leaves in one bucket.
+- **By owner**: each sample charged to the nearest Mariner or app function on its stack: its own code and the Node and library code it called. `node internals, not under Mariner` is what no Mariner or app function asked for (the HTTP parser, the socket, timers); GC and V8 have no stack.
+- **mariner-fe by owned time**: the functions to optimize, with their self time beside it (owned much more than self: the cost is in what it calls).
+- **mariner-fe by total time**: everything under a function, the apps' renders included, each sample counted once per function (recursion too).
+- **Allocations**: the bytes sampled per view, by owner and by function.
+- **Everything by self time**, and each process's **event loop** (delay p50/p99/max, use).
+
+VS Code opens the `.cpuprofile` and `.heapprofile` files (its flame and table views); so does [speedscope](https://www.speedscope.app) (the CPU) and Chrome's DevTools (both). Mariner's frames are in `dist/` as built (obuild keeps the names, no source maps): `dist/_chunks/node-adapter.mjs:357` is that line of the built file.
+
+## A/B: measuring a change
+
+The regression bench gates CPU per view at ±25%, and most optimizations are worth a few percent. `bench:ab` measures one: the build before the change against the build after it, in alternating CPU windows on the same machine, minutes apart, at one rate.
+
+```bash
+pnpm --filter mariner-fe build && pnpm bench:ab save    # before the change: keeps bin/, dist/ and package.json
+# … the change, then
+pnpm --filter mariner-fe build
+pnpm bench:ab                                           # the optimization set
+pnpm bench:ab mariner.render.light.w1 --profile         # one scenario, with its profiles compared
+pnpm bench:ab --label sha256-web-crypto                 # kept in bench/history/: commit it with the change
+pnpm bench:ab --history                                 # the labeled runs, oldest first
+```
+
+- **The copy** (`results/ab/before/`, gitignored): the package's `bin/`, `dist/` and `package.json` (its own scope, so its `mariner-fe/…` imports resolve in it; the dependencies come from the package's `node_modules`, up the tree). `pnpm-workspace.yaml` leaves `bench/results/` out of the workspace: a `package.json` under `packages/**` would otherwise become a project, and the next `pnpm` command would link the workspace's `mariner-fe` to it. `save` says when `src/` changed after the last build.
+- **The windows**: each on a server started fresh with that build's CLI (the scenario's own code: `sail serve` on its port, Laravel's nginx and PHP-FPM kept), warmed 4 s, then 6 s measured at the page's rate (light 400 views/s, heavy 15; Laravel's setups at the same rates, well under their knees; `--rate`, `--window <s>` to try others). A scenario's pairs go before, after, then after, before, … (a drift over the run cancels out); a window whose views broke the SLO measured an overload, and its pair is left out.
+- **The measure: instructions per view.** CPU time is a poor one for a few percent: macOS moves a process that is busy part of the time between its performance and efficiency cores and changes their clocks, so the same build's CPU per view moved ±8% from window to window in an A/A run on a busy M5. The instructions a process retires do not depend on the core or the clock: `lib/rusage.py` reads them (with the cycles, the CPU time and its share on the performance cores) for each process of Mariner's tree from macOS's `proc_pid_rusage` (RUSAGE_INFO_V6, one's own processes need no privileges: what `/usr/bin/time -l` prints), through `python3`'s `ctypes`, before and after each window. The A/B's verdict is Mariner's instructions per view; its CPU per view (the same counters, to the nanosecond) and the performance cores' share are shown beside it. A change that makes the same work faster without fewer instructions (memory layout, cache misses) shows in the CPU only: read both. Elsewhere (Linux, no `python3`) the measure is CPU time from `ps`.
+- **The answer**: each pair's change, `after / before − 1`; their mean with a 95% interval over the pairs (Student's t): `faster` or `slower` when the whole interval is on one side of 0, else `no clear change`. 4 pairs (3 with `--profile`), `--pairs n`; each scenario within 2 minutes. Saved and after builds with the same files are an A/A run: the noise of the machine, worth one before believing a small change.
+- **`--profile`**: then one profiled window of each build, compared per view by owned time and allocations (`lib/profile.ts` `diffProfiles`: a function found by its name and file, its line moved or not). One window each: where the change went, not the measure.
+- **The optimization set** (no ids): `mariner.client-warm.light.w1`, `mariner.rendered-warm.light.w1`, `mariner.render.light.w1`, `mariner.proxy-buffered.light.w1`, `laravel.mariner-buffered.light.w1`, `mariner.rendered-warm.heavy.w1`: about 11 minutes.
+- **What it compares**: Mariner's server. Both builds serve the same bench build (the workspace, built by the package's CLI): code the apps bundle (the adapters, Lighthouse, Helm) is not compared.
+- **The record**: `results/ab/latest.json`; with `--label`, `bench/history/{date}-{label}.json` too (tracked): the optimizations one by one, each with its pairs, interval and profile comparison.
 
 ## Where to optimize
 
-What the profiles and the numbers said so far (light page, one process), by how much a fix could win:
+What the profiles and the numbers said so far (light page, one process; self time, before the owned view: `--profile` again re-ranks them), by how much a fix could win:
 
-- **Laravel's render calls open a connection each** (PHP keeps none between requests): a connect, a TIME_WAIT port, and Mariner's side of a new connection per call. PHP 8.5+'s `curl_share_init_persistent()` (connections kept per FPM child), or a unix socket to Mariner, would remove both the per-call cost and the ramp's cap. With `--workers`, the connections' cost is most of why a view costs 40–80% more CPU than at one process.
+- Done: **Laravel's render calls opened a connection each** (PHP keeps none between requests). On PHP 8.5+ the package now shares connections per FPM child (`curl_share_init_persistent()`): new connections per view from 1.00 to 0.007, Mariner's CPU per view about 30% less, no 502s at 1,000 views/s.
 - **A heavy render blocks every other request of its process.** A view's scripts and stylesheets wait behind other views' 25 ms renders on the same event loop: on the heavy page at one process the render call alone keeps its p99 under 100 ms up to about 40 views/s, the render call with the cold page's 13 files only up to 14 (quick run, 2026-12-09); at 4 workers the render call reached 147 and the modes with files 39 to 66. Serving the immutable files from a CDN or another process, or rendering off the main thread (worker threads), would let the files through; so would a render that yields.
 - **The fetch adapter** (`serve/node-adapter.ts`: `toRequest`, header names, `writeResponse`) about 6% of Mariner's CPU, and undici's `webidl` and `createDependentSignal` under it about 5%: a request's `Request`/`Headers`/`AbortSignal` built per request.
 - **The proxy's HTML scanner** (`proxy/html.ts`) about 6% on a proxied page.
@@ -244,7 +280,7 @@ What the profiles and the numbers said so far (light page, one process), by how 
 - **A `stat` per static file** (the files' `ETag`s): 2.4–3.7% of a client view; a cache of the dir's tags until the next state reread would remove it.
 - **SHA-256 in JavaScript** per view (the release choice's seed and the render secret's constant-time check): 1.3–3.5%; `node:crypto`'s `timingSafeEqual` and a native hash where Node is there.
 - **The import map rebuilt per request**: 1.4%; it changes only with the releases.
-- In the bench itself: tides' cargo formats a date with `Intl.DateTimeFormat` per run (4–10% of a runtime-cargo view), which a real app would hoist.
+- Done, in the bench's apps: tides' cargo made an `Intl.DateTimeFormat` per run (4–10% of a runtime-cargo view); it makes it once now (`playground/tides/src/tides.ts`).
 - Deployment, not code: Composer's optimized autoloader is about a quarter of PHP's CPU per page (the bench uses it, as production should; the docs should say so).
 
 ## Regressions
@@ -289,7 +325,7 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
 
 ## Files
 
-- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files).
+- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files). `ab.ts`: `bench:ab` (save, the pairs, the record).
 - `scenarios/`: `index.ts` (every scenario in the full set's order, the fast check, the patterns), one module per family: `sizes.ts`, `in-process.ts`, `startup.ts`, `mariner.ts` (the modes and head-of-line blocking), `browser.ts`, `nitro.ts`, `dev.ts`, `laravel.ts`.
 - `k6/views.js`: the one k6 script.
 - `lib/`:
@@ -300,12 +336,13 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
   - `config.ts`: paths, ports, durations;
   - `workspace.ts`: the copies, the slow app, the heavy apps, the build and its stamp;
   - `servers.ts`: the site, Mariner's server, Nitro's, `sail dev`; `php-stack.ts`: nginx, PHP-FPM and their Mariner server; `processes.ts`: children, waits, ports;
-  - `cpu.ts` (+ test): `processTreeCpu(pids)` from `ps`, the foreign load; `foreign.ts`: the guard;
+  - `cpu.ts` (+ test): `processTreeCpu(pids)` from `ps`, `processTreesUsage` (macOS's counters through `rusage.py`: instructions, cycles, CPU time on the performance cores), the foreign load; `foreign.ts`: the guard;
   - `machine.ts`: the fingerprint (TCP limits, memory); `ports.ts`: the sockets in TIME_WAIT, by their ends;
   - `lock.ts`: the bench's lock;
-  - `profile-agent.mjs`, `profile.ts`: `--profile`;
+  - `profile-agent.mjs`, `profile.ts` (+ test): `--profile` (self, owned and total time, allocations, the comparison of two profiles);
+  - `ab.ts` (+ test): `bench:ab`'s order, its statistics over the pairs, the history's lines;
   - `load.ts`: one request, its whole answer (checks and probes);
   - `pages.mjs`: the site's pages and the scanner's;
   - `ratios.ts`, `compare.ts` (+ test), `report.ts` (the comparison, the lead tables), `stats.ts`.
 - `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/php/`: nginx's and PHP-FPM's config templates.
-- `baseline.json`: the committed numbers. `results/`: each run's (gitignored).
+- `baseline.json`: the committed numbers. `history/`: the labeled A/Bs (committed with their changes). `results/`: each run's, the A/B's copy and profiles (gitignored).

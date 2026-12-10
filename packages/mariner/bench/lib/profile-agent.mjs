@@ -1,11 +1,14 @@
-// The bench's profiling agent (`pnpm bench --profile <cell>`): preloaded into every process of the server under test
-// with `NODE_OPTIONS=--import …` (node:cluster passes NODE_OPTIONS on, so the workers get it too; no product code
-// changes). The first SIGUSR2 starts V8's sampling profiler and an event-loop delay histogram; the next stops both and
-// writes `{dir}/{cell}-{role}-{pid}.cpuprofile` (VS Code's and speedscope's format) and `….loop.json` (the event
-// loop's delay p50/p99/max and its use over the same window). So the profile holds the measured window only: no
-// startup, no JIT warm-up. Plain JavaScript: Node preloads it with no loader.
+// The bench's profiling agent (`pnpm bench --profile <cell>`, `pnpm bench:ab --profile`): preloaded into every process
+// of the server under test with `NODE_OPTIONS=--import …` (node:cluster passes NODE_OPTIONS on, so the workers get it
+// too; no product code changes). The first SIGUSR2 starts V8's sampling CPU profiler, its sampling heap profiler and an
+// event-loop delay histogram; the next stops them and writes `{dir}/{cell}-{role}-{pid}.cpuprofile` (VS Code's and
+// speedscope's format), `….heapprofile` (every allocation sampled, the objects already collected included: what makes
+// the GC's work; Chrome's DevTools and VS Code open it) and, last, `….loop.json` (the event loop's delay p50/p99/max
+// and its use over the same window). So the profiles hold the measured window only: no startup, no JIT warm-up. Plain
+// JavaScript: Node preloads it with no loader. Until the first SIGUSR2 it only holds an inspector session, idle.
 //
-// BENCH_PROFILE_DIR (required), BENCH_PROFILE_CELL, BENCH_PROFILE_INTERVAL_US (default 100)
+// BENCH_PROFILE_DIR (required), BENCH_PROFILE_CELL, BENCH_PROFILE_INTERVAL_US (default 100),
+// BENCH_PROFILE_HEAP_BYTES (the heap sampler's mean interval, default 32768; 0: no heap profile)
 import fs from 'node:fs'
 import { Session } from 'node:inspector'
 import path from 'node:path'
@@ -15,6 +18,7 @@ const dir = process.env.BENCH_PROFILE_DIR
 if (dir) {
   const cell = process.env.BENCH_PROFILE_CELL || 'cell'
   const interval = Number(process.env.BENCH_PROFILE_INTERVAL_US) || 100
+  const heapBytes = Number(process.env.BENCH_PROFILE_HEAP_BYTES ?? 32768)
   // A `sail serve --workers` worker is forked with SAIL_SERVE_WORKER; else the server's own process
   const role = process.env.SAIL_SERVE_WORKER === '1' ? 'worker' : 'server'
   const base = path.join(dir, `${cell}-${role}-${process.pid}`)
@@ -36,6 +40,14 @@ if (dir) {
     await post('Profiler.enable')
     await post('Profiler.setSamplingInterval', { interval })
     await post('Profiler.start')
+    if (heapBytes > 0) {
+      await post('HeapProfiler.enable')
+      await post('HeapProfiler.startSampling', {
+        samplingInterval: heapBytes,
+        includeObjectsCollectedByMajorGC: true,
+        includeObjectsCollectedByMinorGC: true,
+      })
+    }
     const delay = monitorEventLoopDelay({ resolution: 1 })
     delay.enable()
     window = { delay, use: performance.eventLoopUtilization(), at: performance.now() }
@@ -45,10 +57,12 @@ if (dir) {
     const { delay, use, at } = window
     window = undefined
     const { profile } = await post('Profiler.stop')
+    const heap = heapBytes > 0 ? (await post('HeapProfiler.stopSampling')).profile : undefined
     delay.disable()
     const utilization = performance.eventLoopUtilization(use)
     const ms = (ns) => Math.round((ns / 1e6) * 100) / 100
     write(`${base}.cpuprofile`, JSON.stringify(profile))
+    if (heap) write(`${base}.heapprofile`, JSON.stringify({ ...heap, samplingInterval: heapBytes }))
     write(
       `${base}.loop.json`,
       `${JSON.stringify(
