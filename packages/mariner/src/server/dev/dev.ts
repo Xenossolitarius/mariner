@@ -19,6 +19,7 @@ import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
 import { type ProxyMode, proxySettings } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { type FetchHandler, toNodeListener } from '../serve/node-adapter'
+import type { ServeSocket } from '../serve/socket'
 import { readOverlay, readPreviewPanel } from '../preview/panel-file'
 import { previewBase } from '../preview/routes'
 import { hostTemplateFile } from '../preview/template'
@@ -588,6 +589,11 @@ export type DevServer = {
    * `/{rootBase}/` at `url`, and the pages' mode when the site's `Mariner-Stream` says none
    */
   proxy?: { origin: string; mode: ProxyMode }
+  /**
+   * `--socket`: the Unix socket the render and page endpoints answer on too, and the render endpoint's URL there (any
+   * host: `http://localhost/{rootBase}/_mariner/render`)
+   */
+  socket?: { path: string; renderUrl: string }
   /** The apps' URL prefixes (after a restart, the apps it runs then) */
   readonly bases: string[]
   /** The apps, with their navigator URLs and modes (after a restart, the apps it runs then) */
@@ -712,14 +718,15 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
   const proxyFetch: FetchHandler = async (request, context) =>
     (
       await (proxying ??= Promise.all([import('../proxy/proxy'), import('../serve/node-fetch')]).then(
-        ([{ createProxy }, { nodeFetch }]) =>
+        ([{ createProxy }, { nodeFetch, nodeSocketFetch }]) =>
           createProxy({
             settings: proxy!,
             service: async () => renderer,
             ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
             overrides: false,
             releases: false,
-            client: nodeFetch,
+            // A site on a Unix socket (`--proxy unix:/run/site.sock`) through a client toward it
+            client: proxy!.socket === undefined ? nodeFetch : nodeSocketFetch(proxy!.socket),
           }),
       ))
     )(request, context?.address)
@@ -816,6 +823,22 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     server = http.createServer(listener)
     await listen(server, port, hostname)
   }
+  // `--socket`: the render and page endpoints there too (plain HTTP: the socket file's mode is its access), any other
+  // path a 404
+  const socketServer = options.socket
+    ? await listenSocket(
+        options.socket,
+        createHandler([], {
+          render: { path: `${root}/${MARINER_DIR}/render`, fetch: renderEndpoint },
+          page: { path: `${root}/${MARINER_DIR}/page`, fetch: pageFetch },
+          onEvent: options.onEvent,
+          requestLog: () => requestLog,
+        }),
+      ).catch(async (error: unknown) => {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+        throw error
+      })
+    : undefined
 
   const restart = (selection?: AppSelection) => {
     restarting ??= (async () => {
@@ -846,6 +869,9 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     previewUrl: `${url}${previewBase(root)}`,
     renderUrl: `${url}${root}/${MARINER_DIR}/render`,
     ...(proxy && { proxy: { origin: proxy.origin, mode: proxy.mode } }),
+    ...(options.socket && {
+      socket: { path: options.socket.path, renderUrl: `http://localhost${root}/${MARINER_DIR}/render` },
+    }),
     get bases() {
       return session.routes.map((route) => route.base)
     },
@@ -866,10 +892,27 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       await types.close()
       preview.close()
       await closeSession(session)
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve())
-        server.closeAllConnections()
-      })
+      await Promise.all(
+        [server, ...(socketServer ? [socketServer] : [])].map(
+          (one) =>
+            new Promise<void>((resolve) => {
+              one.close(() => resolve())
+              one.closeAllConnections()
+            }),
+        ),
+      )
     },
   }
+}
+
+/** A server on the Unix socket (made with its mode), resolved once it listens */
+const listenSocket = async (socket: ServeSocket, listener: http.RequestListener) => {
+  const { listenOnSocket } = await import('../serve/socket')
+  const server = http.createServer(listener)
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve)
+    server.once('error', reject)
+    listenOnSocket(server, socket)
+  })
+  return server
 }

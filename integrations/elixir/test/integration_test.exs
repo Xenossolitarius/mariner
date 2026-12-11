@@ -1,12 +1,24 @@
 defmodule Mariner.IntegrationTest do
-  # Against a real page endpoint (sail dev, sail serve --render): skipped unless MARINER_RENDER_URL is set.
-  # MARINER_TEST_APP names an ssr app it serves (default tides, the playground's). The JSON form, then the pipe in each
-  # mode: the page rendered whole, in order and in any order. Its warnings are captured from every process: not async
+  # Against a real page endpoint (sail dev, sail serve --render): skipped unless MARINER_RENDER_URL is set; over a Unix
+  # domain socket when MARINER_RENDER_SOCKET is set too (sail serve --render --socket <path>, the URL
+  # http://localhost/{rootBase}/_mariner/render). MARINER_TEST_APP names an ssr app it serves (default tides, the
+  # playground's). The JSON form, then the pipe in each mode: the page rendered whole, in order and in any order. Its
+  # warnings are captured from every process and it sets MARINER_RENDER_SOCKET: not async
   use ExUnit.Case, async: false
 
   @moduletag skip: if(String.trim(System.get_env("MARINER_RENDER_URL", "")) == "", do: "MARINER_RENDER_URL is not set")
 
   alias Mariner.{Config, Fixture, Pages}
+
+  # MARINER_RENDER_SOCKET back in the environment, where Config.load reads it (test_helper.exs keeps it aside)
+  setup do
+    if socket = Fixture.env_socket() do
+      System.put_env("MARINER_RENDER_SOCKET", socket)
+      on_exit(fn -> System.delete_env("MARINER_RENDER_SOCKET") end)
+    end
+
+    :ok
+  end
 
   defp app, do: System.get_env("MARINER_TEST_APP", "") |> then(&if(&1 == "", do: "tides", else: &1))
 

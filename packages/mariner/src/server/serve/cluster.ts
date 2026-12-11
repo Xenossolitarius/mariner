@@ -3,6 +3,8 @@ import type http from 'node:http'
 import { SERVE_WORKER_ENV } from './cluster-env'
 import type { MarinerHandler, WarmReport } from './handler'
 import { type ServeOptions, STOP_DEADLINE } from './serve'
+import { chmodSocket, DEFAULT_SOCKET_MODE, removeOnExit, socketIdentity, umaskFor } from './socket'
+import { raiseListenerBuffers, SOCKET_BUFFER } from './socket-buffer'
 
 // `sail serve --workers <n>`: n processes answer the port. The primary (the CLI's process, which checked the options
 // and chose the port) forks them through node:cluster, which shares the listening socket: the primary accepts each
@@ -19,6 +21,14 @@ import { type ServeOptions, STOP_DEADLINE } from './serve'
 // busy after the deadline has its connections closed, and one that does not exit 2 s later is killed. Workers ignore
 // SIGINT and SIGTERM (Ctrl+C reaches every process of the terminal's group): the primary stops them. A worker whose
 // primary is gone exits (node:cluster's own rule)
+//
+// A Unix socket (`--socket`) is shared as the port is: node:cluster's primary binds the path when the first worker
+// listens on it and hands each connection on it to the workers in turn, as for the port. The primary binds it with
+// the socket's mode as its umask (set once the workers are forked, so they keep the process's own; put back once
+// every worker listens) and sets the mode again as each worker listens (a replacement may have bound it again), and
+// raises the listener's buffers then too (`--socket-buffer`: on macOS the connections it accepts take them; on Linux
+// each worker raises its connections, `socket-buffer.ts`). The file goes when the last worker leaves the handle (Node
+// closes the primary's server, which removes it)
 
 /** How long a stopping worker may take to finish the requests it is answering, in ms */
 export { STOP_DEADLINE }
@@ -61,14 +71,14 @@ export const runServeWorker = async () => {
   // The primary stops the workers: Ctrl+C in a terminal signals every process of its group
   process.on('SIGINT', () => {})
   process.on('SIGTERM', () => {})
-  let served: { server: http.Server; handler: MarinerHandler } | undefined
-  let stop: ((server: http.Server, handler: MarinerHandler, deadline: number) => Promise<void>) | undefined
+  let served: { servers: http.Server[]; handler: MarinerHandler } | undefined
+  let stop: ((servers: http.Server[], handler: MarinerHandler, deadline: number) => Promise<void>) | undefined
   const options = await new Promise<ServeOptions>((resolve) => {
     process.on('message', (message: ToWorker) => {
       if (message?.type === 'mariner:serve') resolve(message.options)
       else if (message?.type === 'mariner:stop') {
-        if (served?.server.listening && stop) {
-          void stop(served.server, served.handler, message.deadline).then(() => process.exit(0))
+        if (served?.servers.some((server) => server.listening) && stop) {
+          void stop(served.servers, served.handler, message.deadline).then(() => process.exit(0))
         } else process.exit(0)
       }
     })
@@ -79,14 +89,14 @@ export const runServeWorker = async () => {
       process.exit(1),
     )
   try {
-    const { createServeServer, stopServer } = await import('./serve')
+    const { createServeServer, listening, stopServer } = await import('./serve')
     stop = stopServer
-    const { server, handler } = createServeServer(options, { whenWarm: true })
-    served = { server, handler }
-    server.once('error', fail)
-    server.once('listening', () => {
+    const { servers, handler } = createServeServer(options, { whenWarm: true })
+    served = { servers, handler }
+    // Every listener (the port, the socket) before it says it listens
+    listening(servers).then(() => {
       void handler.warmed.then((warm) => toPrimary({ type: 'mariner:listening', warm }))
-    })
+    }, fail)
   } catch (error) {
     fail(error)
   }
@@ -134,6 +144,14 @@ export const serveCluster = (
     let stopping = false
     let failure: string | undefined
     let exitCode = 0
+    // The process's umask while the primary binds the socket with its mode (`--socket`)
+    let umask: number | undefined
+    const putUmaskBack = () => {
+      if (umask === undefined) return
+      process.umask(umask)
+      umask = undefined
+    }
+    let removeSocket: (() => void) | undefined
     let finish: (code: number) => void = () => {}
     const done = new Promise<number>((resolveDone) => {
       finish = resolveDone
@@ -167,11 +185,21 @@ export const serveCluster = (
         else if (message?.type === 'mariner:failed') failure ??= message.message
         else if (message?.type === 'mariner:listening') {
           listening.add(worker)
+          if (options.socket) {
+            chmodSocket(options.socket)
+            raiseListenerBuffers(options.socket.path, options.socket.buffer ?? SOCKET_BUFFER)
+            // This process holds the file: an exit without the workers' graceful stop (Ctrl+C twice) removes it (the
+            // file as it is now: a replacement may have bound it again)
+            const identity = socketIdentity(options.socket.path)
+            removeSocket?.()
+            removeSocket = identity ? removeOnExit(options.socket.path, identity) : undefined
+          }
           if (started) events.replaced?.(worker.process.pid, message.warm)
           else {
             warm.push(message.warm)
             if (listening.size === workers) {
               started = true
+              putUmaskBack()
               resolve({
                 pids: () => [...live].flatMap((one) => one.process.pid ?? []),
                 stop: () => stop(0),
@@ -191,6 +219,7 @@ export const serveCluster = (
         }
         if (!started) {
           // One could not start: the others would not either (the same port, the same dist dir)
+          putUmaskBack()
           void stop(1)
           reject(new Error(failure ?? `a worker exited before it listened (${signal ?? `code ${code}`})`))
           return
@@ -214,4 +243,6 @@ export const serveCluster = (
     // their output this terminal's
     cluster.setupPrimary({ silent: false })
     for (let i = 0; i < workers; i++) fork()
+    // The socket's mode for the primary's bind (the workers forked above keep the process's umask)
+    if (options.socket) umask = umaskFor(options.socket.mode ?? DEFAULT_SOCKET_MODE)
   })

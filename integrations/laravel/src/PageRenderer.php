@@ -87,7 +87,7 @@ final class PageRenderer
                     ? "Mariner: the render service failed, the page's islands render in the browser: "
                         . $result->getMessage()
                     : "Mariner: the render service failed for {$apps[0]}, its islands render in the browser: "
-                        . $result->getMessage(), ['url' => $this->client->url(), 'apps' => $apps]);
+                        . $result->getMessage(), $this->client->target() + ['apps' => $apps]);
                 foreach ($indexes as $i) {
                     $this->removeSsr($edits, $sent[$i]->tag, $html);
                 }

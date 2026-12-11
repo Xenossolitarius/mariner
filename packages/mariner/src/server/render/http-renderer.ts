@@ -1,14 +1,17 @@
 import type { RenderIslandsInput, RenderIslandsResult } from './call'
 import type { PageViewRenderer } from './page-view'
 import type { RenderCallOptions } from './service'
+import { MAX_SOCKET_BUFFER, parseSocketBuffer, SOCKET_BUFFER } from '../serve/socket-mode'
 
 // A render endpoint over HTTP (server rendering, experimental): `mariner-fe/next`'s and `mariner-fe/nuxt`'s HTTP mode,
 // a renderer whose calls go to another Mariner server's `POST /{rootBase}/_mariner/render` (`sail serve --render`,
 // `createMarinerHandler({ render })`, `sail dev`) through `fetch`, as the other languages' packages call it. Its
 // settings default to the environment those packages read: `MARINER_RENDER_URL`, `MARINER_RENDER_SECRET`,
-// `MARINER_RENDER_TIMEOUT` (seconds). Node-free and import-free but for types: it runs wherever `fetch` does (Next's
-// edge runtime, Workers). Any failure (no answer, the timeout, a status other than `200`, an answer that is no render
-// result) rejects the call: the page view leaves its islands to the browser
+// `MARINER_RENDER_TIMEOUT` (seconds), `MARINER_RENDER_SOCKET`. Node-free and import-free but for types: it runs wherever
+// `fetch` does (Next's edge runtime, Workers); a Unix domain socket only with the `fetch` over a socket Node's entries
+// give it (`socket-fetch.ts`), an edge runtime calling the URL with one warning. Any failure (no answer, the timeout,
+// a status other than `200`, an answer that is no render result) rejects the call: the page view leaves its islands to
+// the browser
 
 /** The request headers a call sends along by default (the other packages' `forward_headers`) */
 export const FORWARD_HEADERS: readonly string[] = ['cookie', 'mariner-release', 'accept-language', 'user-agent']
@@ -32,9 +35,27 @@ export type HttpRenderOptions = {
    * seed and the override cookie). Default: `cookie`, `mariner-release`, `accept-language`, `user-agent`
    */
   forwardHeaders?: readonly string[]
-  /** The `fetch` to call with (default: the global one) */
+  /**
+   * A Unix domain socket every call connects to (`sail serve --render --socket`), Mariner on the same host: the URL
+   * still names the path and the `Host`, and is called as `http` (the socket has no TLS); no proxy applies. Default:
+   * `MARINER_RENDER_SOCKET`. In Node's runtime only: an edge runtime warns once and calls the URL
+   */
+  socket?: string
+  /**
+   * With `socket`: the size each connection's send and receive buffers are raised to where the system's are lower, in
+   * bytes (macOS gives a Unix socket 8 KiB); `false`: the system's. Default: `MARINER_RENDER_SOCKET_BUFFER` (bytes, or
+   * with `k`, `m`, `g`; `off`), else 128 KiB. Through node:ffi (Node 26): elsewhere one warning, the system's buffers
+   */
+  socketBuffer?: number | false
+  /** The `fetch` to call with (default: the global one). Given, it makes every call: `socket` is not used */
   fetch?: (url: string, init: RequestInit) => Promise<Response>
 }
+
+/**
+ * What makes the `fetch` of a socket's calls, its connections' buffers raised to `buffer` (Node's entries:
+ * `socket-fetch.ts`; an edge runtime has none)
+ */
+export type SocketFetch = (path: string, buffer?: number | false) => NonNullable<HttpRenderOptions['fetch']>
 
 /** The settings a renderer is made with: the options over the environment */
 export type HttpRenderSettings = {
@@ -42,6 +63,9 @@ export type HttpRenderSettings = {
   secret?: string
   timeout: number
   forwardHeaders: readonly string[]
+  socket?: string
+  /** With `socket`: its connections' buffers (`false`: the system's) */
+  socketBuffer?: number | false
   fetch?: HttpRenderOptions['fetch']
 }
 
@@ -54,6 +78,26 @@ export const environment = (): Environment => (globalThis as { process?: { env?:
 const timeoutOf = (seconds: string | undefined) => {
   const value = seconds?.trim() ? Number(seconds) : Number.NaN
   return Number.isFinite(value) && value > 0 ? value * 1000 : HTTP_RENDER_TIMEOUT
+}
+
+/**
+ * The socket's buffer size: the option (a size from 1024 bytes, or `false`), else `MARINER_RENDER_SOCKET_BUFFER`, else
+ * {@link SOCKET_BUFFER}; a value that is none warned once and the default taken, as the backend packages do
+ */
+const socketBufferOf = (given: number | false | undefined, env: Environment, label: string): number | false => {
+  if (given === false) return false
+  if (given !== undefined) {
+    if (Number.isInteger(given) && given >= 1024 && given <= MAX_SOCKET_BUFFER) return given
+    throw new TypeError(`[mariner] ${label}: socketBuffer is a whole number of bytes from 1024, or false`)
+  }
+  const text = env.MARINER_RENDER_SOCKET_BUFFER?.trim()
+  if (!text) return SOCKET_BUFFER
+  const parsed = parseSocketBuffer(text)
+  if (parsed !== undefined) return parsed
+  console.warn(
+    `[mariner] ${label}: MARINER_RENDER_SOCKET_BUFFER=${JSON.stringify(text)} is no size (bytes from 1024, or with k, m or g; off): 128 KiB`,
+  )
+  return SOCKET_BUFFER
 }
 
 /** The settings from the options, then the environment: a `TypeError` for a URL or timeout that cannot be one */
@@ -85,11 +129,14 @@ export const httpRenderSettings = (
   const forwardHeaders = (options.forwardHeaders ?? FORWARD_HEADERS)
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean)
+  const socket = (options.socket ?? env.MARINER_RENDER_SOCKET)?.trim() || undefined
+  const socketBuffer = socket === undefined ? undefined : socketBufferOf(options.socketBuffer, env, label)
   return {
     ...(url !== undefined && { url }),
     ...(secret !== undefined && { secret }),
     timeout,
     forwardHeaders,
+    ...(socket !== undefined && { socket, socketBuffer }),
     ...(options.fetch && { fetch: options.fetch }),
   }
 }
@@ -164,9 +211,23 @@ export const nodeOnlyRenderer = (label: string, where: string): PageViewRenderer
   }
 }
 
-/** The renderer over the endpoint the settings name */
-export const createHttpRenderer = (settings: HttpRenderSettings, label: string): PageViewRenderer => {
+/**
+ * The renderer over the endpoint the settings name. `socketFetch`: how Node's entries call over the settings' socket
+ * (none, an edge runtime's: the URL called, one warning on the first call; a given `fetch` makes the calls itself)
+ */
+export const createHttpRenderer = (
+  settings: HttpRenderSettings,
+  label: string,
+  socketFetch?: SocketFetch,
+): PageViewRenderer => {
   let warned = false
+  const { socket } = settings
+  const overSocket = socket !== undefined && !settings.fetch && socketFetch !== undefined
+  const send =
+    settings.fetch ??
+    (overSocket ? socketFetch(socket, settings.socketBuffer) : undefined) ??
+    ((to: string, init: RequestInit) => fetch(to, init))
+  let socketWarned = socket === undefined || overSocket || settings.fetch !== undefined
   const renderIslands = async (
     input: RenderIslandsInput,
     call: RenderCallOptions = {},
@@ -181,6 +242,12 @@ export const createHttpRenderer = (settings: HttpRenderSettings, label: string):
       }
       throw new NoRenderUrl('no render endpoint')
     }
+    if (!socketWarned) {
+      socketWarned = true
+      console.warn(
+        `[mariner] ${label}: MARINER_RENDER_SOCKET (socket) needs Node's runtime: this one calls ${url} over the network`,
+      )
+    }
     const request = input.request && {
       ...input.request,
       ...(input.request.headers && { headers: forwarded(input.request.headers, settings.forwardHeaders) }),
@@ -191,17 +258,23 @@ export const createHttpRenderer = (settings: HttpRenderSettings, label: string):
     const signal = call.signal ? AbortSignal.any([timer, call.signal]) : timer
     const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' }
     if (settings.secret !== undefined) headers.authorization = `Bearer ${settings.secret}`
-    const send = settings.fetch ?? ((to: string, init: RequestInit) => fetch(to, init))
+    const where = overSocket ? `${url} over ${socket}` : url
     const failed = (what: string, cause?: unknown) =>
       new Error(
         timer.aborted
-          ? `the render endpoint did not answer within ${timeout} ms (${url})`
-          : `the render endpoint ${what} (${url})`,
+          ? `the render endpoint did not answer within ${timeout} ms (${where})`
+          : `the render endpoint ${what} (${where})`,
         ...(cause === undefined ? [] : [{ cause }]),
       )
     let response: Response
     try {
-      response = await send(url, { method: 'POST', headers, body, signal })
+      // Over the socket as http: an https URL keeps its host and path
+      response = await send(overSocket ? url.replace(/^https:/i, 'http:') : url, {
+        method: 'POST',
+        headers,
+        body,
+        signal,
+      })
     } catch (error) {
       throw failed(`could not be reached: ${error instanceof Error ? error.message : String(error)}`, error)
     }

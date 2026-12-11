@@ -72,21 +72,44 @@ streamed `MARINER_STREAM` it is buffered anyway, with one warning.
 
 ## Configuration
 
-| Environment              | `config :mariner_fe,` | Default                                                      |
-| ------------------------ | --------------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url:`                | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `secret:`             | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `timeout:`            | `1.5` seconds: the deadline for the answer's first byte      |
-| `MARINER_BASE`           | `base:`               | none: the page base of the apps' routes                      |
-| `MARINER_STREAM`         | `stream:`             | `:buffered`; `in-order`, `any-order` (`true`): streamed      |
-| `MARINER_PAGE_FORM`      | `form:`               | `:pipe`; `json`: the JSON form, buffered only                |
-| `MARINER_PROXY`          | `proxy:`              | off: Mariner in front for every request                      |
-|                          | `forward_headers:`    | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `forward_cookies:`    | nil: every cookie of the `Cookie` header                     |
+| Environment                    | `config :mariner_fe,` | Default                                                                  |
+| ------------------------------ | --------------------- | ------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `url:`                | none: nothing rendered, the islands mount in the browser                 |
+| `MARINER_RENDER_SOCKET`        | `socket:`             | none: TCP to the URL's host and port                                     |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer:`      | `128k`: a socket connection's buffers at least that; `off`: the system's |
+| `MARINER_RENDER_SECRET`        | `secret:`             | none (`Authorization: Bearer …` when set)                                |
+| `MARINER_RENDER_TIMEOUT`       | `timeout:`            | `1.5` seconds: the deadline for the answer's first byte                  |
+| `MARINER_BASE`                 | `base:`               | none: the page base of the apps' routes                                  |
+| `MARINER_STREAM`               | `stream:`             | `:buffered`; `in-order`, `any-order` (`true`): streamed                  |
+| `MARINER_PAGE_FORM`            | `form:`               | `:pipe`; `json`: the JSON form, buffered only                            |
+| `MARINER_PROXY`                | `proxy:`              | off: Mariner in front for every request                                  |
+|                                | `forward_headers:`    | `cookie`, `mariner-release`, `accept-language`, `user-agent`             |
+|                                | `forward_cookies:`    | nil: every cookie of the `Cookie` header                                 |
 
 Read on each request: the environment, then `config :mariner_fe` (`config/runtime.exs`), then the plug's options
-(`use Mariner.Plug, base: "/shop"`). `MARINER_RENDER_URL` is the render endpoint
+(`use Mariner.Plug, base: "/shop"`); `socket_buffer` once, when the application starts its pools (the environment,
+then `config :mariner_fe`). `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.
+
+### Over a Unix domain socket
+
+With Mariner and your app on one host (or in one Kubernetes pod, the socket in a shared `emptyDir`),
+`sail serve --render --socket /run/mariner/mariner.sock` listens on a socket file, and `MARINER_RENDER_SOCKET`
+(`socket:`) is its path: every call (both forms, every stream mode) connects there instead of the URL's host and port.
+`MARINER_RENDER_URL` stays a URL (`http://localhost/mariner/_mariner/render`) for the path and the `Host` header (its
+host, and its port when it has one other than the scheme's default). The socket carries plain HTTP: with an `https` URL
+the call is plain HTTP over the socket too. The connections to a socket are kept between calls in a pool of their own
+per path, never mixed with a TCP origin's, and no proxy from the environment (`HTTP_PROXY`, `ALL_PROXY`, …) applies:
+Finch reads none. A socket file that is missing or refuses is a failure like any other: the page as it was, one
+warning. The user your app runs as needs to be able to write to the socket (`sail serve`'s `--socket-mode`, 660 by
+default: its group).
+
+Each new connection to the socket gets receive and send buffers of at least 128 KiB (`recbuf`, `sndbuf`), set before it
+connects: macOS gives a Unix socket 8 KiB, so a large page would cross it in many small reads. A buffer the system
+makes larger is left alone (Linux's, about 208 KiB, are never lowered). `MARINER_RENDER_SOCKET_BUFFER`
+(`socket_buffer:`) sets another size (`256k`, `1m`, or bytes; at least 1024), or `off` (`0`) to keep the system's; a
+value it cannot read is one warning and the default, a buffer the system refuses one warning, never a failed call. A
+kept connection keeps its buffers; TCP connections are untouched.
 
 ## Tests
 
@@ -96,5 +119,6 @@ mix test
 ```
 
 The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node; skipped without it).
-`test/integration_test.exs` runs against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default
-`tides`): the JSON form, then the pipe buffered, in order and in any order.
+`test/integration_test.exs` runs against a real endpoint when `MARINER_RENDER_URL` is set, over a socket when
+`MARINER_RENDER_SOCKET` is set too (`MARINER_TEST_APP`, default `tides`): the JSON form, then the pipe buffered, in
+order and in any order.

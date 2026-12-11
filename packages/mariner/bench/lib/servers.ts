@@ -13,6 +13,7 @@ import {
   PKG_DIR,
   PORTS,
   RENDER_SECRET,
+  RENDER_SOCKET,
   ROOT,
   ROOT_BASE,
   SLOW_DELAY,
@@ -194,7 +195,11 @@ export const withConnectionCounter = (env: Record<string, string>): Record<strin
 })
 
 /** How a server under test starts: the profiling agent in it, the CLI it runs (`bench:ab`'s variants; the package's) */
-export type ServerOptions = { profile?: ProfileAgent; cli?: string }
+/**
+ * A server's options: the profiling agent, another build's CLI (`bench:ab`), and the socket's buffers (`socketBuffer`:
+ * `--socket-buffer`, `off` for the system's; Mariner's default when not given)
+ */
+export type ServerOptions = { profile?: ProfileAgent; cli?: string; socketBuffer?: string }
 
 /**
  * Mariner's server under test, started and not waited for: `sail serve --render --proxy <site> --workers <n>` over the
@@ -228,14 +233,23 @@ export const capacityServer = async (workers: number, options: ServerOptions = {
 
 /**
  * Mariner behind a backend (scenarios/backends.ts): `sail serve --render --workers <n>` over the bench build, no
- * proxy, on its port: the render and page endpoints (the bench's secret), the island runtime and the apps' files; the
- * connection counter preloaded (what the backend's calls open). Ready once every worker listens and answers a file
+ * proxy, on its port and on RENDER_SOCKET (a `-socket` client's calls): the render and page endpoints (the bench's
+ * secret), the island runtime and the apps' files; the connection counter preloaded (what the backend's calls open,
+ * over either). Ready once every worker listens and answers a file
  */
-export const renderServer = async (workers: number, { profile, cli }: ServerOptions = {}) => {
+export const renderServer = async (workers: number, { profile, cli, socketBuffer }: ServerOptions = {}) => {
   const server = sailServe(
-    `sail serve --render --workers ${workers}${cli && cli !== CLI ? ' (saved build)' : ''}`,
+    `sail serve --render --workers ${workers}${socketBuffer ? ` --socket-buffer ${socketBuffer}` : ''}` +
+      `${cli && cli !== CLI ? ' (saved build)' : ''}`,
     PORTS.render,
-    ['--render', '--workers', String(workers)],
+    [
+      '--render',
+      '--workers',
+      String(workers),
+      '--socket',
+      RENDER_SOCKET,
+      ...(socketBuffer ? ['--socket-buffer', socketBuffer] : []),
+    ],
     { SAIL_RENDER_SECRET: RENDER_SECRET, ...withConnectionCounter(profileEnv(profile)) },
     cli,
   )

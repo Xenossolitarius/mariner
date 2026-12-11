@@ -24,7 +24,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  *   (in integrations/laravel)
  *   MARINER_RENDER_URL=http://localhost:4950/laravel-it/_mariner/render MARINER_RENDER_SECRET=… composer test
  *
- * MARINER_RENDER_APPS names the apps to render (default tides,logbook), each with no props.
+ * MARINER_RENDER_APPS names the apps to render (default tides,logbook), each with no props. Over a Unix socket:
+ * `serve --render --socket <path>` (no port), and MARINER_RENDER_SOCKET=<path> with
+ * MARINER_RENDER_URL=http://localhost/laravel-it/_mariner/render.
  */
 final class EndpointTest extends TestCase
 {
@@ -40,6 +42,7 @@ final class EndpointTest extends TestCase
     {
         parent::defineEnvironment($app);
         $app['config']->set('mariner.url', getenv('MARINER_RENDER_URL'));
+        $app['config']->set('mariner.socket', getenv('MARINER_RENDER_SOCKET') ?: null);
         $app['config']->set('mariner.secret', getenv('MARINER_RENDER_SECRET') ?: null);
         $app['config']->set('mariner.timeout', (float) (getenv('MARINER_RENDER_TIMEOUT') ?: 5));
         // sail dev gives its start line once the apps' navigators are imported: seconds for the first page

@@ -1,11 +1,19 @@
 // A stand-in render endpoint that counts the TCP connections it accepted: each island rendered as `<p>{app}</p>`, as
 // JSON or, for `Accept: application/x-ndjson`, streamed (a start line, a line per app, the end line). `GET /connections`
 // answers the count so far (that request's own connection included). It keeps an idle connection open 5 s, as
-// `sail serve` does (Node's default keepAliveTimeout)
+// `sail serve` does (Node's default keepAliveTimeout). With a second argument, a path, it also listens on that Unix domain
+// socket (a socket file there before is replaced, the file removed on exit): `GET /connections` (on the port) then
+// also says `socket`, the connections accepted there, `hosts`, the calls' `Host` headers there, and `absolute`, the
+// calls whose request line named a whole URL (a proxy's form: none should)
+import { lstatSync, unlinkSync } from 'node:fs'
 import http from 'node:http'
 
 const port = Number(process.argv[2] ?? 4959)
+const socketPath = process.argv[3] ?? ''
 let connections = 0
+let socketConnections = 0
+let absolute = 0
+const hosts = []
 
 const read = (request) =>
   new Promise((done) => {
@@ -17,8 +25,11 @@ const read = (request) =>
 const server = http.createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/connections') {
     response.setHeader('content-type', 'application/json')
-    return response.end(JSON.stringify({ connections }))
+    const socket = socketPath ? { socket: socketConnections, hosts, absolute } : {}
+    return response.end(JSON.stringify({ connections, ...socket }))
   }
+  if (!request.url.startsWith('/')) absolute++
+  if (request.socket.localPort === undefined) hosts.push(request.headers.host ?? null)
   const input = await read(request)
   const islands = (input.islands ?? []).map((island) => ({
     app: island.app,
@@ -41,3 +52,24 @@ const server = http.createServer(async (request, response) => {
 })
 server.on('connection', () => connections++)
 server.listen(port, '127.0.0.1', () => console.log(`connections endpoint on ${port}`))
+
+if (socketPath) {
+  const onSocket = http.createServer((request, response) => server.emit('request', request, response))
+  onSocket.on('connection', () => socketConnections++)
+  try {
+    if (lstatSync(socketPath).isSocket()) unlinkSync(socketPath)
+  } catch {
+    // nothing there yet
+  }
+  onSocket.listen(socketPath)
+  const remove = () => {
+    try {
+      unlinkSync(socketPath)
+    } catch {
+      // already gone
+    }
+    process.exit(0)
+  }
+  process.on('SIGTERM', remove)
+  process.on('SIGINT', remove)
+}

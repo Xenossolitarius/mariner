@@ -5,7 +5,8 @@ import { createNuxtServerWith, marinerNitroPluginWith, type NuxtServerOptions } 
 // `mariner-fe/nuxt/server` on an edge preset (server rendering, experimental; the export's `workerd` and `edge-light`
 // conditions: Nitro's Cloudflare, Vercel Edge and Netlify Edge presets): the same plugin as `server.ts`, rendering over
 // HTTP only (`url`, `MARINER_RENDER_URL`). It never reaches the renderer, which reads a dir on disk: `dist` there leaves
-// the islands to the browser with one warning, and `serve` (Node's files) answers 500. Its types are `server.ts`'s
+// the islands to the browser with one warning, a socket (`MARINER_RENDER_SOCKET`) is not used (the URL is called, with
+// one warning), and `serve` (Node's files) answers 500. Its types are `server.ts`'s
 
 export type { NuxtServerOptions } from './create-server'
 

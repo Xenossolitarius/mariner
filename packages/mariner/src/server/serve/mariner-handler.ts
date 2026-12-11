@@ -29,6 +29,12 @@ export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHan
     render: () => import('../render/handler-part'),
     proxy: () => import('../proxy/handler-part'),
     renderPool: () => import('../render/pool-node'),
-    // The proxy's client on Node: the site asked over `node:http` (fetch elsewhere)
-    originFetch: async () => (onNode() ? (await import('./node-fetch')).nodeFetch : undefined),
+    // The proxy's client on Node: the site asked over `node:http` (fetch elsewhere); a site on a Unix socket always
+    // through it (undici on `node:net`: fetch cannot reach a socket)
+    originFetch: async (socket) =>
+      socket !== undefined
+        ? (await import('./node-fetch')).nodeSocketFetch(socket)
+        : onNode()
+          ? (await import('./node-fetch')).nodeFetch
+          : undefined,
   })

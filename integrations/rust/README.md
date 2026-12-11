@@ -7,7 +7,8 @@ server, and copies the answer to the browser as it arrives.
 
 Server rendering is **experimental**, and so is this crate. Guide: [docs/guide/rust.md](../../docs/guide/rust.md).
 Crate `mariner-fe` (library `mariner`), not on crates.io: add it from the repository or a checkout. Rust 1.88+
-(edition 2024), Tokio; the call goes through hyper's client over HTTP/1.1 (`http://` only).
+(edition 2024), Tokio; the call goes through hyper's client over HTTP/1.1 (`http://` only), over TCP or a Unix domain
+socket.
 
 ```toml
 [dependencies]
@@ -74,22 +75,41 @@ is ignored, with one warning.
 
 ## Configuration
 
-| Environment              | `mariner::Config` | Default                                                      |
-| ------------------------ | ----------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                      |
-| `MARINER_STREAM`         | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed      |
-| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: the JSON form, buffered only                 |
-| `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                      |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                  |
+| Environment                    | `mariner::Config` | Default                                                               |
+| ------------------------------ | ----------------- | --------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser              |
+| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port                                  |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | 128 KiB: a socket connection's buffers at least that; `off`: the OS's |
+| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                             |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds                                                         |
+| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                               |
+| `MARINER_STREAM`               | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed               |
+| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: the JSON form, buffered only                          |
+| `MARINER_PROXY`                | `proxy`           | off: Mariner in front for every request                               |
+|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`          |
+|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                           |
 
 `Config::from_env()` reads the environment; change the fields after it and give it to `MarinerLayer::new`. The timeout
 is the deadline for the answer's first byte (the JSON form's: for the whole answer). A `MARINER_PAGE_FORM` that is
 neither `pipe` nor `json` is the pipe, with one warning. `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.
+
+With Mariner on the same host (a VM, or one Kubernetes pod with the socket in a shared `emptyDir`),
+`MARINER_RENDER_SOCKET` (`config.socket = Some(path.into())`) makes every call connect to that Unix domain socket
+(`sail serve --render --socket <path>`) instead of the URL's host and port, in both forms and every stream mode. The
+URL keeps its host and path (`http://localhost/mariner/_mariner/render`): its host (and port) is the `Host` header.
+It stays `http://`: the socket carries plain HTTP, and an `https://` URL is a failure, as without a socket. The kept
+connections go to the socket, in a pool of their own. No proxy from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`) applies, to a socket or a TCP call: the client reads none. A socket that is not there or refuses is a
+failed call (the page as it was, its islands in the browser, one warning). Unix only: elsewhere a socket set makes
+every call fail that way.
+
+Each new socket connection's receive and send buffers (`SO_RCVBUF`, `SO_SNDBUF`) are raised to 128 KiB before it
+connects, where the OS gives less (macOS: 8 KiB, so a large page would cross the socket in many small reads); a larger
+one stays (Linux's, about 208 KiB). `MARINER_RENDER_SOCKET_BUFFER` (`config.socket_buffer`, a `mariner::SocketBuffer`)
+takes another size (`256k`, `1m`, or bytes, at least 1024) or `off` (`0`): the OS's; anything else is the default,
+with one warning. A failure to read or set them is no failed call (one warning per process). TCP connections are never
+touched.
 
 ## Tests
 
@@ -99,4 +119,4 @@ cargo test -j 2 --all-features
 
 The tests run against `integrations/fixtures/page-endpoint.mjs` (Node; each returns at once without it).
 `tests/integration.rs` runs against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default
-`tides`): the pipe buffered, in order and in any order, then the JSON form.
+`tides`): the pipe buffered, in order and in any order, then the JSON form; over a socket with `MARINER_RENDER_SOCKET`.

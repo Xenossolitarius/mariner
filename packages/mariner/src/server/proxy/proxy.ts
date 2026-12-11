@@ -112,7 +112,8 @@ const warnOnce = (message: string) => {
 /**
  * The request for the origin: its method, headers (no connection headers or `Host`; `X-Forwarded-Host`, `-Proto` as
  * the client asked, unless something in front set them, `-For` with the client's address), `Accept-Encoding: identity`
- * (the page is read), `Mariner-Proxy: 1`, its body streamed, redirects left to the browser
+ * (the page is read), `Mariner-Proxy: 1`, its body streamed, redirects left to the browser. Its URL is on `origin`:
+ * the site's, or for a site on a socket `http://{the visitor's host}` (the client sends `Host` from it)
  */
 const originRequest = (request: Request, url: URL, origin: string, address: string | undefined) => {
   const drop = connectionHeaders(request.headers)
@@ -251,6 +252,10 @@ export { strictestCache } from './buffered'
 export const createProxy = (context: ProxyContext) => {
   const { settings } = context
   const label = context.label ?? 'proxy'
+  // A site on a socket: only a client that speaks to it (fetch would ask the visitor's host over the network)
+  if (settings.socket !== undefined && !context.client) {
+    throw new TypeError(`[mariner] proxy: ${settings.origin} needs Node's client (serve/node-fetch.ts nodeSocketFetch)`)
+  }
   const fetchOrigin = settings.fetch ?? context.client ?? ((request: Request) => fetch(request))
   // Whole pages kept (buffered ones the site and the apps let it keep); none in `sail dev` (no releases)
   const pages = settings.cache && context.releases !== false ? createPageCache(settings.cache) : undefined
@@ -792,7 +797,9 @@ export const createProxy = (context: ProxyContext) => {
     if (kept) return kept
     let response: Response
     try {
-      response = await fetchOrigin(originRequest(request, url, settings.origin, address))
+      // On a socket the site gets the visitor's host (plain HTTP there), as `Host` and `X-Forwarded-Host`
+      const origin = settings.socket === undefined ? settings.origin : `http://${url.host}`
+      response = await fetchOrigin(originRequest(request, url, origin, address))
     } catch (error) {
       if (request.signal.aborted) throw error
       console.error(`[mariner] proxy ${request.method} ${url.pathname}: ${settings.origin} did not answer:`, error)

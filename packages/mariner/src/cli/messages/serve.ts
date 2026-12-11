@@ -50,15 +50,53 @@ export const SERVE_READY = (
   render?: { endpoint: string; secret: boolean },
   proxy?: { origin: string; mode: string; root: string },
   workers?: number,
-  probes?: { health: string; ready: string; warm: WarmSummary },
+  probes?: { health?: string; ready?: string; warm: WarmSummary },
+  socket?: { path: string; mode: string; root: string; alone: boolean },
 ) =>
   readyBox('Mariner Serve', 'cyan', url, navigators, preview, [
     ...(overrides ? [OVERRIDES_ON(overrides)] : []),
+    ...(socket ? [SOCKET_ON(socket.path, socket.mode, socket.alone)] : []),
     ...(render ? [RENDER_ON(render.endpoint, render.secret)] : []),
     ...(proxy ? [PROXY_ON(proxy.origin, proxy.mode, proxy.root)] : []),
-    ...(workers ? [WORKERS_ON(workers)] : []),
-    ...(probes ? [PROBES_ON(probes.health, probes.ready), ...WARMED(probes.warm, workers)] : []),
+    ...(workers
+      ? [WORKERS_ON(workers, socket ? (socket.alone ? 'the socket' : 'the port and the socket') : 'the port')]
+      : []),
+    ...(probes?.health && probes.ready ? [PROBES_ON(probes.health, probes.ready)] : []),
+    ...(socket ? [SOCKET_PROBES(socket.path, socket.root)] : []),
+    ...(probes ? WARMED(probes.warm, workers) : []),
   ])
+
+/**
+ * `--socket`: where the server listens for callers on this host, with its mode; `alone`: no TCP port (`--socket`
+ * without `--port`)
+ */
+export const SOCKET_ON = (socketPath: string, mode: string, alone: boolean) =>
+  `socket: ${socketPath} (mode ${mode}${alone ? '; the only listener: pass --port to listen on a TCP port too' : ''}): a URL's host there is any name, such as http://localhost/…`
+
+/** The probes over the socket, as curl asks them */
+export const SOCKET_PROBES = (socketPath: string, root: string) =>
+  `health: curl --unix-socket ${socketPath} http://localhost${root}/_mariner/health (and /_mariner/ready; experimental)`
+
+/** `--socket` where a Unix socket cannot be (Windows, a path too long) */
+export const SOCKET_PROBLEM = (problem: string) => `--socket: ${problem}`
+
+/** `--socket-mode`: not a mode */
+export const SOCKET_MODE_PROBLEM = (value: string) =>
+  `--socket-mode: ${JSON.stringify(value)} is no mode; give it in octal, as chmod takes it: 660, 600 or 666`
+
+/** `--socket-buffer`: not a size */
+export const SOCKET_BUFFER_PROBLEM = (value: string) =>
+  `--socket-buffer: ${JSON.stringify(value)} is no size; give bytes from 1024, or with k, m or g (128k, 1m), or off for the system's buffers`
+
+/** `--proxy unix:<path>`: a site's socket this platform cannot reach (Windows, a path too long for sun_path) */
+export const PROXY_SOCKET_PROBLEM = (problem: string) => `--proxy: ${problem}`
+
+/** `--socket`: a socket file a server that stopped without closing left, removed */
+export const SOCKET_STALE = (socketPath: string) =>
+  `removed ${socketPath}: a socket nothing answers on (a server that stopped without closing it left it)`
+
+/** The render endpoint's URL over the socket alone */
+export const OVER_SOCKET = (url: string, socketPath: string) => `${url} over ${socketPath}`
 
 /** What warming did, as the ready box says it (a cluster: the slowest worker's time, each failure once) */
 export type WarmSummary = {
@@ -98,9 +136,9 @@ export const WARMED = (warm: WarmSummary, workers?: number) => {
 export const SERVE_STOPPING =
   'stopping: /_mariner/ready answers 503, the requests being answered finish (10 s at most); Ctrl+C again to exit now'
 
-/** `sail serve --workers <n>` (n > 1): the processes sharing the port */
-export const WORKERS_ON = (workers: number) =>
-  `workers: ${workers} processes answer the port (node:cluster), each the whole server with its own caches`
+/** `sail serve --workers <n>` (n > 1): the processes sharing the port (`where`: the port, the socket, or both) */
+export const WORKERS_ON = (workers: number, where = 'the port') =>
+  `workers: ${workers} processes answer ${where} (node:cluster), each the whole server with its own caches`
 
 /** A worker died: another starts after `delay` ms */
 export const WORKER_RESTART = (pid: number | undefined, how: string | number | null, delay: number) =>

@@ -248,6 +248,7 @@ func TestTheJSONFormIsBufferedOnly(t *testing.T) {
 			t.Setenv("MARINER_RENDER_SECRET", fixtureSecret)
 			t.Setenv("MARINER_BASE", "")
 			t.Setenv("MARINER_PROXY", "")
+			t.Setenv("MARINER_RENDER_SOCKET", "")
 			server, kept := serve(t, ConfigFromEnv())
 			for range 2 {
 				page := get(t, server, "GET", "/page")

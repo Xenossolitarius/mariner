@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import zlib from 'node:zlib'
-import { nodeFetch } from './node-fetch'
+import { nodeFetch, nodeSocketFetch } from './node-fetch'
 
 // The proxy's client on Node against a real site: what fetch would give the proxy, over undici's request()
 
@@ -249,5 +252,58 @@ describe('nodeFetch', () => {
     const response = await nodeFetch(new Request(`${origin}/flaky`))
     expect(await response.text()).toBe(page)
     expect(seen.at(-1)!.socket).not.toBe(kept)
+  })
+})
+
+describe('nodeSocketFetch (a site on a Unix domain socket: --proxy unix:<path>)', () => {
+  let dir: string
+  let socketPath: string
+  let onSocket: http.Server
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnf-'))
+    socketPath = path.join(dir, 's.sock')
+    // The same site, on a socket
+    onSocket = http.createServer(site.listeners('request')[0] as http.RequestListener)
+    onSocket.keepAliveTimeout = 60_000
+    await new Promise<void>((resolve) => onSocket.listen(socketPath, resolve))
+  })
+  afterAll(async () => {
+    onSocket.closeAllConnections()
+    await new Promise((resolve) => onSocket.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("asks the socket whatever the URL's host, which it sends as Host; decodes, keeps its connections", async () => {
+    const send = nodeSocketFetch(socketPath)
+    const answer = await send(
+      new Request('http://shop.example/page?q=1', { headers: { 'X-Forwarded-Host': 'shop.example' } }),
+    )
+    expect(answer.status).toBe(200)
+    expect(await answer.text()).toBe(page)
+    const asked = seen.at(-1)!
+    expect(asked).toMatchObject({ method: 'GET', url: '/page?q=1' })
+    expect(headerOf(asked.raw, 'host')).toEqual(['shop.example'])
+    expect(asked.socket.remoteAddress).toBeUndefined()
+    const coded = await send(new Request(`http://shop.example/coded/${encodeURIComponent('gzip, br')}`))
+    expect([coded.headers.get('content-encoding'), await coded.text()]).toEqual([null, page])
+
+    let opened = 0
+    const count = () => opened++
+    onSocket.on('connection', count)
+    // Another client toward the same socket shares the connections (kept per host, as undici's pools are per origin)
+    for (let i = 0; i < 5; i++) {
+      await (await nodeSocketFetch(socketPath)(new Request('http://shop.example/page'))).arrayBuffer()
+    }
+    onSocket.off('connection', count)
+    expect(opened).toBe(0)
+  })
+
+  it('streams a body there, and rejects when nothing answers on the socket', async () => {
+    const send = nodeSocketFetch(socketPath)
+    const echo = await send(new Request('http://shop.example/echo', { method: 'POST', body: 'a=1' }))
+    expect([echo.status, await echo.text()]).toEqual([201, 'a=1'])
+    await expect(
+      nodeSocketFetch(path.join(dir, 'none.sock'))(new Request('http://shop.example/page')),
+    ).rejects.toThrow()
   })
 })

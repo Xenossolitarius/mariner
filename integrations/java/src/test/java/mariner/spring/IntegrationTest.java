@@ -16,7 +16,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * Against a real page endpoint ({@code sail dev}, {@code sail serve --render}): skipped unless MARINER_RENDER_URL is
  * set. MARINER_TEST_APP names an {@code ssr} app it serves (default {@code tides}, the playground's). The pipe in each
- * mode (the page rendered whole, in order and in any order), then the JSON form (buffered)
+ * mode (the page rendered whole, in order and in any order), then the JSON form (buffered). With MARINER_RENDER_SOCKET
+ * ({@code sail serve --render --socket}) every call goes over that socket
  */
 @EnabledIfEnvironmentVariable(named = "MARINER_RENDER_URL", matches = ".+")
 class IntegrationTest {

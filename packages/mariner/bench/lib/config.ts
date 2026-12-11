@@ -29,6 +29,15 @@ export const WORKSPACE = path.join(os.tmpdir(), 'mariner-bench')
 export const ROOT_BASE = 'bench'
 export const ROOT = `/${ROOT_BASE}`
 export const DIST = path.join(WORKSPACE, 'dist')
+/**
+ * Where the render servers' Unix sockets are (BENCH_SOCKET_DIR, else the system's temp dir; a socket's path has at most
+ * 103 bytes on macOS): Mariner beside a backend (`render.sock`) and beside Laravel (`laravel.sock`), each also on its
+ * port. A backend's `-socket` client and Laravel's `socket-` setup call over it (MARINER_RENDER_SOCKET)
+ */
+export const SOCKET_DIR = process.env.BENCH_SOCKET_DIR || os.tmpdir()
+export const RENDER_SOCKET = path.join(SOCKET_DIR, 'mariner-bench-render.sock')
+export const LARAVEL_SOCKET = path.join(SOCKET_DIR, 'mariner-bench-laravel.sock')
+
 /** Where the servers' connection counter writes each process's counts (servers/connections.mjs, lib/connections.ts) */
 export const CONNECTIONS_DIR = path.join(os.tmpdir(), 'mariner-bench-connections')
 export const APPS = ['tides', 'logbook', 'buoy'] as const

@@ -336,6 +336,52 @@ describe('on an edge preset (server-edge.ts: the workerd and edge-light conditio
   })
 })
 
+describe('over a Unix domain socket (socket, MARINER_RENDER_SOCKET)', () => {
+  it('calls the endpoint on the socket on a Node preset; an edge preset calls the URL with one warning', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnu-'))
+    const socket = path.join(dir, 'r.sock')
+    const onSocket = await startEndpointDouble({ secret: 's3cret', socket })
+    const overTcp = await startEndpointDouble({ secret: 's3cret' })
+    try {
+      // The option, then the server's environment (the plugin's, read at run time)
+      const server = createNuxtServer({ url: onSocket.url, socket }, undefined, { MARINER_RENDER_SECRET: 's3cret' })
+      expect((await server.island(nodeEvent({}).event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+      vi.stubEnv('MARINER_RENDER_URL', 'https://mariner.test/mfe/_mariner/render')
+      vi.stubEnv('MARINER_RENDER_SECRET', 's3cret')
+      vi.stubEnv('MARINER_RENDER_SOCKET', socket)
+      const hooks = new Map<string, (...args: never[]) => unknown>()
+      marinerNitroPlugin({ rootBase: 'mfe' })({ hooks: { hook: (name, run) => hooks.set(name, run) } })
+      const { event } = nodeEvent({})
+      ;(hooks.get('request') as (event: unknown) => void)(event)
+      const plugged = event.context[NUXT_CONTEXT] as ReturnType<typeof createNuxtServer>
+      expect((await plugged.island(event, { name: 'cart', id: 'b' })).html).toBe('<p>cart {}</p>')
+      expect(onSocket.calls.map((call) => [call.body.islands[0]!.app, call.headers.host])).toEqual([
+        ['shop', 'mariner.test'],
+        ['cart', 'mariner.test'],
+      ])
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const edge = await import('./server-edge')
+      const onEdge = edge.createNuxtServer({ url: overTcp.url }, undefined, {
+        MARINER_RENDER_SECRET: 's3cret',
+        MARINER_RENDER_SOCKET: socket,
+      })
+      for (const page of ['/one', '/two']) {
+        expect((await onEdge.island(nodeEvent({}, page).event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+      }
+      expect(overTcp.calls).toHaveLength(2)
+      expect(onSocket.calls).toHaveLength(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0]![0]).toMatch(/nuxt: MARINER_RENDER_SOCKET \(socket\) needs Node's runtime/)
+    } finally {
+      vi.unstubAllEnvs()
+      await onSocket.close()
+      await overTcp.close()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('marinerNitroPlugin', () => {
   it('puts the Mariner server on every request’s context, closed with Nitro', () => {
     const hooks = new Map<string, (...args: never[]) => unknown>()

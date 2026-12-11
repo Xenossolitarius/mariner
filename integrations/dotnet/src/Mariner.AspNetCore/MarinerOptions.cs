@@ -5,9 +5,10 @@ namespace Mariner.AspNetCore;
 
 /// <summary>
 /// Where the render service is and what goes to it, with the Laravel package's names: <c>MARINER_RENDER_URL</c>
-/// (<see cref="Url"/>), <c>MARINER_RENDER_SECRET</c> (<see cref="Secret"/>), <c>MARINER_RENDER_TIMEOUT</c> in seconds
-/// (<see cref="Timeout"/>), <c>MARINER_BASE</c> (<see cref="Base"/>), <c>MARINER_STREAM</c> (<see cref="Stream"/>),
-/// <c>MARINER_PAGE_FORM</c> (<see cref="Form"/>), <c>MARINER_PROXY</c> (<see cref="Proxy"/>).
+/// (<see cref="Url"/>), <c>MARINER_RENDER_SOCKET</c> (<see cref="Socket"/>), <c>MARINER_RENDER_SOCKET_BUFFER</c>
+/// (<see cref="SocketBuffer"/>), <c>MARINER_RENDER_SECRET</c> (<see cref="Secret"/>), <c>MARINER_RENDER_TIMEOUT</c> in
+/// seconds (<see cref="Timeout"/>), <c>MARINER_BASE</c> (<see cref="Base"/>), <c>MARINER_STREAM</c>
+/// (<see cref="Stream"/>), <c>MARINER_PAGE_FORM</c> (<see cref="Form"/>), <c>MARINER_PROXY</c> (<see cref="Proxy"/>).
 /// </summary>
 public sealed class MarinerOptions
 {
@@ -38,13 +39,42 @@ public sealed class MarinerOptions
   /// </summary>
   public const string FormJson = "json";
 
+  /// <summary>
+  /// The size a socket connection's buffers are raised to by default (<see cref="SocketBuffer"/>): 128 KiB, TCP's on
+  /// macOS
+  /// </summary>
+  public const int DefaultSocketBuffer = 128 * 1024;
+
+  /// <summary>The smallest size <see cref="SocketBuffer"/> takes</summary>
+  public const int MinSocketBuffer = 1024;
+
   private static readonly string[] True = ["1", "true", "on", "yes"];
+
+  /// <summary>The values of <see cref="SocketBuffer"/> leaving the OS's buffers alone</summary>
+  private static readonly string[] Off = ["0", "off", "none", "false", "no"];
 
   /// <summary>
   /// The render endpoint (<c>…/_mariner/render</c>); the page endpoint is its sibling, the trailing <c>/render</c>
   /// replaced with <c>/page</c>. Empty: nothing is rendered on the server, the islands mount in the browser.
   /// </summary>
   public string Url { get; set; } = "";
+
+  /// <summary>
+  /// A Unix domain socket file Mariner listens on (<c>sail serve --render --socket &lt;path&gt;</c>): every call
+  /// connects there instead of to the URL's host and port, which still make the Host header, its own kept connections,
+  /// no proxy; plain HTTP (an <c>https</c> URL's scheme is not used over it). Empty: TCP to the URL's host and port.
+  /// </summary>
+  public string Socket { get; set; } = "";
+
+  /// <summary>
+  /// The size each new connection over <see cref="Socket"/> raises its receive and send buffers to, before it
+  /// connects, where the OS gives less (macOS gives a Unix socket 8 KiB; Linux's larger defaults are never lowered).
+  /// Kept as given, read by <see cref="SocketBufferSize"/>: empty the default, 128 KiB; <c>off</c> or <c>0</c> (also
+  /// <c>none</c>, <c>false</c>, <c>no</c>; any case) the OS's left alone; a whole number of bytes, or one with
+  /// <c>k</c> or <c>m</c> (binary: <c>256k</c>; <c>kb</c>, <c>kib</c>, <c>mb</c>, <c>mib</c> too), 1024 at least;
+  /// anything else the default, with one warning. TCP connections are left alone.
+  /// </summary>
+  public string SocketBuffer { get; set; } = "";
 
   /// <summary>Sent as <c>Authorization: Bearer …</c> when set</summary>
   public string Secret { get; set; } = "";
@@ -99,6 +129,10 @@ public sealed class MarinerOptions
   {
     var url = configuration["MARINER_RENDER_URL"];
     if (url is not null) Url = url.Trim();
+    var socket = configuration["MARINER_RENDER_SOCKET"];
+    if (socket is not null) Socket = socket.Trim();
+    var socketBuffer = configuration["MARINER_RENDER_SOCKET_BUFFER"];
+    if (socketBuffer is not null) SocketBuffer = socketBuffer.Trim();
     var secret = configuration["MARINER_RENDER_SECRET"];
     if (secret is not null) Secret = secret.Trim();
     var timeout = configuration["MARINER_RENDER_TIMEOUT"];
@@ -144,6 +178,40 @@ public sealed class MarinerOptions
     return text.IsEmpty
         || text.Equals(FormPipe, StringComparison.OrdinalIgnoreCase)
         || text.Equals(FormJson, StringComparison.OrdinalIgnoreCase);
+  }
+
+  /// <summary>
+  /// <c>MARINER_RENDER_SOCKET_BUFFER</c> in bytes: empty <see cref="DefaultSocketBuffer"/>; <c>0</c>, <c>off</c>,
+  /// <c>none</c>, <c>false</c> or <c>no</c> (any case) 0, the OS's buffers left alone; a whole number of bytes, or one
+  /// with <c>k</c>, <c>kb</c>, <c>kib</c>, <c>m</c>, <c>mb</c> or <c>mib</c> (any case, binary: <c>128k</c> is
+  /// 131072), <see cref="MinSocketBuffer"/> at least; anything else the default (<see cref="KnownSocketBuffer"/>).
+  /// </summary>
+  public static int SocketBufferSize(string? value) => ParsedSocketBuffer(value) ?? DefaultSocketBuffer;
+
+  /// <summary>A value <see cref="SocketBufferSize"/> reads as written: empty, off or a size</summary>
+  internal static bool KnownSocketBuffer(string? value) => ParsedSocketBuffer(value) is not null;
+
+  /// <summary><see cref="SocketBufferSize"/>'s reading; null: not a size</summary>
+  private static int? ParsedSocketBuffer(string? value)
+  {
+    var text = (value ?? "").Trim().ToLowerInvariant();
+    if (text.Length == 0) return DefaultSocketBuffer;
+    if (Off.Contains(text)) return 0;
+    var digits = 0;
+    while (digits < text.Length && char.IsAsciiDigit(text[digits])) digits++;
+    long unit = text[digits..] switch
+    {
+      "" => 1,
+      "k" or "kb" or "kib" => 1024,
+      "m" or "mb" or "mib" => 1024 * 1024,
+      _ => 0,
+    };
+    if (digits == 0 || unit == 0 || !long.TryParse(text.AsSpan(0, digits), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+    {
+      return null;
+    }
+    // At most int.MaxValue: the size a socket option takes
+    return number <= int.MaxValue / unit && number * unit >= MinSocketBuffer ? (int)(number * unit) : null;
   }
 
   /// <summary><c>MARINER_RENDER_TIMEOUT</c>'s seconds; empty, not a number or not positive: the default</summary>

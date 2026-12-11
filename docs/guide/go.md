@@ -63,19 +63,33 @@ config.Base = "/shop"
 config.ForwardCookies = []string{"mariner_seed", "mariner_release"}
 ```
 
-| Environment              | `mariner.Config` | Default                                                                   |
-| ------------------------ | ---------------- | ------------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`     | `URL`            | none: nothing rendered, the islands mount in the browser                  |
-| `MARINER_RENDER_SECRET`  | `Secret`         | none (`Authorization: Bearer …` when set)                                 |
-| `MARINER_RENDER_TIMEOUT` | `Timeout`        | `1.5` seconds                                                             |
-| `MARINER_BASE`           | `Base`           | none: the page base of the apps' routes                                   |
-| `MARINER_STREAM`         | `Stream`         | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages) |
-| `MARINER_PAGE_FORM`      | `Form`           | `pipe`; `json`: [the JSON form](#the-json-form) (buffered only)           |
-| `MARINER_PROXY`          | `Proxy`          | off (`1`, `true`, `on`, `yes`): Mariner in front for every request        |
-|                          | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`              |
-|                          | `ForwardCookies` | nil: every cookie of the `Cookie` header                                  |
+| Environment                    | `mariner.Config` | Default                                                                    |
+| ------------------------------ | ---------------- | -------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `URL`            | none: nothing rendered, the islands mount in the browser                   |
+| `MARINER_RENDER_SECRET`        | `Secret`         | none (`Authorization: Bearer …` when set)                                  |
+| `MARINER_RENDER_TIMEOUT`       | `Timeout`        | `1.5` seconds                                                              |
+| `MARINER_BASE`                 | `Base`           | none: the page base of the apps' routes                                    |
+| `MARINER_STREAM`               | `Stream`         | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)  |
+| `MARINER_PAGE_FORM`            | `Form`           | `pipe`; `json`: [the JSON form](#the-json-form) (buffered only)            |
+| `MARINER_PROXY`                | `Proxy`          | off (`1`, `true`, `on`, `yes`): Mariner in front for every request         |
+| `MARINER_RENDER_SOCKET`        | `Socket`         | none: TCP, at the URL; else [a Unix socket](#over-a-unix-socket)           |
+| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`   | 128 KiB; `off`: the system's ([the socket's buffers](#over-a-unix-socket)) |
+|                                | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`               |
+|                                | `ForwardCookies` | nil: every cookie of the `Cookie` header                                   |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the module calls its sibling, the page endpoint `…/_mariner/page`.
+
+### Over a Unix socket
+
+With Mariner on the same machine (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket instead of TCP: start Mariner with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)).
+
+```bash
+MARINER_RENDER_URL=http://localhost/cdn/_mariner/render MARINER_RENDER_SOCKET=/run/mariner/mariner.sock ./server
+```
+
+Every call, in both forms and every stream mode, connects to that file instead of the URL's host and port. The URL keeps its path, and its host is only the `Host` header; an `https` URL is sent as `http` (the socket has no TLS). The clients of one socket and buffer size share one transport (`mariner.SocketTransport(path)` with the default size): `http.DefaultTransport`'s settings and kept connections, dialing the socket, with no proxy (`HTTP_PROXY` does not apply). A socket that is not there or that refuses is a failed call, as a closed port is. The app's user needs write permission on the socket file (`660` by default: `sail serve`'s group).
+
+Each new connection to the socket gets receive and send buffers of at least 128 KiB, set before it connects. macOS gives a Unix socket 8 KiB buffers, so a large page would cross in many small reads and cost more CPU than over TCP. A larger buffer is left alone: Linux's defaults (about 208 KiB) are never lowered. `MARINER_RENDER_SOCKET_BUFFER` sets another size (`256k`, `1m`, or bytes; at least 1024), or `off` to keep the system's buffers. In the code, `Config.SocketBuffer` is the size in bytes: `0` the default, `mariner.SocketBufferOff` (any negative value) off. A value it cannot read is one warning and the default; a buffer the system refuses is one warning, never a failed call. TCP connections are untouched.
 
 ## The template functions
 

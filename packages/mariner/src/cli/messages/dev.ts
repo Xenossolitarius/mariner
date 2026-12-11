@@ -20,6 +20,9 @@ export const RENDER_LABEL = '_render'
 /** Mariner in front of the site (`--proxy`, server rendering, experimental), in the ready box */
 export const PROXY_LABEL = '_proxy'
 
+/** `sail dev --socket` (server rendering, experimental), in the ready box: the render and page endpoints there too */
+export const SOCKET_LABEL = '_socket'
+
 /** `sail dev --proxy`: the site's origin, the root it leaves to Mariner, the pages' mode when the site names none */
 export type DevProxyLine = { origin: string; root: string; mode: string }
 
@@ -47,6 +50,7 @@ export const DEV_READY = (
   preview?: string,
   render?: string,
   proxy?: DevProxyLine,
+  socket?: { path: string; renderUrl: string },
 ) => {
   const interactive = isInteractive()
   const path = (full?: string) => (full?.startsWith(url) ? full.slice(url.length) : full)
@@ -64,6 +68,14 @@ export const DEV_READY = (
           [
             PROXY_LABEL,
             `${proxy.origin} ${interactive ? style('dim', `outside ${proxy.root}/ · ${proxy.mode}`) : `outside ${proxy.root}/ (${proxy.mode})`}`,
+          ],
+        ]
+      : []),
+    ...(socket
+      ? [
+          [
+            SOCKET_LABEL,
+            `${socket.path} ${interactive ? style('dim', `POST ${new URL(socket.renderUrl).pathname} (and /page)`) : `(POST ${new URL(socket.renderUrl).pathname} and /page)`}`,
           ],
         ]
       : []),

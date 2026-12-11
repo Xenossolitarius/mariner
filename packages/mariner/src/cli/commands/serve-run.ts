@@ -3,11 +3,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MARINER_DIR, PREVIEW_DIR } from '../../constants'
+import { modeText } from '../../server/serve/socket-mode'
 import { urlBase } from '../../server/utils/paths'
 import { CliError } from '../errors'
 import { EXITING, NO_BUILD, NO_BUILD_HINT, NO_BUILT_NAVIGATORS } from '../messages'
 import {
   OPTIONS_UNUSED,
+  OVER_SOCKET,
   OVERRIDE_SECRET_UNUSED,
   PROXY_NEEDS_ROOT_BASE,
   RENDER_NO_SECRET,
@@ -24,6 +26,7 @@ import {
 import { createSession, handOver } from '../prompt/session'
 import { onInterrupt } from '../steps/exit'
 import { resolvePort } from '../steps/port'
+import { socketSettings } from '../steps/socket'
 import { ui } from '../ui'
 import { ENV } from './options'
 import type { ServeOptions } from '../../server/serve'
@@ -39,9 +42,17 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   if (!fs.existsSync(distDir)) throw new CliError(NO_BUILD(path.relative(process.cwd(), distDir) || '.'), NO_BUILD_HINT)
   // The proxy hands the site every path outside the root: the root cannot be the whole site
   if (options.proxy && !options.rootBase) throw new CliError(PROXY_NEEDS_ROOT_BASE)
+  // A site on a Unix socket (`unix:<path>`): its path absolute, checked for this platform. A Unix socket (--socket),
+  // claimed with its mode and buffer size: only there, unless a port is given too (the flag or SAIL_PORT, not the
+  // default)
+  const { proxy: proxyOrigin, socket } = await socketSettings(options)
+  const tcp = !socket || command.getOptionValueSource('port') !== 'default'
+  if (!tcp && command.getOptionValueSource('hostname') !== 'default') {
+    ui.warn(OPTIONS_UNUSED(['--hostname'], 'the TCP port', '--port as well as --socket'))
+  }
 
   const session = createSession(command, options)
-  const port = await resolvePort(session, options.port, options.hostname)
+  const port = tcp ? await resolvePort(session, options.port, options.hostname) : undefined
 
   // A secret signs overrides: from the environment only (a flag would show in the process list)
   const secret = process.env[ENV.overrideSecret] || undefined
@@ -75,8 +86,9 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const serveOptions: ServeOptions = {
     distDir,
     rootBase: options.rootBase,
-    port,
+    ...(port !== undefined && { port }),
     hostname: options.hostname,
+    ...(socket && { socket }),
     preview: options.preview,
     overrides: options.overrides === true,
     overrideSecret: secret,
@@ -90,7 +102,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     }),
     ...(options.proxy && {
       proxy: {
-        origin: options.proxy,
+        origin: proxyOrigin || options.proxy,
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
         ...(options.proxyCache !== undefined && {
@@ -108,7 +120,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
   // runs with import())
-  const { createServeServer, loadAppBundles, stopServer } = await import('../../server/serve')
+  const { createServeServer, listening, loadAppBundles, stopServer } = await import('../../server/serve')
   let bundles: ReturnType<typeof loadAppBundles>
   let warm: WarmSummary
   if (workers > 1) {
@@ -142,10 +154,11 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     warm = summary(cluster.warm)
   } else {
     // It listens at once: /ready answers 503 `warming` until the handler warmed
-    const { server, bundles: served, handler } = createServeServer(serveOptions)
-    await new Promise<void>((resolve, reject) => {
-      server.once('listening', resolve)
-      server.once('error', reject)
+    const { servers, bundles: served, handler } = createServeServer(serveOptions)
+    await listening(servers).catch((error: unknown) => {
+      // The port taken: the socket closed too (its file removed)
+      for (const server of servers) if (server.listening) server.close()
+      throw error
     })
     bundles = served
     // Ctrl+C (the first) and SIGTERM: /ready says `stopping`, the requests being answered finish, then it exits
@@ -154,7 +167,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
       if (stopping) return
       stopping = true
       ui.info(SERVE_STOPPING)
-      void stopServer(server, handler).then(() => {
+      void stopServer(servers, handler).then(() => {
         console.log(EXITING)
         process.exit(0)
       })
@@ -165,25 +178,30 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   }
 
   if (bundles.length === 0) ui.warn(NO_BUILT_NAVIGATORS(distDir))
-  const url = `http://${options.hostname}:${port}`
+  const root = urlBase(options.rootBase)
+  // Over the socket alone a URL's host is any name: localhost, as curl --unix-socket asks
+  const url = port !== undefined ? `http://${options.hostname}:${port}` : `unix:${socket!.path}`
+  const httpUrl = port !== undefined ? url : 'http://localhost'
+  const endpoint = `${httpUrl}${root}/${MARINER_DIR}/render`
   console.log(
     SERVE_READY(
       url,
-      bundles.map((bundle) => `${urlBase(options.rootBase)}/${bundle.name}/navigator.js`),
-      options.preview ? `${url}${urlBase(options.rootBase)}/${PREVIEW_DIR}` : undefined,
+      bundles.map((bundle) => `${root}/${bundle.name}/navigator.js`),
+      options.preview ? `${httpUrl}${root}/${PREVIEW_DIR}` : undefined,
       options.overrides ? (secret ? 'signed' : 'on') : undefined,
       options.render
-        ? { endpoint: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/render`, secret: !!renderSecret }
+        ? { endpoint: port !== undefined ? endpoint : OVER_SOCKET(endpoint, socket!.path), secret: !!renderSecret }
         : undefined,
-      options.proxy
-        ? { origin: options.proxy, mode: options.proxyMode ?? 'buffered', root: urlBase(options.rootBase) }
-        : undefined,
+      proxyOrigin ? { origin: proxyOrigin, mode: options.proxyMode ?? 'buffered', root } : undefined,
       workers > 1 ? workers : undefined,
       {
-        health: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/health`,
-        ready: `${url}${urlBase(options.rootBase)}/${MARINER_DIR}/ready`,
+        ...(port !== undefined && {
+          health: `${url}${root}/${MARINER_DIR}/health`,
+          ready: `${url}${root}/${MARINER_DIR}/ready`,
+        }),
         warm,
       },
+      socket ? { path: socket.path, mode: modeText(socket.mode), root, alone: port === undefined } : undefined,
     ),
   )
 }

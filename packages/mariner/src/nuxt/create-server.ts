@@ -8,6 +8,7 @@ import {
   type HttpRenderOptions,
   httpRenderSettings,
   nodeOnlyRenderer,
+  type SocketFetch,
 } from '../server/render/http-renderer'
 import {
   createPageView,
@@ -33,8 +34,8 @@ import { NUXT_CONTEXT, type NuxtIslandAnswer, type NuxtIslandRequest, type NuxtI
 
 /**
  * What the module writes into the server build: `createMarinerRenderer`'s options as JSON (in process: `dist`), or the
- * render endpoint's (over HTTP: `url`, `secret`, `timeout`, `forwardHeaders`, each defaulting to its `MARINER_RENDER_*`
- * variable at run time), and the page base
+ * render endpoint's (over HTTP: `url`, `secret`, `timeout`, `forwardHeaders`, `socket`, `socketBuffer`, each defaulting to its
+ * `MARINER_RENDER_*` variable at run time), and the page base
  */
 export type NuxtServerOptions = Omit<MarinerRendererOptions, 'files' | 'cargo' | 'serverModules' | 'onCargoRun'> &
   Omit<HttpRenderOptions, 'fetch'> & {
@@ -102,16 +103,17 @@ export type InProcessRenderer = () => Promise<{
 }>
 
 /**
- * `createNuxtServer` with the entry's way of loading the renderer in process (none: an edge preset's, where `dist`
- * leaves the islands to the browser with one warning)
+ * `createNuxtServer` with the entry's way of loading the renderer in process and of calling over a socket (none: an
+ * edge preset's, where `dist` leaves the islands to the browser with one warning, and a socket is not used)
  */
 export const createNuxtServerWith = (
   inProcessRenderer: InProcessRenderer | undefined,
   options: NuxtServerOptions,
   renderer?: PageViewRenderer,
   env: Record<string, string | undefined> = environment(),
+  socketFetch?: SocketFetch,
 ) => {
-  const { base: defaultBase, url, secret, forwardHeaders, ...rendering } = options
+  const { base: defaultBase, url, secret, forwardHeaders, socket, socketBuffer, ...rendering } = options
   checkBase(defaultBase)
   const inProcess = rendering.dist !== undefined
   if (inProcess && url !== undefined) throw new TypeError(BOTH)
@@ -139,11 +141,14 @@ export const createNuxtServerWith = (
               ...(secret !== undefined && { secret }),
               ...(rendering.timeout !== undefined && { timeout: rendering.timeout }),
               ...(forwardHeaders !== undefined && { forwardHeaders }),
+              ...(socket !== undefined && { socket }),
+              ...(socketBuffer !== undefined && { socketBuffer }),
             },
             'nuxt',
             env,
           ),
           'nuxt',
+          socketFetch,
         ))
   // Over HTTP the server decides the overrides: the page varies on their header too
   const vary = rendering.overrides || (!inProcess && !renderer) ? VARY_OVERRIDES : VARY_COOKIE
@@ -225,9 +230,16 @@ type NitroAppLike = { hooks: { hook: (name: string, run: (...args: never[]) => u
 export const marinerNitroPluginWith = (
   inProcessRenderer: InProcessRenderer | undefined,
   options: NuxtServerOptions,
+  socketFetch?: SocketFetch,
 ) => {
   const dist = runningDist(options.dist)
-  const server = createNuxtServerWith(inProcessRenderer, { ...options, ...(dist !== undefined && { dist }) })
+  const server = createNuxtServerWith(
+    inProcessRenderer,
+    { ...options, ...(dist !== undefined && { dist }) },
+    undefined,
+    environment(),
+    socketFetch,
+  )
   return (nitroApp: NitroAppLike) => {
     nitroApp.hooks.hook('request', (event: EventLike) => {
       event.context[NUXT_CONTEXT] = server

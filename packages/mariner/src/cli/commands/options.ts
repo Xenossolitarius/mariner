@@ -44,6 +44,12 @@ export const ENV = {
   workers: 'SAIL_WORKERS',
   /** `sail serve --warm`: what the server imports before `/_mariner/ready` says ready (`none`, `modules`, `render`) */
   warm: 'SAIL_WARM',
+  /** `sail serve --socket`, `sail dev --socket`: a Unix domain socket's path to listen on */
+  socket: 'SAIL_SOCKET',
+  /** `--socket-mode`: the socket file's mode, octal (default `660`) */
+  socketMode: 'SAIL_SOCKET_MODE',
+  /** `--socket-buffer`: the size the socket's connections' buffers are raised to (default `128k`; `off`: the system's) */
+  socketBuffer: 'SAIL_SOCKET_BUFFER',
   /** Not an option's default: the secret `sail serve --overrides` checks overrides with, `sail releases sign` signs with */
   overrideSecret: 'SAIL_OVERRIDE_SECRET',
   /** Not an option's default: the secret callers of `sail serve --render`'s endpoint send (`Authorization: Bearer`) */
@@ -163,6 +169,13 @@ export const parseOrigin = (value: string) => {
     throw new InvalidArgumentError((error as Error).message)
   }
 }
+
+/**
+ * `--proxy <origin>` (and `SAIL_PROXY`): an origin, or `unix:` and the site's socket (`unix:/run/site.sock`; made absolute
+ * and checked for this platform when the command runs: `steps/socket.ts` `siteOrigin`)
+ */
+export const parseProxyOrigin = (value: string) =>
+  value.trim().startsWith('unix:') ? `unix:${value.trim().slice(5).trim()}` : parseOrigin(value)
 
 /** Which apps a server command runs, and how: the options dev, build and generate share */
 export type SelectionOptions = {
@@ -316,6 +329,23 @@ export const workersOption = (command: Command) =>
       .argParser(parseWorkers),
   )
 
+/**
+ * `--socket <path>`, `--socket-mode <mode>` and `--socket-buffer <size>` (and `SAIL_SOCKET`, `SAIL_SOCKET_MODE`,
+ * `SAIL_SOCKET_BUFFER`): a Unix domain socket for callers on this host. `description` says what it answers there
+ * (`sail serve`: the whole server; `sail dev`: the render and page endpoints). Taken as text: `steps/socket.ts`
+ * `socketSettings` checks them when the command runs
+ */
+export const socketOptions = (command: Command, description: string) =>
+  command
+    .addOption(new Option('--socket <path>', description).env(ENV.socket))
+    .addOption(new Option('--socket-mode <mode>', "The socket file's mode, octal (default 660)").env(ENV.socketMode))
+    .addOption(
+      new Option(
+        '--socket-buffer <size>',
+        "The socket's buffers raised to at least <size> (default 128k; off: the system's)",
+      ).env(ENV.socketBuffer),
+    )
+
 /** `--proxy-base` (and `SAIL_PROXY_BASE`): a path from the site's root (`/shop`), its trailing slash dropped */
 export const parsePageBase = (value: string) => {
   const base = value.trim().replace(/\/+$/, '')
@@ -333,10 +363,10 @@ export const proxyOptions = (command: Command) =>
     .addOption(
       new Option(
         '--proxy <origin>',
-        "Stand in front of the site at <origin>: every path outside /{rootBase}/ goes there, its pages' ssr islands rendered here (experimental; needs --rootBase)",
+        "Stand in front of the site at <origin> (or unix:<path>): every path outside /{rootBase}/ goes there, its pages' ssr islands rendered here (experimental; needs --rootBase)",
       )
         .env(ENV.proxy)
-        .argParser(parseOrigin),
+        .argParser(parseProxyOrigin),
     )
     .addOption(
       new Option(

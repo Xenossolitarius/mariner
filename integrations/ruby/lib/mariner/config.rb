@@ -12,8 +12,14 @@ module Mariner
   # `page_form`) the page endpoint's form the call takes: `pipe` (the default: the page as the body, the answer the
   # page) or `json` (the page in a JSON payload, the answer read whole: buffered only), `proxy` (`MARINER_PROXY`) says
   # Mariner is in front of every request (it renders the page itself). `forward_cookies`: the cookies of the forwarded
-  # `Cookie` header (nil: all of them).
-  class Config < Data.define(:url, :secret, :timeout, :base, :stream, :form, :proxy, :forward_headers, :forward_cookies)
+  # `Cookie` header (nil: all of them). `socket` (`MARINER_RENDER_SOCKET`) is the path of a Unix domain socket Mariner
+  # listens on (`sail serve --render --socket <path>`): every call connects there instead of the URL's host and port,
+  # the URL still giving the path and the `Host` header, plain HTTP whatever its scheme. Empty: TCP to the URL.
+  # `socket_buffer` (`MARINER_RENDER_SOCKET_BUFFER`, read by `socket_buffer_size`) is the size in bytes each new
+  # connection to that socket raises its receive and send buffers to where the system's are smaller (macOS gives a Unix
+  # socket 8 KiB; Linux's larger ones are never lowered): 128 KiB by default, 0 (`off`) the system's as they are.
+  class Config < Data.define(:url, :secret, :timeout, :base, :stream, :form, :proxy, :forward_headers, :forward_cookies,
+                             :socket, :socket_buffer)
     # The request headers sent along with the page by default (Laravel's `forward_headers`)
     DEFAULT_FORWARD_HEADERS = %w[cookie mariner-release accept-language user-agent].freeze
     # Seconds the page endpoint has to send the answer's first byte (the JSON form: the whole answer)
@@ -26,14 +32,28 @@ module Mariner
     FORM_PIPE = "pipe"
     FORM_JSON = "json"
     TRUE = %w[1 true on yes].freeze
+    # The socket buffers' size by default (`MARINER_RENDER_SOCKET_BUFFER` unset or empty): TCP's on macOS
+    DEFAULT_SOCKET_BUFFER = 128 * 1024
+    # The smallest size `MARINER_RENDER_SOCKET_BUFFER` takes
+    MIN_SOCKET_BUFFER = 1024
+    # `MARINER_RENDER_SOCKET_BUFFER`'s values (any case) leaving the system's buffers as they are
+    SOCKET_BUFFER_OFF = %w[0 off none false no].freeze
+    SOCKET_BUFFER_UNITS = { "k" => 1024, "kb" => 1024, "kib" => 1024, "m" => 1024 * 1024, "mb" => 1024 * 1024,
+                            "mib" => 1024 * 1024 }.freeze
 
     # The `form` given when it was neither `pipe` nor `json` (nor empty): the pipe is used, and `Pages` warns once
     attr_reader :unknown_form
+    # The `socket_buffer` given when it was neither a size nor off (nor empty): the default is used, and `Pages` warns
+    # once
+    attr_reader :invalid_socket_buffer
 
     def initialize(url: "", secret: "", timeout: DEFAULT_TIMEOUT, base: "", stream: STREAM_BUFFERED, form: FORM_PIPE,
-                   proxy: false, forward_headers: DEFAULT_FORWARD_HEADERS, forward_cookies: nil)
+                   proxy: false, forward_headers: DEFAULT_FORWARD_HEADERS, forward_cookies: nil, socket: "",
+                   socket_buffer: "")
       given = form.to_s.strip
       @unknown_form = given unless given.empty? || [FORM_PIPE, FORM_JSON].include?(given.downcase)
+      buffer = self.class.socket_buffer_size(socket_buffer)
+      @invalid_socket_buffer = socket_buffer.to_s.strip unless buffer
       super(
         url: url.to_s.strip,
         secret: secret.to_s.strip,
@@ -43,7 +63,9 @@ module Mariner
         form: self.class.page_form(given),
         proxy: proxy ? true : false,
         forward_headers: forward_headers.map { |name| name.to_s.strip.downcase }.freeze,
-        forward_cookies: forward_cookies&.map(&:to_s)&.freeze
+        forward_cookies: forward_cookies&.map(&:to_s)&.freeze,
+        socket: socket.to_s.strip,
+        socket_buffer: buffer || DEFAULT_SOCKET_BUFFER
       )
     end
 
@@ -57,6 +79,8 @@ module Mariner
         stream: env.fetch("MARINER_STREAM", ""),
         form: env.fetch("MARINER_PAGE_FORM", ""),
         proxy: TRUE.include?(env.fetch("MARINER_PROXY", "").strip.downcase),
+        socket: env.fetch("MARINER_RENDER_SOCKET", ""),
+        socket_buffer: env.fetch("MARINER_RENDER_SOCKET_BUFFER", ""),
         **overrides.compact
       )
     end
@@ -80,6 +104,24 @@ module Mariner
     # `MARINER_PAGE_FORM`: `json` (in any case) the JSON form; anything else the pipe
     def self.page_form(value)
       value.to_s.strip.downcase == FORM_JSON ? FORM_JSON : FORM_PIPE
+    end
+
+    # `MARINER_RENDER_SOCKET_BUFFER` in bytes: empty the default (128 KiB); `0`, `off`, `none`, `false` or `no` (any
+    # case) 0, the system's buffers left alone; a whole number of bytes, or one with `k` or `m` (binary; `kb`, `kib`,
+    # `mb`, `mib` too; any case), at least 1024: that size; anything else nil (`Config` takes the default and notes it)
+    def self.socket_buffer_size(value)
+      text = value.to_s.strip.downcase
+      return DEFAULT_SOCKET_BUFFER if text.empty?
+      return 0 if SOCKET_BUFFER_OFF.include?(text)
+
+      match = /\A(\d+)([a-z]*)\z/.match(text)
+      unit = match && (match[2].empty? ? 1 : SOCKET_BUFFER_UNITS[match[2]])
+      return nil unless unit
+
+      bytes = Integer(match[1], 10) * unit
+      return 0 if bytes.zero?
+
+      bytes >= MIN_SOCKET_BUFFER ? bytes : nil
     end
 
     # The page endpoint: the render endpoint's trailing `/render` replaced with `/page`; nil when `url` is empty or

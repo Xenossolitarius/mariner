@@ -3,6 +3,8 @@
 require "json"
 require "net/http"
 require "openssl"
+require "socket"
+require "timeout"
 require "uri"
 
 module Mariner
@@ -53,8 +55,84 @@ module Mariner
     end
   end
 
-  # Kept connections per origin, shared by every client in the process (Puma's threads, Falcon's fibers): a page view
-  # reuses a started `Net::HTTP` instead of connecting again
+  # `Net::HTTP` on a Unix domain socket (`MARINER_RENDER_SOCKET`): the same calls, the connection opened on the socket
+  # file instead of the URL's host and port (`Net::HTTP`'s own `connect` for plain HTTP, the socket in its place, the
+  # open timeout as `Timeout` gives it); the `Host` header stays the request's, the URL's. Made with no proxy, so the
+  # environment's never applies. Each new connection's receive and send buffers are raised to `socket_buffer` bytes
+  # (`MARINER_RENDER_SOCKET_BUFFER`; 0: the system's) before it connects; a kept one keeps them.
+  class SocketHTTP < Net::HTTP
+    @buffer_lock = Mutex.new
+    @buffers_warned = false
+
+    class << self
+      # A failure to size a socket's buffers was warned about: once per process (the tests set it back)
+      attr_accessor :buffers_warned
+
+      # A Unix stream socket, not connected yet, its buffers raised to `size` bytes (`grow_buffers`); 0: the system's
+      def unix_socket(size, logger = nil)
+        socket = Socket.new(:UNIX, :STREAM)
+        grow_buffers(socket, size, logger) if size.positive?
+        socket
+      end
+
+      # `SO_RCVBUF` and `SO_SNDBUF` each set to `size` where it is smaller (macOS gives a Unix socket 8 KiB; a larger
+      # one, Linux's ~208 KiB, is left alone). One that cannot be read or set stays as it is: the connection goes on,
+      # and the first failure in the process is one warning.
+      def grow_buffers(socket, size, logger = nil)
+        %i[RCVBUF SNDBUF].each do |option|
+          socket.setsockopt(:SOCKET, option, size) if socket.getsockopt(:SOCKET, option).int < size
+        rescue StandardError => e
+          buffer_failed(option, size, e, logger)
+        end
+        socket
+      end
+
+      private
+
+      def buffer_failed(option, size, error, logger)
+        return unless @buffer_lock.synchronize { !@buffers_warned && (@buffers_warned = true) }
+
+        message = "Mariner: a Unix socket's SO_#{option} could not be raised to #{size} bytes, the connection goes " \
+                  "on with the system's (#{error.class}: #{error.message})"
+        logger ? logger.warn(message) : Kernel.warn(message)
+      end
+    end
+
+    attr_accessor :socket_path, :socket_logger
+    attr_writer :socket_buffer
+
+    # The buffers' size for a new connection: 128 KiB unless set (0: the system's)
+    def socket_buffer
+      @socket_buffer || Config::DEFAULT_SOCKET_BUFFER
+    end
+
+    private
+
+    def connect
+      debug "opening connection to #{socket_path}..."
+      begin
+        # Sized before it connects: the request's first byte already goes through the raised buffers
+        s = SocketHTTP.unix_socket(socket_buffer, socket_logger)
+        Timeout.timeout(@open_timeout, Net::OpenTimeout) { s.connect(Socket.sockaddr_un(socket_path)) }
+      rescue StandardError => e
+        raise e, "Failed to open a connection to the socket #{socket_path} (#{e.message})"
+      end
+      debug "opened"
+      @socket = Net::BufferedIO.new(s, read_timeout: @read_timeout, write_timeout: @write_timeout,
+                                       continue_timeout: @continue_timeout, debug_output: @debug_output)
+      @last_communicated = nil
+      on_connect
+    rescue StandardError => e
+      if s
+        debug "Conn close because of connect error #{e}"
+        s.close
+      end
+      raise
+    end
+  end
+
+  # Kept connections per origin (a socket's path and buffer size for a socket's), shared by every client in the process
+  # (Puma's threads, Falcon's fibers): a page view reuses a started `Net::HTTP` instead of connecting again
   module Connections
     # A connection idle this long is not used again: Node (`sail serve`, `sail dev`) closes one after 5 s
     IDLE_SECONDS = 4
@@ -76,14 +154,17 @@ module Mariner
       # `request` at `uri`, on a kept connection when there is one: the block gets the connection and the answer, its
       # body unread (`Net::HTTP` reads a body inside the request's block). The connection is kept again only once the
       # block read the answer to its end; when it raises, the connection is closed. A kept one the server closed before
-      # answering is tried again once on a new connection.
-      def request(uri, request, timeout)
-        origin = [uri.scheme, uri.host, uri.port]
+      # answering is tried again once on a new connection. With a `socket` path the connection is to that Unix domain
+      # socket (plain HTTP, no proxy), kept apart from every TCP origin's, its buffers raised to `socket_buffer` bytes
+      # as it connects (0: the system's; `logger` warns when they cannot be); a TCP connection's are never touched.
+      def request(uri, request, timeout, socket: nil, socket_buffer: Config::DEFAULT_SOCKET_BUFFER, logger: nil)
+        socket = nil if socket.to_s.empty?
+        origin = socket ? ["unix", socket, socket_buffer] : [uri.scheme, uri.host, uri.port]
         http = take(origin)
         answered = false
         begin
           reused = !http.nil?
-          http ||= connection(uri)
+          http ||= socket ? socket_connection(uri, socket, socket_buffer, logger) : connection(uri)
           http.open_timeout = timeout
           http.read_timeout = timeout
           http.write_timeout = timeout
@@ -122,6 +203,18 @@ module Mariner
         http.use_ssl = uri.scheme == "https"
         http.keep_alive_timeout = idle_seconds
         # An answer shorter than its Content-Length broke off: an error, not the end
+        http.ignore_eof = false
+        http
+      end
+
+      # A connection to the socket at `path`: no proxy (`nil`, not the environment's), plain HTTP, its buffers raised to
+      # `buffer` bytes as it connects
+      def socket_connection(uri, path, buffer, logger)
+        http = SocketHTTP.new(uri.host, uri.port, nil)
+        http.socket_path = path
+        http.socket_buffer = buffer
+        http.socket_logger = logger
+        http.keep_alive_timeout = idle_seconds
         http.ignore_eof = false
         http
       end
@@ -175,12 +268,14 @@ module Mariner
     class Left < StandardError; end
     private_constant :Left
 
-    # The call made, up to the answer's headers (the connection's timeouts until then, none after them)
-    def initialize(uri, request, timeout)
+    # The call made, up to the answer's headers (the connection's timeouts until then, none after them); over the Unix
+    # domain socket at `socket` when one is given (its buffers `socket_buffer` bytes, `Connections.request`)
+    def initialize(uri, request, timeout, socket: nil, socket_buffer: Config::DEFAULT_SOCKET_BUFFER, logger: nil)
       @done = false
       @http = nil
       @fiber = Fiber.new do
-        Connections.request(uri, request, timeout) do |http, response|
+        Connections.request(uri, request, timeout, socket: socket, socket_buffer: socket_buffer,
+                            logger: logger) do |http, response|
           @http = http
           # The first byte came: the rest as long as it takes (Mariner bounds its renders)
           http.read_timeout = nil
@@ -274,8 +369,11 @@ module Mariner
       CALL_HEADERS.include?(name) || (name.start_with?("mariner-") && name != "mariner-release")
     end
 
-    def initialize(config)
+    # `logger`: where a socket connection's buffers that cannot be raised are warned about (once per process; none:
+    # `warn`)
+    def initialize(config, logger: nil)
       @config = config
+      @logger = logger
     end
 
     # The call, with the configured timeout until the answer's headers (connecting, writing and each wait for bytes,
@@ -294,7 +392,8 @@ module Mariner
       request.body = call.page
       timeout = @config.timeout
       begin
-        answer = PipedAnswer.new(uri, request, timeout)
+        answer = PipedAnswer.new(uri, request, timeout, socket: @config.socket, socket_buffer: @config.socket_buffer,
+                                 logger: @logger)
       rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout
         raise PageEndpointError, "the page endpoint did not answer within #{format("%g", timeout)} s"
       rescue SystemCallError, IOError, SocketError, OpenSSL::SSL::SSLError => e
@@ -328,7 +427,8 @@ module Mariner
       response = nil
       begin
         # Read to its end inside the request's block: the connection is kept for the next page view
-        Connections.request(uri, request, timeout) { |_http, answer| (response = answer).body }
+        Connections.request(uri, request, timeout, socket: @config.socket, socket_buffer: @config.socket_buffer,
+                            logger: @logger) { |_http, answer| (response = answer).body }
       rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout
         raise PageEndpointError, "the page endpoint did not answer within #{format("%g", timeout)} s"
       rescue SystemCallError, IOError, SocketError, OpenSSL::SSL::SSLError => e

@@ -23,9 +23,10 @@ module Mariner
 
     def initialize(config = nil, client: nil, logger: nil)
       @config = config || Config.from_env
-      @client = client || PageClient.new(@config)
       @logger = logger || Logger.new($stderr)
+      @client = client || PageClient.new(@config, logger: @logger)
       noted_form
+      noted_socket_buffer
     end
 
     # Every value of a header joined with `, ` (nil when there is none); the name in any case. Rack 3 headers may
@@ -213,6 +214,14 @@ module Mariner
       return unless json? && config.stream != Config::STREAM_BUFFERED
 
       @logger.warn("Mariner: the page endpoint's JSON form is buffered only; MARINER_STREAM=#{config.stream} is ignored")
+    end
+
+    # A `socket_buffer` that is neither a size nor off: warned once, as the middleware is built (the default is used)
+    def noted_socket_buffer
+      return unless config.invalid_socket_buffer
+
+      @logger.warn("Mariner: MARINER_RENDER_SOCKET_BUFFER=#{config.invalid_socket_buffer} is not a size (bytes, or a " \
+                   "number with k or m, at least 1024) or off; #{Config::DEFAULT_SOCKET_BUFFER} bytes are used")
     end
 
     # The JSON form: the page posted, its answer applied (`headers` changed in place); a failure raises

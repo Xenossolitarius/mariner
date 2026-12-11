@@ -25,6 +25,7 @@ import {
   renderOptions,
   SECRET_ENV,
   selectionOptions,
+  socketOptions,
   threadsOption,
   warmOption,
   workersOption,
@@ -258,6 +259,11 @@ describe('sail serve --proxy (server rendering, experimental)', () => {
     ).toEqual({ proxy: 'http://localhost:8000', proxyMode: 'in-order', proxyBase: '/shop' })
     expect((await parseProxy(['--proxy-base', '/'])).proxyBase).toBe('')
     await expect(parseProxy(['--proxy', 'http://localhost:8000/site'])).rejects.toThrow()
+    // A site on a Unix socket: unix: and its path (made absolute and checked when the command runs)
+    expect((await parseProxy(['--proxy', ' unix: run/site.sock '])).proxy).toBe('unix:run/site.sock')
+    expect((await parseProxy(['--proxy', 'unix:/run/site.sock'])).proxy).toBe('unix:/run/site.sock')
+    // unix: alone is refused when the command runs (steps/socket.ts siteOrigin)
+    expect((await parseProxy(['--proxy', 'unix:'])).proxy).toBe('unix:')
     expect((await parseProxy(['--proxy-mode', 'any-order'])).proxyMode).toBe('any-order')
     await expect(parseProxy(['--proxy-mode', 'sideways'])).rejects.toThrow()
     await expect(parseProxy(['--proxy-base', 'shop'])).rejects.toThrow('A path from the site root')
@@ -374,5 +380,36 @@ describe('envTurnsOff (SAIL_SSR)', () => {
       false,
     ])
     expect(ENV.ssr).toBe('SAIL_SSR')
+  })
+})
+
+describe('--socket (sail serve, sail dev)', () => {
+  const parseSocket = async (argv: string[]) => {
+    const command = new Command('serve')
+      .action(() => {})
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} })
+    socketOptions(command, 'A socket')
+    await command.parseAsync(argv, { from: 'user' })
+    return command.opts()
+  }
+
+  it('is off by default; --socket, --socket-mode and --socket-buffer taken as text, checked when the command runs', async () => {
+    expect(await parseSocket([])).toEqual({})
+    expect(await parseSocket(['--socket', ' run/m.sock ', '--socket-mode', '600', '--socket-buffer', '256k'])).toEqual({
+      socket: ' run/m.sock ',
+      socketMode: '600',
+      socketBuffer: '256k',
+    })
+  })
+
+  it('takes each from its variable: SAIL_SOCKET, SAIL_SOCKET_MODE, SAIL_SOCKET_BUFFER', async () => {
+    Object.assign(process.env, { SAIL_SOCKET: '/run/mariner.sock', SAIL_SOCKET_MODE: '666', SAIL_SOCKET_BUFFER: 'off' })
+    expect(await parseSocket([])).toEqual({ socket: '/run/mariner.sock', socketMode: '666', socketBuffer: 'off' })
+    expect([ENV.socket, ENV.socketMode, ENV.socketBuffer]).toEqual([
+      'SAIL_SOCKET',
+      'SAIL_SOCKET_MODE',
+      'SAIL_SOCKET_BUFFER',
+    ])
   })
 })

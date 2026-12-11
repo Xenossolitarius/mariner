@@ -8,6 +8,7 @@ import { createLivePrinter } from '../live/log'
 import { STARTING_DEV_SERVER } from '../messages'
 import { createSession, handOver } from '../prompt/session'
 import { configure } from '../steps/configure'
+import { exit } from '../steps/exit'
 import { resolvePort } from '../steps/port'
 import { ui } from '../ui'
 import { addExamples } from './help'
@@ -21,6 +22,7 @@ import {
   portOption,
   proxyOptions,
   selectionOptions,
+  socketOptions,
   yesOption,
   type SelectionOptions,
 } from './options'
@@ -40,6 +42,13 @@ export type DevCommandOptions = SelectionOptions & {
   proxy?: string
   proxyMode?: ProxyMode
   proxyBase?: string
+  /**
+   * `--socket <path>`: the render and page endpoints on a Unix domain socket too, with `--socket-mode` and
+   * `--socket-buffer` (checked when the command runs)
+   */
+  socket?: string
+  socketMode?: string
+  socketBuffer?: string
 }
 
 /** Every label the dev console may print: the apps, the shared fleets, `_shared` and the server's own */
@@ -64,6 +73,13 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     ]
     ui.warn(OPTIONS_UNUSED(unused, 'the proxy', '--proxy <origin>'))
   }
+  // A site on a Unix socket (`--proxy unix:<path>`) and a Unix socket for the render and page endpoints (`--socket`):
+  // checked, the socket claimed, before anything starts
+  const { proxy: proxyOrigin, socket } =
+    [options.socket, options.socketMode, options.socketBuffer].some((flag) => flag !== undefined) ||
+    options.proxy?.startsWith('unix:')
+      ? await (await import('../steps/socket')).socketSettings(options)
+      : { proxy: options.proxy, socket: undefined }
   const session = createSession(command, options)
   const env = commandEnv('dev', options.mode)
   let apps = await configure(env, options, session)
@@ -89,15 +105,18 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     types: options.types !== false,
     // The flag, else SAIL_SSR (a negated flag takes no value from the environment)
     ssr: options.ssr !== false && !envTurnsOff(process.env[ENV.ssr]),
-    ...(options.proxy && {
+    ...(proxyOrigin && {
       proxy: {
-        origin: options.proxy,
+        origin: proxyOrigin,
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
       },
     }),
+    ...(socket && { socket }),
     onEvent: printer.event,
   })
+  // With a socket, SIGTERM exits as Ctrl+C does (Node's default ends the process with no `exit` event): the file goes
+  if (socket) process.once('SIGTERM', exit)
 
   // `r` selects again as the run started: the flags, or what the prompts chose
   const selection = startedSelection(
@@ -131,6 +150,10 @@ portOption(command, DEV_SERVER_DEFAULTS.port)
 hostnameOption(command, DEV_SERVER_DEFAULTS.hostname)
 originOption(command)
 proxyOptions(command)
+socketOptions(
+  command,
+  'Also answer the render and page endpoints on a Unix domain socket at <path>, for a backend on this host',
+)
 command
   .option('--https', 'Serve over HTTPS with a self-signed certificate')
   .option('-d, --debug', 'Log every request the dev server answers (l toggles it)')

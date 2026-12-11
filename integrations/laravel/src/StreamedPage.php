@@ -448,7 +448,7 @@ final class StreamedPage
                     'Mariner: the render service failed'
                     . ($missing === [] ? '' : ', ' . implode(', ', $missing) . ' mount in the browser')
                     . ': ' . $end->getMessage(),
-                    ['url' => $client->url(), 'apps' => $apps],
+                    $client->target() + ['apps' => $apps],
                 );
                 continue;
             }

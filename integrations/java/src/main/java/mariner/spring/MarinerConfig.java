@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Where the render service is and what goes to it.
@@ -18,6 +20,15 @@ import java.util.function.Consumer;
  * @param timeout seconds until the page endpoint's answer's first byte, its headers ({@code MARINER_RENDER_TIMEOUT},
  *     1.5): connecting, sending the page and Mariner's render (a buffered page) or its first part (a streamed one);
  *     none after it. The JSON form: seconds the page endpoint has to answer, the whole answer
+ * @param socket a Unix domain socket to connect to instead of the URL's host and port ({@code MARINER_RENDER_SOCKET},
+ *     {@code sail serve --render --socket}): the URL keeps its host (the {@code Host} header) and path, plain HTTP
+ *     over the socket (an {@code https} URL too: no TLS on it); the calls go through Jetty's HTTP client
+ *     ({@code org.eclipse.jetty:jetty-client}, on the app's classpath). Empty: the URL's host and port (the JDK's
+ *     client)
+ * @param socketBuffer the size the socket's receive and send buffers are raised to where the system gives less
+ *     ({@code MARINER_RENDER_SOCKET_BUFFER}, read by {@link #socketBufferSize}): empty for 128 KiB, {@code off} (or
+ *     {@code 0}) for the system's, a size in bytes or with {@code k} or {@code m} ({@code 256k}). Only with a
+ *     {@code socket}: macOS gives a Unix socket 8 KiB buffers, Linux about 208 KiB (never lowered); trimmed
  * @param base the page base of the apps' routes ({@code MARINER_BASE})
  * @param stream how the page endpoint sends the page back ({@code MARINER_STREAM}): {@link #STREAM_BUFFERED},
  *     {@link #STREAM_IN_ORDER}, {@link #STREAM_ANY_ORDER}, read by {@link #streamMode}
@@ -31,6 +42,8 @@ public record MarinerConfig(
     String url,
     String secret,
     double timeout,
+    String socket,
+    String socketBuffer,
     String base,
     String stream,
     String form,
@@ -63,12 +76,24 @@ public record MarinerConfig(
    */
   public static final String FORM_JSON = "json";
 
+  /** The size the socket's buffers are raised to by default (bytes): 128 KiB, TCP's on macOS */
+  public static final int DEFAULT_SOCKET_BUFFER = 128 * 1024;
+
+  /** The smallest size {@code MARINER_RENDER_SOCKET_BUFFER} takes (bytes) */
+  public static final int MIN_SOCKET_BUFFER = 1024;
+
   private static final Set<String> TRUE = Set.of("1", "true", "on", "yes");
+
+  private static final Set<String> OFF = Set.of("0", "off", "none", "false", "no");
+
+  private static final Pattern SIZE = Pattern.compile("(\\d+)(k|kb|kib|m|mb|mib)?");
 
   public MarinerConfig {
     url = url == null ? "" : url.trim();
     secret = secret == null ? "" : secret.trim();
     timeout = timeout > 0 && Double.isFinite(timeout) ? timeout : DEFAULT_TIMEOUT;
+    socket = socket == null ? "" : socket.trim();
+    socketBuffer = socketBuffer == null ? "" : socketBuffer.trim();
     base = base == null ? "" : base.trim();
     stream = streamMode(stream);
     form = pageForm(form, MarinerConfig::warn);
@@ -79,7 +104,21 @@ public record MarinerConfig(
     forwardCookies = forwardCookies == null ? null : List.copyOf(forwardCookies);
   }
 
-  /** The settings through the pipe ({@link #FORM_PIPE}) */
+  /** The settings over the URL's host and port (no {@code socket}) */
+  public MarinerConfig(
+      String url,
+      String secret,
+      double timeout,
+      String base,
+      String stream,
+      String form,
+      boolean proxy,
+      List<String> forwardHeaders,
+      List<String> forwardCookies) {
+    this(url, secret, timeout, "", "", base, stream, form, proxy, forwardHeaders, forwardCookies);
+  }
+
+  /** The settings through the pipe ({@link #FORM_PIPE}), over the URL's host and port */
   public MarinerConfig(
       String url,
       String secret,
@@ -89,12 +128,12 @@ public record MarinerConfig(
       boolean proxy,
       List<String> forwardHeaders,
       List<String> forwardCookies) {
-    this(url, secret, timeout, base, stream, FORM_PIPE, proxy, forwardHeaders, forwardCookies);
+    this(url, secret, timeout, "", "", base, stream, FORM_PIPE, proxy, forwardHeaders, forwardCookies);
   }
 
   /** No render service: every island mounts in the browser */
   public static MarinerConfig defaults() {
-    return new MarinerConfig("", "", DEFAULT_TIMEOUT, "", STREAM_BUFFERED, FORM_PIPE, false, null, null);
+    return new MarinerConfig("", "", DEFAULT_TIMEOUT, "", "", "", STREAM_BUFFERED, FORM_PIPE, false, null, null);
   }
 
   /** The settings the process's environment gives */
@@ -108,6 +147,8 @@ public record MarinerConfig(
         env.getOrDefault("MARINER_RENDER_URL", ""),
         env.getOrDefault("MARINER_RENDER_SECRET", ""),
         seconds(env.get("MARINER_RENDER_TIMEOUT")),
+        env.getOrDefault("MARINER_RENDER_SOCKET", ""),
+        env.getOrDefault("MARINER_RENDER_SOCKET_BUFFER", ""),
         env.getOrDefault("MARINER_BASE", ""),
         env.get("MARINER_STREAM"),
         env.get("MARINER_PAGE_FORM"),
@@ -154,6 +195,47 @@ public record MarinerConfig(
   }
 
   /**
+   * {@code MARINER_RENDER_SOCKET_BUFFER} in bytes: unset or empty {@link #DEFAULT_SOCKET_BUFFER}; {@code 0},
+   * {@code off}, {@code none}, {@code false} or {@code no} (in any case) 0, the system's buffers left alone; a whole
+   * number of bytes, or of KiB or MiB with {@code k}, {@code kb}, {@code kib}, {@code m}, {@code mb} or {@code mib}
+   * (any case: {@code 128k} is 131072), at least {@link #MIN_SOCKET_BUFFER}; anything else the default
+   */
+  public static int socketBufferSize(String value) {
+    return socketBufferSize(value, null);
+  }
+
+  /** {@link #socketBufferSize(String)}, a value that is not a size told to {@code warn} (null: none) */
+  static int socketBufferSize(String value, Consumer<String> warn) {
+    String text = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    if (text.isEmpty()) {
+      return DEFAULT_SOCKET_BUFFER;
+    }
+    if (OFF.contains(text)) {
+      return 0;
+    }
+    Matcher size = SIZE.matcher(text);
+    if (size.matches()) {
+      String unit = size.group(2) == null ? "" : size.group(2);
+      long scale = unit.startsWith("m") ? 1024 * 1024 : unit.startsWith("k") ? 1024 : 1;
+      try {
+        long bytes = Math.multiplyExact(Long.parseLong(size.group(1)), scale);
+        if (bytes >= MIN_SOCKET_BUFFER && bytes <= Integer.MAX_VALUE) {
+          return (int) bytes;
+        }
+      } catch (ArithmeticException | NumberFormatException error) {
+        // past a long: not a size
+      }
+    }
+    if (warn != null) {
+      warn.accept(
+          "Mariner: MARINER_RENDER_SOCKET_BUFFER="
+              + value.trim()
+              + " is not a size (bytes, or a number with k or m, at least 1024, or off); 128 KiB is used");
+    }
+    return DEFAULT_SOCKET_BUFFER;
+  }
+
+  /**
    * The page endpoint: the render endpoint's trailing {@code /render} replaced with {@code /page}; empty when the URL
    * is empty or ends otherwise
    */
@@ -173,39 +255,58 @@ public record MarinerConfig(
   }
 
   public MarinerConfig withUrl(String value) {
-    return new MarinerConfig(value, secret, timeout, base, stream, form, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        value, secret, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withSecret(String value) {
-    return new MarinerConfig(url, value, timeout, base, stream, form, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, value, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withTimeout(double value) {
-    return new MarinerConfig(url, secret, value, base, stream, form, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, secret, value, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+  }
+
+  public MarinerConfig withSocket(String value) {
+    return new MarinerConfig(
+        url, secret, timeout, value, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+  }
+
+  public MarinerConfig withSocketBuffer(String value) {
+    return new MarinerConfig(
+        url, secret, timeout, socket, value, base, stream, form, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withBase(String value) {
-    return new MarinerConfig(url, secret, timeout, value, stream, form, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, value, stream, form, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withStream(String value) {
-    return new MarinerConfig(url, secret, timeout, base, value, form, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, value, form, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withForm(String value) {
-    return new MarinerConfig(url, secret, timeout, base, stream, value, proxy, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, stream, value, proxy, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withProxy(boolean value) {
-    return new MarinerConfig(url, secret, timeout, base, stream, form, value, forwardHeaders, forwardCookies);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, stream, form, value, forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withForwardHeaders(List<String> value) {
-    return new MarinerConfig(url, secret, timeout, base, stream, form, proxy, value, forwardCookies);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, value, forwardCookies);
   }
 
   public MarinerConfig withForwardCookies(List<String> value) {
-    return new MarinerConfig(url, secret, timeout, base, stream, form, proxy, forwardHeaders, value);
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, value);
   }
 
   /** A warning about a setting, where the config is made: the {@code System.Logger} {@code mariner} */

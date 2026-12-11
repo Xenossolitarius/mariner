@@ -69,6 +69,8 @@ module MarinerRails
     @app ||= begin
       Application.config.mariner.url = Fixture.render_url
       Application.config.mariner.secret = Fixture::SECRET
+      # TCP to the fake, whatever MARINER_RENDER_SOCKET says (an integration run sets it)
+      Application.config.mariner.socket = ""
       Application.initialize!
       Application.routes.draw do
         get "/page" => "mariner_rails/pages#show"

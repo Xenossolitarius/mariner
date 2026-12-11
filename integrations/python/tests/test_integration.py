@@ -1,7 +1,8 @@
 """Against a real page endpoint (`sail dev`, `sail serve --render`): skipped unless MARINER_RENDER_URL is set.
 
 MARINER_TEST_APP names an `ssr` app it serves (default `tides`, the playground's); the timeout is 5 s unless
-MARINER_RENDER_TIMEOUT is set (`sail dev`'s first render compiles the app). Both forms: the pipe in its three modes,
+MARINER_RENDER_TIMEOUT is set (`sail dev`'s first render compiles the app); with MARINER_RENDER_SOCKET (`from_env`)
+the calls go to that Unix domain socket (`sail serve --render --socket`). Both forms: the pipe in its three modes,
 the JSON form (buffered only); each on the WSGI path (`render`) and the ASGI path (`render_async`: the `asgi` extra's
 client when it is installed, else worker threads)."""
 

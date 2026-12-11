@@ -4,6 +4,12 @@ defmodule Mariner.Config do
 
   `url` is the render endpoint (`…/_mariner/render`, `MARINER_RENDER_URL`); the page endpoint is its sibling, the
   trailing `/render` replaced with `/page`. Empty: nothing is rendered on the server, the islands mount in the browser.
+  `socket` (`MARINER_RENDER_SOCKET`) is the path of a Unix domain socket the calls connect to instead of the URL's host
+  and port (`sail serve --render --socket <path>`; empty: TCP), the URL still giving the `Host` header and the path; the
+  socket carries plain HTTP, an `https` URL's too. `socket_buffer` (`MARINER_RENDER_SOCKET_BUFFER`): the size, in
+  bytes, each new connection to the socket has its receive and send buffers raised to where the system's are smaller
+  (nil: the default, 128 KiB; `:off`: the system's; `socket_buffer/1`), read once, when the application starts its
+  pools (`Mariner.Application`): the plug's options do not change it.
   `secret` (`MARINER_RENDER_SECRET`) goes as `Authorization: Bearer`, `timeout` (`MARINER_RENDER_TIMEOUT`, in seconds)
   is the deadline for the answer's first byte, `base` (`MARINER_BASE`) is the page base of the apps' routes, `stream`
   (`MARINER_STREAM`) how the page comes back (`:buffered`, `:in_order`, `:any_order`: `stream_mode/1`), `form`
@@ -16,7 +22,19 @@ defmodule Mariner.Config do
 
   @default_forward_headers ~w(cookie mariner-release accept-language user-agent)
   @default_timeout 1.5
-  @keys [:url, :secret, :timeout, :base, :stream, :form, :proxy, :forward_headers, :forward_cookies]
+  @keys [
+    :url,
+    :socket,
+    :socket_buffer,
+    :secret,
+    :timeout,
+    :base,
+    :stream,
+    :form,
+    :proxy,
+    :forward_headers,
+    :forward_cookies
+  ]
   # How the page endpoint sends the page back: whole, then sent; streamed top to bottom, each island in its place once
   # its app's HTML came; streamed with each island's fallback, then each app's HTML as its render finishes
   @stream_modes [:buffered, :in_order, :any_order]
@@ -25,8 +43,16 @@ defmodule Mariner.Config do
   @forms [:pipe, :json]
   # Set once the JSON form with a streamed mode was warned about: one warning per VM
   @json_streamed {__MODULE__, :json_streamed}
+  # A socket connection's buffers are raised to 128 KiB by default (TCP's on macOS, where a Unix socket gets 8 KiB)
+  @default_socket_buffer 128 * 1024
+  # The sizes a socket buffer may have: at least 1 KiB, at most a C int (setsockopt's)
+  @socket_buffer_sizes 1024..2_147_483_647
+  # Set once a socket buffer that is not a size was warned about: one warning per VM
+  @socket_buffer_warned {__MODULE__, :socket_buffer_warned}
 
   defstruct url: "",
+            socket: "",
+            socket_buffer: nil,
             secret: "",
             timeout: @default_timeout,
             base: "",
@@ -38,6 +64,8 @@ defmodule Mariner.Config do
 
   @type t :: %__MODULE__{
           url: String.t(),
+          socket: String.t(),
+          socket_buffer: socket_buffer(),
           secret: String.t(),
           timeout: number(),
           base: String.t(),
@@ -54,6 +82,12 @@ defmodule Mariner.Config do
   @typedoc "The page endpoint's form: `:pipe` (the page as the body, the answer the page) or `:json`"
   @type form :: :pipe | :json
 
+  @typedoc """
+  What a socket connection's buffers are raised to: nil (the default, `default_socket_buffer/0`), `:off` (the system's
+  left alone) or a size in bytes
+  """
+  @type socket_buffer :: nil | :off | pos_integer()
+
   @doc "The request headers sent along with the page by default (Laravel's `forward_headers`)"
   def default_forward_headers, do: @default_forward_headers
 
@@ -62,6 +96,9 @@ defmodule Mariner.Config do
 
   @doc "The two forms of `form`: `[:pipe, :json]`"
   def forms, do: @forms
+
+  @doc "The size a socket connection's buffers are raised to when `socket_buffer` is nil: 131072 bytes (128 KiB)"
+  def default_socket_buffer, do: @default_socket_buffer
 
   @doc """
   The settings for a request: the environment's variables, then the application's (`config :mariner_fe, base: "/shop"`
@@ -94,6 +131,8 @@ defmodule Mariner.Config do
   def from_env(env) when is_map(env) do
     %__MODULE__{
       url: trimmed(env["MARINER_RENDER_URL"]),
+      socket: trimmed(env["MARINER_RENDER_SOCKET"]),
+      socket_buffer: socket_buffer(env["MARINER_RENDER_SOCKET_BUFFER"]),
       secret: trimmed(env["MARINER_RENDER_SECRET"]),
       timeout: seconds(env["MARINER_RENDER_TIMEOUT"]),
       base: trimmed(env["MARINER_BASE"]),
@@ -111,7 +150,8 @@ defmodule Mariner.Config do
     end)
   end
 
-  defp normalized(key, value) when key in [:url, :secret, :base], do: trimmed(value)
+  defp normalized(key, value) when key in [:url, :socket, :secret, :base], do: trimmed(value)
+  defp normalized(:socket_buffer, value), do: socket_buffer(value, :config)
   defp normalized(:timeout, value) when is_number(value) and value > 0, do: value
   defp normalized(:timeout, value), do: seconds(to_string(value))
   defp normalized(:stream, value), do: stream_mode(value)
@@ -149,6 +189,59 @@ defmodule Mariner.Config do
       text when text in ~w(any-order stream 1 true on yes) -> :any_order
       _ -> :buffered
     end
+  end
+
+  @doc """
+  `MARINER_RENDER_SOCKET_BUFFER` (`socket_buffer:`) as a `socket_buffer`: empty (or nil) is nil, the default; `0`, `off`,
+  `none`, `false` or `no` (any case; the atoms too) `:off`; a whole number of bytes, or a number with `k` or `m` (binary:
+  `128k` is 131072; `kb`, `kib`, `mb`, `mib` too), at least 1024, that size. Anything else: one warning (the first in the
+  VM), then nil.
+  """
+  def socket_buffer(value), do: socket_buffer(value, :env)
+
+  # `from` names the setting in the warning: the environment's variable, or the application's (or plug's) option
+  defp socket_buffer(nil, _from), do: nil
+  defp socket_buffer(size, _from) when is_integer(size) and size in @socket_buffer_sizes, do: size
+
+  defp socket_buffer(value, from) do
+    text = value |> trimmed() |> String.downcase()
+
+    cond do
+      text == "" -> nil
+      text in ~w(0 off none false no) -> :off
+      size = buffer_size(text) -> size
+      true -> not_a_buffer_size(value, from)
+    end
+  end
+
+  # A number (a fraction only with a unit), then `k` or `m` with `b`, `ib` or alone: the size in bytes, if it is one
+  defp buffer_size(text) do
+    size =
+      case Regex.run(~r/^(\d+(?:\.\d+)?)\s*(?:([km])(?:i?b)?)?$/, text) do
+        [_, number] -> if String.contains?(number, "."), do: nil, else: String.to_integer(number)
+        [_, number, unit] -> floor(elem(Float.parse(number), 0) * if(unit == "k", do: 1024, else: 1024 * 1024))
+        nil -> nil
+      end
+
+    if size in @socket_buffer_sizes, do: size
+  end
+
+  defp not_a_buffer_size(value, from) do
+    unless :persistent_term.get(@socket_buffer_warned, false) do
+      :persistent_term.put(@socket_buffer_warned, true)
+
+      setting =
+        if from == :env,
+          do: "MARINER_RENDER_SOCKET_BUFFER=#{trimmed(value)}",
+          else: "socket_buffer: #{inspect(value)} (MARINER_RENDER_SOCKET_BUFFER)"
+
+      Logger.warning(
+        "Mariner: #{setting} is not a size (bytes, or a number with k or m, at least 1024) or off: " <>
+          "the socket's buffers are raised to the default, 128 KiB, where the system's are smaller"
+      )
+    end
+
+    nil
   end
 
   @doc """

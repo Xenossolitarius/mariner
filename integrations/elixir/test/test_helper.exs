@@ -1,5 +1,6 @@
-# The fake page endpoint (integrations/fixtures/page-endpoint.mjs), started once for the run with the secret; it exits
-# when its stdin closes (this VM went away). Without Node the tests tagged :fixture are skipped.
+# The fake page endpoint (integrations/fixtures/page-endpoint.mjs), started once for the run with the secret, and a
+# second time on a Unix domain socket (socket_test.exs); each exits when its stdin closes (this VM went away), the socket
+# file removed. Without Node the tests tagged :fixture are skipped.
 defmodule Mariner.Fixture do
   @secret "fixture-secret"
   @script Path.expand("../../fixtures/page-endpoint.mjs", __DIR__)
@@ -18,23 +19,56 @@ defmodule Mariner.Fixture do
   end
 
   def start do
+    :persistent_term.put({__MODULE__, :url}, started([]))
+    socket = socket_path("")
+    :persistent_term.put({__MODULE__, :socket}, socket)
+    :persistent_term.put({__MODULE__, :socket_url}, started(["--socket", socket]))
+  end
+
+  # The fake started with the secret and `options`: the render URL of its ready line
+  defp started(options) do
     port =
       Port.open({:spawn_executable, node_path()}, [
         :binary,
         :use_stdio,
         line: 4096,
-        args: [@script, "--secret", @secret]
+        args: [@script, "--secret", @secret] ++ options
       ])
 
     receive do
-      {^port, {:data, {:eol, "ready " <> url}}} -> :persistent_term.put({__MODULE__, :url}, String.trim(url))
+      {^port, {:data, {:eol, "ready " <> url}}} -> String.trim(url)
     after
       10_000 -> raise "the fake page endpoint did not start"
     end
   end
 
+  # A socket path of this run in the system's temp dir: short, a Unix domain socket's path is at most 103 bytes on
+  # macOS (107 on Linux)
+  defp socket_path(suffix) do
+    path = Path.join(System.tmp_dir!(), "mariner-ex-#{System.pid()}#{suffix}.sock")
+    if byte_size(path) > 103, do: raise("the socket path #{path} is longer than 103 bytes: set a shorter TMPDIR")
+    path
+  end
+
   @doc "The fake's render URL (its page endpoint is the sibling …/_mariner/page)"
   def render_url, do: :persistent_term.get({__MODULE__, :url})
+
+  @doc "The Unix domain socket the second fake listens on"
+  def socket, do: :persistent_term.get({__MODULE__, :socket})
+
+  @doc "The second fake's render URL, `http://localhost/mariner/_mariner/render` (it listens on `socket/0`)"
+  def socket_url, do: :persistent_term.get({__MODULE__, :socket_url})
+
+  @doc """
+  A socket file nothing listens on (a server that went away): its path, removed by the caller. A call to it is refused.
+  """
+  def refusing_socket do
+    path = socket_path("-refused")
+    File.rm(path)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, path}])
+    :gen_tcp.close(listener)
+    path
+  end
 
   @doc "What the fake read from the call, from the echo script it put in the page's head"
   def echo_of(html) do
@@ -155,6 +189,9 @@ defmodule Mariner.Fixture do
     end
   end
 
+  @doc "The environment's `MARINER_RENDER_SOCKET` (nil when unset), kept aside for the integration test"
+  def env_socket, do: :persistent_term.get({__MODULE__, :env_socket})
+
   @doc "The warnings a function logged, and its result"
   def warnings(fun) do
     {result, log} = ExUnit.CaptureLog.with_log([level: :warning], fun)
@@ -163,6 +200,11 @@ defmodule Mariner.Fixture do
 end
 
 Application.put_env(:phoenix, :json_library, JSON)
+
+# MARINER_RENDER_SOCKET is the integration test's: kept aside while the other tests run (theirs read the environment
+# through Config.load, their calls going to the fakes' URLs), integration_test.exs putting it back for its own
+:persistent_term.put({Mariner.Fixture, :env_socket}, System.get_env("MARINER_RENDER_SOCKET"))
+System.delete_env("MARINER_RENDER_SOCKET")
 
 if Mariner.Fixture.node_path() do
   Mariner.Fixture.start()

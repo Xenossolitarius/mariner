@@ -1,6 +1,7 @@
 //! Against a real page endpoint (sail dev, sail serve --render): skipped unless MARINER_RENDER_URL is set.
 //! MARINER_TEST_APP names an ssr app it serves (default tides, the playground's). The pipe in each mode (the page
-//! rendered whole, in order and in any order), then the JSON form (buffered only).
+//! rendered whole, in order and in any order), then the JSON form (buffered only). With MARINER_RENDER_SOCKET every
+//! call goes over that Unix domain socket (`sail serve --render --socket`; `Config::from_env` reads it).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +27,9 @@ async fn the_page_endpoint_renders_an_island() {
         (PageForm::Pipe, StreamMode::AnyOrder),
         (PageForm::Json, StreamMode::Buffered),
     ];
+    if let Some(socket) = Config::from_env().socket {
+        eprintln!("over the socket {}", socket.display());
+    }
     for (form, stream) in calls {
         let mut config = Config { stream, form, ..Config::from_env() };
         if std::env::var("MARINER_RENDER_TIMEOUT").unwrap_or_default().trim().is_empty() {

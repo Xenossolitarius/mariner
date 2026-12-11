@@ -1,4 +1,7 @@
+import fs from 'node:fs'
 import type http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -417,6 +420,46 @@ describe('over HTTP (url, MARINER_RENDER_URL)', () => {
   it('refuses dist and url together', () => {
     expect(() => createMariner({ dist: 'dist', url: endpoint.url })).toThrow(/dist and url are both given/)
     expect(() => createMariner({ url: 'mariner:3000' })).toThrow(/url is the http\(s\) URL/)
+  })
+})
+
+describe('over a Unix domain socket (socket, MARINER_RENDER_SOCKET)', () => {
+  it('calls the endpoint on the socket in Node’s runtime; the edge runtime calls the URL with one warning', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnx-'))
+    const socket = path.join(dir, 'r.sock')
+    const onSocket = await startEndpointDouble({ secret: 's3cret', socket })
+    const overTcp = await startEndpointDouble({ secret: 's3cret' })
+    try {
+      // The option, then the environment
+      const { MarinerIsland } = createMariner({ url: onSocket.url, secret: 's3cret', socket })
+      expect(markup(await MarinerIsland({ name: 'shop', props: { a: 1 } }))).toContain('<p>shop {"a":1}</p>')
+      vi.stubEnv('MARINER_RENDER_URL', 'https://mariner.test/mfe/_mariner/render')
+      vi.stubEnv('MARINER_RENDER_SECRET', 's3cret')
+      vi.stubEnv('MARINER_RENDER_SOCKET', socket)
+      current = new Headers({ host: 'shop.test', 'mariner-url': 'https://shop.test/two' })
+      expect(markup(await createMariner().MarinerIsland({ name: 'cart' }))).toContain('<p>cart {}</p>')
+      expect(onSocket.calls.map((call) => [call.body.islands[0]!.app, call.headers.host])).toEqual([
+        ['shop', 'mariner.test'],
+        ['cart', 'mariner.test'],
+      ])
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const edge = await import('./edge')
+      const onEdge = edge.createMariner({ url: overTcp.url, secret: 's3cret' })
+      for (const page of ['/three', '/four']) {
+        current = new Headers({ host: 'shop.test', 'mariner-url': `https://shop.test${page}` })
+        expect(markup(await onEdge.MarinerIsland({ name: 'shop' }))).toContain('<p>shop {}</p>')
+      }
+      expect(overTcp.calls).toHaveLength(2)
+      expect(onSocket.calls).toHaveLength(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0]![0]).toMatch(/next: MARINER_RENDER_SOCKET \(socket\) needs Node's runtime/)
+    } finally {
+      vi.unstubAllEnvs()
+      await onSocket.close()
+      await overTcp.close()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

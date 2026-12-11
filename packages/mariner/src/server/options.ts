@@ -6,6 +6,7 @@ import type { BuildEventListener } from './build/events'
 import type { DevEventListener } from './dev/events'
 import type { GenerateEventListener } from './generate-types/events'
 import type { MarinerProxyOptions } from './proxy/options'
+import type { ServeSocket } from './serve/socket'
 
 /** The apps a server command runs */
 export type AppSelection = {
@@ -58,6 +59,12 @@ export type DevServerOptions = ServerOptions & {
    * CSS links marked dev). Needs a `rootBase`
    */
   proxy?: string | MarinerProxyOptions
+  /**
+   * `sail dev --socket <path>`: the render and page endpoints on a Unix domain socket too, for a backend on this host
+   * (any other path there a 404: the browser's modules and the preview pages stay on the port). The caller claimed the
+   * path (`serve/socket.ts` `claimSocket`); the file goes when the server closes
+   */
+  socket?: ServeSocket
   /**
    * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
    * requests, cargo runs, cross-app reloads, shared dependency builds and type generations, each with its

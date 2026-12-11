@@ -33,17 +33,19 @@ defmodule Mariner.PipedAnswer do
   arrives (`read/1`).
 
   The call runs in a process of its own, linked to the caller: Finch's `stream_while/5` on the package's pool
-  (`Mariner.Finch`), each piece of the answer a message to the caller as Mint reads it from the socket, so a part goes
-  on the moment it came (the bytes that came with the headers too). Read to its end, its connection goes back to the
-  pool; `close/1` ends one left unread (the process stopped, its connection closed).
+  (`Mariner.Finch`; `Mariner.SocketFinch` for a request to a Unix domain socket), each piece of the answer a message to
+  the caller as Mint reads it from the socket, so a part goes on the moment it came (the bytes that came with the
+  headers too). Read to its end, its connection goes back to the pool; `close/1` ends one left unread (the process
+  stopped, its connection closed).
   """
 
   defstruct headers: [], length: nil, call: nil, first: nil
 
   @type t :: %__MODULE__{headers: [{String.t(), String.t()}], length: non_neg_integer() | nil}
 
-  # The package's Finch pool (Mariner.Application)
+  # The package's Finch pools (Mariner.Application): a TCP origin's, a Unix domain socket's (no `inet6`)
   @finch Mariner.Finch
+  @socket_finch Mariner.SocketFinch
 
   @doc """
   The answer's next part as it arrives: `{:ok, part, answer}`, `{:done, answer}` at its end, or
@@ -132,7 +134,7 @@ defmodule Mariner.PipedAnswer do
 
       result =
         try do
-          Finch.stream_while(request, @finch, nil, forward, receive_timeout: :infinity, pool_timeout: :infinity)
+          Finch.stream_while(request, finch(request), nil, forward, receive_timeout: :infinity, pool_timeout: :infinity)
         catch
           kind, reason -> {:error, Exception.normalize(kind, reason, __STACKTRACE__), nil}
         end
@@ -143,6 +145,9 @@ defmodule Mariner.PipedAnswer do
       end
     end)
   end
+
+  defp finch(%Finch.Request{unix_socket: nil}), do: @finch
+  defp finch(%Finch.Request{}), do: @socket_finch
 
   defp gone?(watched) do
     receive do
@@ -338,7 +343,7 @@ defmodule Mariner.PageClient do
   def pipe(%Config{} = config, %PageCall{} = call) do
     with {:ok, url} <- url(config) do
       deadline = deadline(config)
-      request = Finch.build(:post, url, headers(config, call), call.page)
+      request = request(config, url, headers(config, call), call.page)
 
       with {:ok, status, answer} <- opened(request, deadline, config.timeout) do
         type = (Mariner.Pages.header(answer.headers, "content-type") || "") |> String.trim() |> String.downcase()
@@ -377,7 +382,7 @@ defmodule Mariner.PageClient do
     with {:ok, url} <- url(config) do
       deadline = deadline(config)
       headers = [{"accept", "application/json"}, {"content-type", "application/json"}] ++ authorization(config)
-      request = Finch.build(:post, url, headers, JSON.encode!(payload))
+      request = request(config, url, headers, JSON.encode!(payload))
 
       with {:ok, status, answer} <- opened(request, deadline, config.timeout),
            {:ok, body} <- whole(answer, deadline, config.timeout) do
@@ -386,6 +391,26 @@ defmodule Mariner.PageClient do
           else: {:error, "the page endpoint answered #{status}#{error_of(body)}"}
       end
     end
+  end
+
+  # The call's request: to the URL's host and port, or with a socket (`MARINER_RENDER_SOCKET`) to that Unix domain
+  # socket (Finch's `unix_socket`, a pool per path: `Mariner.SocketFinch`). The socket carries plain HTTP, an `https`
+  # URL's too; the `Host` header is the URL's, as Mint writes it for TCP (the port only when not the scheme's default),
+  # since Mint's own would be Finch's placeholder `localhost:0`. No proxy applies: neither Finch nor Mint reads one
+  # from the environment.
+  defp request(%Config{socket: ""}, url, headers, body), do: Finch.build(:post, url, headers, body)
+
+  defp request(%Config{socket: socket}, url, headers, body) do
+    uri = URI.parse(url)
+
+    Finch.build(:post, URI.to_string(%{uri | scheme: "http"}), [{"Host", host_header(uri)} | headers], body,
+      unix_socket: socket
+    )
+  end
+
+  defp host_header(%URI{scheme: scheme, host: host, port: port}) do
+    host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+    if port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
   end
 
   defp deadline(config), do: System.monotonic_time(:millisecond) + max(round(config.timeout * 1000), 1)

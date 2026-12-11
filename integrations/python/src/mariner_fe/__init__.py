@@ -10,6 +10,7 @@ from .asgi import MarinerASGIMiddleware
 from .client import PageAnswer, PageCall, PageClient, PageEndpointError, PipedAnswer
 from .config import (
     DEFAULT_FORWARD_HEADERS,
+    DEFAULT_SOCKET_BUFFER,
     DEFAULT_TIMEOUT,
     FORM_JSON,
     FORM_PIPE,
@@ -24,6 +25,7 @@ from .wsgi import MarinerWSGIMiddleware
 
 __all__ = [
     "DEFAULT_FORWARD_HEADERS",
+    "DEFAULT_SOCKET_BUFFER",
     "DEFAULT_TIMEOUT",
     "FORM_JSON",
     "FORM_PIPE",

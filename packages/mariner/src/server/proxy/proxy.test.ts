@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contentTag } from '../utils/sha256'
 import { renderScope } from '../render/scope'
@@ -5,6 +9,7 @@ import { type BundledFile, bundledFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import type { RenderIslandsInput } from '../render/call'
 import type { RenderService } from '../render/service'
+import { nodeSocketFetch } from '../serve/node-fetch'
 import { proxySettings } from './options'
 import { createProxy, strictestCache } from './proxy'
 
@@ -840,11 +845,87 @@ describe('the proxy: its options', () => {
     expect(() => createHandler({ files, rootBase: 'm', proxy: 'http://a.test' }, parts)).toThrow('needs serverModules')
   })
 
+  it('takes a site on a Unix socket as unix:{path}: not with fetch, not without a client toward it', () => {
+    expect(proxySettings('unix:/run/site.sock')).toMatchObject({
+      origin: 'unix:/run/site.sock',
+      socket: '/run/site.sock',
+    })
+    expect(proxySettings({ origin: 'unix: rel/site.sock ' })).toMatchObject({ origin: 'unix:rel/site.sock' })
+    expect(proxySettings('http://a.test')).not.toHaveProperty('socket')
+    expect(() => proxySettings('unix:')).toThrow("proxy.origin: unix: and the site's socket")
+    expect(() => proxySettings({ origin: 'unix:/run/site.sock', fetch: async () => new Response() })).toThrow(
+      'proxy.fetch: not with a unix: origin',
+    )
+    // fetch would ask the visitor's host over the network
+    expect(() =>
+      createProxy({
+        settings: proxySettings('unix:/run/site.sock'),
+        service: async () => ({}) as RenderService,
+        overrides: false,
+      }),
+    ).toThrow("unix:/run/site.sock needs Node's client")
+  })
+
   it('takes the stricter Cache-Control', () => {
     expect(strictestCache(null, 'no-cache')).toBe('no-cache')
     expect(strictestCache('public, max-age=60', 'no-cache')).toBe('no-cache')
     expect(strictestCache('private, max-age=60', 'no-store')).toBe('no-store, private')
     expect(strictestCache('no-store', 'no-cache')).toBe('no-store')
     expect(strictestCache('private, no-cache', 'no-cache')).toBe('private, no-cache')
+  })
+})
+
+describe('the proxy: a site on a Unix socket (unix:{path})', () => {
+  it("asks the socket with the visitor's Host and X-Forwarded-*, renders its pages; 502 while nothing answers there", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mps-'))
+    const socketPath = path.join(dir, 'site.sock')
+    const seen: http.IncomingHttpHeaders[] = []
+    const site = http.createServer((req, res) => {
+      seen.push(req.headers)
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(PAGE)
+    })
+    const handler = createHandler(
+      {
+        files: bundledFiles(table(DIST)),
+        cargo: async () => ({ cargo: () => ({ from: 'run' }) }),
+        serverModules: async (file) => navigatorOf(file.split('/')[0]!),
+        rootBase: 'mfe',
+        releaseTtl: 0,
+        proxy: `unix:${socketPath}`,
+      },
+      {
+        render: () => import('../render/handler-part'),
+        proxy: () => import('./handler-part'),
+        originFetch: async (socket) => (socket === undefined ? undefined : nodeSocketFetch(socket)),
+      },
+    )
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect((await handler(new Request('https://shop.example/catalog'))).status).toBe(502)
+      expect(String(error.mock.calls[0]![0])).toContain(`unix:${socketPath} did not answer`)
+
+      await new Promise<void>((resolve) => site.listen(socketPath, resolve))
+      const response = await handler(
+        new Request('https://shop.example/catalog?x=1', { headers: { 'X-Forwarded-For': '10.0.0.1' } }),
+        { address: '10.0.0.2' },
+      )
+      const text = await response.text()
+      expect(response.status).toBe(200)
+      expect(text).toContain('<p class="shop">Bob cargo={"from":"run"} base=- #one</p>')
+      // The visitor's host (the socket speaks plain HTTP: the visitor's scheme as X-Forwarded-Proto only)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({
+        host: 'shop.example',
+        'x-forwarded-host': 'shop.example',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-for': '10.0.0.1, 10.0.0.2',
+        'mariner-proxy': '1',
+      })
+    } finally {
+      site.closeAllConnections()
+      await new Promise((resolve) => site.close(resolve))
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

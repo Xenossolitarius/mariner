@@ -43,6 +43,17 @@ export type MarinerNuxtOptions = {
    */
   forwardHeaders?: string[]
   /**
+   * Over HTTP: a Unix domain socket every call connects to (`sail serve --render --socket`, Mariner on the same host),
+   * `url` naming the path and the `Host`. Default: `MARINER_RENDER_SOCKET` in the server's environment at run time. Node
+   * presets only (an edge preset calls `url`, with one warning)
+   */
+  socket?: string
+  /**
+   * Over HTTP with `socket`: the size each connection's buffers are raised to where the system's are lower (bytes;
+   * `false`: the system's). Default: `MARINER_RENDER_SOCKET_BUFFER` at run time, else 128 KiB (node:ffi, Node 26)
+   */
+  socketBuffer?: number | false
+  /**
    * `sail build --rootBase`: the dir is `{dist}/{rootBase}`, its URLs under `/{rootBase}/` (over HTTP, default: the one
    * `url` names)
    */
@@ -242,6 +253,8 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
     ...(options.url !== undefined && { url: options.url }),
     ...(options.secret !== undefined && { secret: options.secret }),
     ...(options.forwardHeaders !== undefined && { forwardHeaders: options.forwardHeaders }),
+    ...(options.socket !== undefined && { socket: options.socket }),
+    ...(options.socketBuffer !== undefined && { socketBuffer: options.socketBuffer }),
     ...(rootBase !== undefined && { rootBase }),
     ...(origin && { origin }),
     ...(options.base !== undefined && { base: options.base }),

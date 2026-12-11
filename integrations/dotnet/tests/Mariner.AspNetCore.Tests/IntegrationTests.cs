@@ -14,8 +14,9 @@ public sealed class IntegrationTheoryAttribute : TheoryAttribute
 
 /// <summary>
 /// <c>MARINER_TEST_APP</c> names an <c>ssr</c> app the endpoint serves (default <c>tides</c>, the playground's); the
-/// timeout is 5 s unless <c>MARINER_RENDER_TIMEOUT</c> is set (<c>sail dev</c>'s first render compiles the app). The
-/// pipe in each mode: the page rendered whole, in order and in any order; the JSON form, rendered whole.
+/// timeout is 5 s unless <c>MARINER_RENDER_TIMEOUT</c> is set (<c>sail dev</c>'s first render compiles the app); with
+/// <c>MARINER_RENDER_SOCKET</c> the calls go over that socket (<c>sail serve --render --socket</c>). The pipe in each
+/// mode: the page rendered whole, in order and in any order; the JSON form, rendered whole.
 /// </summary>
 public class IntegrationTests
 {

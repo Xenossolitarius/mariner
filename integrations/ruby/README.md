@@ -58,23 +58,40 @@ request bodies; the pipe costs less and streams.
 
 ## Configuration
 
-| Environment              | `config.mariner.` | Default                                                      |
-| ------------------------ | ----------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                      |
-| `MARINER_STREAM`         | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed      |
-| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: the JSON form, buffered only                 |
-| `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                      |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `forward_cookies` | nil: every cookie of the `Cookie` header                     |
+| Environment                    | `config.mariner.` | Default                                                      |
+| ------------------------------ | ----------------- | ------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser     |
+| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                    |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds                                                |
+| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port                         |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | `128k`; `off`: the system's                                  |
+| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                      |
+| `MARINER_STREAM`               | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed      |
+| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: the JSON form, buffered only                 |
+| `MARINER_PROXY`                | `proxy`           | off: Mariner in front for every request                      |
+|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
+|                                | `forward_cookies` | nil: every cookie of the `Cookie` header                     |
 
 `config.mariner.*` wins over the environment. The timeout is the deadline for the answer's first byte (the JSON form:
 for the whole answer).
 `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`. Outside Rails,
 `use Mariner::Middleware, Mariner::Config.from_env(forward_cookies: %w[mariner_seed mariner_release])`.
+
+`MARINER_RENDER_SOCKET` is the path of a Unix domain socket Mariner listens on (`sail serve --render --socket <path>`,
+Mariner and the app on one host or in one pod): every call, in either form and every stream mode, connects there
+instead of the URL's host and port, on kept connections of its own. The URL still gives the path and the `Host` header
+(`MARINER_RENDER_URL=http://localhost/mariner/_mariner/render`); the socket carries plain HTTP, also for an `https`
+URL, and no proxy of the environment (`http_proxy` and the others) applies to it. A socket that is missing or refuses
+is a failed call, as a closed port is.
+
+`MARINER_RENDER_SOCKET_BUFFER` is the size each new connection to the socket raises its receive and send buffers to
+before it connects, where the system's are smaller: `128k` (131072 bytes) by default; a number of bytes, or one with `k`
+or `m` (`256k`, `1m`; `kb`, `kib`, `mb`, `mib` too), at least 1024; `off` (`0`, `none`, `false`, `no`) the system's
+as they are. macOS gives a Unix socket 8 KiB buffers (TCP gets 128 KiB), so a large page crosses it in many small reads;
+Linux's larger ones (about 208 KiB) are never lowered. Any other value is one warning and the default; a buffer that
+cannot be raised is one warning per process, never a failed call. Kept connections keep their buffers; TCP connections
+are never touched.
 
 ## Tests
 
@@ -85,4 +102,5 @@ bundle exec rake test
 
 The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node), the JSON form's beside the pipe's.
 `test/integration_test.rb` runs against a real endpoint, the pipe in each stream mode and the JSON form, when
-`MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).
+`MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`), over `MARINER_RENDER_SOCKET` when that is set too.
+The socket tests start a second fake on a socket in `Dir.tmpdir`.

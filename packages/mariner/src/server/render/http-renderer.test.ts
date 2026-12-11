@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { EnvHttpProxyAgent, fetch as undiciFetch, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RenderIslandsInput } from './call'
 import { type EndpointDouble, startEndpointDouble } from './endpoint-double'
@@ -9,6 +13,7 @@ import {
   NoRenderUrl,
   rootBaseOfUrl,
 } from './http-renderer'
+import { socketFetch } from './socket-fetch'
 
 let endpoint: EndpointDouble
 beforeAll(async () => {
@@ -176,5 +181,157 @@ describe('createHttpRenderer', () => {
     )
     await renderer.renderIslands(input([{ app: 'shop' }]))
     expect(send).toHaveBeenCalledWith(endpoint.url, expect.objectContaining({ method: 'POST' }))
+  })
+})
+
+describe('over a Unix domain socket (socket, MARINER_RENDER_SOCKET)', () => {
+  let dir: string
+  let sock: string
+  let onSocket: EndpointDouble
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mhr-'))
+    sock = path.join(dir, 'r.sock')
+    onSocket = await startEndpointDouble({ secret: 's3cret', socket: sock })
+  })
+  afterAll(async () => {
+    await onSocket.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  afterEach(() => {
+    onSocket.calls.length = 0
+  })
+
+  it('takes the socket from the environment, the option over it', () => {
+    expect(httpRenderSettings({}, 'next', { MARINER_RENDER_SOCKET: ' /run/m.sock ' }).socket).toBe('/run/m.sock')
+    expect(httpRenderSettings({ socket: '/run/o.sock' }, 'next', { MARINER_RENDER_SOCKET: '/run/m.sock' }).socket).toBe(
+      '/run/o.sock',
+    )
+    expect(httpRenderSettings({}, 'next', { MARINER_RENDER_SOCKET: '  ' })).not.toHaveProperty('socket')
+  })
+
+  it('takes the socket’s buffer size from the option, else the environment, else 128 KiB', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const at = (options: Parameters<typeof httpRenderSettings>[0], env: Record<string, string> = {}) =>
+      httpRenderSettings({ socket: '/run/m.sock', ...options }, 'next', env).socketBuffer
+    expect(at({})).toBe(131072)
+    expect(at({}, { MARINER_RENDER_SOCKET_BUFFER: ' 256k ' })).toBe(262144)
+    expect(at({}, { MARINER_RENDER_SOCKET_BUFFER: 'off' })).toBe(false)
+    expect(at({ socketBuffer: 65536 }, { MARINER_RENDER_SOCKET_BUFFER: 'off' })).toBe(65536)
+    expect(at({ socketBuffer: false }, { MARINER_RENDER_SOCKET_BUFFER: '1m' })).toBe(false)
+    expect(warn).not.toHaveBeenCalled()
+    // A value that is no size: the default, with a warning naming it
+    expect(at({}, { MARINER_RENDER_SOCKET_BUFFER: 'lots' })).toBe(131072)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatch(/next: MARINER_RENDER_SOCKET_BUFFER="lots" is no size/)
+    // The option is the code's own: a wrong one throws
+    expect(() => at({ socketBuffer: 512 })).toThrow(TypeError)
+    expect(() => at({ socketBuffer: 1500.5 })).toThrow(/socketBuffer is a whole number of bytes from 1024/)
+    // No socket: no size
+    expect(httpRenderSettings({}, 'next', { MARINER_RENDER_SOCKET_BUFFER: '1m' })).not.toHaveProperty('socketBuffer')
+  })
+
+  it('calls the endpoint on the socket, the URL’s host as Host, https as http, the connection kept', async () => {
+    const settings = httpRenderSettings(
+      { url: 'https://mariner.test/mfe/_mariner/render', secret: 's3cret', socket: sock },
+      'next',
+      {},
+    )
+    const renderer = createHttpRenderer(settings, 'next', socketFetch)
+    const first = await renderer.renderIslands(input([{ app: 'shop', id: 'a' }]))
+    expect(first.islands[0]!.html).toBe('<p>shop {}</p>')
+    await renderer.renderIslands(input([{ app: 'cart', id: 'b' }]))
+    expect(onSocket.calls.map((call) => call.headers.host)).toEqual(['mariner.test', 'mariner.test'])
+    expect(onSocket.calls[0]!.headers.authorization).toBe('Bearer s3cret')
+    // The socket's agent keeps its connections (a call right after another may open a second one, as fetch's pool
+    // does over TCP), and another renderer of the process on the same socket shares them
+    const opened = onSocket.connections()
+    expect(opened).toBeLessThanOrEqual(2)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const again = createHttpRenderer(settings, 'next', socketFetch)
+    await again.renderIslands(input([{ app: 'shop' }]))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await again.renderIslands(input([{ app: 'cart' }]))
+    expect(onSocket.connections()).toBe(opened)
+  })
+
+  it('applies no proxy of the environment to a socket’s calls', async () => {
+    const before = getGlobalDispatcher()
+    // What NODE_USE_ENV_PROXY installs, toward a proxy that is not there
+    setGlobalDispatcher(new EnvHttpProxyAgent({ httpProxy: 'http://127.0.0.1:9', httpsProxy: 'http://127.0.0.1:9' }))
+    try {
+      // A call over TCP goes through it, and fails
+      await expect(undiciFetch(endpoint.url, { method: 'POST', body: '{}' })).rejects.toThrow()
+      const renderer = createHttpRenderer(
+        httpRenderSettings({ url: 'http://mariner.test/mfe/_mariner/render', secret: 's3cret', socket: sock }, 'n', {}),
+        'n',
+        socketFetch,
+      )
+      expect((await renderer.renderIslands(input([{ app: 'shop' }]))).islands[0]!.html).toBe('<p>shop {}</p>')
+    } finally {
+      setGlobalDispatcher(before)
+    }
+  })
+
+  it('names the socket when nothing answers on it', async () => {
+    const renderer = createHttpRenderer(
+      httpRenderSettings(
+        { url: 'http://mariner.test/mfe/_mariner/render', socket: path.join(dir, 'none.sock') },
+        'next',
+        {},
+      ),
+      'next',
+      socketFetch,
+    )
+    await expect(renderer.renderIslands(input([{ app: 'shop' }]))).rejects.toThrow(
+      /could not be reached: .* \(http:\/\/mariner\.test\/mfe\/_mariner\/render over .*none\.sock\)/,
+    )
+  })
+
+  it('without a way to call a socket (an edge runtime) calls the URL, warning once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const renderer = createHttpRenderer(
+      httpRenderSettings({ url: endpoint.url, secret: 's3cret' }, 'next', { MARINER_RENDER_SOCKET: sock }),
+      'next',
+    )
+    await renderer.renderIslands(input([{ app: 'shop' }]))
+    await renderer.renderIslands(input([{ app: 'cart' }]))
+    expect(endpoint.calls).toHaveLength(2)
+    expect(onSocket.calls).toHaveLength(0)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatch(/next: MARINER_RENDER_SOCKET \(socket\) needs Node's runtime/)
+  })
+
+  it('leaves the calls to a fetch it is given, the socket not used', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const send = vi.fn((url: string, init: RequestInit) => fetch(url, init))
+    const renderer = createHttpRenderer(
+      httpRenderSettings({ url: endpoint.url, secret: 's3cret', socket: sock, fetch: send }, 'next', {}),
+      'next',
+      socketFetch,
+    )
+    await renderer.renderIslands(input([{ app: 'shop' }]))
+    expect(send).toHaveBeenCalledWith(endpoint.url, expect.objectContaining({ method: 'POST' }))
+    expect(onSocket.calls).toHaveLength(0)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('calls the endpoint with the buffers raised, or the system’s', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const socketBuffer of [262144, false] as const) {
+      const renderer = createHttpRenderer(
+        httpRenderSettings(
+          { url: 'http://mariner.test/mfe/_mariner/render', secret: 's3cret', socket: sock, socketBuffer },
+          'next',
+          {},
+        ),
+        'next',
+        socketFetch,
+      )
+      expect((await renderer.renderIslands(input([{ app: 'shop' }]))).islands[0]!.html).toBe('<p>shop {}</p>')
+    }
+    // Where node:ffi cannot raise them (Node 22, 24), one warning in the process says so
+    const ffi = process.getBuiltinModule('node:ffi') !== undefined
+    if (ffi) expect(warn).not.toHaveBeenCalled()
+    else expect(warn.mock.calls.length).toBeLessThanOrEqual(1)
   })
 })

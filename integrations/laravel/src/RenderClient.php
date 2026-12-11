@@ -158,6 +158,39 @@ final class RenderClient
     }
 
     /**
+     * The Unix domain socket the calls connect to in place of the URL's host and port (`mariner.socket`,
+     * `MARINER_RENDER_SOCKET`; `sail serve --render --socket <path>`); `''` for none: TCP, at the URL
+     */
+    public function socket(): string
+    {
+        return trim((string) ($this->config->get('mariner.socket') ?? ''));
+    }
+
+    /**
+     * Where the calls go, for the log: the URL (the render endpoint's, or with `$page` the page endpoint's) and the
+     * socket when one is set
+     *
+     * @return array{url: string, socket?: string}
+     */
+    public function target(bool $page = false): array
+    {
+        $socket = $this->socket();
+
+        return ['url' => $page ? $this->pageUrl() : $this->url()] + ($socket === '' ? [] : ['socket' => $socket]);
+    }
+
+    /**
+     * The URL a call is sent to: the configured one, but plain `http` over a socket (Mariner's socket has no TLS: an
+     * `https` URL there keeps its host and path)
+     */
+    private function callUrl(string $url): string
+    {
+        return $this->socket() !== '' && str_starts_with(strtolower($url), 'https://')
+            ? 'http://' . substr($url, strlen('https://'))
+            : $url;
+    }
+
+    /**
      * The form the middleware uses (`mariner.form`, `MARINER_PAGE_FORM`): `FORM_PIPE` (`pipe`) or `FORM_RENDER`
      * (`render`, the default); another value is `render`, with one warning in the process
      */
@@ -249,7 +282,7 @@ final class RenderClient
             // No `Expect: 100-Continue` round trip for a page past 1 MB
             'expect' => false,
         ];
-        $curl = $this->connectionOptions();
+        $curl = $this->curlOptions();
         if ($curl !== []) {
             $options['curl'] = $curl;
         }
@@ -266,7 +299,7 @@ final class RenderClient
             if ($secret !== '') {
                 $pending = $pending->withToken($secret);
             }
-            $promise = $pending->async()->post($url);
+            $promise = $pending->async()->post($this->callUrl($url));
             // Laravel 13's lazy promise starts the transfer when built
             if (method_exists($promise, 'buildPromise')) {
                 $promise = $promise->buildPromise();
@@ -318,6 +351,24 @@ final class RenderClient
     }
 
     /**
+     * Every call's curl options: the process's kept connections (connectionOptions) and, with `mariner.socket`, the
+     * Unix domain socket it connects to (`CURLOPT_UNIX_SOCKET_PATH`: no DNS, no TCP, no proxy, which libcurl never
+     * uses for a socket; the kept connections are a socket's own, never a TCP one's)
+     *
+     * @return array<int, mixed>
+     */
+    private function curlOptions(): array
+    {
+        $curl = $this->connectionOptions();
+        $socket = $this->socket();
+        if ($socket !== '') {
+            $curl[CURLOPT_UNIX_SOCKET_PATH] = $socket;
+        }
+
+        return $curl;
+    }
+
+    /**
      * @param list<array{app: string, props?: stdClass, id?: string}> $islands
      * @param string|list<string>|null $context the tokens the page view's earlier calls returned
      * @param string|null $base the page base (null: `mariner.base`; `''`: none)
@@ -337,7 +388,7 @@ final class RenderClient
     ): RenderResult {
         $body = $this->body($islands, $request, $context, $base, $seed, $cargo);
         try {
-            $response = $this->configure(Http::createPendingRequest())->post($this->url(), $body);
+            $response = $this->configure(Http::createPendingRequest())->post($this->callUrl($this->url()), $body);
         } catch (Throwable $error) {
             $response = $error;
         }
@@ -371,7 +422,7 @@ final class RenderClient
         try {
             $responses = Http::pool(function (Pool $pool) use ($bodies): void {
                 foreach ($bodies as $i => $body) {
-                    $this->configure($pool->as("call-{$i}"))->post($this->url(), $body);
+                    $this->configure($pool->as("call-{$i}"))->post($this->callUrl($this->url()), $body);
                 }
             });
         } catch (Throwable $error) {
@@ -448,7 +499,7 @@ final class RenderClient
                         'allow_redirects' => false,
                     ])
                     ->async()
-                    ->post($this->url(), $body);
+                    ->post($this->callUrl($this->url()), $body);
                 // Laravel 13's lazy promise starts the transfer when built: every call's now, before any is waited for
                 if (method_exists($promise, 'buildPromise')) {
                     $promise = $promise->buildPromise();
@@ -701,14 +752,14 @@ final class RenderClient
     }
 
     /**
-     * The call's options: the timeout, the process's kept connections (connectionOptions), what it accepts (JSON, or
-     * the stream), the user agent and the secret
+     * The call's options: the timeout, the process's kept connections and the socket (curlOptions), what it accepts
+     * (JSON, or the stream), the user agent and the secret
      */
     private function configure(PendingRequest $pending, string $accept = 'application/json'): PendingRequest
     {
         $timeout = $this->timeout();
         $options = ['timeout' => $timeout, 'connect_timeout' => $timeout];
-        $curl = $this->connectionOptions();
+        $curl = $this->curlOptions();
         if ($curl !== []) {
             $options['curl'] = $curl;
         }

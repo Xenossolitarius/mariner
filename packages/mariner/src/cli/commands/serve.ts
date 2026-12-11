@@ -10,6 +10,7 @@ import {
   proxyOptions,
   renderOptions,
   rootBaseDefaultOption,
+  socketOptions,
   warmOption,
   workersOption,
   yesOption,
@@ -47,6 +48,15 @@ export type ServeCommandOptions = {
   workers?: number | 'auto'
   /** `--warm <level>`: what the server imports before `/_mariner/ready` says ready (default `modules`) */
   warm?: 'none' | 'modules' | 'render'
+  /**
+   * `--socket <path>`: the server on a Unix domain socket, for callers on this host; alone unless `--port` (or
+   * `SAIL_PORT`) is given too
+   */
+  socket?: string
+  /** `--socket-mode <mode>`: the socket file's mode (default 660), checked when the command runs */
+  socketMode?: string
+  /** `--socket-buffer <size>`: its connections' buffers raised to at least this (default 128k; `off`) */
+  socketBuffer?: string
   yes?: true
 }
 
@@ -77,6 +87,10 @@ proxyOptions(command)
 proxyCacheOption(command)
 workersOption(command)
 warmOption(command)
+socketOptions(
+  command,
+  'Listen on a Unix domain socket at <path>, for a backend on this host; there alone unless --port is given',
+)
 yesOption(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
@@ -90,4 +104,5 @@ addExamples(command, [
   ['sail serve --rootBase mfe --proxy http://localhost:8000', 'in front of the site, its ssr islands rendered here'],
   ['sail serve --render --workers auto', 'one process per core, sharing the port'],
   ['sail serve --render --warm render', '/_mariner/ready says ready once each ssr app rendered once'],
+  ['sail serve --render --socket /run/mariner.sock -p 3000', 'on a Unix socket and on port 3000'],
 ]).action(serve)

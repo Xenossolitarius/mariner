@@ -143,7 +143,7 @@ final class Mariner
             $result = $client->render([$one], $request, $view->context(), $base, $view->seed($request), $view->cargo());
         } catch (RenderFailed $failure) {
             Log::warning("Mariner: the render service failed, the island {$app} renders in the browser: "
-                . $failure->getMessage(), ['url' => $client->url(), 'apps' => [$app]]);
+                . $failure->getMessage(), $client->target() + ['apps' => [$app]]);
 
             return new HtmlString(
                 $view->cargoScripts([$app], $client->nonce()) . IslandTag::write($app, $props, $options),

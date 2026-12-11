@@ -14,10 +14,12 @@ import { cssLink, embeddedCargo } from './page'
 export type EndpointCall = { headers: http.IncomingHttpHeaders; body: RenderIslandsInput }
 
 export type EndpointDouble = {
-  /** The render endpoint's URL */
+  /** The render endpoint's URL (on a socket: `http://mariner.test/…`, the host only the `Host` header) */
   url: string
   /** What each call sent */
   calls: EndpointCall[]
+  /** How many connections it accepted */
+  connections: () => number
   close: () => Promise<void>
 }
 
@@ -28,7 +30,14 @@ export const startEndpointDouble = async ({
   secret,
   rootBase = 'mfe',
   origin = 'https://cdn.test',
-}: { secret?: string; rootBase?: string; origin?: string } = {}): Promise<EndpointDouble> => {
+  socket,
+}: {
+  secret?: string
+  rootBase?: string
+  origin?: string
+  /** A Unix domain socket's path to listen on in place of a port on 127.0.0.1 */
+  socket?: string
+} = {}): Promise<EndpointDouble> => {
   const calls: EndpointCall[] = []
   const path = `/${rootBase}/_mariner/render`
   const server = http.createServer((req, res) => {
@@ -96,11 +105,18 @@ export const startEndpointDouble = async ({
       else answer()
     })
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
+  let connections = 0
+  server.on('connection', () => connections++)
+  if (socket !== undefined) await new Promise<void>((resolve) => server.listen(socket, resolve))
+  else await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url =
+    socket !== undefined
+      ? `http://mariner.test${path}`
+      : `http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`
   return {
-    url: `http://127.0.0.1:${port}${path}`,
+    url,
     calls,
+    connections: () => connections,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections()

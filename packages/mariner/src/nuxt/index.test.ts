@@ -127,7 +127,12 @@ describe('the Nuxt module', () => {
   it('renders over HTTP without dist: the endpoint’s options in the plugin, the root base its URL names', () => {
     const { nuxt, call, template } = fakeNuxt()
     marinerNuxt(
-      { url: 'https://mariner.internal/mfe/_mariner/render', forwardHeaders: ['cookie', 'x-tenant'], timeout: 900 },
+      {
+        url: 'https://mariner.internal/mfe/_mariner/render',
+        forwardHeaders: ['cookie', 'x-tenant'],
+        socket: '/run/mariner/render.sock',
+        timeout: 900,
+      },
       nuxt,
     )
     expect(template('mariner/nitro-plugin.mjs')!.getContents()).toBe(
@@ -136,6 +141,7 @@ describe('the Nuxt module', () => {
         `export default marinerNitroPlugin(${JSON.stringify({
           url: 'https://mariner.internal/mfe/_mariner/render',
           forwardHeaders: ['cookie', 'x-tenant'],
+          socket: '/run/mariner/render.sock',
           rootBase: 'mfe',
           timeout: 900,
         })})`,

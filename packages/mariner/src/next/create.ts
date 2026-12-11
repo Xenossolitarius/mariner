@@ -10,6 +10,7 @@ import {
   httpRenderSettings,
   nodeOnlyRenderer,
   rootBaseOfUrl,
+  type SocketFetch,
 } from '../server/render/http-renderer'
 import { embeddedCargo } from '../server/render/page'
 import {
@@ -53,8 +54,8 @@ export type { IslandView } from './elements'
 export type NextRenderer = Pick<MarinerRenderer, 'renderIslands'>
 
 /**
- * In process: `createMarinerRenderer`'s options (`dist`, …). Over HTTP: `url`, `secret`, `timeout`, `forwardHeaders`
- * (each defaulting to its `MARINER_RENDER_*` variable). Not both: `dist` and `url` together are refused
+ * In process: `createMarinerRenderer`'s options (`dist`, …). Over HTTP: `url`, `secret`, `timeout`, `forwardHeaders`,
+ * `socket`, `socketBuffer` (each defaulting to its `MARINER_RENDER_*` variable). Not both: `dist` and `url` together are refused
  */
 export type MarinerNextOptions = MarinerRendererOptions &
   HttpRenderOptions & {
@@ -160,9 +161,26 @@ export type InProcessRenderer = () => Promise<{
   createMarinerRenderer: (options: MarinerRendererOptions) => MarinerRenderer
 }>
 
-/** `createMariner` with the entry's way of loading the renderer in process (none: the edge runtime's) */
-export const createMarinerWith = (options: MarinerNextOptions, inProcessRenderer?: InProcessRenderer): MarinerNext => {
-  const { renderer: given, base: defaultBase, url, secret, forwardHeaders, fetch: send, ...rendering } = options
+/**
+ * `createMariner` with the entry's way of loading the renderer in process and of calling over a socket (none: the edge
+ * runtime's)
+ */
+export const createMarinerWith = (
+  options: MarinerNextOptions,
+  inProcessRenderer?: InProcessRenderer,
+  socketFetch?: SocketFetch,
+): MarinerNext => {
+  const {
+    renderer: given,
+    base: defaultBase,
+    url,
+    secret,
+    forwardHeaders,
+    socket,
+    socketBuffer,
+    fetch: send,
+    ...rendering
+  } = options
   if (defaultBase !== undefined && !isPageBase(defaultBase)) {
     throw new TypeError("[mariner] next: base is a path starting with / (no query or hash), or ''")
   }
@@ -197,12 +215,14 @@ export const createMarinerWith = (options: MarinerNextOptions, inProcessRenderer
         ...(secret !== undefined && { secret }),
         ...(rendering.timeout !== undefined && { timeout: rendering.timeout }),
         ...(forwardHeaders !== undefined && { forwardHeaders }),
+        ...(socket !== undefined && { socket }),
+        ...(socketBuffer !== undefined && { socketBuffer }),
         ...(send !== undefined && { fetch: send }),
       },
       'next',
     )
     rootBase ??= rootBaseOfUrl(settings.url)
-    renderer = createHttpRenderer(settings, 'next')
+    renderer = createHttpRenderer(settings, 'next', socketFetch)
   }
   const runtimeSrc = `${options.origin ?? ''}${urlBase(rootBase)}/mariner-island.js`
 

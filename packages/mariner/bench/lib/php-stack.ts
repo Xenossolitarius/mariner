@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { BENCH_DIR, CLI, DIST, REPO_ROOT, RENDER_SECRET, ROOT, ROOT_BASE, WORKSPACE } from './config'
+import { BENCH_DIR, CLI, DIST, LARAVEL_SOCKET, REPO_ROOT, RENDER_SECRET, ROOT, ROOT_BASE, WORKSPACE } from './config'
 import { fetchOnce } from './load'
 import { HEAVY_ROWS, ROW_WORK } from './pages.mjs'
 import { start, waitFor, type Server } from './processes'
@@ -387,12 +387,15 @@ export const startPhpStack = async ({
 }
 
 /**
- * `sail serve --render --proxy http://localhost:4990 --workers <n>` on its port over the bench build: Laravel's render
- * service (Laravel in front) and Mariner in front of Laravel, at once; with `profile`, the profiling agent preloaded
+ * `sail serve --render --proxy http://localhost:4990 --workers <n>` on its port and on LARAVEL_SOCKET over the bench
+ * build: Laravel's render service (Laravel in front, over the port; the `socket-` setup over the socket) and Mariner
+ * in front of Laravel, at once; with `profile`, the profiling agent preloaded; with `socketBuffer`, the socket's
+ * `--socket-buffer` (`socket-os-`: `off`)
  */
-export const startMarinerServer = async (workers: number, { profile, cli = CLI }: ServerOptions = {}) => {
+export const startMarinerServer = async (workers: number, { profile, cli = CLI, socketBuffer }: ServerOptions = {}) => {
   const server = start(
-    `sail serve --workers ${workers} (Laravel${cli !== CLI ? ', saved build' : ''})`,
+    `sail serve --workers ${workers}${socketBuffer ? ` --socket-buffer ${socketBuffer}` : ''} ` +
+      `(Laravel${cli !== CLI ? ', saved build' : ''})`,
     process.execPath,
     [
       cli,
@@ -408,6 +411,9 @@ export const startMarinerServer = async (workers: number, { profile, cli = CLI }
       `http://localhost:${PHP_PORTS.nginx}`,
       '--workers',
       String(workers),
+      '--socket',
+      LARAVEL_SOCKET,
+      ...(socketBuffer ? ['--socket-buffer', socketBuffer] : []),
     ],
     {
       cwd: WORKSPACE,

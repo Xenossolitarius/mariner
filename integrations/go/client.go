@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -178,11 +180,59 @@ type PageClient struct {
 	HTTP *http.Client
 }
 
-// NewPageClient is a client for config with its own http.Client, which follows no redirects.
+// NewPageClient is a client for config with its own http.Client, which follows no redirects: over
+// http.DefaultTransport's connections, or with Config.Socket over that socket's (SocketTransport, its buffers by
+// Config.SocketBuffer).
 func NewPageClient(config Config) *PageClient {
-	return &PageClient{Config: config, HTTP: &http.Client{
+	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}
+	if socket := strings.TrimSpace(config.Socket); socket != "" {
+		client.Transport = socketTransport(socket, config.socketBuffer())
+	}
+	return &PageClient{Config: config, HTTP: client}
+}
+
+// The transports by socket path and buffer size, one each for the process
+var socketTransports sync.Map
+
+type socketKey struct {
+	path   string
+	buffer int
+}
+
+// A socket connection whose buffers could not be read or raised is warned about once in the process (raiseBuffers)
+var refusedBuffer sync.Once
+
+// SocketTransport is the process's transport to the Unix domain socket at path: http.DefaultTransport's settings (its
+// pool of kept connections, its timeouts), every connection dialed to the socket whatever the URL's host and port, its
+// buffers raised to DefaultSocketBuffer, and no proxy (an environment's HTTP_PROXY is TCP's). One per path, so every
+// client of it shares its kept connections (a Config.SocketBuffer of another size has a transport of its own).
+func SocketTransport(path string) *http.Transport {
+	return socketTransport(path, DefaultSocketBuffer)
+}
+
+// socketTransport is SocketTransport with each new connection's buffers raised to buffer before it connects (0: the
+// system's); kept connections keep theirs, nothing is done per request
+func socketTransport(path string, buffer int) *http.Transport {
+	key := socketKey{path, buffer}
+	if kept, ok := socketTransports.Load(key); ok {
+		return kept.(*http.Transport)
+	}
+	transport := &http.Transport{}
+	if standard, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = standard.Clone()
+	}
+	transport.Proxy = nil
+	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	if buffer > 0 {
+		dialer.Control = raiseBuffers(buffer)
+	}
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", path)
+	}
+	kept, _ := socketTransports.LoadOrStore(key, transport)
+	return kept.(*http.Transport)
 }
 
 // Pipe posts the page as it is and gives Mariner's answer once its headers came: a 200 HTML page whose body the
@@ -198,7 +248,7 @@ func (c *PageClient) Pipe(ctx context.Context, call PageCall) (*http.Response, e
 		return nil, failed("MARINER_RENDER_URL does not end with /render")
 	}
 	called, cancel := context.WithCancel(ctx)
-	request, err := http.NewRequestWithContext(called, http.MethodPost, url, bytes.NewReader(call.Page))
+	request, err := http.NewRequestWithContext(called, http.MethodPost, c.Config.callURL(url), bytes.NewReader(call.Page))
 	if err != nil {
 		cancel()
 		return nil, failed("MARINER_RENDER_URL is not a URL (%v)", err)
@@ -281,7 +331,7 @@ func (c *PageClient) Post(ctx context.Context, payload PagePayload) (*PageAnswer
 	timeout := c.Config.timeout()
 	called, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(called, http.MethodPost, url, &body)
+	request, err := http.NewRequestWithContext(called, http.MethodPost, c.Config.callURL(url), &body)
 	if err != nil {
 		return nil, failed("MARINER_RENDER_URL is not a URL (%v)", err)
 	}

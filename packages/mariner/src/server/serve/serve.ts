@@ -11,6 +11,7 @@ import type { RenderCacheOptions } from '../render/cache'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
 import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
+import { listenOnSocket, type ServeSocket } from './socket'
 
 export { MIME_TYPES } from '../utils/mime'
 export { CACHE_IMMUTABLE, CACHE_REVALIDATE, VARY_RELEASE } from './handler'
@@ -26,8 +27,15 @@ export type AppBundle = {
 export type ServeOptions = {
   distDir: string
   rootBase: string
-  port: number
+  /** The TCP port (with `hostname`); none: the socket alone (`--socket` without `--port`) */
+  port?: number
   hostname: string
+  /**
+   * `--socket <path>` (`SAIL_SOCKET`): the same server on a Unix domain socket too, for callers on this host (a backend
+   * in the same VM or pod), made with `mode` (`--socket-mode`, default 660). The caller claims the path first
+   * (`socket.ts` `claimSocket`); Node removes the file when the server closes
+   */
+  socket?: ServeSocket
   /**
    * `--preview`: the preview pages at `/{rootBase}/_preview/…`, against the build (off by default: a
    * production server answers only the build's files and cargo)
@@ -130,38 +138,86 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
 })
 
 /**
- * `sail serve`: the handler of the dist dir behind a node:http server, listening at once (`/ready` says `warming` until
- * the handler warmed), or with `whenWarm` once it warmed (a worker: node:cluster hands connections only to listening
- * workers, so none reaches a cold one)
+ * `sail serve`: the handler of the dist dir behind a node:http server per listener (the TCP port, the Unix socket, or
+ * both: one handler), listening at once (`/ready` says `warming` until the handler warmed), or with `whenWarm` once it
+ * warmed (a worker: node:cluster hands connections only to listening workers, so none reaches a cold one). `server` is
+ * the first of `servers` (the port's when there is one); the handler closes once every server closed
  */
 export const createServeServer = (options: ServeOptions, { whenWarm = false }: { whenWarm?: boolean } = {}) => {
+  if (options.port === undefined && !options.socket) throw new TypeError('[mariner] serve: a port, a socket, or both')
   const bundles = loadAppBundles(options.distDir)
   const handler: MarinerHandler = createMarinerHandler(serveHandlerOptions(options))
-  const server = http.createServer(toNodeListener(handler))
-  server.once('close', () => handler.close())
-  if (whenWarm) void handler.warmed.then(() => server.listen(options.port, options.hostname))
-  else server.listen(options.port, options.hostname)
-  return { server, bundles, handler }
+  const listener = toNodeListener(handler)
+  const listens: (() => void)[] = []
+  const servers: http.Server[] = []
+  if (options.port !== undefined) {
+    const server = http.createServer(listener)
+    const port = options.port
+    servers.push(server)
+    listens.push(() => server.listen(port, options.hostname))
+  }
+  if (options.socket) {
+    const server = http.createServer(listener)
+    const socket = options.socket
+    servers.push(server)
+    listens.push(() => listenOnSocket(server, socket))
+  }
+  let open = servers.length
+  for (const server of servers) {
+    server.once('close', () => {
+      if (--open === 0) handler.close()
+    })
+  }
+  const listen = () => {
+    for (const start of listens) start()
+  }
+  if (whenWarm) void handler.warmed.then(listen)
+  else listen()
+  return { server: servers[0]!, servers, bundles, handler }
 }
 
+/** Resolves once every server listens; rejects with the first one's listen error (a port in use) */
+export const listening = (servers: readonly http.Server[]) =>
+  Promise.all(
+    servers.map(
+      (server) =>
+        new Promise<void>((resolve, reject) => {
+          if (server.listening) return resolve()
+          server.once('listening', resolve)
+          server.once('error', reject)
+        }),
+    ),
+  )
+
 /**
- * A graceful stop: `/ready` answers 503 `stopping` at once, the server accepts no more connections, closes its idle
+ * A graceful stop: `/ready` answers 503 `stopping` at once, the servers accept no more connections, close their idle
  * ones as they become idle (a keep-alive connection after its response) and every connection past `deadline` ms.
- * Resolves once the server closed
+ * Resolves once every server closed (a socket's file removed by Node as its server closes)
  */
-export const stopServer = (server: http.Server, handler: MarinerHandler, deadline = STOP_DEADLINE) =>
-  new Promise<void>((resolve) => {
-    handler.stopping()
-    if (!server.listening) {
-      resolve()
-      return
-    }
-    const sweep = setInterval(() => server.closeIdleConnections(), 50)
-    const force = setTimeout(() => server.closeAllConnections(), deadline)
-    server.close(() => {
-      clearInterval(sweep)
-      clearTimeout(force)
-      resolve()
-    })
-    server.closeIdleConnections()
-  })
+export const stopServer = (
+  server: http.Server | readonly http.Server[],
+  handler: MarinerHandler,
+  deadline = STOP_DEADLINE,
+) => {
+  handler.stopping()
+  const servers = Array.isArray(server) ? (server as readonly http.Server[]) : [server as http.Server]
+  return Promise.all(
+    servers.map(
+      (one) =>
+        new Promise<void>((resolve) => {
+          if (!one.listening) {
+            resolve()
+            return
+          }
+          const sweep = setInterval(() => one.closeIdleConnections(), 50)
+          const force = setTimeout(() => one.closeAllConnections(), deadline)
+          one.close(() => {
+            clearInterval(sweep)
+            clearTimeout(force)
+            resolve()
+          })
+          one.closeIdleConnections()
+        }),
+    ),
+  ).then(() => undefined)
+}

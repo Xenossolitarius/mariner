@@ -133,6 +133,9 @@ Options with an `Env` entry take their default from a `SAIL_*` environment varia
 | `SAIL_PROXY_CACHE`    | `--proxy-cache`    | serve                                                                              |
 | `SAIL_WORKERS`        | `--workers`        | serve                                                                              |
 | `SAIL_WARM`           | `--warm`           | serve                                                                              |
+| `SAIL_SOCKET`         | `--socket`         | dev, serve                                                                         |
+| `SAIL_SOCKET_MODE`    | `--socket-mode`    | dev, serve                                                                         |
+| `SAIL_SOCKET_BUFFER`  | `--socket-buffer`  | dev, serve                                                                         |
 
 ```bash
 SAIL_PORT=4000 SAIL_FLEET=shared-vue sail dev --all
@@ -295,25 +298,28 @@ Start the development server.
 sail dev [options]
 ```
 
-| Option                    | Description                              | Env               | Default       |
-| ------------------------- | ---------------------------------------- | ----------------- | ------------- |
-| `-p, --port <port>`       | Server port (a busy one: see below)      | `SAIL_PORT`       | `3000`        |
-| `-h, --hostname <host>`   | Server hostname                          | `SAIL_HOSTNAME`   | `localhost`   |
-| `--origin <url>`          | Where browsers reach it (see below)      | `SAIL_ORIGIN`     | —             |
-| `--https`                 | Serve over HTTPS with a self-signed cert | —                 | `false`       |
-| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)          | `SAIL_MODE`       | `development` |
-| `-a, --all`               | Run every app                            | —                 | —             |
-| `-n, --navigator <names>` | Run these apps (`app1,app2`)             | —                 | —             |
-| `-f, --fleet [fleet]`     | Run a fleet's apps                       | `SAIL_FLEET`      | —             |
-| `-b, --rootBase <base>`   | Base path prefix for serving             | `SAIL_ROOT_BASE`  | `''`          |
-| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles) | —                 | `false`       |
-| `-o, --open [url]`        | Open a page in the browser once ready    | `SAIL_OPEN`       | —             |
-| `--no-types`              | Do not regenerate types on file changes  | —                 | types on      |
-| `--no-ssr`                | Preview pages render in the browser only | `SAIL_SSR=0`      | ssr on        |
-| `--proxy <origin>`        | Stand in front of the site (see below)   | `SAIL_PROXY`      | off           |
-| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default | `SAIL_PROXY_MODE` | `buffered`    |
-| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base     | `SAIL_PROXY_BASE` | none          |
-| `-y, --yes`               | Never prompt                             | —                 | —             |
+| Option                    | Description                                | Env                  | Default       |
+| ------------------------- | ------------------------------------------ | -------------------- | ------------- |
+| `-p, --port <port>`       | Server port (a busy one: see below)        | `SAIL_PORT`          | `3000`        |
+| `-h, --hostname <host>`   | Server hostname                            | `SAIL_HOSTNAME`      | `localhost`   |
+| `--origin <url>`          | Where browsers reach it (see below)        | `SAIL_ORIGIN`        | —             |
+| `--https`                 | Serve over HTTPS with a self-signed cert   | —                    | `false`       |
+| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)            | `SAIL_MODE`          | `development` |
+| `-a, --all`               | Run every app                              | —                    | —             |
+| `-n, --navigator <names>` | Run these apps (`app1,app2`)               | —                    | —             |
+| `-f, --fleet [fleet]`     | Run a fleet's apps                         | `SAIL_FLEET`         | —             |
+| `-b, --rootBase <base>`   | Base path prefix for serving               | `SAIL_ROOT_BASE`     | `''`          |
+| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles)   | —                    | `false`       |
+| `-o, --open [url]`        | Open a page in the browser once ready      | `SAIL_OPEN`          | —             |
+| `--no-types`              | Do not regenerate types on file changes    | —                    | types on      |
+| `--no-ssr`                | Preview pages render in the browser only   | `SAIL_SSR=0`         | ssr on        |
+| `--proxy <origin>`        | Stand in front of the site (see below)     | `SAIL_PROXY`         | off           |
+| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default   | `SAIL_PROXY_MODE`    | `buffered`    |
+| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base       | `SAIL_PROXY_BASE`    | none          |
+| `--socket <path>`         | The endpoints on a Unix socket too         | `SAIL_SOCKET`        | none          |
+| `--socket-mode <mode>`    | With `--socket`: the file's mode, octal    | `SAIL_SOCKET_MODE`   | `660`         |
+| `--socket-buffer <size>`  | With `--socket`: its buffers at least this | `SAIL_SOCKET_BUFFER` | `128k`        |
+| `-y, --yes`               | Never prompt                               | —                    | —             |
 
 A port in use is checked before the servers start: in a terminal, `sail dev` offers the next free one; with `--yes` it takes it; otherwise it fails and names a free port to pass.
 
@@ -328,6 +334,10 @@ The render endpoint (experimental): `sail dev` answers `POST /{rootBase}/_marine
 ```bash
 sail dev --all --rootBase mfe --proxy http://localhost:8000
 ```
+
+The site may listen on a Unix domain socket instead: `--proxy unix:<path>` (a relative path is taken from the working directory), as [`sail serve --proxy`](#proxy) takes it.
+
+`--socket <path>` (experimental, as server rendering) also answers the render and page endpoints on a Unix domain socket at `<path>`, for a backend on the same machine that calls it there ([Over a Unix socket](../guide/server-rendering#over-a-unix-socket)). The dev server keeps its port: the browser loads the apps, the preview pages and Vite's client from it, and the socket answers only `POST /{rootBase}/_mariner/render` and `/page` (any other path a `404`). The file is made, checked and removed as [`sail serve --socket`](#unix-socket) does it (`--socket-mode`, `660` by default; its buffers raised as `--socket-buffer` says); the ready output adds a `_socket` row with its path.
 
 ### Ready Output and Shortcuts
 
@@ -567,27 +577,30 @@ Start a production server for built navigators, with cache headers and per-reque
 sail serve [options]
 ```
 
-| Option                  | Description                                                                                                                                                                                                                  | Env                   | Default                         |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------- |
-| `-p, --port <port>`     | Server port (a busy one: as in `sail dev`)                                                                                                                                                                                   | `SAIL_PORT`           | `3000`                          |
-| `-h, --hostname <host>` | Server hostname                                                                                                                                                                                                              | `SAIL_HOSTNAME`       | `localhost`                     |
-| `-b, --rootBase <base>` | Base path for serving                                                                                                                                                                                                        | `SAIL_ROOT_BASE`      | `''`                            |
-| `--dist <dir>`          | Build output directory (served from `{dist}/{rootBase}`)                                                                                                                                                                     | `SAIL_DIST`           | `dist`                          |
-| `--preview`             | Also serve the apps' preview pages                                                                                                                                                                                           | —                     | `false`                         |
-| `--overrides`           | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only                                                                       | —                     | `false`                         |
-| `--release-index`       | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`                                                               | —                     | `false`                         |
-| `--render`              | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET`                                                            | —                     | `false`                         |
-| `--render-origin <url>` | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                                                                             | `SAIL_RENDER_ORIGIN`  | none                            |
-| `--render-timeout <ms>` | With `--render` or `--proxy`: how long a call (a proxied page's renders) may take; the islands not rendered by then keep their fallbacks                                                                                     | `SAIL_RENDER_TIMEOUT` | `3000`                          |
-| `--render-cache <size>` | With `--render`, `--proxy` or `--preview`: the cache of the apps' kept renders in each process ([`ssr: { cache }`](../guide/server-rendering#caching-per-microfrontend), experimental): `64m`, `512k`, `1g`, bytes, or `off` | `SAIL_RENDER_CACHE`   | `64m`                           |
-| `--render-threads <n>`  | With `--render`, `--proxy` or `--preview`: render in `n` [worker threads](#render-threads) of each process (experimental): a render past `--render-timeout` is stopped with its thread, which is replaced                    | `SAIL_RENDER_THREADS` | none (the process's own thread) |
-| `--proxy <origin>`      | Stand [in front of the site](#proxy) at `<origin>` (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase`                                                  | `SAIL_PROXY`          | off                             |
-| `--proxy-mode <mode>`   | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                                                                    | `SAIL_PROXY_MODE`     | `buffered`                      |
-| `--proxy-base <path>`   | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                                                                                | `SAIL_PROXY_BASE`     | none                            |
-| `--proxy-cache <size>`  | With `--proxy`: the [whole pages kept](../guide/proxy#whole-pages-kept) in each process (the site's `public`/`s-maxage` pages whose apps keep their renders): `64m`, `512k`, `1g`, bytes, or `off`                           | `SAIL_PROXY_CACHE`    | `64m`                           |
-| `--workers <n>`         | [Processes answering the port](#workers) (`node:cluster`), each the whole server; `auto`: one per core                                                                                                                       | `SAIL_WORKERS`        | `1`                             |
-| `--warm <level>`        | What the server does before [`/_mariner/ready`](#health-and-readiness) says ready: `none`, `modules` (import the server modules and cargo) or `render` (and render each `ssr` app once)                                      | `SAIL_WARM`           | `modules`                       |
-| `-y, --yes`             | Never prompt (take the next free port)                                                                                                                                                                                       | —                     | —                               |
+| Option                   | Description                                                                                                                                                                                                                  | Env                   | Default                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------- |
+| `-p, --port <port>`      | Server port (a busy one: as in `sail dev`)                                                                                                                                                                                   | `SAIL_PORT`           | `3000`                          |
+| `-h, --hostname <host>`  | Server hostname                                                                                                                                                                                                              | `SAIL_HOSTNAME`       | `localhost`                     |
+| `-b, --rootBase <base>`  | Base path for serving                                                                                                                                                                                                        | `SAIL_ROOT_BASE`      | `''`                            |
+| `--dist <dir>`           | Build output directory (served from `{dist}/{rootBase}`)                                                                                                                                                                     | `SAIL_DIST`           | `dist`                          |
+| `--preview`              | Also serve the apps' preview pages                                                                                                                                                                                           | —                     | `false`                         |
+| `--overrides`            | Take overrides: header, cookie, endpoint, `?mariner=` releases in the map (a canary applies either way); with `SAIL_OVERRIDE_SECRET`, signed ones only                                                                       | —                     | `false`                         |
+| `--release-index`        | Answer `/{rootBase}/_mariner/releases`: each app's live release, canary and kept releases (names and declarations, no cargo), for `sail check --against <url>`                                                               | —                     | `false`                         |
+| `--render`               | Answer `POST /{rootBase}/_mariner/render`, the [render endpoint](#render-endpoint) (experimental); callers send `Authorization: Bearer` with `SAIL_RENDER_SECRET`                                                            | —                     | `false`                         |
+| `--render-origin <url>`  | With `--render`: the origin the browser loads the build from (the islands' `src`, the CSS links, the apps' asset URLs); none: root-relative URLs                                                                             | `SAIL_RENDER_ORIGIN`  | none                            |
+| `--render-timeout <ms>`  | With `--render` or `--proxy`: how long a call (a proxied page's renders) may take; the islands not rendered by then keep their fallbacks                                                                                     | `SAIL_RENDER_TIMEOUT` | `3000`                          |
+| `--render-cache <size>`  | With `--render`, `--proxy` or `--preview`: the cache of the apps' kept renders in each process ([`ssr: { cache }`](../guide/server-rendering#caching-per-microfrontend), experimental): `64m`, `512k`, `1g`, bytes, or `off` | `SAIL_RENDER_CACHE`   | `64m`                           |
+| `--render-threads <n>`   | With `--render`, `--proxy` or `--preview`: render in `n` [worker threads](#render-threads) of each process (experimental): a render past `--render-timeout` is stopped with its thread, which is replaced                    | `SAIL_RENDER_THREADS` | none (the process's own thread) |
+| `--proxy <origin>`       | Stand [in front of the site](#proxy) at `<origin>`, or `unix:<path>` for a site on a Unix socket (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase`    | `SAIL_PROXY`          | off                             |
+| `--proxy-mode <mode>`    | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                                                                    | `SAIL_PROXY_MODE`     | `buffered`                      |
+| `--proxy-base <path>`    | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                                                                                | `SAIL_PROXY_BASE`     | none                            |
+| `--proxy-cache <size>`   | With `--proxy`: the [whole pages kept](../guide/proxy#whole-pages-kept) in each process (the site's `public`/`s-maxage` pages whose apps keep their renders): `64m`, `512k`, `1g`, bytes, or `off`                           | `SAIL_PROXY_CACHE`    | `64m`                           |
+| `--workers <n>`          | [Processes answering the port](#workers) (`node:cluster`), each the whole server; `auto`: one per core                                                                                                                       | `SAIL_WORKERS`        | `1`                             |
+| `--warm <level>`         | What the server does before [`/_mariner/ready`](#health-and-readiness) says ready: `none`, `modules` (import the server modules and cargo) or `render` (and render each `ssr` app once)                                      | `SAIL_WARM`           | `modules`                       |
+| `--socket <path>`        | Listen on a [Unix domain socket](#unix-socket) at `<path>`, for callers on this machine; only there unless `--port` (or `SAIL_PORT`) is given too                                                                            | `SAIL_SOCKET`         | none                            |
+| `--socket-mode <mode>`   | With `--socket`: the socket file's mode, octal as `chmod` takes it                                                                                                                                                           | `SAIL_SOCKET_MODE`    | `660`                           |
+| `--socket-buffer <size>` | With `--socket`: the socket's [send and receive buffers](#unix-socket) raised to at least `<size>` where the system's are lower: `128k`, `1m`, bytes, or `off` for the system's                                              | `SAIL_SOCKET_BUFFER`  | `128k`                          |
+| `-y, --yes`              | Never prompt (take the next free port)                                                                                                                                                                                       | —                     | —                               |
 
 ### Preview Pages
 
@@ -627,6 +640,8 @@ A thread that has not answered a second after the timeout is terminated and anot
 sail serve --rootBase mfe --proxy http://localhost:8000 --proxy-mode in-order --proxy-base /shop
 ```
 
+A site on a Unix domain socket: `--proxy unix:/run/site/site.sock` (a relative path is taken from the working directory; one too long for the platform, or Windows, exits with code 1). Mariner asks it over the socket with the visitor's `Host` and the same `X-Forwarded-*` headers, so the site sees what it would behind a proxy on TCP; the ready output names it as `unix:/run/site/site.sock`. See [A site on a Unix socket](../guide/proxy#a-site-on-a-unix-socket).
+
 Without `--rootBase` it exits with code 1: the root would be the whole site. It warns when `--proxy-mode`, `--proxy-base` or `--proxy-cache` is given without `--proxy`. A buffered page the site lets shared caches keep (`public` or `s-maxage`), whose apps all keep their renders (`ssr: { cache }`), is kept whole in each process for the shortest of their times and answered without asking the site ([whole pages kept](../guide/proxy#whole-pages-kept)): `--proxy-cache 256m` sizes that cache, `--proxy-cache off` turns it off. `--render` may be on too (one render service for both); `--render-origin` then sets the islands' `src` origin for both.
 
 ### Workers
@@ -645,6 +660,25 @@ SAIL_RENDER_SECRET=… sail serve --rootBase mfe --proxy http://localhost:8000 -
 - Not in the guided setup: pass the option or set `SAIL_WORKERS`.
 
 Behind a process manager or an orchestrator that runs one process per container, leave it at `1` and scale the containers instead. With [`mariner-fe/server`](./server) in a server of your own, run that server under `node:cluster` (or its framework's cluster mode) the same way; the [Nitro module](../guide/nitro) has Nitro's `node-cluster` preset.
+
+### Unix socket
+
+`--socket <path>` (`SAIL_SOCKET`, experimental) listens on a Unix domain socket, for callers on the same machine: a backend in the same VM, or a container in the same Kubernetes pod with the socket in a volume both mount. Without `--port` (or `SAIL_PORT`) it listens there only, no TCP port open, as PHP-FPM's or gunicorn's sockets do; with it, on both. Everything `sail serve` answers is answered on either: the files, the [render and page endpoints](#render-endpoint), the probes, the proxy. See [Over a Unix socket](../guide/server-rendering#over-a-unix-socket).
+
+```bash
+SAIL_RENDER_SECRET=… sail serve --render --rootBase mfe --socket /run/mariner/mariner.sock
+SAIL_RENDER_SECRET=… sail serve --render --rootBase mfe --socket /run/mariner/mariner.sock --port 3000
+```
+
+- **Who may connect**: whoever may write the file. `--socket-mode` (`SAIL_SOCKET_MODE`, octal: `660`, `0600`) sets its mode, `660` by default (the owner and the group read and write, no one else). The file is made with that mode (the process's umask is set for the bind), never open to everyone first. Put the backend in the server's group (or run it as the same user), and the socket in a directory only they reach.
+- **The path**: absolute, or taken from the working directory; at most 103 bytes on macOS and 107 on Linux (the address's `sun_path`, with its closing NUL), else exit code 1 naming the limit. Not on Windows (a path there is a named pipe, which Mariner does not support).
+- **A file already there**: a socket nothing answers on (a server killed without closing it left it behind) is removed, with a line saying so. A server answering on it, or a file that is not a socket (a regular file, a directory, a link), stops the start with exit code 1 and is left as it was.
+- **Removed on exit**: the file goes when the server stops (<kbd>Ctrl</kbd>+<kbd>C</kbd>, `SIGTERM`, a second <kbd>Ctrl</kbd>+<kbd>C</kbd>), as long as it is still the file it made.
+- **With `--workers`**: the workers share the socket as they share the port (the first process binds it and hands each connection to the next worker).
+- **Its buffers**: `--socket-buffer <size>` (`SAIL_SOCKET_BUFFER`, default `128k`) raises the socket's send and receive buffers to at least `<size>` where the system's are lower, and never lowers them: macOS gives a Unix socket 8 KiB each way (its TCP sockets 128 KiB), so a large page or answer crosses in many small writes and reads; Linux gives about 208 KiB, which it keeps (with a `net.core.wmem_default` below the size, each connection is raised as it is accepted). Sizes as `--proxy-cache` takes them (`128k`, `1m`, bytes from `1024`); `off` keeps the system's. It calls `setsockopt` through Node's built-in `node:ffi` (Node 26; no native addon): on Node 22 or 24, under the permission model without `--allow-ffi`, or where a call fails, one warning says so and the server runs on with the system's buffers (`off` leaves them without the warning). Node's warning that `node:ffi` is experimental is not printed; every other warning is. With `--workers` the process that binds the socket raises it, and on macOS the connections it hands each worker carry its buffers (on Linux, below the size, each worker raises the connections it gets). What it saves: [Over a Unix socket](../guide/server-rendering#over-a-unix-socket).
+- **The URLs**: a request over the socket names any host (`http://localhost/mfe/…`; the host is only its `Host` header). The ready output gives the socket, its mode, the render endpoint `over` the path and the probes as curl asks them: `health: curl --unix-socket /run/mariner/mariner.sock http://localhost/mfe/_mariner/health (and /_mariner/ready; experimental)`.
+
+It warns when `--hostname` is given with `--socket` but no port (there is no TCP port to bind), and when `--socket-mode` or `--socket-buffer` is given without `--socket`. `SAIL_RENDER_SECRET` still applies over the socket: the file's mode keeps out the machine's other users, the secret any other process of those allowed in.
 
 ### Health and readiness
 

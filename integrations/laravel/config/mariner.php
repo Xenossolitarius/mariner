@@ -16,6 +16,17 @@ return [
     'url' => env('MARINER_RENDER_URL'),
 
     /*
+    | A Unix domain socket the calls connect to in place of the URL's host
+    | and port (`sail serve --render --socket <path>`, Mariner on the same
+    | host: a VM, or one Kubernetes pod with the socket in a shared volume).
+    | The URL still names the call's path and `Host` header; the socket
+    | carries plain HTTP. The file's mode and owner say who may call; the
+    | secret stays. Empty: TCP, at the URL.
+    */
+
+    'socket' => env('MARINER_RENDER_SOCKET'),
+
+    /*
     | The server's SAIL_RENDER_SECRET, sent as `Authorization: Bearer …`.
     */
 

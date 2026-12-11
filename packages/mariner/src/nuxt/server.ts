@@ -2,6 +2,7 @@ import type http from 'node:http'
 import { environment } from '../server/render/http-renderer'
 import type { PageViewRenderer } from '../server/render/page-view'
 import type { MarinerRendererOptions } from '../server/render/renderer'
+import { socketFetch } from '../server/render/socket-fetch'
 import {
   createNuxtServerWith,
   type EventLike,
@@ -13,7 +14,8 @@ import {
 
 // `mariner-fe/nuxt/server` on Node's presets (server rendering, experimental): the Nitro plugin and the `serve` handler
 // the Nuxt module writes into the server build. In process (`dist`: the renderer imported on first use, so the HTTP
-// mode never loads it) or over HTTP (`url`, `MARINER_RENDER_URL`). An edge preset gets `server-edge.ts` (the export's
+// mode never loads it) or over HTTP (`url`, `MARINER_RENDER_URL`; on a Unix domain socket with `socket`,
+// `MARINER_RENDER_SOCKET`: `socket-fetch.ts`). An edge preset gets `server-edge.ts` (the export's
 // `workerd` and `edge-light` conditions): the same, over HTTP only. The code is `create-server.ts`
 
 export type { NuxtServerOptions } from './create-server'
@@ -28,10 +30,11 @@ export const createNuxtServer = (
   options: NuxtServerOptions,
   renderer?: PageViewRenderer,
   env: Record<string, string | undefined> = environment(),
-) => createNuxtServerWith(inProcess, options, renderer, env)
+) => createNuxtServerWith(inProcess, options, renderer, env, socketFetch)
 
 /** The Nitro plugin: the Mariner server on every request's `event.context` (Vue's component reads it there) */
-export const marinerNitroPlugin = (options: NuxtServerOptions) => marinerNitroPluginWith(inProcess, options)
+export const marinerNitroPlugin = (options: NuxtServerOptions) =>
+  marinerNitroPluginWith(inProcess, options, socketFetch)
 
 /** What the module writes for `serve`: the dist dir's files under `/{rootBase}/` */
 export type NuxtServeOptions = Pick<

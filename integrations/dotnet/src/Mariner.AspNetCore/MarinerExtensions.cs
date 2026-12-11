@@ -12,16 +12,18 @@ namespace Microsoft.Extensions.DependencyInjection
   public static class MarinerServiceCollectionExtensions
   {
     /// <summary>
-    /// Mariner's settings from the configuration's <c>MARINER_RENDER_URL</c>, <c>MARINER_RENDER_SECRET</c>,
-    /// <c>MARINER_RENDER_TIMEOUT</c>, <c>MARINER_BASE</c>, <c>MARINER_STREAM</c>, <c>MARINER_PAGE_FORM</c> and
-    /// <c>MARINER_PROXY</c> (the environment's, in a default host), then <paramref name="configure"/>; the page
-    /// endpoint's client and <see cref="MarinerPages"/>.
+    /// Mariner's settings from the configuration's <c>MARINER_RENDER_URL</c>, <c>MARINER_RENDER_SOCKET</c>,
+    /// <c>MARINER_RENDER_SOCKET_BUFFER</c>, <c>MARINER_RENDER_SECRET</c>, <c>MARINER_RENDER_TIMEOUT</c>,
+    /// <c>MARINER_BASE</c>, <c>MARINER_STREAM</c>, <c>MARINER_PAGE_FORM</c> and <c>MARINER_PROXY</c> (the environment's,
+    /// in a default host), then <paramref name="configure"/>; the page endpoint's client and <see cref="MarinerPages"/>.
     /// </summary>
     public static IServiceCollection AddMariner(this IServiceCollection services, Action<MarinerOptions>? configure = null)
     {
       var options = services.AddOptions<MarinerOptions>().Configure<IConfiguration>((options, configuration) => options.ReadFrom(configuration));
       if (configure is not null) options.Configure(configure);
-      services.TryAddSingleton(provider => new PageClient(provider.GetRequiredService<IOptions<MarinerOptions>>().Value));
+      services.TryAddSingleton(provider => new PageClient(
+          provider.GetRequiredService<IOptions<MarinerOptions>>().Value,
+          logger: provider.GetService<ILogger<PageClient>>()));
       services.TryAddSingleton(provider => new MarinerPages(
           provider.GetRequiredService<IOptions<MarinerOptions>>().Value,
           provider.GetRequiredService<PageClient>(),

@@ -66,22 +66,37 @@ and adds `Mariner-Base` when one is configured.
 
 ## Configuration
 
-| Environment              | `mariner.Config` | Default                                                      |
-| ------------------------ | ---------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `URL`            | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `Secret`         | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `Timeout`        | `1.5` seconds                                                |
-| `MARINER_BASE`           | `Base`           | none: the page base of the apps' routes                      |
-| `MARINER_STREAM`         | `Stream`         | buffered; `in-order`, or `any-order` (`true`): streamed      |
-| `MARINER_PAGE_FORM`      | `Form`           | `pipe`; `json`: the JSON form (buffered only)                |
-| `MARINER_PROXY`          | `Proxy`          | off: Mariner in front for every request                      |
-|                          | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `ForwardCookies` | nil: every cookie of the `Cookie` header                     |
+| Environment                    | `mariner.Config` | Default                                                            |
+| ------------------------------ | ---------------- | ------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `URL`            | none: nothing rendered, the islands mount in the browser           |
+| `MARINER_RENDER_SOCKET`        | `Socket`         | none: TCP, at the URL                                              |
+| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`   | 128 KiB (`0` in the code); `off` (`SocketBufferOff`): the system's |
+| `MARINER_RENDER_SECRET`        | `Secret`         | none (`Authorization: Bearer …` when set)                          |
+| `MARINER_RENDER_TIMEOUT`       | `Timeout`        | `1.5` seconds                                                      |
+| `MARINER_BASE`                 | `Base`           | none: the page base of the apps' routes                            |
+| `MARINER_STREAM`               | `Stream`         | buffered; `in-order`, or `any-order` (`true`): streamed            |
+| `MARINER_PAGE_FORM`            | `Form`           | `pipe`; `json`: the JSON form (buffered only)                      |
+| `MARINER_PROXY`                | `Proxy`          | off: Mariner in front for every request                            |
+|                                | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
+|                                | `ForwardCookies` | nil: every cookie of the `Cookie` header                           |
 
 `ConfigFromEnv()` reads the environment; change the fields after it. The timeout is the deadline for the answer's first
 byte (the JSON form: the whole answer). `MARINER_PAGE_FORM` other than `pipe` or `json` is the pipe, with one warning.
 `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.
+
+`MARINER_RENDER_SOCKET` is a Unix domain socket the calls connect to in place of the URL's host and port, for Mariner
+on the same host (`sail serve --render --socket /run/mariner/mariner.sock`); the URL still names the path and the
+`Host` header (`http://localhost/mariner/_mariner/render`), and the socket carries plain HTTP. The clients of one socket
+and buffer size share one transport (`mariner.SocketTransport(path)` with the default size: `http.DefaultTransport`'s
+settings and kept connections, no proxy). The file's mode and owner decide who may call; keep the secret.
+
+`MARINER_RENDER_SOCKET_BUFFER` raises each new socket connection's receive and send buffers before it connects, to
+128 KiB by default: macOS gives a Unix socket 8 KiB buffers, and a large answer then costs more CPU than over TCP. A
+larger buffer is left alone (Linux's defaults, about 208 KiB, are never lowered). A size is bytes or a number with `k`
+or `m` (`256k`, `1m`; at least 1024); `off` or `0` keeps the system's buffers. In the code `SocketBuffer` is the size
+in bytes, `0` the default, `mariner.SocketBufferOff` (any negative value) off. A value it cannot read is one warning
+and the default; a buffer the system refuses is one warning, never a failed call. TCP connections are untouched.
 
 ## Tests
 

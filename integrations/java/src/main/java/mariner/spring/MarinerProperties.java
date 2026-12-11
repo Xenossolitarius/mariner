@@ -6,9 +6,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * {@code mariner.*}: the environment's {@code MARINER_RENDER_URL}, {@code MARINER_RENDER_SECRET},
- * {@code MARINER_RENDER_TIMEOUT}, {@code MARINER_BASE}, {@code MARINER_STREAM}, {@code MARINER_PAGE_FORM} and
- * {@code MARINER_PROXY} bind here as Spring Boot maps them ({@code mariner.render.url}, {@code mariner.page.form}, …),
- * as do {@code application.properties}' keys
+ * {@code MARINER_RENDER_TIMEOUT}, {@code MARINER_RENDER_SOCKET}, {@code MARINER_RENDER_SOCKET_BUFFER},
+ * {@code MARINER_BASE}, {@code MARINER_STREAM}, {@code MARINER_PAGE_FORM} and {@code MARINER_PROXY} bind here as
+ * Spring Boot maps them ({@code mariner.render.url}, {@code mariner.render.socket},
+ * {@code mariner.render.socket-buffer}, {@code mariner.page.form}, …), as do {@code application.properties}' keys
  */
 @ConfigurationProperties("mariner")
 public class MarinerProperties {
@@ -73,7 +74,17 @@ public class MarinerProperties {
 
   public MarinerConfig toConfig() {
     return new MarinerConfig(
-        render.url, render.secret, render.timeout, base, stream, page.form, proxy, forwardHeaders, forwardCookies);
+        render.url,
+        render.secret,
+        render.timeout,
+        render.socket,
+        render.socketBuffer,
+        base,
+        stream,
+        page.form,
+        proxy,
+        forwardHeaders,
+        forwardCookies);
   }
 
   /** {@code mariner.render.*} */
@@ -82,6 +93,8 @@ public class MarinerProperties {
     private String url = "";
     private String secret = "";
     private double timeout = MarinerConfig.DEFAULT_TIMEOUT;
+    private String socket = "";
+    private String socketBuffer = "";
 
     /** The render endpoint, {@code …/_mariner/render}: the page endpoint is its sibling {@code …/_mariner/page} */
     public String getUrl() {
@@ -107,6 +120,31 @@ public class MarinerProperties {
 
     public void setTimeout(double timeout) {
       this.timeout = timeout;
+    }
+
+    /**
+     * A Unix domain socket to call instead of the URL's host and port ({@code sail serve --render --socket}): the
+     * URL keeps its host and path; it needs {@code org.eclipse.jetty:jetty-client} on the classpath. Empty: none
+     */
+    public String getSocket() {
+      return socket;
+    }
+
+    public void setSocket(String socket) {
+      this.socket = socket;
+    }
+
+    /**
+     * The size the socket's receive and send buffers are raised to where the system gives less: empty for 128 KiB,
+     * {@code off} (or {@code 0}) for the system's, bytes or a number with {@code k} or {@code m} ({@code 256k}), read
+     * by {@link MarinerConfig#socketBufferSize}. Only with a {@code socket}
+     */
+    public String getSocketBuffer() {
+      return socketBuffer;
+    }
+
+    public void setSocketBuffer(String socketBuffer) {
+      this.socketBuffer = socketBuffer;
     }
   }
 

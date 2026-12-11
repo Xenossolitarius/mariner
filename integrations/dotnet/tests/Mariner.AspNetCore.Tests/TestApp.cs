@@ -56,7 +56,13 @@ public sealed class TestApp : IAsyncDisposable
     builder.Logging.AddProvider(warnings);
     builder.Services.AddRazorPages();
     builder.Services.AddRazorComponents().AddInteractiveServerComponents();
-    builder.Services.AddMariner(configure);
+    // The environment's socket is the integration test's (MARINER_RENDER_SOCKET with MARINER_RENDER_URL): the apps
+    // call the fake their test names
+    builder.Services.AddMariner(options =>
+    {
+      options.Socket = "";
+      configure(options);
+    });
 
     var app = builder.Build();
     app.UseMariner();

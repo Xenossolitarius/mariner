@@ -1,12 +1,12 @@
 mod common;
 
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::response::Json;
 use bytes::Bytes;
+use common::traced;
 use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body::Body;
@@ -683,43 +683,4 @@ fn the_page_form() {
     assert_eq!(mariner::page_form(" Json "), PageForm::Json);
     assert_eq!(mariner::page_form("xml"), PageForm::Pipe);
     assert_eq!((PageForm::Pipe.as_str(), PageForm::Json.as_str()), ("pipe", "json"));
-}
-
-/// What `tracing::warn!` (any event) logged on this thread while `run` ran: each message
-fn traced<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let value = tracing::subscriber::with_default(Traced(lines.clone()), run);
-    let lines = lines.lock().unwrap().clone();
-    (value, lines)
-}
-
-// A subscriber keeping each event's message
-struct Traced(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Traced {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut message = String::new();
-        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-            if field.name() == "message" {
-                message = format!("{value:?}");
-            }
-        });
-        self.0.lock().unwrap().push(message);
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }

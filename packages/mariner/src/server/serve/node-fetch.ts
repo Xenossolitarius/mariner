@@ -13,6 +13,22 @@ import { Agent, type Dispatcher, interceptors, request as ask } from 'undici'
  */
 const dispatcher = new Agent({ allowH2: false }).compose(interceptors.decompress({ skipErrorResponses: false }))
 
+/**
+ * A site's on a Unix domain socket (`--proxy unix:/run/site.sock`), one per path in the process: the same, every
+ * connection to the socket whatever the URL's host (the visitor's, sent as `Host`)
+ */
+const socketDispatchers = new Map<string, Dispatcher>()
+const socketDispatcher = (socketPath: string) => {
+  let kept = socketDispatchers.get(socketPath)
+  if (!kept) {
+    kept = new Agent({ allowH2: false, connect: { socketPath } }).compose(
+      interceptors.decompress({ skipErrorResponses: false }),
+    )
+    socketDispatchers.set(socketPath, kept)
+  }
+  return kept
+}
+
 /** Statuses whose responses have no body */
 const NO_BODY = new Set([204, 205, 304])
 
@@ -80,14 +96,22 @@ const webBody = (body: Dispatcher.ResponseData['body']) => {
  * 204, 205, 304), redirects not followed (what the proxy asks for). No status text: `request()` has none, and the
  * client gets the status's own. The request's signal aborts it, its body too; a network failure rejects
  */
-export const nodeFetch = async (request: Request): Promise<Response> => {
+export const nodeFetch = (request: Request): Promise<Response> => fetchWith(request, dispatcher)
+
+/** `nodeFetch` toward a site on the Unix domain socket at `socketPath` (the request's URL names its `Host`) */
+export const nodeSocketFetch = (socketPath: string) => {
+  const through = socketDispatcher(socketPath)
+  return (request: Request): Promise<Response> => fetchWith(request, through)
+}
+
+const fetchWith = async (request: Request, through: Dispatcher): Promise<Response> => {
   const { statusCode, headers, body } = await ask(request.url, {
     method: request.method as Dispatcher.HttpMethod,
     headers: request.headers as unknown as Dispatcher.RequestOptions['headers'],
     // A web stream is an async iterable of bytes: undici streams it
     body: request.body as unknown as Dispatcher.RequestOptions['body'],
     signal: request.signal,
-    dispatcher,
+    dispatcher: through,
   })
   if (request.method === 'HEAD' || NO_BODY.has(statusCode)) {
     await body.dump()

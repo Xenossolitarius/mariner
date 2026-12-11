@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { BENCH_DIR, PORTS, RENDER_SECRET, REPO_ROOT, ROOT, WORKSPACE } from './config'
+import { BENCH_DIR, PORTS, RENDER_SECRET, RENDER_SOCKET, REPO_ROOT, ROOT, WORKSPACE } from './config'
 import { fetchOnce } from './load'
 import { HEAVY, PAGE_PARTS, THREE } from './pages.mjs'
 import { start, waitFor, type Server } from './processes'
@@ -15,7 +15,10 @@ import { start, waitFor, type Server } from './processes'
 // A client is the package's code a backend runs: `json`, the package as of JSON_REVISION (the page endpoint's JSON
 // form: the page in a JSON body, the answer a JSON object), read from git; the others the package as the working tree
 // has it, with its stream mode (MARINER_STREAM: `buffered`, `in-order`, `any-order`). Python's also with the ASGI
-// path's client named (`in-order-threads`: PYTHON_HTTP, BENCH_PYTHON_HTTP in servers/python/app.py)
+// path's client named (`in-order-threads`: PYTHON_HTTP, BENCH_PYTHON_HTTP in servers/python/app.py). Go's also over
+// Mariner's Unix socket (`in-order-socket`: MARINER_RENDER_SOCKET, the render server's RENDER_SOCKET), both ends' socket
+// buffers raised to 128 KiB where the system's are lower (the package's and Mariner's default), and with the system's
+// (`in-order-socket-os`: MARINER_RENDER_SOCKET_BUFFER=off, Mariner's `--socket-buffer off`)
 
 /** The revision whose packages speak the page endpoint's JSON form (BENCH_JSON_REVISION: another) */
 export const JSON_REVISION = process.env.BENCH_JSON_REVISION || '78c191d'
@@ -36,8 +39,27 @@ export const PYTHON_CLIENTS: readonly string[] = [
   ...CLIENTS,
   ...STREAMS.flatMap((mode) => PYTHON_HTTP.map((http) => `${mode}-${http}`)),
 ]
-/** A client's stream mode (`in-order-threads`: `in-order`) and the ASGI client it names */
-export const clientParts = (client: string): { mode: string; http?: PythonHttp } => {
+/**
+ * Go's clients: the four, then the pipe buffered and in order over Mariner's Unix socket (`in-order-socket`), and the
+ * same with the system's socket buffers at both ends (`in-order-socket-os`)
+ */
+export const GO_CLIENTS: readonly string[] = [
+  ...CLIENTS,
+  'buffered-socket',
+  'in-order-socket',
+  'buffered-socket-os',
+  'in-order-socket-os',
+]
+/**
+ * A client's stream mode (`in-order-threads`: `in-order`), the ASGI client it names, whether it calls over the
+ * socket (`-socket`), and whether both ends keep the system's socket buffers (`-socket-os`)
+ */
+export const clientParts = (
+  client: string,
+): { mode: string; http?: PythonHttp; socket?: true; systemBuffers?: true } => {
+  if (client.endsWith('-socket-os'))
+    return { ...clientParts(client.slice(0, -'-socket-os'.length)), socket: true, systemBuffers: true }
+  if (client.endsWith('-socket')) return { ...clientParts(client.slice(0, -'-socket'.length)), socket: true }
   const http = PYTHON_HTTP.find((name) => client.endsWith(`-${name}`))
   return http ? { mode: client.slice(0, -http.length - 1), http } : { mode: client }
 }
@@ -147,12 +169,16 @@ export const prepareGo = (clients: readonly string[]) => {
 
 /** The page endpoint's settings a backend package reads (the render endpoint's URL: the package asks its page one) */
 const packageEnv = (client: string): Record<string, string> => {
-  const { mode } = clientParts(client)
+  const { mode, socket, systemBuffers } = clientParts(client)
   return {
     MARINER_RENDER_URL: `http://localhost:${PORTS.render}${ROOT}/_mariner/render`,
     MARINER_RENDER_SECRET: RENDER_SECRET,
     MARINER_RENDER_TIMEOUT: '5',
     MARINER_STREAM: mode === 'json' || mode === 'buffered' ? '' : mode,
+    // Over the socket (the URL still names the path and Host); else none, whatever the bench's environment has
+    MARINER_RENDER_SOCKET: socket ? RENDER_SOCKET : '',
+    // The system's socket buffers (`-socket-os`), else the package's default (128 KiB where the system's are lower)
+    MARINER_RENDER_SOCKET_BUFFER: systemBuffers ? 'off' : '',
   }
 }
 

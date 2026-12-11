@@ -41,6 +41,13 @@
       <artifactId>thymeleaf</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- Only with a Unix domain socket (mariner.render.socket, MARINER_RENDER_SOCKET): the JDK's HTTP client cannot
+      connect to one, Jetty's can (Java 16+ Unix-domain channels, no native code); its version is Spring Boot's -->
+    <dependency>
+      <groupId>org.eclipse.jetty</groupId>
+      <artifactId>jetty-client</artifactId>
+      <optional>true</optional>
+    </dependency>
 
     <dependency>
       <groupId>org.springframework.boot</groupId>

@@ -57,19 +57,45 @@ Spring Boot's auto-configuration then registers `MarinerPages`, the filter (in a
 
 Spring Boot binds the environment's names to the properties (`MARINER_RENDER_URL` is `mariner.render.url`), so either works.
 
-| Environment              | Property                  | Default                                                                        |
-| ------------------------ | ------------------------- | ------------------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `mariner.render.url`      | none: nothing rendered, the islands mount in the browser                       |
-| `MARINER_RENDER_SECRET`  | `mariner.render.secret`   | none (`Authorization: Bearer …` when set)                                      |
-| `MARINER_RENDER_TIMEOUT` | `mariner.render.timeout`  | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
-| `MARINER_BASE`           | `mariner.base`            | none: the page base of the apps' routes                                        |
-| `MARINER_STREAM`         | `mariner.stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)      |
-| `MARINER_PAGE_FORM`      | `mariner.page.form`       | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                 |
-| `MARINER_PROXY`          | `mariner.proxy`           | `false`: Mariner in front for every request                                    |
-|                          | `mariner.forward-headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
-|                          | `mariner.forward-cookies` | none: every cookie of the `Cookie` header                                      |
+| Environment                    | Property                       | Default                                                                                    |
+| ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `mariner.render.url`           | none: nothing rendered, the islands mount in the browser                                   |
+| `MARINER_RENDER_SECRET`        | `mariner.render.secret`        | none (`Authorization: Bearer …` when set)                                                  |
+| `MARINER_RENDER_TIMEOUT`       | `mariner.render.timeout`       | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer)             |
+| `MARINER_BASE`                 | `mariner.base`                 | none: the page base of the apps' routes                                                    |
+| `MARINER_STREAM`               | `mariner.stream`               | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)                  |
+| `MARINER_PAGE_FORM`            | `mariner.page.form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                             |
+| `MARINER_PROXY`                | `mariner.proxy`                | `false`: Mariner in front for every request                                                |
+| `MARINER_RENDER_SOCKET`        | `mariner.render.socket`        | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)            |
+| `MARINER_RENDER_SOCKET_BUFFER` | `mariner.render.socket-buffer` | `128k`: a socket's buffers at least that ([why](#over-a-unix-socket)); `off`: the system's |
+|                                | `mariner.forward-headers`      | `cookie`, `mariner-release`, `accept-language`, `user-agent`                               |
+|                                | `mariner.forward-cookies`      | none: every cookie of the `Cookie` header                                                  |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the package calls its sibling, the page endpoint `…/_mariner/page`. A `MarinerPages` bean of your own replaces the one the auto-configuration makes.
+
+### Over a Unix socket
+
+With Mariner on the same machine (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket instead of TCP: start Mariner with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)).
+
+```bash
+MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
+MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
+```
+
+Every call, in both forms and every stream mode, connects to that file. The URL keeps its path, and its host (and port, when it has one) is only the `Host` header; the name is never looked up. An `https` URL is called as `http` there (the socket has no TLS). The socket's connections are kept apart from the TCP ones, and no proxy applies to them (`http.proxyHost`, the `ProxySelector`, `HTTP_PROXY`). The failures and the timeout are as over TCP: a socket that is not there or that refuses leaves the islands to the browser, with one warning.
+
+The JDK's HTTP client cannot connect to a Unix domain socket, so these calls go through Jetty's (Java 16+ Unix-domain channels, no native code). Add it to the app; Spring Boot manages its version:
+
+```xml
+<dependency>
+  <groupId>org.eclipse.jetty</groupId>
+  <artifactId>jetty-client</artifactId>
+</dependency>
+```
+
+It is an optional dependency of the package, loaded only when a socket is set: without a socket nothing changes and the calls use the JDK's client. A socket set without Jetty on the class path is one warning at start-up, and every page leaves its islands to the browser.
+
+Each new connection to the socket gets receive and send buffers of 128 KiB where the system gives less. macOS gives a Unix socket 8 KiB (TCP gets 128 KiB), so a large page would cross it in many small pieces. Linux's defaults are larger (about 208 KiB) and are never lowered. `MARINER_RENDER_SOCKET_BUFFER` (`mariner.render.socket-buffer`) sets the size: bytes, or a number with `k` or `m` (`256k`), at least 1024. `off` (or `0`) leaves the system's buffers as they are. A value it cannot read is one warning, then 128 KiB. The buffers are set before the connection is made, and a kept connection keeps them; TCP calls are not touched.
 
 ## Thymeleaf
 

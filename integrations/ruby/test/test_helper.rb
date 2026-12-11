@@ -2,10 +2,12 @@
 
 $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
 
+require "fileutils"
 require "json"
 require "logger"
 require "socket"
 require "stringio"
+require "tmpdir"
 require "minitest/autorun"
 require "mariner"
 
@@ -41,6 +43,38 @@ module Fixture
       end
       line.delete_prefix("ready ").strip
     end
+  end
+
+  # The longest Unix domain socket path macOS takes (Linux: 107)
+  SOCKET_MAX = 103
+
+  # A second fake on a Unix domain socket (`--socket`), in a temp dir of its own (`Dir.tmpdir`: `TMPDIR`) removed when
+  # it exits: [its render URL (`http://localhost/mariner/_mariner/render`), the socket's path]; nil when that path would
+  # be too long for a socket
+  def socket_fixture
+    return @socket_fixture if defined?(@socket_fixture)
+
+    dir = Dir.mktmpdir("mrb")
+    path = File.join(dir, "f.sock")
+    if path.bytesize > SOCKET_MAX
+      FileUtils.remove_entry(dir)
+      return @socket_fixture = nil
+    end
+    io = IO.popen([node, SCRIPT, "--secret", SECRET, "--socket", path], "r+")
+    line = io.gets.to_s
+    at_exit do
+      io.close_write
+      io.close
+      FileUtils.remove_entry(dir)
+    end
+    raise "the fake page endpoint did not start on #{path}: #{line.inspect}" unless line.start_with?("ready ")
+
+    @socket_fixture = [line.delete_prefix("ready ").strip, path]
+  end
+
+  # A path for a socket next to the fake's (in its temp dir, removed with it)
+  def socket_path(name)
+    File.join(File.dirname(socket_fixture[1]), name)
   end
 
   # What the fake read from the call, from the echo script it put in the page's head

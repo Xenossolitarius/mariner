@@ -97,24 +97,39 @@ An edge preset bundles the server whole: Nitro's Cloudflare presets resolve `mar
 
 Under `mariner` in `nuxt.config` (or the module's inline options: `modules: [['mariner-fe/nuxt', { … }]]`):
 
-| Option           |                                                                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dist`           | In process: where `sail build` wrote, against Nuxt's `rootDir`; `{dist}/{rootBase}` is read at run time. `SAIL_DIST` in the server's environment wins. None: over HTTP |
-| `rootBase`       | `sail build --rootBase`: the dir is `{dist}/{rootBase}`, its URLs under `/{rootBase}/`. Over HTTP the runtime's path (default: the `url`'s path)                       |
-| `origin`         | The origin the browser loads the build from (`https://cdn.example.com`, no path): the islands' `src`, the stylesheets and the runtime's script. None: root-relative    |
-| `serve`          | Serve the build's files under `/{rootBase}/` from the Nuxt server, as `sail serve` does (needs a `rootBase`). Off by default                                           |
-| `base`           | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                  |
-| `runtime`        | The island runtime's script on every page (`app.head`): on by default                                                                                                  |
-| `overrides`      | [Overrides](./releases#overrides) from the forwarded `mariner-release` header and `mariner_release` cookie. Off by default                                             |
-| `overrideSecret` | With overrides, only signed values: written into the server build, so give `SAIL_OVERRIDE_SECRET` in the server's environment instead (read at run time)               |
-| `canary`         | Canaries by app, in place of the dir's `canary.json`                                                                                                                   |
-| `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000): a rollback or a canary applies without a restart                                 |
-| `timeout`        | How long a call may take (ms; in process 3000, over HTTP 1500 or `MARINER_RENDER_TIMEOUT` in seconds): past it, the islands keep their fallbacks                       |
-| `url`            | Over HTTP: the render endpoint (`https://mariner.internal/cdn/_mariner/render`); default `MARINER_RENDER_URL` when the server runs. Not with `dist`                    |
-| `secret`         | Over HTTP: sent as `Authorization: Bearer …` (the Mariner server's `SAIL_RENDER_SECRET`); written into the server build, so give `MARINER_RENDER_SECRET` instead       |
-| `forwardHeaders` | Over HTTP: the request headers the endpoint gets (default `cookie`, `mariner-release`, `accept-language`, `user-agent`; in process every header goes)                  |
-| `cache`          | The render cache of [apps that keep their renders](./server-rendering#caching-per-microfrontend): `false`, or `{ maxSize }` in bytes (64 MiB)                          |
-| `threads`        | [Render threads](./server-rendering#render-threads)                                                                                                                    |
+| Option           |                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dist`           | In process: where `sail build` wrote, against Nuxt's `rootDir`; `{dist}/{rootBase}` is read at run time. `SAIL_DIST` in the server's environment wins. None: over HTTP                            |
+| `rootBase`       | `sail build --rootBase`: the dir is `{dist}/{rootBase}`, its URLs under `/{rootBase}/`. Over HTTP the runtime's path (default: the `url`'s path)                                                  |
+| `origin`         | The origin the browser loads the build from (`https://cdn.example.com`, no path): the islands' `src`, the stylesheets and the runtime's script. None: root-relative                               |
+| `serve`          | Serve the build's files under `/{rootBase}/` from the Nuxt server, as `sail serve` does (needs a `rootBase`). Off by default                                                                      |
+| `base`           | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                             |
+| `runtime`        | The island runtime's script on every page (`app.head`): on by default                                                                                                                             |
+| `overrides`      | [Overrides](./releases#overrides) from the forwarded `mariner-release` header and `mariner_release` cookie. Off by default                                                                        |
+| `overrideSecret` | With overrides, only signed values: written into the server build, so give `SAIL_OVERRIDE_SECRET` in the server's environment instead (read at run time)                                          |
+| `canary`         | Canaries by app, in place of the dir's `canary.json`                                                                                                                                              |
+| `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000): a rollback or a canary applies without a restart                                                            |
+| `timeout`        | How long a call may take (ms; in process 3000, over HTTP 1500 or `MARINER_RENDER_TIMEOUT` in seconds): past it, the islands keep their fallbacks                                                  |
+| `url`            | Over HTTP: the render endpoint (`https://mariner.internal/cdn/_mariner/render`); default `MARINER_RENDER_URL` when the server runs. Not with `dist`                                               |
+| `secret`         | Over HTTP: sent as `Authorization: Bearer …` (the Mariner server's `SAIL_RENDER_SECRET`); written into the server build, so give `MARINER_RENDER_SECRET` instead                                  |
+| `forwardHeaders` | Over HTTP: the request headers the endpoint gets (default `cookie`, `mariner-release`, `accept-language`, `user-agent`; in process every header goes)                                             |
+| `socket`         | Over HTTP: a Unix domain socket every call connects to, in place of the `url`'s host and port ([below](#over-a-unix-socket)); default `MARINER_RENDER_SOCKET` when the server runs                |
+| `socketBuffer`   | With `socket`: each connection's buffers at least this many bytes ([below](#over-a-unix-socket)), `false` the system's; default `MARINER_RENDER_SOCKET_BUFFER` when the server runs, else 128 KiB |
+| `cache`          | The render cache of [apps that keep their renders](./server-rendering#caching-per-microfrontend): `false`, or `{ maxSize }` in bytes (64 MiB)                                                     |
+| `threads`        | [Render threads](./server-rendering#render-threads)                                                                                                                                               |
+
+### Over a Unix socket
+
+With the Mariner server on the same machine as Nuxt (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket: start it with `sail serve --render --socket /run/mariner/mariner.sock`, and give the server `MARINER_RENDER_SOCKET` (or the module's `socket`) next to the URL ([Over a Unix socket](./server-rendering#over-a-unix-socket)):
+
+```bash
+MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
+MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
+```
+
+Every call connects to that file, through undici's own `fetch` with an `Agent` on the socket (one per path in the process, its connections kept). The URL keeps its path, and its host is only the `Host` header; an `https` URL is sent as `http` (the socket has no TLS). No proxy applies to these calls, not even one Node installs from the environment (`NODE_USE_ENV_PROXY`). A socket that is not there or that refuses is a failed call: the islands keep their fallbacks, and the warning names the socket. Node's presets only: on an [edge preset](#edge-presets) the calls go to the URL over the network, with one warning on the first.
+
+Each new connection to the socket gets send and receive buffers of at least 128 KiB, raised as undici's connector hands it over, before the first request is written (`MARINER_RENDER_SOCKET_BUFFER`, `socketBuffer`: bytes, or `256k`, `1m`; `off`, or `socketBuffer: false`, keeps the system's). macOS gives a Unix socket 8 KiB each way (TCP 128 KiB), so a large answer would cross it in many small reads; a buffer the system makes larger (Linux: about 208 KiB) is never lowered. It calls `setsockopt` through Node's built-in `node:ffi` (Node 26, no native addon): on Node 22 or 24 one warning says the calls keep the system's buffers, and they go on. A variable that is no size is one warning and 128 KiB; an option that is none throws.
 
 ## `<MarinerIsland>`
 

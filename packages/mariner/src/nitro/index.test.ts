@@ -532,6 +532,10 @@ describe('mariner (the module)', () => {
     expect(() =>
       setup(mariner({ rootBase: 'cdn', proxy: { origin: 'http://site.test', fetch: fetch } as never })),
     ).toThrow('[mariner] proxy.fetch cannot go into the server build')
+    // A site on a Unix socket is Node's client's (sail serve, createMarinerHandler): the module's fetch cannot reach it
+    expect(() => setup(mariner({ rootBase: 'cdn', proxy: 'unix:/run/site.sock' }))).toThrow(
+      '[mariner] proxy.origin unix:/run/site.sock: the Nitro module asks the site with fetch',
+    )
     expect(() => setup(mariner({ rootBase: 'cdn', render: true, serverModules: 'some' as never }))).toThrow(
       '[mariner] serverModules: all or live',
     )

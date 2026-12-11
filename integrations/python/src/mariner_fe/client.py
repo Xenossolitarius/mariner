@@ -7,6 +7,8 @@ from __future__ import annotations
 import functools
 import http.client
 import json
+import logging
+import socket
 import ssl
 import threading
 import time
@@ -127,12 +129,86 @@ IDLE_SECONDS = 4.0
 # Idle connections kept per origin
 KEPT_PER_ORIGIN = 16
 
-_Origin = Tuple[str, str, int]
+# An origin: the URL's scheme, host and port, the Unix domain socket the calls go to ("": TCP to the host) and its
+# connections' buffer size (0: the system's; always 0 for TCP)
+_Origin = Tuple[str, str, int, str, int]
+
+_buffers_warned = False
+
+
+def raise_buffers(sock: Any, size: int) -> None:
+    """A Unix domain socket's receive and send buffers (``SO_RCVBUF``, ``SO_SNDBUF``) raised to ``size`` bytes where
+    they are lower; a larger one (Linux's default) left alone. A failure to read or set one is no failure: the socket
+    keeps what it has, with one warning per process (logger ``mariner_fe``)."""
+    global _buffers_warned
+    for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+        try:
+            if sock.getsockopt(socket.SOL_SOCKET, option) < size:
+                sock.setsockopt(socket.SOL_SOCKET, option, size)
+        except Exception as error:  # noqa: BLE001 - never a failed call (a size past a C int is a TypeError)
+            if not _buffers_warned:
+                _buffers_warned = True
+                logging.getLogger("mariner_fe").warning(
+                    "Mariner: the Unix domain socket's buffers could not be raised to %d bytes (%s); the system's are "
+                    "used (MARINER_RENDER_SOCKET_BUFFER)",
+                    size,
+                    error,
+                )
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """``http.client``'s connection with its bytes on a Unix domain socket (``socket_path``): the request as to
+    ``host`` and ``port`` (its ``Host`` header, the port left out when it is ``default_port``: the URL scheme's), plain
+    HTTP. The timeout as ``HTTPConnection``'s: connecting and each wait for bytes. ``buffer_size``: the socket's
+    buffers raised to it before it connects (``raise_buffers``; 0: the system's)."""
+
+    def __init__(
+        self, path: str, host: str, port: int, timeout: float, default_port: int = 80, buffer_size: int = 0
+    ) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self.default_port = default_port
+        self.socket_path = path
+        self.buffer_size = buffer_size
+
+    def connect(self) -> None:
+        family = getattr(socket, "AF_UNIX", None)
+        if family is None:
+            raise OSError("Unix domain sockets are not available here")
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            if self.buffer_size:
+                raise_buffers(sock, self.buffer_size)
+            sock.connect(self.socket_path)
+        except BaseException as error:
+            sock.close()
+            if isinstance(error, OSError) and error.errno is not None and not isinstance(error, TimeoutError):
+                # The same error with the path: "[Errno 2] No such file or directory: '/run/mariner.sock'"
+                raise OSError(error.errno, error.strerror, self.socket_path) from None
+            raise
+        self.sock = sock
+
+
+def _origin(parts: urllib.parse.SplitResult, config: MarinerConfig) -> _Origin:
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return (parts.scheme, parts.hostname or "", port, config.socket, config.socket_buffer_size if config.socket else 0)
+
+
+def _connection(origin: _Origin, timeout: float) -> http.client.HTTPConnection:
+    """A new connection to the origin: over its Unix domain socket when it has one (plain HTTP, an https URL too; its
+    buffers raised to the origin's size), else TCP (TLS for https)."""
+    scheme, host, port, path, buffer_size = origin
+    if path:
+        return UnixHTTPConnection(path, host, port, timeout, 443 if scheme == "https" else 80, buffer_size)
+    if scheme == "https":
+        return http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context())
+    return http.client.HTTPConnection(host, port, timeout=timeout)
 
 
 class _Connections:
-    """Kept connections per origin, shared by every client in the process (threads: WSGI servers, the ASGI path's
-    ``asyncio.to_thread``): a page view reuses one instead of connecting again."""
+    """Kept connections per origin (a Unix domain socket's apart from the URL's host's), shared by every client in the
+    process (threads: WSGI servers, the ASGI path's ``asyncio.to_thread``): a page view reuses one instead of
+    connecting again."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -287,7 +363,8 @@ def first_part(answer: PipedAnswer) -> bytes:
 class PageClient:
     """Pipes a page through Mariner's page endpoint (``POST /{rootBase}/_mariner/page``, ``Content-Type: text/html``):
     the page as the body, its metadata as headers, the answer the page itself; or posts it in the endpoint's JSON form
-    (``post``)."""
+    (``post``). With ``socket`` each call goes on a connection to that Unix domain socket (``UnixHTTPConnection``,
+    kept apart from the URL's host's), never through a proxy."""
 
     def __init__(self, config: MarinerConfig) -> None:
         self.config = config
@@ -298,7 +375,7 @@ class PageClient:
         after them (Mariner bounds its renders); the answer to read (and close)."""
         url, parts = page_endpoint(self.config)
         headers = pipe_headers(call, self.config.secret)
-        if _proxied(parts.scheme, parts.hostname or ""):
+        if not self.config.socket and _proxied(parts.scheme, parts.hostname or ""):
             response, release = self._through_urllib(url, call.page, headers)
         else:
             response, release = self._kept(parts, call.page, headers)
@@ -316,19 +393,14 @@ class PageClient:
     def _kept(
         self, parts: urllib.parse.SplitResult, body: bytes, headers: Dict[str, str]
     ) -> Tuple[http.client.HTTPResponse, Callable[[bool], None]]:
-        secure = parts.scheme == "https"
-        origin = (parts.scheme, parts.hostname or "", parts.port or (443 if secure else 80))
+        origin = _origin(parts, self.config)
         target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         timeout = self.config.timeout
         connection = _CONNECTIONS.take(origin)
         while True:
             reused = connection is not None
             if connection is None:
-                connection = (
-                    http.client.HTTPSConnection(origin[1], origin[2], timeout=timeout, context=ssl.create_default_context())
-                    if secure
-                    else http.client.HTTPConnection(origin[1], origin[2], timeout=timeout)
-                )
+                connection = _connection(origin, timeout)
             else:
                 connection.timeout = timeout
                 if connection.sock is not None:
@@ -392,7 +464,7 @@ class PageClient:
         if self.config.secret:
             headers["Authorization"] = f"Bearer {self.config.secret}"
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if _proxied(parts.scheme, parts.hostname or ""):
+        if not self.config.socket and _proxied(parts.scheme, parts.hostname or ""):
             status, answer = self._through_urllib_json(url, body, headers)
         else:
             status, answer = self._kept_json(parts, body, headers)
@@ -401,19 +473,14 @@ class PageClient:
         return parse_answer(answer)
 
     def _kept_json(self, parts: urllib.parse.SplitResult, body: bytes, headers: Dict[str, str]) -> Tuple[int, bytes]:
-        secure = parts.scheme == "https"
-        origin = (parts.scheme, parts.hostname or "", parts.port or (443 if secure else 80))
+        origin = _origin(parts, self.config)
         target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         timeout = self.config.timeout
         connection = _CONNECTIONS.take(origin)
         while True:
             reused = connection is not None
             if connection is None:
-                connection = (
-                    http.client.HTTPSConnection(origin[1], origin[2], timeout=timeout, context=ssl.create_default_context())
-                    if secure
-                    else http.client.HTTPConnection(origin[1], origin[2], timeout=timeout)
-                )
+                connection = _connection(origin, timeout)
             else:
                 connection.timeout = timeout
                 if connection.sock is not None:

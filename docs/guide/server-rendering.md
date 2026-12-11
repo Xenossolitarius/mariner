@@ -601,6 +601,101 @@ spec:
 
 The `preStop` pause matters more than the `stopping` state. Kubernetes takes a terminating pod out of the Service's endpoints at the same time as it runs the pod's stop, and the load balancers learn it a moment later. Without the pause a new connection can still reach a process that has stopped accepting them. `terminationGracePeriodSeconds` must cover the pause and the 10 s the requests in flight may take. The [Nitro module](./nitro#health-and-readiness) answers the same URLs.
 
+### Over a Unix socket
+
+Experimental. When the backend runs on the same machine as Mariner (the same VM, or the same Kubernetes pod), it can call the render and page endpoints over a Unix domain socket instead of a TCP port: `sail serve --render --socket <path>` listens there ([Unix socket](/api/cli#unix-socket): its mode, a stale file, the path's length), and the backend's package connects there when `MARINER_RENDER_SOCKET` names it.
+
+```bash
+SAIL_RENDER_SECRET=… sail serve --render --rootBase mfe --socket /run/mariner/mariner.sock --port 3000
+```
+
+```ini
+# the backend's environment
+MARINER_RENDER_URL=http://localhost/mfe/_mariner/render
+MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
+MARINER_RENDER_SECRET=…
+```
+
+Every call then connects to the socket, in every form (the render calls, the page endpoint's pipe and its JSON form, streamed or buffered). The URL still gives the path, and its host is only the `Host` header (no lookup); an `https` URL is sent as plain `http`, since the socket has no TLS (the Rust crate, which has no TLS at all, refuses one either way). No HTTP proxy from the environment (`HTTP_PROXY`, the JVM's or the system's) applies to a socket call. Each package keeps its connections to the socket open between calls, as over TCP, apart from its TCP ones. A socket that is not there, or that refuses, is a failed call like a closed port: the islands mount in the browser, with one warning naming the socket.
+
+| Backend                                 | Setting                                                                                  |
+| --------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [Laravel](./laravel#over-a-unix-socket) | `MARINER_RENDER_SOCKET` (`mariner.socket`): curl's `CURLOPT_UNIX_SOCKET_PATH`            |
+| [Python](./python#over-a-unix-socket)   | `MARINER_RENDER_SOCKET` (`socket`), the WSGI and the ASGI client                         |
+| [Go](./go#over-a-unix-socket)           | `MARINER_RENDER_SOCKET` (`Socket`)                                                       |
+| [Java](./java#over-a-unix-socket)       | `MARINER_RENDER_SOCKET` (`mariner.render.socket`), with Jetty's client on the class path |
+| [.NET](./dotnet#over-a-unix-socket)     | `MARINER_RENDER_SOCKET` (`Socket`)                                                       |
+| [Ruby](./ruby#over-a-unix-socket)       | `MARINER_RENDER_SOCKET` (`socket`)                                                       |
+| [Elixir](./elixir#over-a-unix-socket)   | `MARINER_RENDER_SOCKET` (`socket:`)                                                      |
+| [Rust](./rust#over-a-unix-socket)       | `MARINER_RENDER_SOCKET` (`socket`), on Unix only                                         |
+| [Next.js](./next#over-a-unix-socket)    | `MARINER_RENDER_SOCKET` (`socket`), Node's runtime only                                  |
+| [Nuxt](./nuxt#over-a-unix-socket)       | `MARINER_RENDER_SOCKET` (`socket`), Node's presets only                                  |
+
+**Why a socket.** No port to choose, publish or collide with: with `--socket` alone nothing outside the machine reaches the server at all, so no network policy has to keep the endpoint private. Who may call is the file's owner, group and mode, on top of the secret. A socket has no ports, so a backend that opens a connection per call (PHP before 8.5) cannot run out of them (`TIME_WAIT`). There is no name to look up, and no proxy setting of the environment can send the calls astray.
+
+**The socket's buffers.** macOS gives a Unix socket 8 KiB buffers each way, against TCP's 128 KiB, so a large page or answer would cross it in many small writes and reads, at a cost in CPU that TCP does not have. So both ends raise them to at least 128 KiB where the system's are lower, and never lower them: Mariner (`sail serve --socket-buffer`, `SAIL_SOCKET_BUFFER`; [Unix socket](/api/cli#unix-socket)) and each package's connections (`MARINER_RENDER_SOCKET_BUFFER`; Laravel's PHP cannot, its curl has no way to set them). `off` keeps the system's. Linux's defaults (about 208 KiB) are larger, and kept. Mariner and the Node packages (Next, Nuxt) set them through Node 26's built-in `node:ffi`; on Node 22 or 24 they warn once and keep the system's.
+
+**Not for speed.** Measured on macOS (an Apple M5, Node 26; `pnpm bench:pairs`, alternating windows, a light page and a heavy one, buffered and in order, behind Laravel and behind the Go package; 95% intervals), with the buffers raised (the defaults) the socket costs what TCP costs: Mariner's CPU per page view, the first byte's time and the page's did not change beyond the noise, and the backend's CPU was the same on the light page, lower on the heavy one for the Go process (8.5% buffered, 7.8% in order) and the same for Laravel's PHP. With the system's buffers it costs more: raising them took 19% off the Go process's CPU per view on the light page buffered (in order no clear change) and 24 to 34% on the heavy one, and on the heavy page 3% (buffered) and 6% (in order) off PHP's, with Mariner's end alone. Linux not measured. Choose a socket for the reasons above, not for time.
+
+**Keep the secret.** The file's mode keeps out the machine's other users; `SAIL_RENDER_SECRET` keeps out the other processes of those allowed in (a sidecar of the same group, a shell in the container), and the TCP port when there is one.
+
+**Keep the port when the browser needs it.** The browser loads the islands' `src`, the CSS and the cargo from the server the islands' URLs name: with no `--render-origin`, this one. Give it `--port` as well as `--socket`, so it answers the browser (and Kubernetes' `httpGet` probes, which cannot reach a socket) on TCP and the backend on the socket. With `--render-origin` pointing at a host that serves the same dist dir (a CDN in front of another `sail serve`, a static host for a build without per-request cargo), the socket alone does, and the probes become `exec` probes with `curl --unix-socket` (when the image has curl).
+
+In Kubernetes, the two containers of one pod share the socket through an `emptyDir` volume:
+
+```yaml
+spec:
+  securityContext:
+    # Every container's processes get this group, the volume is owned by it and setgid: the socket file Mariner
+    # makes there is in this group, and its default mode 660 lets the backend connect and nobody else
+    fsGroup: 2000
+  volumes:
+    - name: mariner-socket
+      emptyDir: {}
+  containers:
+    - name: mariner
+      image: registry.example.com/mariner:1.4.2
+      command: ['npx', 'sail', 'serve']
+      args:
+        - --rootBase=mfe
+        - --render
+        - --socket=/run/mariner/mariner.sock
+        - --port=3000
+        - --hostname=0.0.0.0
+      securityContext: { runAsUser: 1000 }
+      env:
+        - name: SAIL_RENDER_SECRET
+          valueFrom: { secretKeyRef: { name: mariner, key: render-secret } }
+      volumeMounts:
+        - { name: mariner-socket, mountPath: /run/mariner }
+      ports:
+        - containerPort: 3000 # the browser's: the apps' modules, CSS and cargo
+      readinessProbe:
+        httpGet: { path: /mfe/_mariner/ready, port: 3000 }
+        periodSeconds: 2
+    - name: backend
+      image: registry.example.com/shop:2.0.0
+      securityContext: { runAsUser: 1001 }
+      env:
+        - name: MARINER_RENDER_URL
+          value: http://localhost/mfe/_mariner/render
+        - name: MARINER_RENDER_SOCKET
+          value: /run/mariner/mariner.sock
+        - name: MARINER_RENDER_SECRET
+          valueFrom: { secretKeyRef: { name: mariner, key: render-secret } }
+      volumeMounts:
+        - { name: mariner-socket, mountPath: /run/mariner }
+```
+
+The mode and the owner:
+
+- **Two users, one group** (above): keep the default `660`, and give both containers the group (`fsGroup`, or `runAsGroup`/`supplementalGroups`). Never `666`: any process in the pod could then call.
+- **One user** for both containers (the same `runAsUser`): `--socket-mode 600`.
+- **A directory of its own.** The socket's directory decides who may reach the file at all: a volume mounted only into the two containers, or on a VM a directory such as `/run/mariner` owned by Mariner's user and the backend's group (`750`). Not `/tmp`, where any user may create a socket of that name first and answer the backend's calls.
+- **One server per path.** A second server on a path where one answers refuses to start, and a file that is not a socket is never removed; a socket a killed server left behind is replaced, with a line saying so. On exit the server removes its file, so a restarted container starts clean.
+
+The backend waits for the socket as for a port: until Mariner listens, its calls fail and the islands mount in the browser. To start Mariner first, make it a native sidecar (Kubernetes 1.29 and later): an `initContainers` entry with `restartPolicy: Always` and a `startupProbe` on `/mfe/_mariner/health`, which the backend's container waits for. Otherwise the first page views fall back.
+
 ## Cargo from the backend
 
 The backend often has an app's data already: the signed-in visitor, their cart, the product the page is about. Instead of a `cargo.ts` that fetches it again, give it in the render call: `cargo`, one JSON value per app for the page view (experimental, as all of server rendering).

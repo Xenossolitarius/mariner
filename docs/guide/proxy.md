@@ -122,13 +122,13 @@ The flags are `sail serve`'s, below (`--proxy`, `--proxy-mode`, `--proxy-base` a
 
 `sail serve` (and `sail dev`, but for `--render-timeout`):
 
-| Flag                    | Variable              | Default    |                                                                                                    |
-| ----------------------- | --------------------- | ---------- | -------------------------------------------------------------------------------------------------- |
-| `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path). Needs `--rootBase`                           |
-| `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order` |
-| `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                 |
-| `--proxy-cache <size>`  | `SAIL_PROXY_CACHE`    | `64m`      | `sail serve` only: [whole pages kept](#whole-pages-kept) in each process, a size or `off`          |
-| `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser         |
+| Flag                    | Variable              | Default    |                                                                                                                        |
+| ----------------------- | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path), or [`unix:<path>`](#a-site-on-a-unix-socket). Needs `--rootBase` |
+| `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order`                     |
+| `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                                     |
+| `--proxy-cache <size>`  | `SAIL_PROXY_CACHE`    | `64m`      | `sail serve` only: [whole pages kept](#whole-pages-kept) in each process, a size or `off`                              |
+| `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser                             |
 
 `--render` may be on too: a backend can still call the render endpoint, and both share one render service. Its `--render-origin` applies to both (the islands' `src`; without it they are root-relative, on the proxy's own origin).
 
@@ -148,7 +148,7 @@ http.createServer(toNodeListener(handler)).listen(3000)
 
 | Option    | Default                          |                                                                                                    |
 | --------- | -------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `origin`  | (required)                       | The site's origin                                                                                  |
+| `origin`  | (required)                       | The site's origin, or `unix:` and its socket's path ([below](#a-site-on-a-unix-socket))            |
 | `mode`    | `buffered`                       | `buffered`, `in-order` or `any-order` (`ProxyMode`), when the page's `Mariner-Stream` says nothing |
 | `base`    | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                         |
 | `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                            |
@@ -159,6 +159,22 @@ http.createServer(toNodeListener(handler)).listen(3000)
 `toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
 
 On Node, `createMarinerHandler` (and so `sail serve --proxy`) and `sail dev --proxy` ask the site with undici's `request()` (the engine of Node's `fetch`, without fetch's own layers), with its connections kept open between requests (HTTP/1.1, as a site's reverse proxy speaks), and give the proxy what fetch would (the body decoded as fetch decodes it, redirects left to the browser): through the handler, about 45 µs of CPU per proxied request where `fetch` took about 75. Bun, Deno and Workers use their `fetch`.
+
+## A site on a Unix socket
+
+A site whose server listens on a Unix domain socket of the same machine (uvicorn's `--uds`, gunicorn's `--bind unix:`, Puma's `unix://`, a Node server listening on a path, an nginx `listen unix:`) is asked there: `--proxy unix:<path>`, or `origin: 'unix:<path>'` in `createMarinerHandler`'s `proxy` (experimental).
+
+```bash
+sail serve --rootBase mfe --proxy unix:/run/site/site.sock --port 3000
+```
+
+- **What the site sees** is what it sees behind a proxy on TCP: the method, body and headers, `X-Forwarded-Host`, `-Proto` and `-For` (the visitor's, unless something in front of Mariner set them), and `Host` the host the visitor asked for, so the site writes its links and redirects as it would. The requests are plain HTTP/1.1 over the socket, their connections kept open between requests (one pool per visitor host).
+- **Who may connect** is the socket file's business: Mariner's user needs write permission on it (the site server's own setting, such as gunicorn's `--umask` or nginx's directory and group).
+- **When the site does not answer** (nothing listens, the file is gone) the visitor gets a `502`, as on TCP, and the log line names `unix:/run/site/site.sock`.
+- **The path**: absolute, or taken from the working directory in `sail serve` and `sail dev` (the ready output prints it absolute); as long as a socket's path may be (103 bytes on macOS, 107 on Linux). Not on Windows.
+- **Node's client only**: the handler asks the socket with undici, on Node. A `fetch` option with a `unix:` origin is a `TypeError`, and the [Nitro module](#nitro) refuses a `unix:` origin: its proxy asks the site with `fetch`, which cannot reach a socket.
+
+Mariner can listen on a socket too ([`--socket`](/api/cli#unix-socket)), for a reverse proxy in front of it on the same machine (nginx's `proxy_pass http://unix:/run/mariner/mariner.sock:`); the two are independent.
 
 ## Every core: `--workers`
 
@@ -188,7 +204,7 @@ On `SIGTERM`, `/ready` turns `stopping` at once, and the pages being sent finish
 
 ## Nitro
 
-The [Nitro module](./nitro#mariner-in-front-of-the-page) takes the same as `proxy` (all but `fetch`), and bundles the apps' server modules into the server build, so the proxy runs on any Nitro preset, Cloudflare Workers included (with `nodejs_compat`, which Nitro's presets turn on):
+The [Nitro module](./nitro#mariner-in-front-of-the-page) takes the same as `proxy` (all but `fetch`, and an `http(s)` origin only: a `unix:` one is refused at build time), and bundles the apps' server modules into the server build, so the proxy runs on any Nitro preset, Cloudflare Workers included (with `nodejs_compat`, which Nitro's presets turn on):
 
 ```ts
 // nitro.config.ts

@@ -1,6 +1,6 @@
 import {
-  CLIENTS,
   clientParts,
+  GO_CLIENTS,
   goMissing,
   goServer,
   prepareGo,
@@ -25,7 +25,10 @@ import { expectedKnee, FIXED_RATE, HEAVY_CEILING } from './mariner'
 // `sail serve --render` (one worker, no proxy); the browser gets the answer. The client is the package's code: `json`
 // the page endpoint's JSON form (the package as of lib/backends.ts JSON_REVISION), the others its pipe in each stream
 // mode (the working tree's package); Python's also with the ASGI path's client named (`in-order-threads`: the package
-// without its `asgi` extra, the call and each wait for the answer in worker threads).
+// without its `asgi` extra, the call and each wait for the answer in worker threads); Go's also over Mariner's Unix
+// socket (`buffered-socket`, `in-order-socket`: the same Mariner, which listens on both), and with both ends' socket
+// buffers the system's (`buffered-socket-os`, `in-order-socket-os`: the package's MARINER_RENDER_SOCKET_BUFFER=off and
+// a Mariner of its own with `--socket-buffer off`), for `bench:pairs` against `-socket`.
 //
 // Each view is the page alone (k6 reads its first byte and its whole time). The CPU window reads every party's CPU
 // and instructions (the backend's the main one), the views' p50, p95 and p99, the first byte's, and the backend's peak
@@ -56,7 +59,7 @@ const BACKENDS: Record<Language, Backend> = {
   go: {
     name: 'Go',
     port: PORTS.go,
-    clients: CLIENTS,
+    clients: GO_CLIENTS,
     missing: goMissing,
     prepare: prepareGo,
     server: goServer,
@@ -121,14 +124,20 @@ const HTTP_TITLES = { threads: 'in worker threads', aiohttp: 'on aiohttp' } as c
 
 const scenarioOf = (language: Language, client: string, page: Page): Scenario => {
   const id = `backend.${language}.${client}.${page}`
-  const { mode, http } = clientParts(client)
+  const { mode, http, socket, systemBuffers } = clientParts(client)
   const how =
-    mode === 'json' ? 'the JSON form' : `the pipe, ${mode}${http ? `, the ASGI path ${HTTP_TITLES[http]}` : ''}`
+    mode === 'json'
+      ? 'the JSON form'
+      : `the pipe, ${mode}${http ? `, the ASGI path ${HTTP_TITLES[http]}` : ''}` +
+        `${socket ? ', over a Unix socket' : ''}${systemBuffers ? " with the system's buffers" : ''}`
   const backend = BACKENDS[language]
+  // `-socket-os`: Mariner keeping the system's socket buffers, a server of its own
+  const ownKey = systemBuffers ? `${marinerKey}:os` : marinerKey
+  const socketBuffer = systemBuffers ? 'off' : undefined
   return {
     id,
     title: `The ${backend.name} package in front of the page endpoint, ${how}, the ${page} page`,
-    servers: [marinerKey, backendKey(language, client, page)],
+    servers: [ownKey, backendKey(language, client, page)],
     missing: () => backend.missing(client),
     k6: true,
     load: true,
@@ -138,14 +147,14 @@ const scenarioOf = (language: Language, client: string, page: Page): Scenario =>
     run: async (context) => {
       // `bench:ab`: Mariner of the variant's build, under a key of its own (the runner stops the other build's first)
       const { variant } = context
-      const key = `${marinerKey}${variant ? `:${variant.name}` : ''}`
+      const key = `${ownKey}${variant ? `:${variant.name}` : ''}`
       let mariner: Server
       if (context.profile) {
         await context.servers.drop(key)
         mariner = await context.servers.use(`${key}:profile`, () =>
-          renderServer(1, { profile: profileTarget(context, id), cli: variant?.cli }),
+          renderServer(1, { profile: profileTarget(context, id), cli: variant?.cli, socketBuffer }),
         )
-      } else mariner = await context.servers.use(key, () => renderServer(1, { cli: variant?.cli }))
+      } else mariner = await context.servers.use(key, () => renderServer(1, { cli: variant?.cli, socketBuffer }))
       const server = await context.servers.use(backendKey(language, client, page), () => backend.server(client))
       const { path, apps } = PAGES[page]
       const expect = [...marks(apps), '</html>']

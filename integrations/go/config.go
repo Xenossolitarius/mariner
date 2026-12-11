@@ -1,9 +1,12 @@
 package mariner
 
 import (
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,9 +46,17 @@ const (
 // routes, Stream (MARINER_STREAM) how the page comes back (StreamBuffered, StreamInOrder, StreamAnyOrder; "" buffered),
 // Form (MARINER_PAGE_FORM) how it goes (FormPipe, FormJSON; any other value the pipe), Proxy (MARINER_PROXY) says
 // Mariner is in front of every request (it renders the page itself). ForwardCookies: the cookies of the forwarded
-// Cookie header (nil: all).
+// Cookie header (nil: all). Socket (MARINER_RENDER_SOCKET) is a Unix domain socket the calls connect to in place of
+// URL's host and port (sail serve --render --socket <path>: Mariner on the same host); URL still names the path and
+// the Host header, and the socket carries plain HTTP (an https URL is called as http). Empty: TCP, at URL.
+// SocketBuffer (MARINER_RENDER_SOCKET_BUFFER) is the size, in bytes, each new socket connection's receive and send
+// buffers are raised to before it connects (a larger one left alone): 0 is DefaultSocketBuffer, a negative value
+// (SocketBufferOff) leaves the system's, a positive one is the size (at least 1024; a smaller one: one warning, then
+// the default). macOS gives a Unix socket 8 KiB buffers; Linux's larger defaults are never lowered. TCP is untouched.
 type Config struct {
 	URL            string
+	Socket         string
+	SocketBuffer   int
 	Secret         string
 	Timeout        time.Duration
 	Base           string
@@ -56,8 +67,22 @@ type Config struct {
 	ForwardCookies []string
 }
 
+// DefaultSocketBuffer is the size a socket connection's buffers are raised to by default (Config.SocketBuffer 0):
+// 128 KiB, TCP's on macOS.
+const DefaultSocketBuffer = 128 << 10
+
+// SocketBufferOff leaves a socket connection's buffers at the system's (Config.SocketBuffer; any negative value).
+const SocketBufferOff = -1
+
+// The smallest and largest sizes Config.SocketBuffer and MARINER_RENDER_SOCKET_BUFFER take (setsockopt's is a C int)
+const (
+	minSocketBuffer = 1024
+	maxSocketBuffer = math.MaxInt32
+)
+
 // ConfigFromEnv gives the settings the environment gives, with the Laravel package's names. A MARINER_PAGE_FORM that
-// is neither pipe nor json is warned about once (slog's default logger) and the pipe used.
+// is neither pipe nor json is warned about once (slog's default logger) and the pipe used; a
+// MARINER_RENDER_SOCKET_BUFFER ParseSocketBuffer cannot read too, and the default used.
 func ConfigFromEnv() Config {
 	form := os.Getenv("MARINER_PAGE_FORM")
 	if text := strings.ToLower(strings.TrimSpace(form)); text != "" && text != FormPipe && text != FormJSON {
@@ -65,8 +90,18 @@ func ConfigFromEnv() Config {
 			slog.Warn("Mariner: MARINER_PAGE_FORM=" + strings.TrimSpace(form) + " is not pipe or json; the page goes through the pipe")
 		})
 	}
+	bufferSize := os.Getenv("MARINER_RENDER_SOCKET_BUFFER")
+	buffer, err := ParseSocketBuffer(bufferSize)
+	if err != nil {
+		unknownBuffer.Do(func() {
+			slog.Warn("Mariner: MARINER_RENDER_SOCKET_BUFFER=" + strings.TrimSpace(bufferSize) + " is not a size (bytes, or " +
+				"a number with k or m, at least 1024) or off; the socket's buffers are raised to 128 KiB")
+		})
+	}
 	return Config{
 		URL:            strings.TrimSpace(os.Getenv("MARINER_RENDER_URL")),
+		Socket:         strings.TrimSpace(os.Getenv("MARINER_RENDER_SOCKET")),
+		SocketBuffer:   buffer,
 		Secret:         strings.TrimSpace(os.Getenv("MARINER_RENDER_SECRET")),
 		Timeout:        Seconds(os.Getenv("MARINER_RENDER_TIMEOUT")),
 		Base:           strings.TrimSpace(os.Getenv("MARINER_BASE")),
@@ -77,8 +112,62 @@ func ConfigFromEnv() Config {
 	}
 }
 
-// A MARINER_PAGE_FORM the module does not know is warned about once in the process
-var unknownForm sync.Once
+// A MARINER_PAGE_FORM the module does not know is warned about once in the process, and so is a socket buffer it
+// cannot take (MARINER_RENDER_SOCKET_BUFFER, Config.SocketBuffer)
+var unknownForm, unknownBuffer, smallBuffer sync.Once
+
+// A socket buffer's size: a number (its fraction only with a unit), then k or m, with b or ib or alone
+var bufferPattern = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)\s*(([km])(?:b|ib)?)?$`)
+
+// ParseSocketBuffer reads MARINER_RENDER_SOCKET_BUFFER as a Config.SocketBuffer: empty is 0 (DefaultSocketBuffer);
+// 0, off, none, false or no (any case) SocketBufferOff; a whole number of bytes, or a number with k or m (binary:
+// 128k is 131072; kb, kib, mb and mib too), at least 1024, the size. Anything else: 0 and an error.
+func ParseSocketBuffer(value string) (int, error) {
+	text := strings.ToLower(strings.TrimSpace(value))
+	switch text {
+	case "":
+		return 0, nil
+	case "0", "off", "none", "false", "no":
+		return SocketBufferOff, nil
+	}
+	size := -1.0
+	if match := bufferPattern.FindStringSubmatch(text); match != nil {
+		amount, _ := strconv.ParseFloat(match[1], 64)
+		switch match[4] {
+		case "":
+			if match[2] == "" {
+				size = amount
+			}
+		case "k":
+			size = math.Floor(amount * (1 << 10))
+		case "m":
+			size = math.Floor(amount * (1 << 20))
+		}
+	}
+	if size < minSocketBuffer || size > maxSocketBuffer {
+		return 0, fmt.Errorf("%q is not a socket buffer size: bytes, or a number with k or m, at least 1024; or off",
+			strings.TrimSpace(value))
+	}
+	return int(size), nil
+}
+
+// The size a socket connection's buffers are raised to; 0: the system's. A positive SocketBuffer below 1024 (or past
+// a C int) is warned about once and the default used.
+func (c Config) socketBuffer() int {
+	switch {
+	case c.SocketBuffer < 0:
+		return 0
+	case c.SocketBuffer == 0:
+		return DefaultSocketBuffer
+	case c.SocketBuffer < minSocketBuffer || c.SocketBuffer > maxSocketBuffer:
+		smallBuffer.Do(func() {
+			slog.Warn("Mariner: Config.SocketBuffer=" + strconv.Itoa(c.SocketBuffer) +
+				" is not a size (at least 1024 bytes); the socket's buffers are raised to 128 KiB")
+		})
+		return DefaultSocketBuffer
+	}
+	return c.SocketBuffer
+}
 
 // Seconds reads MARINER_RENDER_TIMEOUT's seconds; empty, not a number or not positive: DefaultTimeout.
 func Seconds(value string) time.Duration {
@@ -125,6 +214,14 @@ func (c Config) PageURL() string {
 		return ""
 	}
 	return strings.TrimSuffix(url, "render") + "page"
+}
+
+// The URL a call goes to: url, but http over a socket (it has no TLS), the host and path kept
+func (c Config) callURL(url string) string {
+	if strings.TrimSpace(c.Socket) != "" && len(url) > len("https://") && strings.EqualFold(url[:len("https://")], "https://") {
+		return "http://" + url[len("https://"):]
+	}
+	return url
 }
 
 func (c Config) timeout() time.Duration {

@@ -462,10 +462,16 @@ const checkProxy = (proxy: MarinerNitroOptions['proxy'], rootBase: string | unde
   if (typeof proxy === 'object' && proxy !== null && 'fetch' in proxy) {
     throw new TypeError('[mariner] proxy.fetch cannot go into the server build: the proxy fetches the site with fetch')
   }
+  let settings: ReturnType<typeof proxySettings>
   try {
-    proxySettings(proxy)
+    settings = proxySettings(proxy)
   } catch (error) {
     throw new TypeError(`[mariner] ${(error as Error).message}`, { cause: error })
+  }
+  if (settings.socket !== undefined) {
+    throw new TypeError(
+      `[mariner] proxy.origin ${settings.origin}: the Nitro module asks the site with fetch, which cannot reach a Unix socket; give the site's http origin (a site on a socket: sail serve --proxy or createMarinerHandler on Node)`,
+    )
   }
   if (!rootBase) {
     throw new TypeError(

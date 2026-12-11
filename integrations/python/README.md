@@ -78,21 +78,39 @@ once (`Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignor
 
 ## Configuration
 
-| Environment              | `MarinerConfig`   | Default                                                                        |
-| ------------------------ | ----------------- | ------------------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                       |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                      |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                        |
-| `MARINER_STREAM`         | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed                        |
-| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: the JSON form, buffered only                                   |
-| `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                                        |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                                    |
+| Environment                    | `MarinerConfig`   | Default                                                                        |
+| ------------------------------ | ----------------- | ------------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser                       |
+| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                                      |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
+| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port                                           |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | `128k`: the socket's buffers, never lowered; `0` or `off`: the system's        |
+| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                                        |
+| `MARINER_STREAM`               | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed                        |
+| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: the JSON form, buffered only                                   |
+| `MARINER_PROXY`                | `proxy`           | off: Mariner in front for every request                                        |
+|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
+|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                                    |
 
 `MARINER_RENDER_URL` is the render endpoint (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is
 its sibling, `…/_mariner/page`. `MarinerASGIMiddleware(app, MarinerConfig.from_env(forward_cookies=("mariner_seed",
 "mariner_release")))` changes the rest.
+
+With Mariner on the same host (a VM, or one Kubernetes pod with the socket in a shared `emptyDir`),
+`MARINER_RENDER_SOCKET` (`socket`) is the path of the Unix domain socket it listens on
+(`sail serve --render --socket /run/mariner/mariner.sock`): every call, in either form, connects to that file instead
+of the URL's host and port, on kept connections of its own. The URL keeps its host and path
+(`http://localhost/mariner/_mariner/render`): its host (and port, when it has one) is only the call's `Host` header.
+The calls are plain HTTP over the socket, an `https` URL's too, and no proxy from the environment or the system applies
+to them. A socket that is not there or refuses is a failed call, as a closed port is. Not on Windows.
+
+Each new connection to the socket gets 128 KiB buffers (`SO_RCVBUF`, `SO_SNDBUF`): before it connects on the WSGI path,
+right after on aiohttp's (before the first byte), nothing per request. macOS gives a Unix socket 8 KiB against TCP's
+128 KiB, so a large page would cross it in many small reads; a larger buffer the system gives (Linux: about 208 KiB) is
+never lowered. `MARINER_RENDER_SOCKET_BUFFER` (`socket_buffer`) sets the size: bytes, or with `k` or `m` (`256k`;
+`kb`, `kib`, `mb`, `mib` too), at least 1024; `0` or `off` (`none`, `false`, `no`) leaves the system's alone; anything
+else is the default, with a warning. A buffer that cannot be raised leaves the connection as it is (one warning per
+process). TCP connections are not touched.
 
 ## Tests
 
@@ -101,6 +119,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[test,asgi]'
 .venv/bin/python -m pytest
 ```
 
-The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node). Installed with `.[test]` alone they test
-the ASGI path in worker threads (the extra's own tests skipped); CI runs them both ways. `tests/test_integration.py`
-runs against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).
+The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node), on a port and on a Unix domain socket (in
+a temp dir: a `TMPDIR` short enough for a socket path). Installed with `.[test]` alone they test the ASGI path in
+worker threads (the extra's own tests skipped); CI runs them both ways. `tests/test_integration.py` runs against a real
+endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`; over a socket with
+`MARINER_RENDER_SOCKET`).

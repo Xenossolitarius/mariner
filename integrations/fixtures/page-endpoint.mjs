@@ -3,11 +3,18 @@
 // Node with no dependencies. It answers as the contract says Mariner does (the checks, the
 // answer's shape), with a pretend render in place of Mariner's:
 //
-//   node page-endpoint.mjs [--port 0] [--secret <secret>] [--root-base mariner]
+//   node page-endpoint.mjs [--port 0] [--secret <secret>] [--root-base mariner] [--socket <path>]
 //
 // prints one line, `ready <render URL>` (`http://127.0.0.1:{port}/{rootBase}/_mariner/render`:
 // the packages' MARINER_RENDER_URL; the page endpoint is its sibling `…/_mariner/page`), and
 // exits when its stdin ends (the test process that started it went away).
+//
+// With `--socket <path>` it listens on that Unix domain socket instead of a port (a socket file
+// left there before is replaced; anything else there stops it; the file is removed when it
+// exits), the ready line names `http://localhost/{rootBase}/_mariner/render` (the URL a package
+// keeps, its socket setting saying where to connect), and the echo adds `socket`: `{ host,
+// connection }`, the call's `Host` header and the number of the connection it came on (1, 2, …
+// in the order they were accepted: a kept connection's calls share one).
 //
 // The pretend render. Each island that renders here (`<mariner-island` with `ssr`, not
 // `stream`, not `data-mariner-rendered`) gets `src="/fixture/{app}/navigator.js"` and
@@ -46,17 +53,19 @@
 // headers: the first byte late); two more: `<!-- fixture:pause=500 -->` (that many ms between the
 // two parts: a first byte in time, the rest later) and `<!-- fixture:cut -->` (the connection
 // closed after the first part: Mariner gone mid-page).
+import { lstatSync, unlinkSync } from 'node:fs'
 import { createServer } from 'node:http'
 
 const PAGE_MAX_BODY = 8 * 1024 * 1024
 
-const options = { port: 0, secret: process.env.FIXTURE_SECRET ?? '', rootBase: 'mariner' }
+const options = { port: 0, secret: process.env.FIXTURE_SECRET ?? '', rootBase: 'mariner', socket: '' }
 for (let index = 2; index < process.argv.length; index += 2) {
   const name = process.argv[index]
   const value = process.argv[index + 1] ?? ''
   if (name === '--port') options.port = Number(value)
   else if (name === '--secret') options.secret = value
   else if (name === '--root-base') options.rootBase = value.replace(/^\/+|\/+$/g, '')
+  else if (name === '--socket') options.socket = value
   else {
     console.error(`page-endpoint: unknown option ${name}`)
     process.exit(2)
@@ -231,6 +240,7 @@ function render(input) {
     cargo: cargoScripts(html),
     islands: echoed,
     ...(input.stream !== undefined && { stream: input.stream }),
+    ...(input.socket !== undefined && { socket: input.socket }),
   }
   const head =
     apps
@@ -358,7 +368,12 @@ async function pipe(request, type, text) {
     ...(Object.keys(pageHeaders).length && { headers: pageHeaders }),
     ...(base !== undefined && { base }),
   }
-  const result = render({ ...input, authorization: request.headers.authorization ?? null, stream: mode })
+  const result = render({
+    ...input,
+    authorization: request.headers.authorization ?? null,
+    stream: mode,
+    socket: socketOf(request),
+  })
   const cookie = visitor.cookie ?? ''
   const fresh = !/(?:^|;\s*)mariner_seed=/.test(cookie)
   const seedCookie = 'mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly'
@@ -423,7 +438,11 @@ async function answer(request, text) {
   if (/<!--\s*fixture:bad-answer\s*-->/.test(input.html))
     return json(200, { headers: {}, cookies: [], islands: [], rendered: true })
 
-  const result = render({ ...input, authorization: request.headers.authorization ?? null })
+  const result = render({
+    ...input,
+    authorization: request.headers.authorization ?? null,
+    socket: socketOf(request),
+  })
   const cookie = input.request.headers?.cookie ?? ''
   const drew = result.rendered && !/(?:^|;\s*)mariner_seed=/.test(cookie)
   const pagePrivate = /\bprivate\b/i.test(input.headers?.['cache-control'] ?? '')
@@ -438,6 +457,14 @@ async function answer(request, text) {
 }
 
 const pagePath = `${options.rootBase ? `/${options.rootBase}` : ''}/_mariner/page`
+
+// On a socket: each connection numbered as it is accepted, for the echo
+const connections = new WeakMap()
+let accepted = 0
+function socketOf(request) {
+  if (!options.socket) return undefined
+  return { host: request.headers.host ?? null, connection: connections.get(request.socket) ?? null }
+}
 
 const server = createServer((request, response) => {
   const path = new URL(request.url, 'http://fixture').pathname
@@ -478,12 +505,35 @@ const server = createServer((request, response) => {
   })
 })
 
-server.listen(options.port, '127.0.0.1', () => {
-  const { port } = server.address()
-  process.stdout.write(
-    `ready http://127.0.0.1:${port}${options.rootBase ? `/${options.rootBase}` : ''}/_mariner/render\n`,
-  )
-})
+const renderPath = `${options.rootBase ? `/${options.rootBase}` : ''}/_mariner/render`
+if (options.socket) {
+  server.on('connection', (socket) => connections.set(socket, ++accepted))
+  // A socket file a fixture killed before left: replaced; anything else there is not ours
+  let existing
+  try {
+    existing = lstatSync(options.socket)
+  } catch {
+    existing = undefined
+  }
+  if (existing && !existing.isSocket()) {
+    console.error(`page-endpoint: ${options.socket} exists and is not a socket`)
+    process.exit(2)
+  }
+  if (existing) unlinkSync(options.socket)
+  process.on('exit', () => {
+    try {
+      unlinkSync(options.socket)
+    } catch {
+      // Gone already
+    }
+  })
+  server.listen(options.socket, () => process.stdout.write(`ready http://localhost${renderPath}\n`))
+} else {
+  server.listen(options.port, '127.0.0.1', () => {
+    const { port } = server.address()
+    process.stdout.write(`ready http://127.0.0.1:${port}${renderPath}\n`)
+  })
+}
 process.stdin.on('end', () => process.exit(0))
 process.stdin.on('error', () => process.exit(0))
 process.stdin.resume()

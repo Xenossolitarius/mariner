@@ -16,7 +16,9 @@ export const PROXY_MODES: readonly ProxyMode[] = ['buffered', 'in-order', 'any-o
 export type MarinerProxyOptions = {
   /**
    * The site's server (`http://localhost:8000`: an origin, no path): every request outside `/{rootBase}/` goes there,
-   * its pages come back with their `ssr` islands rendered
+   * its pages come back with their `ssr` islands rendered. Or `unix:/run/site.sock`: the site's server on a Unix domain
+   * socket of this host, spoken to in plain HTTP, each request with the visitor's `Host` (Node's client: not with
+   * `fetch`)
    */
   origin: string
   /** The page's mode when the origin's `Mariner-Stream` header names none: `buffered` (default), `in-order`, `any-order` */
@@ -30,7 +32,10 @@ export type MarinerProxyOptions = {
   timeout?: number
   /** The largest page a buffered render reads, in bytes (default 4 MiB): a larger one goes out as it came */
   maxBody?: number
-  /** How the origin is fetched (default: the global `fetch`): a Workers service binding's, a test's */
+  /**
+   * How the origin is fetched (default: on Node undici's client, else the global `fetch`): a Workers service binding's,
+   * a test's. Not with a `unix:` origin
+   */
   fetch?: (request: Request) => Promise<Response>
   /**
    * The cache of whole pages (default on, {@link PROXY_CACHE_SIZE} bytes; `false`: none): a buffered page is kept when
@@ -49,7 +54,10 @@ export const PROXY_CACHE_SIZE = 64 * 1024 * 1024
 /** The proxy's options, checked: the origin without a trailing slash, the mode, base and body limit settled */
 export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody'>> &
   Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & {
+    /** The site's origin (`http://localhost:8000`), or `unix:{path}` for a site on a socket */
     origin: string
+    /** The site's Unix domain socket (a `unix:` origin): each request goes there with the visitor's `Host` */
+    socket?: string
     /** The page cache's size in bytes; `false`: none */
     cache: false | { maxSize: number }
   }
@@ -64,23 +72,41 @@ export const BASE_HEADER = 'mariner-base'
 /** A buffered page's largest size, in bytes */
 export const PROXY_MAX_BODY = 4 * 1024 * 1024
 
+/** An origin naming a site on a Unix domain socket: `unix:/run/site.sock` */
+export const SOCKET_ORIGIN = 'unix:'
+
+/** The socket's path a `unix:` origin names (trimmed; `''` when it names none), else undefined */
+export const socketOfOrigin = (origin: string) =>
+  origin.startsWith(SOCKET_ORIGIN) ? origin.slice(SOCKET_ORIGIN.length).trim() : undefined
+
 /** A page base as the render service takes it: `''`, or a path starting with `/` (no query or hash) */
 export const isPageBase = (base: string) => base === '' || /^\/[^?#]*$/.test(base)
 
 /** The proxy's options (a string: the origin), checked; a `TypeError` names what is wrong */
 export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySettings => {
   const options = typeof proxy === 'string' ? { origin: proxy } : proxy
-  let url: URL
-  try {
-    url = new URL(options.origin)
-  } catch {
-    throw new TypeError(`proxy.origin: the site's origin, such as http://localhost:8000, got "${options.origin}"`)
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new TypeError(`proxy.origin: an http or https origin, got "${options.origin}"`)
-  }
-  if (url.pathname !== '/' || url.search || url.hash) {
-    throw new TypeError(`proxy.origin: an origin has no path (each request keeps its own), got "${options.origin}"`)
+  const socket = typeof options.origin === 'string' ? socketOfOrigin(options.origin) : undefined
+  let origin: string
+  if (socket !== undefined) {
+    if (!socket) throw new TypeError(`proxy.origin: unix: and the site's socket, such as unix:/run/site.sock`)
+    if (options.fetch) {
+      throw new TypeError('proxy.fetch: not with a unix: origin (the socket is spoken to with Node’s client)')
+    }
+    origin = `${SOCKET_ORIGIN}${socket}`
+  } else {
+    let url: URL
+    try {
+      url = new URL(options.origin)
+    } catch {
+      throw new TypeError(`proxy.origin: the site's origin, such as http://localhost:8000, got "${options.origin}"`)
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new TypeError(`proxy.origin: an http or https origin, got "${options.origin}"`)
+    }
+    if (url.pathname !== '/' || url.search || url.hash) {
+      throw new TypeError(`proxy.origin: an origin has no path (each request keeps its own), got "${options.origin}"`)
+    }
+    origin = url.origin
   }
   const mode = options.mode ?? 'buffered'
   if (!PROXY_MODES.includes(mode)) {
@@ -108,7 +134,8 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
     }
   }
   return {
-    origin: url.origin,
+    origin,
+    ...(socket !== undefined && { socket }),
     mode,
     maxBody: options.maxBody ?? PROXY_MAX_BODY,
     cache: cache === false ? false : { maxSize: Math.floor(cache?.maxSize ?? PROXY_CACHE_SIZE) },

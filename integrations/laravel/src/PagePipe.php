@@ -98,7 +98,7 @@ final class PagePipe
             $first = $answer->first();
         } catch (RenderFailed $failure) {
             Log::warning("Mariner: the page endpoint failed, the page's islands render in the browser: "
-                . $failure->getMessage(), ['url' => $this->client->pageUrl()]);
+                . $failure->getMessage(), $this->client->target(page: true));
 
             return new PipedPage($this->withoutSsr($page));
         }
@@ -121,7 +121,7 @@ final class PagePipe
             } catch (RenderFailed $failure) {
                 // Nothing went out yet: the page as it was posted
                 Log::warning("Mariner: the page endpoint's answer broke off, the page's islands render in the "
-                    . 'browser: ' . $failure->getMessage(), ['url' => $this->client->pageUrl()]);
+                    . 'browser: ' . $failure->getMessage(), $this->client->target(page: true));
 
                 return new PipedPage($this->withoutSsr($page));
             } finally {

@@ -24,6 +24,8 @@ abstract class TestCase extends Testbench
     protected function defineEnvironment($app): void
     {
         $app['config']->set('mariner.url', self::URL);
+        // TCP, whatever MARINER_RENDER_SOCKET the run has (EndpointTest takes it)
+        $app['config']->set('mariner.socket', null);
         $app['config']->set('mariner.secret', 'sekret');
         $app['config']->set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));
     }

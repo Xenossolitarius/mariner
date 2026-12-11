@@ -13,6 +13,8 @@ mod config;
 mod html;
 mod layer;
 mod pages;
+#[cfg(unix)]
+mod socket;
 
 #[cfg(feature = "askama")]
 pub mod askama;
@@ -25,7 +27,8 @@ pub use client::{
     PipedAnswer, STREAM_HEADER, URL_HEADER, parse_answer,
 };
 pub use config::{
-    Config, DEFAULT_FORWARD_HEADERS, DEFAULT_TIMEOUT, PageForm, StreamMode, page_form, seconds, stream_mode,
+    Config, DEFAULT_FORWARD_HEADERS, DEFAULT_SOCKET_BUFFER, DEFAULT_TIMEOUT, PageForm, SocketBuffer, StreamMode,
+    page_form, seconds, socket_buffer, stream_mode,
 };
 pub use html::{AttributeValue, HtmlError, IslandOptions, cargo, escape, island, island_start, json, props_json};
 pub use layer::{MarinerLayer, MarinerService};

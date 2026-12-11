@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use http::HeaderMap;
@@ -53,19 +54,56 @@ impl PageForm {
     }
 }
 
+/// The size a socket connection's buffers are raised to by default (`SocketBuffer::Default`): 128 KiB
+pub const DEFAULT_SOCKET_BUFFER: usize = 128 << 10;
+
+/// The buffers of each new connection over the Unix domain socket (`Config::socket_buffer`,
+/// `MARINER_RENDER_SOCKET_BUFFER`): its receive and send buffers (`SO_RCVBUF`, `SO_SNDBUF`), each one lower than the
+/// size raised to it before connecting, a larger one left alone (Linux's defaults, about 208 KiB, are never lowered).
+/// macOS gives a Unix socket 8 KiB buffers, so a large answer would cross it in many small reads. TCP connections are
+/// never touched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SocketBuffer {
+    /// [`DEFAULT_SOCKET_BUFFER`], 128 KiB
+    #[default]
+    Default,
+    /// The OS's buffers left as they are
+    Off,
+    /// This many bytes
+    Size(usize),
+}
+
+impl SocketBuffer {
+    /// The size the buffers are raised to: `None` when off
+    pub fn size(self) -> Option<usize> {
+        match self {
+            SocketBuffer::Default => Some(DEFAULT_SOCKET_BUFFER),
+            SocketBuffer::Off => None,
+            SocketBuffer::Size(size) => Some(size),
+        }
+    }
+}
+
 /// Where the render service is and what goes to it.
 ///
 /// `url` is the render endpoint (`…/_mariner/render`, `MARINER_RENDER_URL`); the page endpoint is its sibling, the
 /// trailing `/render` replaced with `/page`. Empty: nothing is rendered on the server, the islands mount in the
-/// browser. `secret` (`MARINER_RENDER_SECRET`) goes as `Authorization: Bearer`, `timeout` (`MARINER_RENDER_TIMEOUT`,
-/// seconds) is the deadline for the answer's first byte (the JSON form: for the whole answer), `base` (`MARINER_BASE`)
-/// is the page base of the apps' routes, `stream` (`MARINER_STREAM`) how the page comes back, `form`
-/// (`MARINER_PAGE_FORM`) the page endpoint's form the call takes (the pipe, or the JSON form: buffered only, `stream`
-/// ignored), `proxy` (`MARINER_PROXY`) says Mariner is in front of every request (it renders the page itself).
-/// `forward_cookies`: the cookies of the forwarded `Cookie` header (`None`: all).
+/// browser. `socket` (`MARINER_RENDER_SOCKET`, Unix only) is a Unix domain socket the calls connect to instead of the
+/// URL's host and port (`sail serve --render --socket`): the URL still gives the path and the `Host` header, and stays
+/// `http://` (the socket carries plain HTTP/1.1); `None` or an empty path: TCP. `socket_buffer`
+/// (`MARINER_RENDER_SOCKET_BUFFER`) is the size each new socket connection's receive and send buffers are raised to
+/// where the OS gives less (128 KiB by default; TCP connections untouched). `secret` (`MARINER_RENDER_SECRET`) goes as
+/// `Authorization: Bearer`, `timeout` (`MARINER_RENDER_TIMEOUT`, seconds) is the deadline for the answer's first byte
+/// (the JSON form: for the whole answer), `base` (`MARINER_BASE`) is the page base of the apps' routes, `stream`
+/// (`MARINER_STREAM`) how the page comes back, `form` (`MARINER_PAGE_FORM`) the page endpoint's form the call takes
+/// (the pipe, or the JSON form: buffered only, `stream` ignored), `proxy` (`MARINER_PROXY`) says Mariner is in front of
+/// every request (it renders the page itself). `forward_cookies`: the cookies of the forwarded `Cookie` header
+/// (`None`: all).
 #[derive(Clone, Debug)]
 pub struct Config {
     pub url: String,
+    pub socket: Option<PathBuf>,
+    pub socket_buffer: SocketBuffer,
     pub secret: String,
     pub timeout: Duration,
     pub base: String,
@@ -80,6 +118,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             url: String::new(),
+            socket: None,
+            socket_buffer: SocketBuffer::Default,
             secret: String::new(),
             timeout: DEFAULT_TIMEOUT,
             base: String::new(),
@@ -127,6 +167,35 @@ fn named_form(value: &str) -> Option<PageForm> {
     }
 }
 
+/// `MARINER_RENDER_SOCKET_BUFFER`: nothing is [`SocketBuffer::Default`]; `0`, `off`, `none`, `false` or `no` (in any
+/// case) [`SocketBuffer::Off`]; a whole number of bytes, or one with `k` or `m` (`kb`, `kib`, `mb`, `mib`; binary:
+/// `128k` is 131072), at least 1024, [`SocketBuffer::Size`]; anything else [`SocketBuffer::Default`]
+/// (`Config::from_vars` warns about it)
+pub fn socket_buffer(value: &str) -> SocketBuffer {
+    named_buffer(value).unwrap_or_default()
+}
+
+// The buffer setting a value names: none for a value that is no size
+fn named_buffer(value: &str) -> Option<SocketBuffer> {
+    let value = value.trim().to_lowercase();
+    match value.as_str() {
+        "" => return Some(SocketBuffer::Default),
+        "0" | "off" | "none" | "false" | "no" => return Some(SocketBuffer::Off),
+        _ => {}
+    }
+    let digits = value.find(|character: char| !character.is_ascii_digit()).unwrap_or(value.len());
+    let (number, unit) = value.split_at(digits);
+    let unit = match unit.trim_start() {
+        "" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        _ => return None,
+    };
+    // An int for setsockopt: at most i32::MAX
+    let size = number.parse::<usize>().ok()?.checked_mul(unit).filter(|size| *size <= i32::MAX as usize)?;
+    (size >= 1024).then_some(SocketBuffer::Size(size))
+}
+
 fn truthy(value: &str) -> bool {
     matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "on" | "yes")
 }
@@ -137,16 +206,25 @@ impl Config {
         Self::from_vars(|name| std::env::var(name).ok())
     }
 
-    /// The settings `var` gives (a variable's value by name). A `MARINER_PAGE_FORM` that is no form is the pipe, with
-    /// one warning (`tracing::warn!`).
+    /// The settings `var` gives (a variable's value by name). A `MARINER_PAGE_FORM` that is no form is the pipe, a
+    /// `MARINER_RENDER_SOCKET_BUFFER` that is no size the default, each with one warning (`tracing::warn!`).
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Self {
         let text = |name: &str| var(name).unwrap_or_default().trim().to_string();
         let form = text("MARINER_PAGE_FORM");
         if named_form(&form).is_none() {
             tracing::warn!("Mariner: MARINER_PAGE_FORM={form} is not a form (pipe, json); the pipe is used");
         }
+        let buffer = text("MARINER_RENDER_SOCKET_BUFFER");
+        if named_buffer(&buffer).is_none() {
+            tracing::warn!(
+                "Mariner: MARINER_RENDER_SOCKET_BUFFER={buffer} is not a size (bytes, 128k, 1m; at least 1024; or off); \
+                 128 KiB is used"
+            );
+        }
         Config {
             url: text("MARINER_RENDER_URL"),
+            socket: Some(text("MARINER_RENDER_SOCKET")).filter(|path| !path.is_empty()).map(PathBuf::from),
+            socket_buffer: socket_buffer(&buffer),
             secret: text("MARINER_RENDER_SECRET"),
             timeout: seconds(&text("MARINER_RENDER_TIMEOUT")),
             base: text("MARINER_BASE"),

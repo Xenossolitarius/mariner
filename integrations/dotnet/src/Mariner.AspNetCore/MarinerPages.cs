@@ -46,7 +46,7 @@ public sealed partial class MarinerPages
   public MarinerPages(MarinerOptions options, PageClient? client = null, ILogger? logger = null)
   {
     _options = options;
-    _client = client ?? new PageClient(options);
+    _client = client ?? new PageClient(options, logger: logger);
     _logger = logger ?? NullLogger.Instance;
     // Said once, where the middleware is made (start-up)
     if (!MarinerOptions.KnownForm(options.Form))

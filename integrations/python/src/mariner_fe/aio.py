@@ -224,23 +224,27 @@ def _tls() -> ssl.SSLContext:
 
 
 class _Endpoint:
-    """The page endpoint's URL, checked, its proxy and the URL as aiohttp takes it (made once)."""
+    """The page endpoint's URL, checked, its proxy (none over a Unix domain socket), the URL as aiohttp takes it and
+    the sessions the calls go through (the socket's, else TCP's; made once)."""
 
-    __slots__ = ("url", "proxy", "parsed")
+    __slots__ = ("url", "proxy", "parsed", "sessions")
 
     def __init__(self, config: MarinerConfig) -> None:
         import yarl
 
         self.url, parts = page_endpoint(config)
-        self.proxy = proxy_for(parts.scheme, parts.hostname or "")
+        self.proxy = None if config.socket else proxy_for(parts.scheme, parts.hostname or "")
         self.parsed = yarl.URL(self.url)
+        self.sessions = _unix_sessions(config.socket, config.socket_buffer_size) if config.socket else _SESSIONS
 
 
 class AiohttpPageClient(AsyncPageClient):
     """The call through aiohttp's ``ClientSession``: one per event loop, its connector keeping idle connections for
     ``IDLE_SECONDS``; no timeout of its own (the call's deadline is asyncio's), no redirects, no cookies kept, no
     ``User-Agent`` of its own, ``Accept-Encoding: identity`` (the page as it is), the system's trust store, the
-    environment's or the system's proxy (``proxy_for``, as the WSGI path)."""
+    environment's or the system's proxy (``proxy_for``, as the WSGI path). With ``socket``: a session per event loop,
+    socket path and buffer size over aiohttp's ``UnixConnector`` (each new connection's buffers raised:
+    ``_unix_connector``), no proxy."""
 
     kind = "aiohttp"
 
@@ -293,7 +297,7 @@ class AiohttpPageClient(AsyncPageClient):
 
     async def _response(self, endpoint: _Endpoint, body: bytes, headers: Dict[str, str]) -> Any:
         aiohttp = self._aiohttp
-        session = _SESSIONS.get()
+        session = endpoint.sessions.get()
         retried = False
         while True:
             try:
@@ -348,11 +352,44 @@ async def first_part_async(answer: AsyncPipedAnswer) -> bytes:
     return first
 
 
-def _session() -> Any:
+@functools.lru_cache(maxsize=1)
+def _unix_connector() -> Any:
+    """aiohttp's ``UnixConnector`` with each new connection's buffers raised to ``buffer_size`` (``raise_buffers``)
+    right after it connects, before the request's first byte. aiohttp has no socket factory for a Unix domain socket
+    (``TCPConnector``'s ``socket_factory`` only): the hook is the connector's connection creation, aiohttp's own made
+    first (its errors, its timeout), then its transport's socket (asyncio's ``get_extra_info("socket")``)."""
     import aiohttp
 
+    class BufferedUnixConnector(aiohttp.UnixConnector):
+        def __init__(self, path: str, buffer_size: int, **options: Any) -> None:
+            super().__init__(path=path, **options)
+            self.buffer_size = buffer_size
+
+        async def _create_connection(self, *args: Any, **kwargs: Any) -> Any:
+            protocol = await super()._create_connection(*args, **kwargs)
+            transport = getattr(protocol, "transport", None)
+            sock = transport.get_extra_info("socket") if transport is not None else None
+            if sock is not None:
+                _client.raise_buffers(sock, self.buffer_size)
+            return protocol
+
+    return BufferedUnixConnector
+
+
+def _session(path: str = "", buffer_size: int = 0) -> Any:
+    """A loop's session: TCP (the system's trust store for https), or the Unix domain socket at ``path`` (plain HTTP,
+    an https URL too: aiohttp's ``UnixConnector`` has no TLS; each new connection's buffers raised to ``buffer_size``,
+    0: the system's); no proxy from the environment either way."""
+    import aiohttp
+
+    if not path:
+        connector = aiohttp.TCPConnector(limit=0, keepalive_timeout=_client.IDLE_SECONDS, ssl=_tls())
+    elif buffer_size:
+        connector = _unix_connector()(path, buffer_size, limit=0, keepalive_timeout=_client.IDLE_SECONDS)
+    else:
+        connector = aiohttp.UnixConnector(path=path, limit=0, keepalive_timeout=_client.IDLE_SECONDS)
     return aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(limit=0, keepalive_timeout=_client.IDLE_SECONDS, ssl=_tls()),
+        connector=connector,
         cookie_jar=aiohttp.DummyCookieJar(),  # Mariner's cookies are the visitor's: none kept
         timeout=aiohttp.ClientTimeout(total=None, connect=None, sock_connect=None, sock_read=None),
         auto_decompress=False,
@@ -377,6 +414,22 @@ def _drop_session(session: Any) -> None:
 
 
 _SESSIONS = _PerLoop(_session, _close_session, _drop_session)
+
+# A Unix domain socket's sessions, per path and buffer size: each loop's pool of connections to it, closed with the
+# loop as TCP's
+_UNIX_SESSIONS: Dict[Tuple[str, int], _PerLoop] = {}
+_UNIX_LOCK = threading.Lock()
+
+
+def _unix_sessions(path: str, buffer_size: int = 0) -> _PerLoop:
+    key = (path, buffer_size)
+    with _UNIX_LOCK:
+        sessions = _UNIX_SESSIONS.get(key)
+        if sessions is None:
+            sessions = _UNIX_SESSIONS[key] = _PerLoop(
+                functools.partial(_session, path, buffer_size), _close_session, _drop_session
+            )
+        return sessions
 
 
 def _length_of(headers: Any) -> Optional[int]:

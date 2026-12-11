@@ -339,9 +339,10 @@ export type HandlerParts = {
   renderPool?: () => Promise<RenderPoolPart>
   /**
    * How the proxy asks the site when its options name no `fetch`: Node's client (`node-fetch.ts`), loaded when first
-   * used; undefined (or none) where the runtime is not Node: the global `fetch`
+   * used; undefined (or none) where the runtime is not Node: the global `fetch`. With `socket` (a `unix:` origin) the
+   * client toward that socket, which the proxy needs
    */
-  originFetch?: () => Promise<((request: Request) => Promise<Response>) | undefined>
+  originFetch?: (socket?: string) => Promise<((request: Request) => Promise<Response>) | undefined>
 }
 
 /** The render service's module, as the handler loads it */
@@ -710,7 +711,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   let proxying: Promise<ReturnType<ProxyPart['createProxy']>> | undefined
   let proxied: ReturnType<ProxyPart['createProxy']> | undefined
   const proxyHandler = () =>
-    (proxying ??= Promise.all([parts.proxy!(), proxy!.fetch ? undefined : parts.originFetch?.()]).then(
+    (proxying ??= Promise.all([parts.proxy!(), proxy!.fetch ? undefined : parts.originFetch?.(proxy!.socket)]).then(
       ([{ createProxy }, client]) =>
         (proxied = createProxy({
           settings: proxy!,

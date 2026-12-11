@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Mariner.AspNetCore;
 
@@ -148,29 +152,47 @@ public sealed class PageClient : IDisposable
 
   private static readonly JsonSerializerOptions Payload = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+  /// <summary>A socket's buffers could not be raised in this process: said once (1)</summary>
+  private static int _buffersFailed;
+
   private readonly MarinerOptions _options;
   private readonly HttpClient _http;
+  private readonly ILogger _logger;
 
-  public PageClient(MarinerOptions options, HttpMessageHandler? handler = null)
+  /// <summary>A handler was given: it makes every call, the socket setting not used</summary>
+  private readonly bool _handlerGiven;
+
+  /// <summary>
+  /// The clients of the calls over a Unix domain socket (<see cref="MarinerOptions.Socket"/>), one per socket path and
+  /// buffer size (<see cref="MarinerOptions.SocketBuffer"/>): each its own handler and pool of kept connections, never
+  /// mixed with the TCP one's or another socket's or size's
+  /// </summary>
+  private readonly ConcurrentDictionary<(string Path, int Buffer), HttpClient> _sockets = new();
+
+  /// <summary>
+  /// <paramref name="handler"/> (a test's, an app's own) makes every call when given (how it connects is its own:
+  /// <see cref="MarinerOptions.Socket"/> is not used); else a <see cref="SocketsHttpHandler"/> of its own, and one more
+  /// per socket path when <see cref="MarinerOptions.Socket"/> is set. <paramref name="logger"/> has the warnings: a
+  /// <see cref="MarinerOptions.SocketBuffer"/> that is not a size (once, here), a socket's buffers that could not be
+  /// raised (once per process).
+  /// </summary>
+  public PageClient(MarinerOptions options, HttpMessageHandler? handler = null, ILogger? logger = null)
   {
     _options = options;
-    _http = new HttpClient(handler ?? new SocketsHttpHandler
+    _handlerGiven = handler is not null;
+    _logger = logger ?? NullLogger.Instance;
+    _http = Client(handler ?? Handler(options));
+    if (!_handlerGiven && !MarinerOptions.KnownSocketBuffer(options.SocketBuffer))
     {
-      AllowAutoRedirect = false,
-      PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-      ConnectTimeout = options.Timeout,
-      // The answer's Set-Cookie headers are the visitor's, never kept for the next call
-      UseCookies = false,
-      // No traceparent of its own: Mariner would take it for the visitor's (as a User-Agent, which HttpClient sends
-      // none of)
-      ActivityHeadersPropagator = null,
-    })
-    {
-      // The deadline is the call's own: the pipe's until the answer's headers (a streamed answer is not cut), the JSON
-      // form's the whole call
-      Timeout = System.Threading.Timeout.InfiniteTimeSpan,
-    };
+      _logger.LogWarning(
+          "Mariner: MARINER_RENDER_SOCKET_BUFFER={SocketBuffer} is not a size or off, the default ({Size} bytes) is used",
+          options.SocketBuffer.Trim(),
+          MarinerOptions.DefaultSocketBuffer);
+    }
   }
+
+  /// <summary>Each new connection's socket over <see cref="MarinerOptions.Socket"/>, before it connects (the tests')</summary>
+  internal Action<Socket>? SocketMade { get; set; }
 
   /// <summary>
   /// Posts the page as it is and gives Mariner's answer once its headers came: a 200 HTML page whose body the caller
@@ -190,6 +212,8 @@ public sealed class PageClient : IDisposable
       },
       Version = HttpVersion.Version11,
     };
+    var socket = SocketPath;
+    if (socket is not null) request.RequestUri = OverSocket(request.RequestUri);
     foreach (var (name, value) in call.Headers)
     {
       if (IsCallHeader(name)) continue;
@@ -214,7 +238,7 @@ public sealed class PageClient : IDisposable
     try
     {
       // Until the headers: the handler leaves the body's reads to the token they are given
-      response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+      response = await ClientFor(socket).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
     }
     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
     {
@@ -222,7 +246,7 @@ public sealed class PageClient : IDisposable
     }
     catch (HttpRequestException error)
     {
-      throw new PageEndpointException($"the page endpoint did not answer ({error.Message})");
+      throw new PageEndpointException($"the page endpoint did not answer{Over(socket)} ({error.Message})");
     }
     try
     {
@@ -258,6 +282,8 @@ public sealed class PageClient : IDisposable
       },
       Version = HttpVersion.Version11,
     };
+    var socket = SocketPath;
+    if (socket is not null) request.RequestUri = OverSocket(request.RequestUri);
     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
     if (!string.IsNullOrEmpty(_options.Secret))
     {
@@ -267,7 +293,7 @@ public sealed class PageClient : IDisposable
     timeout.CancelAfter(_options.Timeout);
     try
     {
-      using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+      using var response = await ClientFor(socket).SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
       var body = await response.Content.ReadAsByteArrayAsync(timeout.Token);
       if (response.StatusCode != HttpStatusCode.OK)
       {
@@ -281,11 +307,111 @@ public sealed class PageClient : IDisposable
     }
     catch (HttpRequestException error)
     {
-      throw new PageEndpointException($"the page endpoint did not answer ({error.Message})");
+      throw new PageEndpointException($"the page endpoint did not answer{Over(socket)} ({error.Message})");
     }
   }
 
-  public void Dispose() => _http.Dispose();
+  public void Dispose()
+  {
+    _http.Dispose();
+    foreach (var client in _sockets.Values) client.Dispose();
+  }
+
+  /// <summary>The handler of the calls: no redirects, kept connections (2 minutes each), no cookies kept, no <c>traceparent</c></summary>
+  private static SocketsHttpHandler Handler(MarinerOptions options) => new()
+  {
+    AllowAutoRedirect = false,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    ConnectTimeout = options.Timeout,
+    // The answer's Set-Cookie headers are the visitor's, never kept for the next call
+    UseCookies = false,
+    // No traceparent of its own: Mariner would take it for the visitor's (as a User-Agent, which HttpClient sends
+    // none of)
+    ActivityHeadersPropagator = null,
+  };
+
+  private static HttpClient Client(HttpMessageHandler handler) => new(handler)
+  {
+    // The deadline is the call's own: the pipe's until the answer's headers (a streamed answer is not cut), the JSON
+    // form's the whole call
+    Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+  };
+
+  /// <summary>A failure's words for the socket: <c>" on {path}"</c>, nothing over TCP</summary>
+  private static string Over(string? socket) => socket is null ? "" : $" on {socket}";
+
+  /// <summary>The socket path the calls connect to; null: none (TCP, or a handler was given)</summary>
+  private string? SocketPath => _handlerGiven || string.IsNullOrWhiteSpace(_options.Socket) ? null : _options.Socket;
+
+  /// <summary>
+  /// The client of a call: the socket's for the buffer size the options give now when there is one, else the TCP one
+  /// </summary>
+  private HttpClient ClientFor(string? socket) =>
+      socket is null
+          ? _http
+          : _sockets.GetOrAdd(
+              (socket, MarinerOptions.SocketBufferSize(_options.SocketBuffer)),
+              static (key, client) => Client(client.SocketHandler(key.Path, key.Buffer)),
+              this);
+
+  /// <summary>
+  /// The handler of the calls over the socket at <paramref name="path"/>: the TCP one's settings, each connection a
+  /// Unix domain socket to the path (the URL's host and port only name the Host header), its buffers raised to
+  /// <paramref name="buffer"/> bytes before it connects (0: the OS's), and no proxy: neither the environment's
+  /// (<c>HTTP_PROXY</c>, <c>HTTPS_PROXY</c>, <c>ALL_PROXY</c>) nor <see cref="HttpClient.DefaultProxy"/>
+  /// </summary>
+  private SocketsHttpHandler SocketHandler(string path, int buffer)
+  {
+    var handler = Handler(_options);
+    handler.UseProxy = false;
+    handler.ConnectCallback = async (_, cancellationToken) =>
+    {
+      var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+      try
+      {
+        if (buffer > 0) RaiseBuffers(socket, buffer, _logger);
+        SocketMade?.Invoke(socket);
+        await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), cancellationToken);
+        return new NetworkStream(socket, ownsSocket: true);
+      }
+      catch
+      {
+        socket.Dispose();
+        throw;
+      }
+    };
+    return handler;
+  }
+
+  /// <summary>
+  /// Raises <paramref name="socket"/>'s receive and send buffers (<c>SO_RCVBUF</c>, <c>SO_SNDBUF</c>) that are smaller
+  /// than <paramref name="size"/> to it; a larger one (Linux's) left alone. A failure leaves them as they are: the
+  /// connection goes on, one warning per process.
+  /// </summary>
+  private static void RaiseBuffers(Socket socket, int size, ILogger logger)
+  {
+    try
+    {
+      if (socket.ReceiveBufferSize < size) socket.ReceiveBufferSize = size;
+      if (socket.SendBufferSize < size) socket.SendBufferSize = size;
+    }
+    catch (Exception error) when (error is SocketException or PlatformNotSupportedException)
+    {
+      if (Interlocked.Exchange(ref _buffersFailed, 1) == 0)
+      {
+        logger.LogWarning("Mariner: the socket's buffers could not be raised to {Size} bytes, the OS's are used ({Reason})", size, error.Message);
+      }
+    }
+  }
+
+  /// <summary>
+  /// A call's URL over a socket: plain HTTP, an <c>https</c> URL's scheme not used (the socket carries plain
+  /// HTTP/1.1), its host and port kept for the Host header
+  /// </summary>
+  private static Uri? OverSocket(Uri? uri) =>
+      uri is { IsAbsoluteUri: true } && uri.Scheme == Uri.UriSchemeHttps
+          ? new UriBuilder(uri) { Scheme = Uri.UriSchemeHttp, Port = uri.IsDefaultPort ? -1 : uri.Port }.Uri
+          : uri;
 
   /// <summary>A header the call sets itself, never one of the visitor's</summary>
   internal static bool IsCallHeader(string name) =>

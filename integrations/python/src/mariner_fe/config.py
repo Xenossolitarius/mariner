@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, replace
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple, Union
 
 #: The request headers sent along with the page by default (Laravel's `forward_headers`)
 DEFAULT_FORWARD_HEADERS: Tuple[str, ...] = ("cookie", "mariner-release", "accept-language", "user-agent")
@@ -22,7 +23,17 @@ STREAM_ANY_ORDER = "any-order"
 FORM_PIPE = "pipe"
 FORM_JSON = "json"
 
+#: The buffers a Unix domain socket's connections get by default (``SO_RCVBUF``, ``SO_SNDBUF``): TCP's on macOS, where
+#: a Unix domain socket has 8 KiB; a larger one the system gives (Linux: about 208 KiB) is left alone
+DEFAULT_SOCKET_BUFFER = 128 * 1024
+#: The smallest buffer size taken
+MIN_SOCKET_BUFFER = 1024
+
 _TRUE = {"1", "true", "on", "yes"}
+# ``MARINER_RENDER_SOCKET_BUFFER``'s values leaving the system's buffers alone
+_OFF = {"0", "off", "none", "false", "no"}
+_SIZE = re.compile(r"(\d+)\s*(k|kb|kib|m|mb|mib)?")
+_UNIT = {None: 1, "k": 1024, "kb": 1024, "kib": 1024, "m": 1024 * 1024, "mb": 1024 * 1024, "mib": 1024 * 1024}
 
 
 @dataclass(frozen=True)
@@ -38,7 +49,14 @@ class MarinerConfig:
     (``MARINER_PROXY``) says Mariner is in front of every request (it renders the page itself). ``forward_cookies``:
     the cookies of the forwarded ``Cookie`` header (``None``: all of them). ``form`` (``MARINER_PAGE_FORM``, read by
     ``page_form``): ``pipe`` (the default) or ``json``, the endpoint's JSON form, buffered only (a streamed ``stream``
-    ignored, warned once), its ``timeout`` the deadline for the whole answer.
+    ignored, warned once), its ``timeout`` the deadline for the whole answer. ``socket`` (``MARINER_RENDER_SOCKET``):
+    the path of the Unix domain socket Mariner listens on (``sail serve --render --socket``); every call connects to it
+    instead of ``url``'s host and port, in plain HTTP (an https ``url`` too), the ``Host`` header still ``url``'s, no
+    proxy; empty: TCP. ``socket_buffer`` (``MARINER_RENDER_SOCKET_BUFFER``, read by ``buffer_size``): the receive
+    and send buffers of each new connection to ``socket``, raised to it where the system's are lower (a larger one
+    left alone); ``None`` the default, ``DEFAULT_SOCKET_BUFFER`` (128 KiB); ``0`` the system's left alone; else bytes,
+    at least 1024 (the environment's text, ``256k`` or ``off``, taken too); TCP connections never touched.
+    ``socket_buffer_size`` is the size in force. The last fields: the others keep their positions.
     """
 
     url: str = ""
@@ -50,11 +68,20 @@ class MarinerConfig:
     forward_headers: Tuple[str, ...] = DEFAULT_FORWARD_HEADERS
     forward_cookies: Optional[Tuple[str, ...]] = None
     form: str = FORM_PIPE
+    socket: str = ""
+    socket_buffer: Union[int, str, None] = None
+
+    def __post_init__(self) -> None:
+        # Given directly: checked as the environment's value is (the text forms too), an int or None from here on
+        if self.socket_buffer is not None and not _checked_size(self.socket_buffer):
+            object.__setattr__(self, "socket_buffer", buffer_size(self.socket_buffer, "socket_buffer"))
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None, **overrides: object) -> "MarinerConfig":
         """The settings the environment gives (``os.environ`` by default), with ``overrides`` on top."""
         env = os.environ if environ is None else environ
+        if "socket_buffer" in overrides and overrides["socket_buffer"] is None:
+            del overrides["socket_buffer"]  # None: not given (the environment's, else the default)
         config = cls(
             url=env.get("MARINER_RENDER_URL", "").strip(),
             secret=env.get("MARINER_RENDER_SECRET", "").strip(),
@@ -63,6 +90,11 @@ class MarinerConfig:
             stream=stream_mode(env.get("MARINER_STREAM")),
             proxy=env.get("MARINER_PROXY", "").strip().lower() in _TRUE,
             form=page_form(env.get("MARINER_PAGE_FORM")),
+            socket=env.get("MARINER_RENDER_SOCKET", "").strip(),
+            # Given as a field, the environment's is not read (nor warned about)
+            socket_buffer=None
+            if "socket_buffer" in overrides
+            else buffer_size(env.get("MARINER_RENDER_SOCKET_BUFFER"), "MARINER_RENDER_SOCKET_BUFFER"),
         )
         if "forward_headers" in overrides and overrides["forward_headers"] is not None:
             overrides["forward_headers"] = tuple(str(name).strip().lower() for name in overrides["forward_headers"])  # type: ignore[union-attr]
@@ -78,6 +110,13 @@ class MarinerConfig:
         if not url.endswith("/render"):
             return None
         return url[: -len("render")] + "page"
+
+    @property
+    def socket_buffer_size(self) -> int:
+        """The buffer size each new connection to ``socket`` gets, in bytes: ``socket_buffer``, else
+        ``DEFAULT_SOCKET_BUFFER``; 0: the system's left alone."""
+        size = self.socket_buffer
+        return DEFAULT_SOCKET_BUFFER if size is None else int(size)
 
 
 def _seconds(value: Optional[str]) -> float:
@@ -110,6 +149,41 @@ def page_form(value: Optional[str]) -> str:
             "Mariner: MARINER_PAGE_FORM=%s is neither pipe nor json; the pipe is used", (value or "").strip()
         )
     return FORM_PIPE
+
+
+def buffer_size(value: Union[int, str, None], name: str = "MARINER_RENDER_SOCKET_BUFFER") -> Optional[int]:
+    """``MARINER_RENDER_SOCKET_BUFFER`` (or the ``socket_buffer`` field, ``name``): None (unset or empty) the default;
+    0 (``0``, ``off``, ``none``, ``false``, ``no``; any case) the system's buffers left alone; else the size in bytes,
+    at least 1024: a whole number, or one with ``k`` or ``m`` (binary: ``128k`` is 131072; ``kb``, ``kib``, ``mb``,
+    ``mib`` too). Anything else warned (logger ``mariner_fe``), then the default (None)."""
+    if value is None:
+        return None
+    if _checked_size(value):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if not text:
+            return None
+        if text in _OFF:
+            return 0
+        match = _SIZE.fullmatch(text)
+        if match:
+            size = int(match.group(1)) * _UNIT[match.group(2)]
+            if size >= MIN_SOCKET_BUFFER:
+                return size
+    logging.getLogger("mariner_fe").warning(
+        "Mariner: %s=%s is not a buffer size (bytes, at least 1024, or with k or m), 0 or off; the default, %d bytes,"
+        " is used",
+        name,
+        value.strip() if isinstance(value, str) else value,
+        DEFAULT_SOCKET_BUFFER,
+    )
+    return None
+
+
+def _checked_size(value: object) -> bool:
+    """An int ``socket_buffer`` takes as it is: 0, or at least 1024."""
+    return isinstance(value, int) and not isinstance(value, bool) and (value == 0 or value >= MIN_SOCKET_BUFFER)
 
 
 def forwarded(headers: Mapping[str, str], names: Sequence[str], cookies: Optional[Sequence[str]]) -> dict:

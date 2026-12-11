@@ -122,14 +122,16 @@ Both give the same page: one page view per request (each app's calls chained by 
 
 In a module of its own (`app/mariner.js`), so every page uses the same one. In process it takes [`createMarinerRenderer`'s options](../api/server#createmarinerrenderer) (`dist`, `rootBase`, `origin`, `overrides`, `canary`, `releaseTtl`, `timeout`, `cache`, `threads`, …). Over HTTP:
 
-| Option           | Environment variable     | Default                                                      |                                                                                                         |
-| ---------------- | ------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `url`            | `MARINER_RENDER_URL`     | none                                                         | The render endpoint: `https://mariner.internal/cdn/_mariner/render` (http or https)                     |
-| `secret`         | `MARINER_RENDER_SECRET`  | none                                                         | Sent as `Authorization: Bearer …`: the Mariner server's `SAIL_RENDER_SECRET`                            |
-| `timeout`        | `MARINER_RENDER_TIMEOUT` | 1500 ms (the variable in seconds: `1.5`)                     | How long a call may take; past it its islands mount in the browser                                      |
-| `forwardHeaders` |                          | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The request headers the endpoint gets (the visitor's others stay in Next; in process every header goes) |
-| `fetch`          |                          | the global `fetch`                                           | How to call it                                                                                          |
-| `rootBase`       |                          | the URL's path before `/_mariner/render`                     | Where the runtime's script is (`{origin}/{rootBase}/mariner-island.js`)                                 |
+| Option           | Environment variable           | Default                                                      |                                                                                                                                              |
+| ---------------- | ------------------------------ | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`            | `MARINER_RENDER_URL`           | none                                                         | The render endpoint: `https://mariner.internal/cdn/_mariner/render` (http or https)                                                          |
+| `secret`         | `MARINER_RENDER_SECRET`        | none                                                         | Sent as `Authorization: Bearer …`: the Mariner server's `SAIL_RENDER_SECRET`                                                                 |
+| `timeout`        | `MARINER_RENDER_TIMEOUT`       | 1500 ms (the variable in seconds: `1.5`)                     | How long a call may take; past it its islands mount in the browser                                                                           |
+| `forwardHeaders` |                                | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The request headers the endpoint gets (the visitor's others stay in Next; in process every header goes)                                      |
+| `socket`         | `MARINER_RENDER_SOCKET`        | none                                                         | A Unix domain socket every call connects to, in place of the URL's host and port ([below](#over-a-unix-socket))                              |
+| `socketBuffer`   | `MARINER_RENDER_SOCKET_BUFFER` | 128 KiB (`128k`)                                             | With `socket`: each connection's buffers at least this many bytes ([below](#over-a-unix-socket)); `false` (the variable: `off`) the system's |
+| `fetch`          |                                | the global `fetch`                                           | How to call it (with a `socket` too, `fetch` makes the calls and the socket is not used)                                                     |
+| `rootBase`       |                                | the URL's path before `/_mariner/render`                     | Where the runtime's script is (`{origin}/{rootBase}/mariner-island.js`)                                                                      |
 
 The options win over the variables, read when `createMariner` runs (a bad `MARINER_RENDER_TIMEOUT` is the default). In both ways:
 
@@ -140,6 +142,19 @@ The options win over the variables, read when `createMariner` runs (a bad `MARIN
 | `base`     | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins |
 
 It returns `MarinerIsland`, `MarinerRuntime`, `pageIslands`, `renderer` and `close()`. In process the renderer is imported on first use, and a process makes one per options: a module Next evaluates again (development, a route's chunk) uses the same one.
+
+### Over a Unix socket
+
+With the Mariner server on the same machine as Next (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket: start it with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)):
+
+```bash
+MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
+MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
+```
+
+Every call connects to that file, through undici's own `fetch` with an `Agent` on the socket (one per path in the process, its connections kept, shared by every renderer on that path). The URL keeps its path, and its host is only the `Host` header; an `https` URL is sent as `http` (the socket has no TLS). No proxy applies to these calls, not even one Node installs from the environment (`NODE_USE_ENV_PROXY`). A socket that is not there or that refuses is a failed call: the islands mount in the browser, and the warning names the socket. Node's runtime only: the edge runtime cannot open a socket, so there the calls go to the URL over the network, with one warning on the first.
+
+Each new connection to the socket gets send and receive buffers of at least 128 KiB, raised as undici's connector hands it over, before the first request is written (`MARINER_RENDER_SOCKET_BUFFER`, `socketBuffer`: bytes, or `256k`, `1m`; `off`, or `socketBuffer: false`, keeps the system's). macOS gives a Unix socket 8 KiB each way (TCP 128 KiB), so a large answer would cross it in many small reads; a buffer the system makes larger (Linux: about 208 KiB) is never lowered. It calls `setsockopt` through Node's built-in `node:ffi` (Node 26, no native addon): on Node 22 or 24 one warning says the calls keep the system's buffers, and they go on. A variable that is no size is one warning and 128 KiB; an option that is none throws.
 
 ### The edge runtime
 

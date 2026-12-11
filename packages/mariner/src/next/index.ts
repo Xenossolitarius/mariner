@@ -1,8 +1,10 @@
+import { socketFetch } from '../server/render/socket-fetch'
 import { createMarinerWith, type MarinerNext, type MarinerNextOptions } from './create'
 
 // `mariner-fe/next` in Node's runtime (server rendering, experimental): the App Router's `MarinerIsland` and
 // `MarinerRuntime`, the Pages Router's `pageIslands`. In process (`dist`: the renderer imported on first use, so the
-// HTTP mode never loads it, nor Node's modules, nor the dir) or over HTTP (`url`, `MARINER_RENDER_URL`). The edge
+// HTTP mode never loads it, nor Node's modules, nor the dir) or over HTTP (`url`, `MARINER_RENDER_URL`; on a Unix
+// domain socket with `socket`, `MARINER_RENDER_SOCKET`: `socket-fetch.ts`). The edge
 // runtime gets `edge.ts` (the package's `edge-light` condition): the same, over HTTP only. The code is `create.ts`
 
 export type {
@@ -22,4 +24,4 @@ export type {
  * (in process), or `createMariner({ origin })` with `MARINER_RENDER_URL` and `MARINER_RENDER_SECRET` set (over HTTP)
  */
 export const createMariner = (options: MarinerNextOptions = {}): MarinerNext =>
-  createMarinerWith(options, () => import('../server/render/renderer'))
+  createMarinerWith(options, () => import('../server/render/renderer'), socketFetch)

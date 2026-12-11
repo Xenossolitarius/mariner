@@ -73,6 +73,7 @@ const devReady = (server: DevServer) =>
     server.previewUrl,
     server.renderUrl,
     server.proxy && { ...server.proxy, root: new URL(server.indexUrl).pathname.replace(/\/$/, '') },
+    server.socket,
   )
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))

@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { bytesResponse } from './bytes-response'
 import { headerName, toNodeListener, type FetchHandler } from './node-adapter'
-import { createServeServer } from './serve'
+import { createServeServer, listening, stopServer } from './serve'
 
 // Through node:http for real: the adapter alone, then `sail serve` (the handler behind it)
 
@@ -410,5 +410,64 @@ describe('sail serve over node:http', () => {
     expect(head.status).toBe(200)
     expect(head.body).toBe('')
     expect(head.headers.etag).toMatch(/^"[\w-]{8}"$/)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('sail serve on a Unix socket', () => {
+  let root: string
+  beforeAll(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'msv-')))
+    fs.mkdirSync(path.join(root, 'dist/app1'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'dist/app1/navigator.js'), 'export const navigator = {}\n')
+  })
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  it('answers on the socket and the port alike, one handler; the stop closes both and removes the file', async () => {
+    const socketPath = path.join(root, 'both.sock')
+    const { server, servers, handler } = createServeServer({
+      distDir: path.join(root, 'dist'),
+      rootBase: '',
+      port: 0,
+      hostname: '127.0.0.1',
+      socket: { path: socketPath, mode: 0o600 },
+    })
+    await listening(servers)
+    expect(servers).toHaveLength(2)
+    expect(server).toBe(servers[0])
+    const port = (server.address() as AddressInfo).port
+    expect(fs.lstatSync(socketPath).mode & 0o777).toBe(0o600)
+    const overSocket = await call(0, '/app1/navigator.js', { socketPath, headers: { Host: 'localhost' } })
+    const overPort = await call(port, '/app1/navigator.js')
+    expect(overSocket.status).toBe(200)
+    expect(overSocket.body).toBe(overPort.body)
+    expect(overSocket.headers.etag).toBe(overPort.headers.etag)
+    await stopServer(servers, handler)
+    expect(servers.every((one) => !one.listening)).toBe(true)
+    expect(fs.existsSync(socketPath)).toBe(false)
+  })
+
+  it('listens on the socket alone without a port', async () => {
+    const socketPath = path.join(root, 'alone.sock')
+    const { servers, handler } = createServeServer({
+      distDir: path.join(root, 'dist'),
+      rootBase: 'mfe',
+      hostname: 'localhost',
+      socket: { path: socketPath },
+    })
+    await listening(servers)
+    expect(servers).toHaveLength(1)
+    expect(servers[0]!.address()).toBe(socketPath)
+    expect(fs.lstatSync(socketPath).mode & 0o777).toBe(0o660)
+    const health = await call(0, '/mfe/_mariner/health', { socketPath, headers: { Host: 'localhost' } })
+    expect(health.status).toBe(200)
+    expect(JSON.parse(health.body)).toEqual({ status: 'ok' })
+    await stopServer(servers, handler)
+    expect(fs.existsSync(socketPath)).toBe(false)
+  })
+
+  it('needs a port, a socket or both', () => {
+    expect(() => createServeServer({ distDir: path.join(root, 'dist'), rootBase: '', hostname: 'localhost' })).toThrow(
+      'a port, a socket, or both',
+    )
   })
 })

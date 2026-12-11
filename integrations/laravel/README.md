@@ -24,9 +24,12 @@ MARINER_RENDER_URL=http://mariner.internal:3000/cdn/_mariner/render
 MARINER_RENDER_SECRET=…        # sail serve's SAIL_RENDER_SECRET
 MARINER_RENDER_TIMEOUT=1.5     # seconds
 MARINER_PAGE_FORM=render       # render (the default) or pipe
+# MARINER_RENDER_SOCKET=/run/mariner/mariner.sock   # Mariner on this host: sail serve --render --socket <path>
 ```
 
-`php artisan vendor:publish --tag=mariner-config` writes `config/mariner.php`: `url`, `secret`, `timeout`, `form`, `forward_headers` (`cookie`, `mariner-release`, `accept-language`, `user-agent`) and `forward_cookies` (`null`: all).
+`php artisan vendor:publish --tag=mariner-config` writes `config/mariner.php`: `url`, `socket`, `secret`, `timeout`, `form`, `forward_headers` (`cookie`, `mariner-release`, `accept-language`, `user-agent`) and `forward_cookies` (`null`: all).
+
+With `socket` set, every call connects to that Unix domain socket (`CURLOPT_UNIX_SOCKET_PATH`) in place of the URL's host and port; the URL still names the path and the `Host` header (`http://localhost/cdn/_mariner/render`), and the socket carries plain HTTP. The file's mode and owner decide who may call; keep the secret.
 
 ## Use
 

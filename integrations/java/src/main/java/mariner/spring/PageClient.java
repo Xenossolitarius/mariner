@@ -11,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,7 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Pipes a page through Mariner's page endpoint ({@code POST /{rootBase}/_mariner/page} with
  * {@code Content-Type: text/html}) with the JDK's HTTP client: the page's bytes as the body, the rest as headers, the
- * answer the page itself ({@link #pipe}); or posts it in the endpoint's JSON form ({@link #post})
+ * answer the page itself ({@link #pipe}); or posts it in the endpoint's JSON form ({@link #post}). With a
+ * {@link MarinerConfig#socket} every call goes over that Unix domain socket instead, through Jetty's HTTP client
+ * ({@link SocketClient}: {@code org.eclipse.jetty:jetty-client} on the classpath), the same headers and answers
  */
 public class PageClient {
 
@@ -73,15 +76,49 @@ public class PageClient {
 
   private final MarinerConfig config;
   private final HttpClient http;
+  private final SocketClient socket;
+  private final String socketFailure;
 
+  /**
+   * With a {@link MarinerConfig#socket}, Jetty's client started for it, raising each new connection's buffers to
+   * {@link MarinerConfig#socketBuffer} (a value that is not a size: one warning, then the default): when it cannot
+   * start (Jetty is not on the classpath), one warning ({@code System.Logger} {@code mariner}) and every call fails
+   * with the reason (the page's islands render in the browser)
+   */
   public PageClient(MarinerConfig config) {
     this.config = config;
-    this.http =
-        HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofMillis(millis(config.timeout())))
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build();
+    if (config.socket().isEmpty()) {
+      this.http =
+          HttpClient.newBuilder()
+              .version(HttpClient.Version.HTTP_1_1)
+              .connectTimeout(Duration.ofMillis(millis(config.timeout())))
+              .followRedirects(HttpClient.Redirect.NEVER)
+              .build();
+      this.socket = null;
+      this.socketFailure = null;
+      return;
+    }
+    this.http = null;
+    SocketClient started = null;
+    String failure = null;
+    int buffer = MarinerConfig.socketBufferSize(config.socketBuffer(), PageClient::warn);
+    try {
+      started = new SocketClient(Path.of(config.socket()), millis(config.timeout()), config.timeout(), buffer);
+    } catch (LinkageError error) {
+      failure = "MARINER_RENDER_SOCKET needs Jetty's HTTP client (org.eclipse.jetty:jetty-client) on the classpath";
+    } catch (Exception error) {
+      failure = "the client for MARINER_RENDER_SOCKET did not start (" + error.getMessage() + ")";
+    }
+    this.socket = started;
+    this.socketFailure = failure;
+    if (failure != null) {
+      warn("Mariner: " + failure + "; the islands render in the browser");
+    }
+  }
+
+  /** A warning about the client's settings, where it is made: the {@code System.Logger} {@code mariner} */
+  private static void warn(String message) {
+    System.getLogger("mariner").log(System.Logger.Level.WARNING, message);
   }
 
   /** A name the call sets itself: a visitor's header of that name is not sent */
@@ -106,15 +143,19 @@ public class PageClient {
                             ? "MARINER_RENDER_URL is not set"
                             : "MARINER_RENDER_URL does not end with /render"));
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis(config.timeout()));
-    List<URI> targets = targets(url);
     HttpResponse<InputStream> answer;
-    for (int index = 0; ; index++) {
-      try {
-        answer = send(targets.get(index), call, deadline);
-        break;
-      } catch (Refused refused) {
-        if (index + 1 == targets.size()) {
-          throw refused.failure;
+    if (!config.socket().isEmpty()) {
+      answer = socketClient().pipe(url, headers(call), call.page(), remaining(deadline));
+    } else {
+      List<URI> targets = targets(url);
+      for (int index = 0; ; index++) {
+        try {
+          answer = send(targets.get(index), call, deadline);
+          break;
+        } catch (Refused refused) {
+          if (index + 1 == targets.size()) {
+            throw refused.failure;
+          }
         }
       }
     }
@@ -143,6 +184,9 @@ public class PageClient {
                             : "MARINER_RENDER_URL does not end with /render"));
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis(config.timeout()));
     byte[] body = JSON.writeValueAsBytes(payload);
+    if (!config.socket().isEmpty()) {
+      return answerOf(socketClient().post(url, jsonHeaders(), body, remaining(deadline)));
+    }
     List<URI> targets = targets(url);
     for (int index = 0; ; index++) {
       try {
@@ -198,33 +242,73 @@ public class PageClient {
   private HttpRequest request(URI url, PageCall call) {
     HttpRequest.Builder request =
         HttpRequest.newBuilder(url).POST(HttpRequest.BodyPublishers.ofByteArray(call.page()));
+    for (Map.Entry<String, String> header : headers(call)) {
+      request.header(header.getKey(), header.getValue());
+    }
+    return request.build();
+  }
+
+  /**
+   * The pipe's headers in order: the visitor's (a call header's name skipped), the page's, then the call's own
+   */
+  private List<Map.Entry<String, String>> headers(PageCall call) {
+    List<Map.Entry<String, String>> headers = new ArrayList<>();
     boolean agent = false;
     for (Map.Entry<String, String> header : call.headers().entrySet()) {
       if (!isCallHeader(header.getKey())) {
-        request.header(header.getKey(), header.getValue());
+        headers.add(Map.entry(header.getKey(), header.getValue()));
         agent |= header.getKey().equalsIgnoreCase("user-agent");
       }
     }
     if (!agent) {
       // An empty one: the JDK's own (Java-http-client/…) would be taken for the visitor's, and it adds it to a call
       // without one
-      request.header("User-Agent", "");
+      headers.add(Map.entry("User-Agent", ""));
     }
     for (Map.Entry<String, String> header : call.pageHeaders().entrySet()) {
-      request.header(PAGE_HEADER_PREFIX + header.getKey(), header.getValue());
+      headers.add(Map.entry(PAGE_HEADER_PREFIX + header.getKey(), header.getValue()));
     }
-    request.header("Content-Type", "text/html; charset=utf-8");
-    request.header(URL_HEADER, call.url());
+    headers.add(Map.entry("Content-Type", "text/html; charset=utf-8"));
+    headers.add(Map.entry(URL_HEADER, call.url()));
     if (!call.base().isEmpty()) {
-      request.header(MarinerPages.BASE_HEADER, call.base());
+      headers.add(Map.entry(MarinerPages.BASE_HEADER, call.base()));
     }
     if (!call.stream().equals(MarinerConfig.STREAM_BUFFERED)) {
-      request.header(STREAM_HEADER, call.stream());
+      headers.add(Map.entry(STREAM_HEADER, call.stream()));
     }
     if (!config.secret().isEmpty()) {
-      request.header("Authorization", "Bearer " + config.secret());
+      headers.add(Map.entry("Authorization", "Bearer " + config.secret()));
     }
-    return request.build();
+    return headers;
+  }
+
+  /** The JSON form's headers over the socket, the JDK request's: {@code Content-Type}, {@code Accept}, the secret */
+  private List<Map.Entry<String, String>> jsonHeaders() {
+    List<Map.Entry<String, String>> headers = new ArrayList<>();
+    headers.add(Map.entry("Content-Type", "application/json"));
+    headers.add(Map.entry("Accept", "application/json"));
+    if (!config.secret().isEmpty()) {
+      headers.add(Map.entry("Authorization", "Bearer " + config.secret()));
+    }
+    return headers;
+  }
+
+  /** The socket's client, for the tests: null over TCP, or when it could not start */
+  SocketClient socket() {
+    return socket;
+  }
+
+  /** The socket's client, or the reason it could not start as the call's failure */
+  private SocketClient socketClient() throws PageEndpointException {
+    if (socket == null) {
+      throw new PageEndpointException(socketFailure);
+    }
+    return socket;
+  }
+
+  /** What is left of the timeout, at least 1 ms */
+  private static long remaining(long deadline) {
+    return Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
   }
 
   private HttpResponse<InputStream> send(URI url, PageCall page, long deadline)
@@ -299,6 +383,11 @@ public class PageClient {
       }
       throw failure;
     }
+    return answerOf(response);
+  }
+
+  /** The JSON form's answer: a {@code 200} parsed, any other status a failure with its {@code error} */
+  private static PageAnswer answerOf(HttpResponse<byte[]> response) throws PageEndpointException {
     if (response.statusCode() != 200) {
       throw new PageEndpointException("the page endpoint answered " + response.statusCode() + errorOf(response.body()));
     }

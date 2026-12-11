@@ -2,10 +2,11 @@
 
 require_relative "test_helper"
 
-# Against a real page endpoint (`sail dev`, `sail serve --render`): skipped unless MARINER_RENDER_URL is set.
-# MARINER_TEST_APP names an `ssr` app it serves (default `tides`, the playground's); the timeout is 5 s unless
-# MARINER_RENDER_TIMEOUT is set (`sail dev`'s first render compiles the app). The pipe in each stream mode, then the
-# JSON form (buffered only).
+# Against a real page endpoint (`sail dev`, `sail serve --render`): skipped unless MARINER_RENDER_URL is set; over the
+# Unix domain socket MARINER_RENDER_SOCKET names when it is set (`sail serve --render --socket <path>`, the URL then
+# `http://localhost/{rootBase}/_mariner/render`). MARINER_TEST_APP names an `ssr` app it serves (default `tides`, the
+# playground's); the timeout is 5 s unless MARINER_RENDER_TIMEOUT is set (`sail dev`'s first render compiles the
+# app). The pipe in each stream mode, then the JSON form (buffered only).
 class IntegrationTest < Minitest::Test
   CASES = {
     Mariner::Config::STREAM_BUFFERED => [Mariner::Config::FORM_PIPE, Mariner::Config::STREAM_BUFFERED],

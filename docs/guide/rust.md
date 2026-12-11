@@ -57,19 +57,34 @@ config.base = "/shop".into();
 config.forward_cookies = Some(vec!["mariner_seed".into(), "mariner_release".into()]);
 ```
 
-| Environment              | `mariner::Config` | Default                                                                   |
-| ------------------------ | ----------------- | ------------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                  |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                 |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                             |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                   |
-| `MARINER_STREAM`         | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages) |
-| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only            |
-| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request        |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`              |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                               |
+| Environment                    | `mariner::Config` | Default                                                                                      |
+| ------------------------------ | ----------------- | -------------------------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser                                     |
+| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                                                    |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds                                                                                |
+| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                                                      |
+| `MARINER_STREAM`               | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)                    |
+| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                               |
+| `MARINER_PROXY`                | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request                           |
+| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)              |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | 128 KiB: [a socket connection's buffers](#over-a-unix-socket) at least that; `off`: the OS's |
+|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                                 |
+|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                                                  |
 
 `MARINER_RENDER_URL` is the render endpoint, `http://mariner.internal:3000/cdn/_mariner/render`; the crate calls its sibling, the page endpoint `…/_mariner/page`. `MARINER_PAGE_FORM` (`config.form = mariner::PageForm::Json`) chooses the endpoint's form: the pipe (the default) or [the JSON form](#the-json-form); a value that is neither is the pipe, with one warning.
+
+### Over a Unix socket
+
+With Mariner on the same machine (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket instead of TCP: start Mariner with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)).
+
+```rust
+let mut config = mariner::Config::from_env();
+config.socket = Some("/run/mariner/mariner.sock".into()); // or MARINER_RENDER_SOCKET
+```
+
+Every call, in both forms and every stream mode, connects to that file instead of the URL's host and port. The URL keeps its host and path (`http://localhost/cdn/_mariner/render`): its host is the `Host` header. It stays `http://`: the socket carries plain HTTP, and an `https://` URL is a failure, as without a socket (the crate has no TLS). The kept connections go to the socket, in a pool of their own. No proxy from the environment applies, to a socket call or a TCP one: the client reads none. A socket that is not there or that refuses is a failed call (the page as it was, its islands in the browser, one warning). Unix only: elsewhere a socket set makes every call fail that way.
+
+Each new connection to the socket gets receive and send buffers (`SO_RCVBUF`, `SO_SNDBUF`) of at least 128 KiB, set before it connects. macOS gives a Unix socket 8 KiB buffers, so a large page would cross it in many small reads. A buffer the OS makes larger stays as it is: Linux's, about 208 KiB, are never lowered. `MARINER_RENDER_SOCKET_BUFFER` (`config.socket_buffer = mariner::SocketBuffer::Size(256 << 10)`) takes another size (`256k`, `1m`, or bytes, at least 1024), or `off` (`0`) to keep the OS's; anything else is the default, with one warning. A kept connection keeps its buffers, and TCP connections are never touched.
 
 ## The helpers
 

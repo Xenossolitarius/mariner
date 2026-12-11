@@ -13,6 +13,8 @@ use serde_json::Value;
 
 use crate::config::{Config, StreamMode};
 use crate::pages::BASE_HEADER;
+#[cfg(unix)]
+use crate::socket::SocketConnector;
 
 /// The request header carrying the visitor's URL
 pub const URL_HEADER: &str = "mariner-url";
@@ -174,20 +176,47 @@ pub struct PageRequest {
 
 /// Posts a page to Mariner's page endpoint (`POST /{rootBase}/_mariner/page`) with hyper's client, over HTTP/1.1
 /// (`http://` only: the render service on an internal address, or TLS ended in front of it), its connections kept:
-/// [`PageClient::pipe`] sends the page as it is (the pipe), [`PageClient::post`] in a JSON object (the JSON form)
+/// [`PageClient::pipe`] sends the page as it is (the pipe), [`PageClient::post`] in a JSON object (the JSON form).
+/// With `Config::socket` every call connects to that Unix domain socket instead of the URL's host and port.
 #[derive(Clone)]
 pub struct PageClient {
     config: Config,
-    client: Client<HttpConnector, Full<Bytes>>,
+    transport: Transport,
+}
+
+// How the calls reach Mariner: a client over TCP (the URL's host and port) or one over the configured Unix domain
+// socket, each with its own pool of kept connections, so the two never mix
+#[derive(Clone)]
+enum Transport {
+    Tcp(Client<HttpConnector, Full<Bytes>>),
+    #[cfg(unix)]
+    Socket(Client<SocketConnector, Full<Bytes>>),
+    // A socket configured where there are none: every call fails
+    #[cfg(not(unix))]
+    NoSockets,
 }
 
 impl PageClient {
     pub fn new(config: Config) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.set_connect_timeout(Some(config.timeout));
-        connector.set_nodelay(true);
-        let client = Client::builder(TokioExecutor::new()).build(connector);
-        PageClient { config, client }
+        let transport = match config.socket.as_deref().filter(|path| !path.as_os_str().is_empty()) {
+            None => {
+                let mut connector = HttpConnector::new();
+                connector.set_connect_timeout(Some(config.timeout));
+                connector.set_nodelay(true);
+                Transport::Tcp(Client::builder(TokioExecutor::new()).build(connector))
+            }
+            // The same client over the socket: the same pool settings, the same connect timeout; each new connection's
+            // buffers raised first (`Config::socket_buffer`)
+            #[cfg(unix)]
+            Some(path) => Transport::Socket(Client::builder(TokioExecutor::new()).build(SocketConnector::new(
+                path,
+                config.timeout,
+                config.socket_buffer.size(),
+            ))),
+            #[cfg(not(unix))]
+            Some(_) => Transport::NoSockets,
+        };
+        PageClient { config, transport }
     }
 
     pub fn config(&self) -> &Config {
@@ -238,11 +267,7 @@ impl PageClient {
             headers.insert(AUTHORIZATION, value);
         }
         let started = async {
-            let response = self
-                .client
-                .request(request)
-                .await
-                .map_err(|error| format!("the page endpoint did not answer ({})", innermost(&error)))?;
+            let response = self.send(request).await?;
             let (parts, mut body) = response.into_parts();
             if parts.status != http::StatusCode::OK {
                 let answer = Limited::new(body, 64 << 10).collect().await.map(|answer| answer.to_bytes());
@@ -300,11 +325,7 @@ impl PageClient {
             .body(Full::new(Bytes::from(body)))
             .map_err(|error| format!("MARINER_RENDER_URL is not a URL ({error})"))?;
         let call = async {
-            let response = self
-                .client
-                .request(request)
-                .await
-                .map_err(|error| format!("the page endpoint did not answer ({})", innermost(&error)))?;
+            let response = self.send(request).await?;
             let status = response.status();
             let body = response
                 .into_body()
@@ -321,6 +342,20 @@ impl PageClient {
             return Err(format!("the page endpoint answered {}{}", status.as_u16(), error_of(&body)));
         }
         parse_answer(&body)
+    }
+
+    // One request through the transport's client (its pool's kept connection, else a new one)
+    async fn send(&self, request: http::Request<Full<Bytes>>) -> Result<http::Response<Incoming>, String> {
+        let answer = match &self.transport {
+            Transport::Tcp(client) => client.request(request).await,
+            #[cfg(unix)]
+            Transport::Socket(client) => client.request(request).await,
+            #[cfg(not(unix))]
+            Transport::NoSockets => {
+                return Err("MARINER_RENDER_SOCKET is set, but Unix domain sockets exist on Unix only".into());
+            }
+        };
+        answer.map_err(|error| format!("the page endpoint did not answer ({})", innermost(&error)))
     }
 
     // The page endpoint's URL, an http:// one

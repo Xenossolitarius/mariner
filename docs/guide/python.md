@@ -50,19 +50,34 @@ Without `jinja` you get the middleware only. `asgi` adds aiohttp (3.13 or later)
 
 `MarinerConfig.from_env()` reads the environment; the middlewares do it when given no config.
 
-| Environment              | `MarinerConfig`   | Default                                                                                 |
-| ------------------------ | ----------------- | --------------------------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                                |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                               |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer)          |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                                 |
-| `MARINER_STREAM`         | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)               |
-| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only (other values: the pipe) |
-| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request                      |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                            |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                                             |
+| Environment                    | `MarinerConfig`   | Default                                                                                        |
+| ------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser                                       |
+| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                                                      |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer)                 |
+| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                                                        |
+| `MARINER_STREAM`               | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)                      |
+| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only (other values: the pipe)        |
+| `MARINER_PROXY`                | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request                             |
+| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)                |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | `128k`: [the socket's buffers](#over-a-unix-socket), never lowered; `0` or `off`: the system's |
+|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                                   |
+|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                                                    |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the package calls its sibling, the page endpoint `…/_mariner/page`. `MarinerConfig.from_env(forward_cookies=("mariner_seed", "mariner_release"))` overrides what the environment says.
+
+### Over a Unix socket
+
+With Mariner on the same machine (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket instead of TCP: start Mariner with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)).
+
+```bash
+MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
+MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
+```
+
+Every call, in either form and every stream mode, from the WSGI middleware and the ASGI one (its `asgi` extra: aiohttp's `UnixConnector`), connects to that file instead of the URL's host and port, on kept connections of its own. The URL keeps its path, and its host is only the `Host` header. The calls are plain HTTP over the socket, an `https` URL's too, and no proxy from the environment or the system applies to them. A socket that is not there or that refuses is a failed call, as a closed port is. Not on Windows. The app's user needs write permission on the socket file (`660` by default: `sail serve`'s group).
+
+Each new connection to the socket gets 128 KiB buffers (`SO_RCVBUF` and `SO_SNDBUF`), set before its first byte. macOS gives a Unix socket 8 KiB, against TCP's 128 KiB, so a large page would cross it in many small reads. A buffer the system makes larger (Linux: about 208 KiB) is never lowered. `MARINER_RENDER_SOCKET_BUFFER` (`socket_buffer`) sets the size: bytes, or with `k` or `m` (`256k`), at least 1024. `0` or `off` leaves the system's buffers alone. Any other value is the default, with a warning. TCP connections are not touched.
 
 ## The template helpers
 
