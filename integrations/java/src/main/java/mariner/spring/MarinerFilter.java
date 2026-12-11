@@ -26,10 +26,13 @@ import org.springframework.core.Ordered;
 /**
  * The servlet filter: renders a page's {@code ssr} islands through Mariner's page endpoint.
  *
- * <p>It holds the body of every response (a flush is held too) and, once the chain returned, sends a {@code 200}
- * HTML page (not to {@code HEAD}, not compressed, not a file) holding {@code <mariner-island} to the endpoint and the
- * answer to the browser. A response that went asynchronous ({@code StreamingResponseBody}, SSE, …), or whose body
- * passed {@link #MAX_HELD} bytes, streams on from there as it comes. In proxy mode it only adds {@code Mariner-Base}.
+ * <p>It holds the body of every response (a flush is held too) and, once the chain returned, pipes a {@code 200} HTML
+ * page (not to {@code HEAD}, not compressed, not a file) holding {@code <mariner-island} through the endpoint and
+ * copies the answer to the browser as it arrives, flushed part by part when Mariner streams it; with {@code form}
+ * {@link MarinerConfig#FORM_JSON} ({@link MarinerPages#pipe} picks the call) it posts the page in the JSON form and
+ * sends the answer's page whole, with its {@code Content-Length}. A response that went asynchronous
+ * ({@code StreamingResponseBody}, SSE, …), or whose body passed {@link #MAX_HELD} bytes, streams on from there as it
+ * comes. In proxy mode it only adds {@code Mariner-Base}.
  */
 public class MarinerFilter implements Filter, Ordered {
 
@@ -84,18 +87,26 @@ public class MarinerFilter implements Filter, Ordered {
       held.release();
       return;
     }
-    PageResult result = pages.render(body, header, requestUrl(request), requestHeaders);
-    if (result.cacheControl() != null) {
-      response.setHeader("Cache-Control", result.cacheControl());
+    try (PipedPage page = pages.pipe(body, header, requestUrl(request), requestHeaders)) {
+      if (page.cacheControl() != null) {
+        response.setHeader("Cache-Control", page.cacheControl());
+      }
+      if (page.vary() != null) {
+        response.setHeader("Vary", page.vary());
+      }
+      for (String cookie : page.cookies()) {
+        response.addHeader("Set-Cookie", cookie);
+      }
+      if (page.accelBuffering() != null) {
+        response.setHeader("X-Accel-Buffering", page.accelBuffering());
+      }
+      if (page.contentLength() >= 0) {
+        response.setContentLengthLong(page.contentLength());
+      }
+      // An answer that breaks off throws once what came is out: the exception propagates, and the server ends the
+      // committed response without its end (Tomcat closes the connection), so the visitor sees it cut short
+      page.writeTo(response.getOutputStream());
     }
-    if (result.vary() != null) {
-      response.setHeader("Vary", result.vary());
-    }
-    for (String cookie : result.cookies()) {
-      response.addHeader("Set-Cookie", cookie);
-    }
-    response.setContentLengthLong(result.body().length);
-    response.getOutputStream().write(result.body());
   }
 
   private static String requestUrl(HttpServletRequest request) {

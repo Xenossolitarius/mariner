@@ -45,6 +45,7 @@ import { acquireBenchLock } from './lib/lock'
 import { commit, machine } from './lib/machine'
 import { PHP_PORTS } from './lib/php-stack'
 import { ensureFree, stopAll } from './lib/processes'
+import { pairLine, pairMeasures, pairResults } from './lib/pairs'
 import { diffLines, diffProfiles, type ProfileSummary } from './lib/profile'
 import { createServerPool, duration, type Scenario, type ScenarioContext, type WindowMeasure } from './lib/scenario'
 import { prepareWorkspace } from './lib/workspace'
@@ -154,9 +155,11 @@ const history = () => {
   return 0
 }
 
-/** The scenario's page's rate (light 400, heavy 15: Mariner's, for Laravel's setups too) */
-const rateOf = (id: string) =>
-  values.rate ? Number(values.rate) : id.includes('.heavy.') ? FIXED_RATE.heavy : FIXED_RATE.light
+/** The scenario's rate, else its page's (light 400, heavy 15: Mariner's, for Laravel's setups too) */
+const rateOf = (scenario: Scenario) =>
+  values.rate
+    ? Number(values.rate)
+    : (scenario.rate ?? (scenario.id.includes('.heavy.') ? FIXED_RATE.heavy : FIXED_RATE.light))
 
 const main = async () => {
   if (positionals[0] === 'save') return save()
@@ -261,7 +264,7 @@ const main = async () => {
         update: false,
         parts: new Set(['cpu']),
         known: {},
-        rate: rateOf(scenario.id),
+        rate: rateOf(scenario),
         variant: variants[variant],
         signal: controller.signal,
         left: () => RUN_TIMEOUT - (performance.now() - started),
@@ -285,11 +288,11 @@ const main = async () => {
 
   for (const { scenario } of planned) {
     const { id } = scenario
-    log(`\n▸ ${id} · ${scenario.title} · ${rateOf(id)} views/s`)
+    log(`\n▸ ${id} · ${scenario.title} · ${rateOf(scenario)} views/s`)
     const span = await guard.before(id)
     const windows: Record<VariantName, Array<WindowMeasure | undefined>> = { before: [], after: [] }
     const entry: AbScenario = {
-      rate: rateOf(id),
+      rate: rateOf(scenario),
       cpu: { pairs: [], stats: abStats([]) },
       p50: { before: 0, after: 0 },
     }
@@ -338,6 +341,20 @@ const main = async () => {
             `CPU time (what moves CPU time and not instructions)`,
         )
       log(`  p50: ${entry.p50.before.toFixed(2)} → ${entry.p50.after.toFixed(2)} ms`)
+      // Every party's CPU and instructions, the stack's, the first byte and the view at p50 and p95 (lib/pairs.ts)
+      const first = both[0]?.[0]
+      if (first) {
+        const measures = pairMeasures(
+          first.main,
+          Object.keys(first.cpu).filter((party) => party !== first.main),
+        )
+        entry.measures = pairResults(measures, both)
+        const width = Math.max(...entry.measures.map((result) => result.label.length))
+        for (const result of entry.measures) {
+          const { digits } = measures.find((measure) => measure.key === result.key)!
+          log(`  ${pairLine(result, digits, width)}`)
+        }
+      }
 
       if (values.profile) {
         const summaries: Partial<Record<VariantName, ProfileSummary>> = {}

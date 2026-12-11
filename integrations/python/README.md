@@ -1,8 +1,9 @@
 # mariner-fe for Python
 
 Mariner islands in Python pages (FastAPI, Flask, Django): Jinja2 helpers that write the island tags and an app's
-cargo script, and an ASGI and a WSGI middleware that send each page holding islands to Mariner's page endpoint
-(`POST /{rootBase}/_mariner/page`), which renders its `ssr` islands on the server.
+cargo script, and an ASGI and a WSGI middleware that pipe each page holding islands through Mariner's page endpoint
+(`POST /{rootBase}/_mariner/page` with `Content-Type: text/html`), which renders its `ssr` islands on the server and
+answers the page itself; or post it in the endpoint's JSON form (`MARINER_PAGE_FORM=json`).
 
 Server rendering is **experimental**, and so is this package. Guide: [docs/guide/python.md](../../docs/guide/python.md).
 Not on PyPI: install it from a checkout.
@@ -44,26 +45,42 @@ app.wsgi_app = MarinerWSGIMiddleware(app.wsgi_app)        # Flask
 application = MarinerWSGIMiddleware(get_wsgi_application())  # Django (or MarinerASGIMiddleware(get_asgi_application()))
 ```
 
-On a `200` HTML response that is neither streamed nor a file (`Accept-Ranges`) and holds `<mariner-island`, it posts the page (with the
-request's URL and forwarded headers, the page's `Cache-Control`, `Content-Security-Policy` and `Vary`, the page base)
-to the page endpoint within the timeout, and sends the answer: its HTML (the `Content-Length` updated), its
-`Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own. Any failure (no URL, the
-network, the timeout, a status other than `200`, an answer that is not one) sends the page as it was, every
-`<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs one warning
-(logger `mariner_fe`). With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or
-`MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+On a `200` HTML response that is neither streamed nor a file (`Accept-Ranges`) and holds `<mariner-island`, it posts the
+page's bytes (in UTF-8) as the body, with the request's URL and forwarded headers, the page's `Cache-Control`,
+`Content-Security-Policy` and `Vary` (as `Mariner-Page-*`), the page base and the stream mode as headers, and sends the
+answer as it arrives: the page itself (its `Content-Length` when Mariner sends one), its `Cache-Control`, its `Vary`
+names added to the page's, its cookies after the page's own, `X-Accel-Buffering`; the islands left to the browser
+(`Mariner-Island-Errors`) one warning. With `MARINER_STREAM` (`in-order`, `any-order`) Mariner streams the page and each
+part goes to the server as it comes (an ASGI body message, a WSGI iterable's part). The timeout is the deadline for the
+answer's first byte. Any failure before it (no URL, the network, the timeout, a status other than `200`, an answer
+that is not a page) sends the page as it was, every `<mariner-island ssr ` made `<mariner-island `, so those islands
+mount in the browser, and logs one warning (logger `mariner_fe`); an answer that breaks off after it leaves the page cut
+short, one warning, and the response aborted (the body raises). With Mariner in front (`sail serve --proxy`: the
+request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+
+The pipe is the default. `MARINER_PAGE_FORM=json` (`MarinerConfig(form="json")`) posts the page in the endpoint's JSON
+form instead, as the package did before the pipe: `Content-Type: application/json`, the page in `html`, the request, the
+page's headers and the base in the JSON; the answer's `html` sent whole with its `headers` and `cookies` applied, the
+`islands` with an `error` one warning, the same fallback on any failure (an answer that is not JSON of the right shape
+too), the timeout the deadline for the whole answer. It fits a backend that wants each island's result as data
+(`islands` with `error` and `cached`, `rendered`; `PageClient.post` gives a `PageAnswer`) or whose calls pass an
+intermediary (a WAF, a proxy) refusing HTML request bodies. It is buffered only: a streamed `MARINER_STREAM` is logged
+once (`Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignored`) and ignored. Any other value of
+`MARINER_PAGE_FORM` is the pipe, with a warning. The contract: `docs/api/server.md`, "The page endpoint".
 
 ## Configuration
 
-| Environment              | `MarinerConfig`   | Default                                                      |
-| ------------------------ | ----------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                      |
-| `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                      |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                  |
+| Environment              | `MarinerConfig`   | Default                                                                        |
+| ------------------------ | ----------------- | ------------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                       |
+| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                      |
+| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
+| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                        |
+| `MARINER_STREAM`         | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed                        |
+| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: the JSON form, buffered only                                   |
+| `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                                        |
+|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
+|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                                    |
 
 `MARINER_RENDER_URL` is the render endpoint (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is
 its sibling, `…/_mariner/page`. `MarinerASGIMiddleware(app, MarinerConfig.from_env(forward_cookies=("mariner_seed",

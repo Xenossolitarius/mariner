@@ -2,8 +2,12 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using static Mariner.AspNetCore.Tests.PageEndpoint;
 
 namespace Mariner.AspNetCore.Tests;
@@ -74,14 +78,25 @@ public class PagesTests
     var (html, headers) = await Render(Pages(options => options.Base = "/shop"), response: response, request: request);
     var echo = EchoOf(html);
     Assert.Equal(Url, echo.GetProperty("request").GetProperty("url").GetString());
+    // The visitor's headers exactly: nothing of HttpClient's own (no User-Agent, no traceparent)
     Assert.Equal(
-        """{"cookie":"session=abc; mariner_release=cart@v2; theme=dark; mariner_seed=s1","mariner-release":"cart@v2","accept-language":"hr, en;q=0.8","user-agent":"xunit"}""",
-        echo.GetProperty("request").GetProperty("headers").GetRawText());
+        [
+          ("accept-language", "hr, en;q=0.8"),
+          ("cookie", "session=abc; mariner_release=cart@v2; theme=dark; mariner_seed=s1"),
+          ("mariner-release", "cart@v2"),
+          ("user-agent", "xunit"),
+        ],
+        Fields(echo.GetProperty("request").GetProperty("headers")));
     Assert.Equal(
-        """{"cache-control":"private, max-age=60","content-security-policy":"script-src 'nonce-r4nd0m' 'strict-dynamic'","vary":"Accept-Encoding"}""",
-        echo.GetProperty("headers").GetRawText());
+        [
+          ("cache-control", "private, max-age=60"),
+          ("content-security-policy", "script-src 'nonce-r4nd0m' 'strict-dynamic'"),
+          ("vary", "Accept-Encoding"),
+        ],
+        Fields(echo.GetProperty("headers")));
     Assert.Equal("/shop", echo.GetProperty("base").GetString());
     Assert.Equal($"Bearer {Secret}", echo.GetProperty("authorization").GetString());
+    Assert.Equal("buffered", echo.GetProperty("stream").GetString());
     Assert.Contains("id=\"fixture-echo\" nonce=\"r4nd0m\"", html);
     // A returning visitor: no cookie drawn, the page's private kept
     Assert.Equal("no-cache, private", headers.CacheControl);
@@ -91,14 +106,18 @@ public class PagesTests
   [FixtureFact]
   public async Task ForwardedHeadersAndCookiesAreConfigurable()
   {
+    var request = Request();
+    request["Mariner-Url"] = "https://elsewhere.example/";
+    request["Accept"] = "text/html";
     var (html, _) = await Render(Pages(options =>
     {
-      options.ForwardHeaders = ["Cookie", "X-Private"];
+      options.ForwardHeaders = ["Cookie", "X-Private", "Mariner-Url", "Accept"];
       options.ForwardCookies = ["mariner_release", "mariner_seed"];
-    }));
-    Assert.Equal(
-        """{"cookie":"mariner_release=cart@v2","x-private":"not forwarded"}""",
-        EchoOf(html).GetProperty("request").GetProperty("headers").GetRawText());
+    }), request: request);
+    var echo = EchoOf(html);
+    // A call header's name is never the visitor's; no User-Agent forwarded, none sent
+    Assert.Equal([("cookie", "mariner_release=cart@v2"), ("x-private", "not forwarded")], Fields(echo.GetProperty("request").GetProperty("headers")));
+    Assert.Equal(Url, echo.GetProperty("request").GetProperty("url").GetString());
   }
 
   [FixtureFact]
@@ -192,40 +211,56 @@ public class PagesTests
     Assert.Equal("*", MarinerPages.MergedVary("*", "Cookie"));
   }
 
-  public static TheoryData<string, string, string> Failures => new()
+  public static TheoryData<string, string> Failures => new()
     {
-        { "no URL", "", "MARINER_RENDER_URL is not set" },
-        { "not /render", "http://127.0.0.1:1/_mariner/other", "MARINER_RENDER_URL does not end with /render" },
-        { "a closed port", "closed", "the page endpoint did not answer (" },
-        { "a 500", "<!-- fixture:status=500 -->", "the page endpoint answered 500: fixture: status 500" },
-        { "bad JSON", "<!-- fixture:bad-json -->", "the answer is not JSON" },
-        { "no html", "<!-- fixture:bad-answer -->", "the answer has no html" },
+        { "no URL", "MARINER_RENDER_URL is not set" },
+        { "not /render", "MARINER_RENDER_URL does not end with /render" },
+        { "a closed port", "the page endpoint did not answer (" },
+        { "a 500", "the page endpoint answered 500: fixture: status 500" },
+        { "a streamed 500", "the page endpoint answered 500: fixture: status 500" },
+        { "not a page", "the answer is not a page (Content-Type: application/json)" },
+        { "a charset .NET cannot read", "the page's charset x-unknown is not one .NET reads" },
     };
 
   [FixtureTheory]
   [MemberData(nameof(Failures))]
-  public async Task AFailureLeavesTheIslandsToTheBrowser(string failure, string given, string reason)
+  public async Task AFailureLeavesTheIslandsToTheBrowser(string failure, string reason)
   {
-    var url = given switch
+    var stub = failure == "not a page" ? await NotAPage() : null;
+    try
     {
-      "" => "",
-      "closed" => $"http://127.0.0.1:{ClosedPort()}/_mariner/render",
-      _ when given.StartsWith("http", StringComparison.Ordinal) => given,
-      _ => RenderUrl,
-    };
-    var page = Page.Replace("</body>", (given.StartsWith("<!--", StringComparison.Ordinal) ? given : "") + "</body>", StringComparison.Ordinal);
-    var headers = Response(page);
-    var body = await Pages(url: url).RenderAsync(Encoding.UTF8.GetBytes(page), headers, Url, Request());
-    var html = Encoding.UTF8.GetString(body);
-    Assert.Contains("<mariner-island name=\"cart\" props=", html);
-    Assert.DoesNotContain("ssr", html);
-    Assert.Equal(body.Length, headers.ContentLength);
-    Assert.Equal("private, max-age=60", headers.CacheControl);
-    Assert.Equal(["session=abc; Path=/"], Cookies(headers));
-    var warning = Assert.Single(_warnings.Lines);
-    Assert.StartsWith("Mariner: the page endpoint failed, the page's islands render in the browser: ", warning);
-    Assert.Contains(reason, warning);
-    Assert.NotEqual("", failure);
+      var url = failure switch
+      {
+        "no URL" => "",
+        "not /render" => "http://127.0.0.1:1/_mariner/other",
+        "a closed port" => $"http://127.0.0.1:{ClosedPort()}/_mariner/render",
+        "not a page" => $"{stub!.Urls.First()}/_mariner/render",
+        _ => RenderUrl,
+      };
+      var marker = failure is "a 500" or "a streamed 500" ? "<!-- fixture:status=500 -->" : "";
+      var page = Page.Replace("</body>", marker + "</body>", StringComparison.Ordinal);
+      var headers = Response(page);
+      if (failure == "a charset .NET cannot read") headers.ContentType = "text/html; charset=x-unknown";
+      var pages = Pages(options => options.Stream = failure == "a streamed 500" ? MarinerOptions.StreamInOrder : MarinerOptions.StreamBuffered, url);
+      var body = await pages.RenderAsync(Encoding.UTF8.GetBytes(page), headers, Url, Request());
+      var html = Encoding.UTF8.GetString(body);
+      Assert.Contains("<mariner-island name=\"cart\" props=", html);
+      Assert.DoesNotContain("ssr", html);
+      Assert.Equal(body.Length, headers.ContentLength);
+      Assert.Equal("private, max-age=60", headers.CacheControl);
+      Assert.Equal(["session=abc; Path=/"], Cookies(headers));
+      var warning = Assert.Single(_warnings.Lines);
+      Assert.StartsWith("Mariner: the page endpoint failed, the page's islands render in the browser: ", warning);
+      Assert.Contains(reason, warning);
+    }
+    finally
+    {
+      if (stub is not null)
+      {
+        await stub.StopAsync();
+        await stub.DisposeAsync();
+      }
+    }
   }
 
   [FixtureFact]
@@ -278,20 +313,146 @@ public class PagesTests
     Assert.Equal(MarinerOptions.DefaultTimeout, MarinerOptions.Seconds("soon"));
     Assert.Equal(MarinerOptions.DefaultTimeout, MarinerOptions.Seconds("-1"));
     Assert.Equal(["cookie", "mariner-release", "accept-language", "user-agent"], options.ForwardHeaders);
+    Assert.Equal(MarinerOptions.StreamBuffered, options.Stream);
+  }
+
+  [Theory]
+  [InlineData("", MarinerOptions.StreamBuffered)]
+  [InlineData("false", MarinerOptions.StreamBuffered)]
+  [InlineData("buffered", MarinerOptions.StreamBuffered)]
+  [InlineData("0", MarinerOptions.StreamBuffered)]
+  [InlineData("soon", MarinerOptions.StreamBuffered)]
+  [InlineData("In-Order", MarinerOptions.StreamInOrder)]
+  [InlineData(" in-order ", MarinerOptions.StreamInOrder)]
+  [InlineData("any-order", MarinerOptions.StreamAnyOrder)]
+  [InlineData("stream", MarinerOptions.StreamAnyOrder)]
+  [InlineData("true", MarinerOptions.StreamAnyOrder)]
+  [InlineData("1", MarinerOptions.StreamAnyOrder)]
+  [InlineData("On", MarinerOptions.StreamAnyOrder)]
+  [InlineData("yes", MarinerOptions.StreamAnyOrder)]
+  public void TheStreamModeAsLaravelReadsIt(string value, string mode)
+  {
+    var options = new MarinerOptions().ReadFrom(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    {
+      ["MARINER_STREAM"] = value,
+    }).Build());
+    Assert.Equal(mode, options.Stream);
+    Assert.Equal(mode, MarinerOptions.StreamMode(value));
+  }
+
+  [FixtureFact]
+  public async Task TheTimeoutIsForTheFirstByte()
+  {
+    // The page up to its first island at once, the rest 800 ms later: past the timeout, still the answer
+    var page = Page.Replace("</body>", "<!-- fixture:pause=800 --></body>", StringComparison.Ordinal);
+    var watch = Stopwatch.StartNew();
+    var (html, _) = await Render(Pages(options => options.Timeout = TimeSpan.FromSeconds(0.3)), page);
+    Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(790), $"took {watch.Elapsed}");
+    Assert.Contains("<fixture-render app=\"cart\">{&quot;count&quot;:2}</fixture-render>", html);
+    Assert.Empty(_warnings.Lines);
+  }
+
+  [FixtureTheory]
+  [InlineData(MarinerOptions.StreamInOrder)]
+  [InlineData(MarinerOptions.StreamAnyOrder)]
+  public async Task AStreamedPage(string mode)
+  {
+    var headers = Response();
+    var output = new MemoryStream();
+    await Pages(options => options.Stream = mode).WriteAsync(Encoding.UTF8.GetBytes(Page), headers, Url, Request(), output);
+    var html = Encoding.UTF8.GetString(output.ToArray());
+    Assert.Contains("<fixture-render app=\"cart\">{&quot;count&quot;:2}</fixture-render>", html);
+    Assert.EndsWith("</body></html>", html);
+    Assert.Equal(mode, EchoOf(html).GetProperty("stream").GetString());
+    Assert.Equal("no-store, private", headers.CacheControl);
+    Assert.Equal("no", headers["X-Accel-Buffering"]);
+    Assert.Equal(["session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"], Cookies(headers));
+    // Chunked: no length of its own, the page's dropped
+    Assert.Null(headers.ContentLength);
+    Assert.Equal("text/html; charset=utf-8", headers.ContentType);
+    Assert.Empty(_warnings.Lines);
+  }
+
+  [FixtureTheory]
+  [InlineData(MarinerOptions.StreamBuffered)]
+  [InlineData(MarinerOptions.StreamInOrder)]
+  public async Task AnAnswerThatBreaksOff(string mode)
+  {
+    var page = Page.Replace("</body>", "<!-- fixture:cut --></body>", StringComparison.Ordinal);
+    var pages = Pages(options => options.Stream = mode);
+    var (html, headers) = await Render(pages, page);
+    // The page as far as it came: up to its first island
+    Assert.StartsWith("<!doctype html>", html);
+    Assert.Contains("fixture-echo", html);
+    Assert.DoesNotContain("<mariner-island", html);
+    Assert.Equal(Encoding.UTF8.GetByteCount(html), headers.ContentLength);
+    Assert.StartsWith("Mariner: the page endpoint's answer broke off, the page is cut short: ", Assert.Single(_warnings.Lines));
+    // Written out: the first part, then the exception that aborts the response
+    var output = new MemoryStream();
+    await Assert.ThrowsAsync<PageEndpointException>(() => pages.WriteAsync(Encoding.UTF8.GetBytes(page), Response(page), Url, Request(), output));
+    Assert.Equal(html, Encoding.UTF8.GetString(output.ToArray()));
+    Assert.Equal(2, _warnings.Lines.Count);
   }
 
   [FixtureFact]
   public async Task APageInAnotherCharset()
   {
-    var page = "<html><head></head><body><p>Café</p>" + MarinerHtml.Island("cart", new { }) + "</body></html>";
+    // A character Latin-1 lacks is a reference in the page
+    var island = MarinerHtml.Island("cart", new { title = "漢 é" }).Replace("漢", "&#28450;", StringComparison.Ordinal);
+    var page = "<html><head></head><body><p>Café</p>" + island + "</body></html>";
     IHeaderDictionary headers = new HeaderDictionary { ["Content-Type"] = "text/html; charset=iso-8859-1" };
     var body = await Pages().RenderAsync(Encoding.Latin1.GetBytes(page), headers, Url, Request());
     var html = Encoding.Latin1.GetString(body);
     Assert.Contains("<p>Café</p>", html);
-    Assert.Contains("<fixture-render app=\"cart\">", html);
+    // Back in Latin-1: what it lacks as references
+    Assert.Contains("<fixture-render app=\"cart\">{&quot;title&quot;:&quot;&#28450; é&quot;}</fixture-render>", html);
+    Assert.Equal(body.Length, headers.ContentLength);
+    Assert.Empty(_warnings.Lines);
+    // Streamed out: no length (the answer's is UTF-8's)
+    IHeaderDictionary piped = new HeaderDictionary { ["Content-Type"] = "text/html; charset=iso-8859-1" };
+    var output = new MemoryStream();
+    await Pages().WriteAsync(Encoding.Latin1.GetBytes(page), piped, Url, Request(), output);
+    Assert.Equal(body, output.ToArray());
+    Assert.Null(piped.ContentLength);
+  }
+
+  [Fact]
+  public void TheRecoderWritesThePagesCharset()
+  {
+    var latin1 = MarinerPages.EncodingOf(new HeaderDictionary { ["Content-Type"] = "text/html; charset=ISO-8859-1" });
+    var recoder = new Recoder(latin1);
+    var answer = Encoding.UTF8.GetBytes("é 漢 ü");
+    // A character split between two parts kept for the next, one Latin-1 lacks as a reference
+    var written = new MemoryStream();
+    foreach (var part in new[] { answer[..1], answer[1..5], answer[5..] }) written.Write(recoder.Recode(part, final: false));
+    Assert.Equal("é &#28450; ü", Encoding.Latin1.GetString(written.ToArray()));
+    // An answer ending inside a character
+    written.Write(recoder.Recode("a"u8.ToArray().Concat(new byte[] { 0xe6, 0xbc }).ToArray(), final: false));
+    written.Write(recoder.Recode([], final: true));
+    Assert.Equal("é &#28450; üa&#65533;", Encoding.Latin1.GetString(written.ToArray()));
   }
 
   private static string[] Cookies(IHeaderDictionary headers) => [.. headers.SetCookie.Select(cookie => cookie ?? "")];
+
+  /// <summary>An echoed object of strings as its fields, by name (the order the fake read them in aside)</summary>
+  private static (string, string)[] Fields(JsonElement value) =>
+      [.. value.EnumerateObject().Select(field => (field.Name, field.Value.GetString() ?? "")).OrderBy(field => field.Item1, StringComparer.Ordinal)];
+
+  /// <summary>An endpoint answering every call <c>200</c> with JSON</summary>
+  private static async Task<WebApplication> NotAPage()
+  {
+    var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+    builder.WebHost.UseUrls("http://127.0.0.1:0");
+    builder.Logging.ClearProviders();
+    var app = builder.Build();
+    app.Run(context =>
+    {
+      context.Response.ContentType = "application/json";
+      return context.Response.WriteAsync("""{"html":""}""");
+    });
+    await app.StartAsync();
+    return app;
+  }
 
   private static int ClosedPort()
   {

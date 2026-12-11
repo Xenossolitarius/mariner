@@ -6,7 +6,7 @@ from conftest import SECRET, echo_of
 from django.conf import settings
 from werkzeug.test import Client
 
-from mariner_fe import MarinerConfig, MarinerWSGIMiddleware
+from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerWSGIMiddleware
 
 TEMPLATE = (
     "<!doctype html><html><head><title>t</title></head><body>"
@@ -56,8 +56,9 @@ def application():
     return get_wsgi_application()
 
 
-def test_a_django_page_is_rendered(application, render_url):
-    client = Client(MarinerWSGIMiddleware(application, MarinerConfig(url=render_url, secret=SECRET)))
+@pytest.mark.parametrize("form", [FORM_PIPE, FORM_JSON])
+def test_a_django_page_is_rendered(application, render_url, form):
+    client = Client(MarinerWSGIMiddleware(application, MarinerConfig(url=render_url, secret=SECRET, form=form)))
     response = client.get("/page")
     echo = echo_of(response.get_data(as_text=True))
     assert echo["islands"] == [{"app": "cart", "props": {"who": "Đuro <&> 'x'"}}]

@@ -95,6 +95,14 @@ const paragraphs = Array.from(
 
 const nav = `<nav><ul>${Array.from({ length: 16 }, (_, i) => `<li><a href="/section/${i + 1}">Section ${i + 1}</a></li>`).join('')}</ul></nav>`
 
+const STYLE = 'body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:60rem;padding:1rem}'
+
+/**
+ * A page's parts around its islands, for a backend that writes the page from a template of its own (the Go and Python
+ * backends, scenarios/backends.ts): the same page as `pageHtml`'s, its islands written by the backend's helper
+ */
+export const PAGE_PARTS = { recorder: RECORDER, nav, paragraphs, style: STYLE }
+
 /**
  * A page: the recorder, Mariner's `importmap.js` and island runtime (`async`, as a streamed page needs) from `root`
  * on the page's own origin, the islands among the site's text
@@ -104,7 +112,7 @@ export const pageHtml = ({ islands, ssr, root, title = 'Mariner bench' }) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
   `<title>${title}</title>${RECORDER}<script src="${root}/importmap.js"></script>` +
   `<script type="module" async src="${root}/mariner-island.js"></script>` +
-  `<style>body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:60rem;padding:1rem}</style></head>` +
+  `<style>${STYLE}</style></head>` +
   `<body><header><h1>${title}</h1>${nav}</header><main>\n` +
   islands.map((island, i) => `<section>${islandTag(island, ssr)}</section>\n${i < 2 ? paragraphs : ''}`).join('\n') +
   `\n</main><footer><p>The site's footer.</p></footer></body></html>`

@@ -67,7 +67,9 @@
  *   call began);
  * - `/page-endpoint` (`?broken` adds vue-broken between): vue-shop and react-app as a backend's template writes them,
  *   the page posted whole to the page endpoint on 4901 (its secret) and sent as its answer says, as the per-language
- *   packages' middleware does (`script#page-answer`: the answer without its HTML);
+ *   packages' middleware does (`script#page-answer`: the answer without its HTML); `?pipe=buffered|in-order|any-order`
+ *   pipes it (the page raw, the metadata as headers) and copies the answer to the browser as it arrives, its
+ *   `Cache-Control`, `Vary`, cookies and `Mariner-Island-Errors` with it;
  * - `/runs`: JSON, how many times vue-shop's, react-app's, plain-ssr's, page-ssr's, preact-ssr's, svelte-ssr's, solid-ssr's and lit-ssr's cargo and
  *   react-routes' and plain-routes' loaders ran in this process (the renderer's runs and sail serve's alike).
  *
@@ -1762,6 +1764,44 @@ const pageEndpointPage = async (request: RenderRequestInfo, broken: boolean) => 
   }
 }
 
+/**
+ * The same page piped (`?pipe=buffered|in-order|any-order`), as a package on the pipe sends it: the page raw
+ * (`Content-Type: text/html`), the visitor's URL and forwarded headers, the page's `Cache-Control` as
+ * `Mariner-Page-Cache-Control`, `Mariner-Stream`; the answer copied to the browser as it arrives, its `Cache-Control`,
+ * `Vary`, `X-Accel-Buffering` and `Mariner-Island-Errors` set, its cookies after the page's own (`session`)
+ */
+const pipedPage = async (request: RenderRequestInfo, mode: string, broken: boolean, response: http.ServerResponse) => {
+  const body = (broken ? BROKEN_ISLANDS : ISLANDS)
+    .map(
+      (island) =>
+        `<mariner-island ssr id="${island.id}" name="${island.app}" props='${attribute(island.props)}'><p class="fallback">loading ${island.app}</p></mariner-island>`,
+    )
+    .join('')
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/html; charset=utf-8',
+    Authorization: `Bearer ${RENDER_SECRET}`,
+    'Mariner-Url': request.url!,
+    'Mariner-Stream': mode,
+    'Mariner-Page-Cache-Control': 'private, max-age=60',
+  }
+  for (const [name, value] of Object.entries(request.headers ?? {}))
+    if (value !== undefined) headers[name] = Array.isArray(value) ? value.join(', ') : value
+  const answer = await fetch(`${BASE}/_mariner/page`, { method: 'POST', headers, body: page('', body) })
+  if (answer.status !== 200) throw new Error(`the page endpoint answered ${answer.status}: ${await answer.text()}`)
+  const out: http.OutgoingHttpHeaders = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': answer.headers.get('cache-control') ?? 'private, max-age=60',
+    'Set-Cookie': ['session=page; Path=/', ...answer.headers.getSetCookie()],
+  }
+  for (const name of ['vary', 'x-accel-buffering', 'mariner-island-errors']) {
+    const value = answer.headers.get(name)
+    if (value !== null) out[name] = value
+  }
+  response.writeHead(200, out)
+  for await (const chunk of answer.body!) response.write(chunk)
+  response.end()
+}
+
 const pagesServer = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', `http://localhost:${pages}`)
   // The page's request as a backend forwards it: its cookies (the canary seed), or the seed the test names
@@ -1790,6 +1830,15 @@ const pagesServer = http.createServer((request, response) => {
       console.error(error)
       response.destroy()
     })
+    return
+  }
+  if (url.pathname === '/page-endpoint' && url.searchParams.has('pipe')) {
+    pipedPage(forwarded, url.searchParams.get('pipe')!, url.searchParams.has('broken'), response).catch(
+      (error: unknown) => {
+        console.error(error)
+        response.destroy()
+      },
+    )
     return
   }
   const answer = async () => {

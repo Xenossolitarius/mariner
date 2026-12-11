@@ -10,7 +10,8 @@ namespace Mariner.AspNetCore.Tests;
 
 /// <summary>
 /// An ASP.NET Core app on a random port with the middleware: a Razor page (<c>/razor</c>), Blazor pages
-/// (<c>/blazor</c>, <c>/blazor/streamed</c>, <c>/blazor/interactive</c>), minimal API answers and a static file.
+/// (<c>/blazor</c>, <c>/blazor/streamed</c>, <c>/blazor/interactive</c>), minimal API answers (<c>/paused</c> and
+/// <c>/cut</c> with the fake's markers) and a static file.
 /// </summary>
 public sealed class TestApp : IAsyncDisposable
 {
@@ -64,6 +65,10 @@ public sealed class TestApp : IAsyncDisposable
     app.MapRazorPages();
     app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
     app.MapGet("/minimal", () => Results.Content(page, "text/html"));
+    // The fake's answer in two parts 600 ms apart, or cut 200 ms after the first (Kestrel has sent it by then: an
+    // abort drops what its output still holds)
+    app.MapGet("/paused", () => Results.Content(page.Replace("<body>", "<body><!-- fixture:pause=600 -->"), "text/html"));
+    app.MapGet("/cut", () => Results.Content(page.Replace("<body>", "<body><!-- fixture:pause=200 --><!-- fixture:cut -->"), "text/html"));
     app.MapGet("/streamed", async (HttpContext context) =>
     {
       context.Response.ContentType = "text/html; charset=utf-8";

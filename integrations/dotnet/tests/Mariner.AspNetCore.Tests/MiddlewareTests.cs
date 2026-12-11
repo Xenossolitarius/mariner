@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using static Mariner.AspNetCore.Tests.PageEndpoint;
 
@@ -61,7 +62,10 @@ public class MiddlewareTests(RenderingApp rendering) : IClassFixture<RenderingAp
     Assert.Equal("helper", islands[1].GetProperty("app").GetString());
     Assert.Equal("</script>", echo.GetProperty("cargo").GetProperty("cart").GetProperty("tip").GetString());
     Assert.Equal($"{App.Http.BaseAddress!.ToString().TrimEnd('/')}/razor?x=1", echo.GetProperty("request").GetProperty("url").GetString());
-    Assert.Equal("session=1", echo.GetProperty("request").GetProperty("headers").GetProperty("cookie").GetString());
+    // The visitor's headers exactly: no traceparent of the request's activity, no User-Agent of HttpClient's
+    Assert.Equal(
+        """{"cookie":"session=1","accept-language":"hr"}""",
+        echo.GetProperty("request").GetProperty("headers").GetRawText());
     Assert.Equal("/shop", echo.GetProperty("base").GetString());
     Assert.Equal("no-store, private", Header(response, "Cache-Control"));
     Assert.Contains("Cookie", Header(response, "Vary"));
@@ -157,5 +161,69 @@ public class MiddlewareFailureTests
     Assert.Contains("<mariner-island name=\"cart\" props=", html);
     Assert.DoesNotContain(" ssr", html);
     Assert.Contains("the page endpoint answered 401", Assert.Single(app.MarinerWarnings));
+  }
+}
+
+/// <summary>The middleware with Mariner's answer streamed or broken off, on Kestrel</summary>
+public class MiddlewareStreamTests
+{
+  private static Task<TestApp> Start(string mode) => TestApp.StartAsync(options =>
+  {
+    options.Url = RenderUrl;
+    options.Secret = Secret;
+    options.Stream = mode;
+  });
+
+  [FixtureFact]
+  public async Task AStreamedAnswerGoesOutAsItArrives()
+  {
+    await using var app = await Start(MarinerOptions.StreamAnyOrder);
+    // Warm: the first request's own work is not the answer's
+    (await app.Http.GetAsync("/minimal")).EnsureSuccessStatusCode();
+    var watch = Stopwatch.StartNew();
+    using var response = await app.Http.GetAsync("/paused", HttpCompletionOption.ResponseHeadersRead);
+    await using var body = await response.Content.ReadAsStreamAsync();
+    var first = new byte[64];
+    var read = await body.ReadAsync(first);
+    // The page's first part before the fake's pause ended, the rest after it
+    Assert.True(read > 0 && watch.Elapsed < TimeSpan.FromMilliseconds(450), $"the first part came after {watch.Elapsed}");
+    var rest = await new StreamReader(body).ReadToEndAsync();
+    Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(590), $"the page ended after {watch.Elapsed}");
+    Assert.Contains("<fixture-render app=\"cart\">{}</fixture-render>", Encoding.UTF8.GetString(first, 0, read) + rest);
+    Assert.Null(response.Content.Headers.ContentLength);
+    Assert.True(response.Headers.TransferEncodingChunked);
+    Assert.Equal("no-store, private", response.Headers.CacheControl?.ToString());
+    Assert.Equal(["no"], response.Headers.GetValues("X-Accel-Buffering"));
+    Assert.Equal(["mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"], response.Headers.GetValues("Set-Cookie"));
+    Assert.Empty(app.MarinerWarnings);
+  }
+
+  [FixtureTheory]
+  [InlineData(MarinerOptions.StreamBuffered)]
+  [InlineData(MarinerOptions.StreamInOrder)]
+  public async Task AnAnswerThatBreaksOffAbortsTheResponse(string mode)
+  {
+    await using var app = await Start(mode);
+    using var response = await app.Http.GetAsync("/cut", HttpCompletionOption.ResponseHeadersRead);
+    Assert.Equal(200, (int)response.StatusCode);
+    await using var body = await response.Content.ReadAsStreamAsync();
+    var page = new MemoryStream();
+    var buffer = new byte[4096];
+    Exception? error = null;
+    try
+    {
+      int read;
+      while ((read = await body.ReadAsync(buffer)) > 0) page.Write(buffer, 0, read);
+    }
+    catch (Exception thrown) when (thrown is IOException or HttpRequestException)
+    {
+      error = thrown;
+    }
+    // Cut short, and the client told so: the connection ends before the page does
+    var html = Encoding.UTF8.GetString(page.ToArray());
+    Assert.True(error is not null, $"the response ended as a whole page: {html}");
+    Assert.StartsWith("<!doctype html>", html);
+    Assert.DoesNotContain("<mariner-island", html);
+    Assert.Contains("the page endpoint's answer broke off", Assert.Single(app.MarinerWarnings));
   }
 }

@@ -453,12 +453,14 @@ describe('createDevRenderer: renderIslands (the render endpoint)', () => {
     expect(started).toEqual(['app2', 'app1'])
   })
 
-  it("streams the start part once the navigators are imported, each app's part as it finishes, then the end", async () => {
+  it("streams the start part once the navigators are imported, then each app's part as it finishes, then the end", async () => {
     const { renderer, release, started } = heldRenderer()
     const parts = renderer.renderIslandsStream({ ...input, nonce: 'n1' })
     const first = parts.next()
-    // app2 rendered while app1's navigator loads: the start part (and app2's part after it) waits for app1's
-    await vi.waitFor(() => expect(started).toEqual(['app2']))
+    // app2's navigator is ready while app1's loads, but no render starts before the start part went out: the start
+    // part waits for app1's navigator, and the renders for a turn of the event loop after it
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).toEqual([])
     release()
     // Each app's CSS modules and its dev navigator.js, in first-island order, with the nonce
     const css = (app: string) =>
@@ -471,19 +473,21 @@ describe('createDevRenderer: renderIslands (the render endpoint)', () => {
     })
     const rest: unknown[] = []
     for await (const part of parts) rest.push(part)
+    // Both rendered after the start part, in page order
+    expect(started).toEqual(['app1', 'app2'])
     expect(rest).toMatchObject([
+      { type: 'app', app: 'app1', islands: [{ id: 'a', html: '<p>app1 1</p>' }] },
       {
         type: 'app',
         app: 'app2',
         islands: [{ app: 'app2', id: 'b', html: '<p>app2 2</p>', attributes: { ssr: '' } }],
       },
-      { type: 'app', app: 'app1', islands: [{ id: 'a', html: '<p>app1 1</p>' }] },
       { type: 'end', cacheControl: 'no-store', cookies: [] },
     ])
     const again = heldRenderer()
     again.release()
     const buffered = await again.renderer.renderIslands({ ...input, nonce: 'n1' })
-    const [app2, app1, end] = rest as { head?: string; markup?: string; context?: string }[]
+    const [app1, app2, end] = rest as { head?: string; markup?: string; context?: string }[]
     // The app parts without their CSS: the buffered head is the start part's CSS and theirs
     expect(app1!.head).toBe('')
     expect(app2!.head).toBe('')

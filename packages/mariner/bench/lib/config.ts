@@ -56,6 +56,12 @@ export const PORTS = {
   nitroCluster: 4979,
   /** The startup scenarios' `sail serve` (started again and again) */
   startup: 4980,
+  /** The Go backend (servers/go): its pages' islands rendered through the page endpoint on `render` */
+  go: 4981,
+  /** The Python backend under uvicorn (servers/python): the same through its ASGI middleware */
+  python: 4982,
+  /** `sail serve --render --workers <n>` alone: the backends' render service and page endpoint */
+  render: 4983,
 } as const
 
 export const RENDER_SECRET = 'bench-secret'

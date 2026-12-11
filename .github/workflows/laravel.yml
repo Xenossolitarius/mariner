@@ -1,8 +1,9 @@
 # The Laravel package (integrations/laravel, `mariner-fe/laravel`; server rendering, experimental): its PHPUnit suite
 # and PHP_CodeSniffer, its endpoint test against a real `sail serve --render` over the playground's `ssr` fleet, and its
 # streamed pages as production serves them: behind nginx + PHP-FPM and under Octane with FrankenPHP
-# (packages/mariner/src/__build-integration__/laravel-stack.integration.test.ts, over the bench's PHP stack). Laravel 13
-# only: 12 is declared, not tested. The other backends' packages are in integrations.yml
+# (packages/mariner/src/__build-integration__/laravel-stack.integration.test.ts, over the bench's PHP stack), each in
+# both forms (the render endpoint, and the page endpoint's pipe, whose fake is integrations/fixtures/page-endpoint.mjs).
+# Laravel 13 only: 12 is declared, not tested. The other backends' packages are in integrations.yml
 name: Laravel
 
 on:
@@ -10,6 +11,7 @@ on:
     branches: [main]
     paths:
       - 'integrations/laravel/**'
+      - 'integrations/fixtures/**'
       - 'packages/mariner/src/**'
       - 'packages/mariner/bench/lib/php-stack.ts'
       - 'packages/mariner/bench/servers/php/**'
@@ -21,6 +23,7 @@ on:
     branches: [main]
     paths:
       - 'integrations/laravel/**'
+      - 'integrations/fixtures/**'
       - 'packages/mariner/src/**'
       - 'packages/mariner/bench/lib/php-stack.ts'
       - 'packages/mariner/bench/servers/php/**'

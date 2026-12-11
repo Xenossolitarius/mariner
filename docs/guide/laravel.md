@@ -66,6 +66,7 @@ MARINER_CALLS=page             # page: one call per page view, the default; app:
 MARINER_STREAM=false           # true (in any order) or in-order: streamed mode on every route with the middleware
 MARINER_STREAM_HEAD_WAIT=1     # seconds a streamed page waits for each app's stylesheet and module, the default
 MARINER_PROXY=false            # true: Mariner stands in front of the site and renders the islands (proxy mode)
+MARINER_PAGE_FORM=render       # render: the render calls, the default; pipe: the page through Mariner's page endpoint
 MARINER_REUSE_CONNECTIONS=true # PHP 8.5+: keep the connections to the service open across requests, the default
 ```
 
@@ -79,6 +80,7 @@ MARINER_REUSE_CONNECTIONS=true # PHP 8.5+: keep the connections to the service o
 | `stream`            | `MARINER_STREAM`            | `false`                                                      | Streamed mode on every route with the middleware: `true` in any order, `in-order` ([below](#streamed-mode))   |
 | `stream_head_wait`  | `MARINER_STREAM_HEAD_WAIT`  | `1`                                                          | Seconds a streamed page waits for the [early head](#the-early-head) before going on                           |
 | `proxy`             | `MARINER_PROXY`             | `false`                                                      | [Proxy mode](#proxy-mode) on every request, not only those Mariner sends                                      |
+| `form`              | `MARINER_PAGE_FORM`         | `render`                                                     | `render`: the render calls; `pipe`: the page posted to the page endpoint ([below](#the-pipe-form))            |
 | `reuse_connections` | `MARINER_REUSE_CONNECTIONS` | `true`                                                       | PHP 8.5+: the calls reuse the PHP process's connections to the service ([below](#connections-to-the-service)) |
 | `forward_headers`   |                             | `cookie`, `mariner-release`, `accept-language`, `user-agent` | The page request's headers sent along ([below](#what-is-forwarded))                                           |
 | `forward_cookies`   |                             | `null`                                                       | The cookies of the forwarded `Cookie` header: `null` all of them, or a list of names                          |
@@ -195,6 +197,66 @@ The service needs only the releases to give it, so it comes in milliseconds. The
 - **Verified as production serves pages:** nginx (gzip on) in front of PHP-FPM, and Laravel Octane with FrankenPHP through Octane's own command and Caddyfile. Both orders, with and without `Accept-Encoding: gzip`, against the same stand-in endpoint. In any order, the page came at 5 to 20 ms and the results at about 210, 410 and 610 ms. In order, fast came at about 210 ms, then slow and mid together at about 610 ms. Under Octane's long-lived workers, each new visitor got a seed of its own and a returning one got none. Mariner's repository runs these checks in CI (`laravel-stack.integration.test.ts`, over its bench's PHP stack).
 - **Not verified:** Octane with Swoole or RoadRunner, Apache, and the proxies and CDNs in front of your server. Check them with `curl --no-buffer` before relying on them.
 
+### The pipe form
+
+The middleware speaks to Mariner in two forms, chosen with `MARINER_PAGE_FORM` (`mariner.form`):
+
+- **`render`** (the default): what this page describes so far. The middleware sends the islands to the render endpoint as JSON and places the answers in the page itself: one call or one per app, buffered or streamed.
+- **`pipe`**: the middleware posts the finished page as it is to the [page endpoint](./server-rendering#a-whole-page-the-page-endpoint) (`POST /{rootBase}/_mariner/page`, the sibling of `MARINER_RENDER_URL`) and sends Mariner's answer, the page with its islands rendered, to the browser as it arrives. This is the form the other backends' packages use ([the pipe](/api/server#the-pipe)).
+
+```ini
+MARINER_RENDER_URL=http://mariner.internal:3000/cdn/_mariner/render   # the pipe posts to …/cdn/_mariner/page
+MARINER_PAGE_FORM=pipe
+```
+
+**What it sends.** The page goes as [proxy mode](#proxy-mode) makes it: its `ssr` islands as Blade wrote them, and a cargo script before `</head>` for each app given [`Mariner::cargo()`](#cargo-from-the-backend), which Mariner reads as the page view's cargo. The rest goes in the call's headers:
+
+| Header                                                            | What it is                                                                                                                                                                                        |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Authorization`                                                   | `Bearer` and `MARINER_RENDER_SECRET`, as every call                                                                                                                                               |
+| `Mariner-Url`                                                     | The page's full URL (`$request->fullUrl()`)                                                                                                                                                       |
+| the forwarded headers                                             | `forward_headers` and `forward_cookies`, as for the render calls ([What is forwarded](#what-is-forwarded)); no `User-Agent` but the visitor's                                                     |
+| `Mariner-Page-Cache-Control`, `-Content-Security-Policy`, `-Vary` | The page's `Cache-Control`, `Content-Security-Policy` and `Vary`, when it has them. Without a policy header, Laravel's Vite nonce goes as `script-src 'nonce-…'`, so what Mariner adds carries it |
+| `Mariner-Base`                                                    | The route's base, else `MARINER_BASE`, checked as for the render calls                                                                                                                            |
+| `Mariner-Stream`                                                  | `buffered`, `in-order` or `any-order`: the route's parameter (`mariner:stream`, `mariner:in-order`, `mariner:buffered`), else `MARINER_STREAM`                                                    |
+
+**What comes back.** Buffered, the middleware reads the answer whole and makes it the response's content: the page's headers and cookies stay, `Cache-Control` is the answer's (the strictest of the page's and the render's), `Vary` gets the names it lacks, and each of the answer's cookies is added. Streamed (`in-order` or `any-order`), it returns a `StreamedResponse` with the page's headers, `Cache-Control: no-store, private`, `X-Accel-Buffering: no` and the seed cookie Mariner sets for a visitor without one, and writes and flushes each part of the answer as it arrives, on one curl multi handle it ticks itself. Mariner places the islands: [in order](#streamed-mode), each island in its place once its app rendered, and in any order the page at once and each app's result before `</body>`. Islands Mariner could not render keep their fallbacks and mount in the browser; buffered, the answer's `Mariner-Island-Errors` header names them and the middleware logs one warning, streamed they are in Mariner's log. PHP compressing its output makes a streamed route buffered, as in the render form.
+
+**Its timeout and failures.** `MARINER_RENDER_TIMEOUT` is the deadline for the answer's first byte: connecting, sending the page and Mariner's render (buffered) or its first part (streamed, which leaves before any island renders). After it nothing bounds the answer but Mariner's own `--render-timeout`, which bounds each render. Until the first byte, any failure (no connection, the timeout, a status other than `200`, an answer that is not a page, an empty one) sends the page as it was posted, its islands without `ssr` and its cargo scripts in, with one warning: the islands mount in the browser. So does a buffered answer that breaks off, since nothing has gone out yet. A streamed answer that breaks off after its first byte can't be taken back: the page ends there, with one warning.
+
+**What differs from the render form.**
+
+- Streamed, the [early head](#the-early-head) (each app's stylesheet and module) is written before the app's first island, not in `<head>`: Mariner places it as its proxy does. `MARINER_STREAM_HEAD_WAIT` and `MARINER_CALLS` are the render form's; Mariner plans the pipe's renders itself.
+- The page goes out once Laravel has made it whole and Mariner has answered its first part, so a streamed page's first byte comes a little later than the render form's, which flushes the top of the page before it calls (the [numbers](#choosing-a-form) below).
+- Against `sail dev`, a streamed page gets no seed cookie: `sail dev` has no releases to choose, and in the pipe the seed is Mariner's (the render form's streamed pages draw their own).
+
+**When the page keeps the render form.** With `MARINER_PAGE_FORM=pipe`, these pages still go through the render calls, as the rest of this page describes:
+
+- a page whose view rendered an island with [`Mariner::island()`](#streamed-responses-the-inline-helper) before the middleware ran: those calls' `context` (releases, cargo) has no place in the pipe;
+- a page whose `Content-Type` names a charset other than UTF-8: the page endpoint takes UTF-8 only.
+
+A page without an `ssr` island makes no call in either form. [Proxy mode](#proxy-mode) makes no call either: Mariner in front renders the page.
+
+#### Choosing a form
+
+Measured on Mariner's bench (`pnpm bench:pairs laravel.front-{mode}.{page}.w1 laravel.pipe-{mode}.{page}.w1`: nginx and PHP-FPM, a static pool of 8 with OPcache, one `sail serve --render` worker; the bench's light page of three small islands at 200 views a second and its heavy page of two large ones at 15; Apple M5, December 2026). The pipe against the render calls, the mean change over the pairs with its 95% interval:
+
+| Measure                  | Buffered, light   | In order, light  | Any order, light  | Buffered, heavy   | In order, heavy   | Any order, heavy  |
+| ------------------------ | ----------------- | ---------------- | ----------------- | ----------------- | ----------------- | ----------------- |
+| PHP's CPU per view       | −4.7% (−6.0…−3.4) | −6.7% (−11…−2.5) | −5.2% (−7.6…−2.8) | −7.7% (−12…−3.7)  | −17% (−31…−1.8)   | −18% (−24…−12)    |
+| First byte, p50          | −2.1% (−3.5…−0.7) | +28% (+26…+30)   | +28% (+28…+28)    | −0.8% (−1.1…−0.5) | +37% (+5.9…+69)   | +31% (+21…+42)    |
+| The whole view, p50      | −2.0% (−3.3…−0.8) | no clear change  | −4.4% (−5.9…−2.8) | −0.8% (−1.1…−0.5) | no clear change   | −3.0% (−4.9…−1.2) |
+| PHP's peak memory        | no clear change   | no clear change  | no clear change   | no clear change   | −5.1% (−5.3…−4.9) | no clear change   |
+| Mariner's CPU per view   | +60% (+46…+74)    | +85% (+44…+126)  | +78% (+68…+88)    | no clear change   | no clear change   | no clear change   |
+| All three's CPU per view | +4.2% (+3.1…+5.4) | no clear change  | +7.0% (+4.8…+9.1) | −0.8% (−1.2…−0.3) | no clear change   | −2.2% (−4.3…−0.2) |
+
+In absolute terms: PHP spends 0.1 to 0.2 ms less per light view and 0.3 to 0.9 ms less per heavy one (it builds and reads no JSON and places nothing), a streamed page's first byte comes 0.6 ms (light) to 1 ms (heavy) later, and on the light page Mariner spends 0.26 to 0.44 ms more per view, since it now reads, scans and sends the whole page. The p95s moved the same way where the interval was clear.
+
+That is why `render` stays the default: the pipe is cheaper for PHP and its views end a little sooner, but a streamed page, whose point is its first byte, gets it later, and on a light page the stack as a whole spends more. Choose:
+
+- **`pipe`** when PHP is what runs out first (PHP-FPM's children, a server's CPU) and Mariner has room, for buffered pages above all (every measure here is better or the same), and for pages with large islands, where PHP saves the most (−8 to −18%).
+- **`render`** for streamed pages whose first byte matters, with `MARINER_CALLS=app` (the pipe is one call; Mariner plans its own renders), when the early head belongs in `<head>`, or when Mariner's CPU is what runs out first.
+
 ## The Blade directive
 
 `@mariner(app, props, options)` writes an island for the middleware to render:
@@ -304,7 +366,7 @@ The `Cookie` header is forwarded as the browser sent it, Laravel's session cooki
 
 ## Failures
 
-These are the buffered page's; streamed mode's are in [Streamed mode](#streamed-mode). A timeout, a connection failure, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), a body that is not JSON, or an answer that does not match the islands sent: the page goes out with its content as it was, and one warning is logged. The only change is that its islands lose `ssr`. A browser would otherwise try to hydrate an island's fallback as if it were the app's HTML. Without `ssr`, each island mounts its app over the fallback, as without server rendering. The page sets no cookie and keeps its own `Cache-Control`.
+These are the buffered page's in the render form; streamed mode's are in [Streamed mode](#streamed-mode), the pipe's in [The pipe form](#the-pipe-form). A timeout, a connection failure, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), a body that is not JSON, or an answer that does not match the islands sent: the page goes out with its content as it was, and one warning is logged. The only change is that its islands lose `ssr`. A browser would otherwise try to hydrate an island's fallback as if it were the app's HTML. Without `ssr`, each island mounts its app over the fallback, as without server rendering. The page sets no cookie and keeps its own `Cache-Control`.
 
 Failures of single islands (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) are not failures of the call: those islands keep their fallbacks and mount in the browser with their pinned `src`. The others are rendered. One warning lists them. An island whose app redirected is no failure ([Redirects](#apps-with-routes)).
 
@@ -446,6 +508,16 @@ Http::fake([config('mariner.url') => Http::response(
     ['Content-Type' => 'application/x-ndjson'],
 )]);
 $this->get('/shop')->streamedContent();
+```
+
+With the [pipe form](#the-pipe-form) the call goes to the page endpoint, the render URL's sibling. Fake it with the page Mariner would answer, as HTML; a streamed answer comes whole from the fake, and `streamedContent()` reads it:
+
+```php
+Http::fake([str_replace('/render', '/page', config('mariner.url')) => Http::response(
+    '<!doctype html><html><head></head><body><mariner-island name="catalog" ssr src="/cdn/catalog/navigator-x.js"><ul>…</ul></mariner-island></body></html>',
+    200,
+    ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-cache'],
+)]);
 ```
 
 ## Limits

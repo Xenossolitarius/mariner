@@ -1,16 +1,21 @@
 """The ASGI middleware around a FastAPI app with Jinja2 templates."""
 
+import http.client
 import logging
+import threading
+import time
+from contextlib import contextmanager
 
 import pytest
-from conftest import SECRET, echo_of
+import uvicorn
+from conftest import PAGE, SECRET, echo_of
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 from jinja2 import DictLoader, Environment
 
-from mariner_fe import MarinerASGIMiddleware, MarinerConfig
+from mariner_fe import FORM_JSON, FORM_PIPE, MarinerASGIMiddleware, MarinerConfig
 from mariner_fe.jinja import install
 
 TEMPLATE = """<!doctype html><html><head><title>{{ title }}</title></head><body>
@@ -48,17 +53,35 @@ def make_app(config: MarinerConfig, page_file=None) -> FastAPI:
     def data():
         return JSONResponse({"html": '<mariner-island ssr name="cart">'})
 
+    @app.get("/paused")
+    def paused():
+        return HTMLResponse(PAGE.replace("<body>", "<body><!-- fixture:pause=600 -->"))
+
+    @app.get("/cut")
+    def cut():
+        return HTMLResponse(PAGE.replace("<body>", "<body><!-- fixture:cut -->"))
+
     app.add_middleware(MarinerASGIMiddleware, config=config)
     return app
 
 
+#: The tests that hold for both forms run once with each
+FORMS = pytest.mark.parametrize("form", [FORM_PIPE, FORM_JSON])
+
+
 @pytest.fixture
-def client(render_url, tmp_path):
+def form():
+    return FORM_PIPE
+
+
+@pytest.fixture
+def client(render_url, tmp_path, form):
     page_file = tmp_path / "page.html"
     page_file.write_text('<mariner-island ssr name="cart"></mariner-island>')
-    return TestClient(make_app(MarinerConfig(url=render_url, secret=SECRET, base="/shop"), page_file))
+    return TestClient(make_app(MarinerConfig(url=render_url, secret=SECRET, base="/shop", form=form), page_file))
 
 
+@FORMS
 def test_a_page_is_rendered(client):
     response = client.get("/page", headers={"cookie": "session=1", "accept-language": "hr"})
     assert response.status_code == 200
@@ -94,11 +117,79 @@ def test_proxy_mode_adds_the_base_and_calls_nothing(client):
     assert response.headers["mariner-base"] == "/shop"
 
 
-def test_a_failure_leaves_the_islands_to_the_browser(render_url, caplog):
-    client = TestClient(make_app(MarinerConfig(url=render_url, secret="wrong")))
+@FORMS
+def test_a_failure_leaves_the_islands_to_the_browser(render_url, form, caplog):
+    client = TestClient(make_app(MarinerConfig(url=render_url, secret="wrong", form=form)))
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
         response = client.get("/page")
     assert response.status_code == 200
     assert '<mariner-island name="cart"' in response.text and " ssr " not in response.text
     assert int(response.headers["content-length"]) == len(response.content)
     assert len(caplog.records) == 1 and "401" in caplog.records[0].getMessage()
+
+
+def test_the_json_form_with_a_streamed_mode_warns_once_and_buffers(render_url, caplog):
+    environ = {
+        "MARINER_RENDER_URL": render_url,
+        "MARINER_RENDER_SECRET": SECRET,
+        "MARINER_STREAM": "any-order",
+        "MARINER_PAGE_FORM": "json",
+    }
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        client = TestClient(make_app(MarinerConfig.from_env(environ)))
+        responses = [client.get("/paused") for _ in range(2)]
+    for response in responses:
+        assert "<fixture-render" in response.text and response.text.endswith("</body></html>")
+        assert int(response.headers["content-length"]) == len(response.content)
+        assert "x-accel-buffering" not in response.headers
+    assert [record.getMessage() for record in caplog.records] == [
+        "Mariner: the JSON form is buffered only; MARINER_STREAM=any-order is ignored"
+    ]
+
+
+@contextmanager
+def served(app):
+    """The app under uvicorn on a free port, in a thread."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="critical", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    try:
+        yield server.servers[0].sockets[0].getsockname()[1]
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def test_a_streamed_answer_goes_out_as_it_arrives(render_url):
+    app = make_app(MarinerConfig(url=render_url, secret=SECRET, stream="any-order"))
+    with served(app) as port:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        started = time.monotonic()
+        connection.request("GET", "/paused")
+        response = connection.getresponse()
+        first = response.read1()
+        first_at = time.monotonic() - started
+        rest = response.read()
+        connection.close()
+    # The page before its island before the fake's pause ended, the rest after it
+    assert first_at < 0.45 and time.monotonic() - started >= 0.6
+    assert b"<mariner-island" not in first and b"<fixture-render" in rest
+    assert response.getheader("cache-control") == "no-store, private"
+    assert response.getheader("x-accel-buffering") == "no"
+    assert response.getheader("content-length") is None
+
+
+def test_an_answer_that_breaks_off_aborts_the_response(render_url, caplog):
+    app = make_app(MarinerConfig(url=render_url, secret=SECRET))
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"), served(app) as port:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/cut")
+        response = connection.getresponse()
+        first = response.read1()
+        with pytest.raises(http.client.IncompleteRead):
+            response.read()
+        connection.close()
+    assert first.startswith(b"<!doctype html>")
+    assert "the page is cut short" in caplog.records[0].getMessage()

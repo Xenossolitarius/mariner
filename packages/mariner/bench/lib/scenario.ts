@@ -33,6 +33,11 @@ export type ScenarioContext = {
   profile?: { intervalUs: number; dir?: string; cell?: string }
   /** The CPU window's rate in place of the page's fixed rate, views/s (`bench:ab`: one rate for every setup of a page) */
   rate?: number
+  /**
+   * Measure the first byte of every view, a buffered page's too (`bench:pairs`: two setups compared measure alike;
+   * Laravel's scenarios take it)
+   */
+  firstByte?: boolean
   /** `bench:ab`: the build whose CLI runs Mariner's server (its own pool key: `mariner:w1:before`) */
   variant?: Variant
   /** Each CPU window's measurement as it ends (`bench:ab`) */
@@ -62,8 +67,13 @@ export type WindowMeasure = {
   cpu: Record<string, number>
   /** The party whose CPU per view is the scenario's (Mariner's) */
   main: string
+  /** The party whose peak memory `bench:pairs` compares, when not `main` (LoadTarget.memory) */
+  memory?: string
   p50: number
+  p95: number
   p99: number
+  /** The first byte of the view's first part (a view with `ttfb`) */
+  ttfb?: { p50: number; p95: number; p99: number }
   failed: number
   /** The views kept the SLO at this rate (else the window measured an overload) */
   kept: boolean
@@ -88,6 +98,8 @@ export type Scenario = {
   load?: boolean
   /** Its numbers do not depend on what else the machine does (the sizes): never held back or contaminated */
   steady?: boolean
+  /** A load scenario's CPU window rate, views/s, when not its page's (`FIXED_RATE`): what `bench:pairs` takes too */
+  rate?: number
   /** What it needs built first, once per run, outside its budget (the Nitro projects, the PHP stack's dir) */
   prepare?: (log: (line: string) => void) => Promise<void>
   /** Its expected time, s, for the parts asked (`--list`, the run's estimate); `max`: its worst case */

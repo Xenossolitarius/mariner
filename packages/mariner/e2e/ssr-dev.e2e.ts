@@ -832,6 +832,64 @@ test.describe('server rendering in sail dev — the page endpoint', () => {
     await expect(page.locator('#shop-p button')).toHaveText('clicked 1')
   })
 
+  for (const mode of ['buffered', 'in-order', 'any-order'] as const) {
+    test(`answers a piped page ${mode}, the page raw both ways: it hydrates, the broken island mounts`, async ({
+      page,
+      request,
+    }) => {
+      const response = await request.post(PAGE, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Mariner-Url': `${HOST}/piped`,
+          'Mariner-Stream': mode,
+          'Mariner-Page-Vary': 'Accept-Encoding',
+        },
+        data: POSTED,
+      })
+      expect(response.status(), await response.text()).toBe(200)
+      const headers = response.headers()
+      expect(headers['content-type']).toBe('text/html; charset=utf-8')
+      expect(headers['access-control-allow-origin']).toBeUndefined()
+      // No releases in dev: no seed drawn
+      expect(headers['set-cookie']).toBeUndefined()
+      if (mode === 'buffered') {
+        // Runtime cargo: no-store, the page's own Vary; the broken island named
+        expect(headers['cache-control']).toBe('no-store')
+        expect(headers.vary).toBe('Accept-Encoding')
+        expect(JSON.parse(headers['mariner-island-errors']!)).toEqual([
+          { app: 'vue-broken', id: 'broken-p', error: 'vue-broken does not render on a server' },
+        ])
+      } else {
+        expect(headers['cache-control']).toBe('no-store, private')
+        expect(headers['x-accel-buffering']).toBe('no')
+        expect(headers['mariner-island-errors']).toBeUndefined()
+      }
+      const html = await response.text()
+      expect(html.indexOf('data-mariner-css="vue-shop" data-mariner-dev')).toBeLessThan(html.indexOf('</body>'))
+
+      const pageErrors: string[] = []
+      page.on('pageerror', (error) => pageErrors.push(error.message))
+      await record(page)
+      await page.context().grantPermissions(['local-network-access'])
+      await page.route(`${HOST}/piped`, (route) => route.fulfill({ contentType: 'text/html', body: html }))
+      await page.goto(`${HOST}/piped`)
+      await mounted(page, 3)
+      const recorded = await events(page)
+      expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+      expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+        expect.arrayContaining([
+          { island: 'shop-p', hydrated: true },
+          { island: 'box-p', hydrated: true },
+          { island: 'broken-p', hydrated: undefined },
+        ]),
+      )
+      expect(pageErrors).toEqual([])
+      await expect(page.locator('#shop-p .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+      await page.locator('#box-p button').click()
+      await expect(page.locator('#box-p button')).toHaveText('clicked 1')
+    })
+  }
+
   test('its checks: 405 for another method, 400 for a page without a request', async ({ request }) => {
     const get = await request.get(PAGE)
     expect(get.status()).toBe(405)
@@ -839,5 +897,8 @@ test.describe('server rendering in sail dev — the page endpoint', () => {
     const bad = await request.post(PAGE, { data: { html: '<p></p>' } })
     expect(bad.status()).toBe(400)
     expect(((await bad.json()) as { error: string }).error).toMatch(/^request/)
+    const piped = await request.post(PAGE, { headers: { 'Content-Type': 'text/html' }, data: '<p></p>' })
+    expect(piped.status()).toBe(400)
+    expect(((await piped.json()) as { error: string }).error).toMatch(/^Mariner-Url/)
   })
 })

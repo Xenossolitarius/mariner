@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"net/http"
-	"strconv"
 )
 
 // MaxHeld is the most of a page the middleware holds (the page endpoint's own limit): a larger body is sent as it
@@ -14,8 +13,9 @@ const MaxHeld = 8 << 20
 // Middleware renders a page's ssr islands through Mariner's page endpoint.
 //
 // A 200 HTML response (see IsPage) that the handler wrote whole (it never called Flush) is held, sent to the endpoint
-// and the answer goes to the browser; a streamed response (a Flush), a file (Accept-Ranges) or a response past
-// MaxHeld passes as it is. In proxy mode it only adds Mariner-Base.
+// and the answer goes to the browser as it arrives (Pages.Write: through the pipe, or in the JSON form with
+// Config.Form FormJSON, the answer read whole); a streamed response (a Flush), a file (Accept-Ranges) or a response
+// past MaxHeld passes as it is. In proxy mode it only adds Mariner-Base.
 type Middleware struct {
 	Pages *Pages
 	// RequestURL gives the visitor's URL (nil: the scheme from r.TLS, r.Host and r.URL.RequestURI(); behind a proxy,
@@ -44,12 +44,11 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		if held.state != holding {
 			return
 		}
-		header := w.Header()
-		url := m.url(r)
-		page := m.Pages.Render(r.Context(), held.body.Bytes(), header, url, r.Header)
-		header.Set("Content-Length", strconv.Itoa(len(page)))
-		w.WriteHeader(held.status)
-		_, _ = w.Write(page)
+		if err := m.Pages.Write(r.Context(), w, held.body.Bytes(), m.url(r), r.Header); err != nil {
+			// The answer broke off after its first byte: the response is aborted, as net/http's ReverseProxy aborts
+			// one, so the browser and any cache see it incomplete
+			panic(http.ErrAbortHandler)
+		}
 	})
 }
 

@@ -146,8 +146,10 @@ final class PageRenderer
      * The page with the cargo scripts it lacks before its `</head>` (else after `<body>`, else before its first island,
      * else at its start): one per app given cargo (`Mariner::cargo()`) whose script no answer's head brought; null
      * when it lacks none
+     *
+     * @param bool $toHeadEnd read the page only up to its `</head>` (the pipe's: nothing past it is needed)
      */
-    public function embedCargo(string $html): ?string
+    public function embedCargo(string $html, bool $toHeadEnd = false): ?string
     {
         if ($this->view->cargo() === []) {
             return null;
@@ -156,7 +158,7 @@ final class PageRenderer
         if ($scripts === '') {
             return null;
         }
-        $page = Page::parse($html);
+        $page = Page::parse($html, $toHeadEnd);
         $at = $page->headEnd ?? $page->bodyStart ?? ($page->islands[0] ?? null)?->tag->start ?? 0;
 
         return substr($html, 0, $at) . $scripts . substr($html, $at);

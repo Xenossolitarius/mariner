@@ -75,7 +75,7 @@ import {
   usesRoutes,
 } from './runtimes'
 import { provideNavigator, renderIsland, type RenderScope, runRender, setRenderOrigin } from './scope'
-import { checkStreamInput, drainRest, streamParts } from './stream'
+import { afterTurn, checkStreamInput, drainRest, streamParts } from './stream'
 
 // Server rendering (experimental): the render service, delivery 1 of ROADMAP F. A backend renders its page and asks
 // for its islands' HTML: one call per page view (or several, carrying `context`), answered with each island's HTML,
@@ -814,9 +814,19 @@ export const createRenderService = (options: RenderServiceOptions) => {
       // Streamed: the start part once every release is chosen (no cargo run, no render): each app's stylesheets and
       // its islands' module, in first-island order, for the apps that can render and that no earlier call gave
       const { onStart } = call
+      /**
+       * Streamed: a turn of the event loop after the start part, before the call's first render. A render is
+       * synchronous work on this thread, and what the start part's reader wrote meanwhile (the render endpoint's start
+       * line; a streamed page's bytes up to its first island and its early head) would wait in the socket until the
+       * renders' task ended: a page's first byte after its heaviest island. Buffered calls render as before
+       */
+      let started: Promise<void> | undefined
       if (onStart) {
-        void Promise.all([Promise.all(apps.map(choiceOf)), owners]).then(
-          async ([chosen, owner]) => {
+        let gave!: () => void
+        started = new Promise<void>((resolve) => (gave = resolve))
+        const turned = () => afterTurn(gave)
+        void Promise.all([Promise.all(apps.map(choiceOf)), owners]).then(async ([chosen, owner]) => {
+          try {
             const early: string[] = []
             const byApp: AppHead[] = []
             for (const one of chosen) {
@@ -833,9 +843,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
               byApp.push([one.app, mine.join('\n')])
             }
             onStart(early.join('\n'), byApp)
-          },
-          () => {},
-        )
+          } finally {
+            turned()
+          }
+        }, turned)
       }
 
       // One render scope for the page view: each app's cargo and module as its plan gives them, each app's Lighthouse
@@ -918,6 +929,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
        * part (its CSS file and cargo when new to the page view, its Lighthouse and Pinia state, its renders' heads)
        */
       const renderApp = async (app: string): Promise<AppPart> => {
+        if (started) await started
         const one = await plans.get(app)!
         const indexes = positions.get(app)!
         // The apps its module needs: their cargo and modules in the page view's scope, before its islands render

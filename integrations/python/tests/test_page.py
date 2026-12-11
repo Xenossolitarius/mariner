@@ -1,14 +1,18 @@
 """The core both middlewares use, against the fake page endpoint."""
 
 import asyncio
+import json
 import logging
 import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from conftest import PAGE, SECRET, echo_of
 
-from mariner_fe import MarinerConfig, MarinerPages, cargo_html, island_html
-from mariner_fe.page import is_page
+from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerPages, PageEndpointError, cargo_html, island_html
+from mariner_fe.page import _recoder, is_page
 
 URL = "https://shop.example/product/1?color=red"
 REQUEST = {
@@ -35,8 +39,13 @@ def values(headers, name):
     return [value for key, value in headers if key.lower() == name.lower()]
 
 
-def test_the_answer_is_applied(render_url):
-    body, headers = pages(render_url).render(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers=REQUEST)
+#: The tests that hold for both forms run once with each
+FORMS = pytest.mark.parametrize("form", [FORM_PIPE, FORM_JSON])
+
+
+@FORMS
+def test_the_answer_is_applied(render_url, form):
+    body, headers = pages(render_url, form=form).render(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers=REQUEST)
     html = body.decode()
     assert '<mariner-island ssr name="cart" props="{&quot;count&quot;:2}" src="/fixture/cart/navigator.js">' in html
     assert '<fixture-render app="cart">{&quot;count&quot;:2}</fixture-render>' in html
@@ -49,9 +58,10 @@ def test_the_answer_is_applied(render_url):
     assert values(headers, "content-type") == ["text/html; charset=utf-8"]
 
 
-def test_what_the_call_sends(render_url):
+@FORMS
+def test_what_the_call_sends(render_url, form):
     page_headers = [*PAGE_HEADERS, ("Content-Security-Policy", "script-src 'nonce-r4nd0m' 'strict-dynamic'")]
-    body, headers = pages(render_url, base="/shop").render(
+    body, headers = pages(render_url, base="/shop", form=form).render(
         PAGE.encode(), page_headers, url=URL, request_headers={**REQUEST, "cookie": REQUEST["cookie"] + "; mariner_seed=s1"}
     )
     echo = echo_of(body.decode())
@@ -77,14 +87,16 @@ def test_what_the_call_sends(render_url):
     assert values(headers, "set-cookie") == ["session=abc; Path=/"]
 
 
-def test_forwarded_headers_and_cookies_are_configurable(render_url):
-    body, _ = pages(render_url, forward_headers=("cookie", "x-private"), forward_cookies=("mariner_release",)).render(
-        PAGE.encode(), PAGE_HEADERS, url=URL, request_headers=REQUEST
-    )
+@FORMS
+def test_forwarded_headers_and_cookies_are_configurable(render_url, form):
+    body, _ = pages(
+        render_url, forward_headers=("cookie", "x-private"), forward_cookies=("mariner_release",), form=form
+    ).render(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers=REQUEST)
     assert echo_of(body.decode())["request"]["headers"] == {"cookie": "mariner_release=cart@v2", "x-private": "not forwarded"}
 
 
-def test_props_and_cargo_read_back_as_written(render_url):
+@FORMS
+def test_props_and_cargo_read_back_as_written(render_url, form):
     props = {"title": 'Fish "&" <Chips>', "quote": "it's", "end": "</script>", "line": "a b c", "text": "é 日本 🚢"}
     cargo = {"note": "</script><!--", "line": " ", "text": "ñ"}
     page = (
@@ -93,44 +105,50 @@ def test_props_and_cargo_read_back_as_written(render_url):
         + cargo_html("cart", cargo)
         + "</body></html>"
     )
-    body, _ = pages(render_url).render(page.encode(), PAGE_HEADERS, url=URL, request_headers={})
+    body, _ = pages(render_url, form=form).render(page.encode(), PAGE_HEADERS, url=URL, request_headers={})
     echo = echo_of(body.decode())
     assert echo["islands"] == [{"app": "cart", "id": "cart-1", "props": props}]
     assert echo["cargo"] == {"cart": cargo}
 
 
-def test_an_island_that_fails_is_logged_once(render_url, caplog):
+@FORMS
+def test_an_island_that_fails_is_logged_once(render_url, form, caplog):
     page = "<html><head></head><body>" + island_html("broken-cart", fallback="fb") + island_html("cart") + "</body></html>"
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
-        body, _ = pages(render_url).render(page.encode(), PAGE_HEADERS, url=URL, request_headers={})
+        body, _ = pages(render_url, form=form).render(page.encode(), PAGE_HEADERS, url=URL, request_headers={})
     assert '<mariner-island name="broken-cart">fb</mariner-island>' in body.decode()
     assert [record.getMessage() for record in caplog.records] == [
         "Mariner: islands left to the browser: broken-cart: fixture: broken-cart failed"
     ]
 
 
-def test_a_page_with_no_island_is_not_sent():
+@FORMS
+def test_a_page_with_no_island_is_not_sent(form):
     class Refuses:
+        def pipe(self, call):
+            raise AssertionError("no call expected")
+
         def post(self, payload):
             raise AssertionError("no call expected")
 
     page = b"<html><body><p>No islands</p></body></html>"
-    out = MarinerPages(MarinerConfig(url="http://127.0.0.1:1/_mariner/render"), client=Refuses()).render(
+    out = MarinerPages(MarinerConfig(url="http://127.0.0.1:1/_mariner/render", form=form), client=Refuses()).render(
         page, PAGE_HEADERS, url=URL, request_headers={}
     )
     assert out == (page, PAGE_HEADERS)
 
 
-def test_client_only_islands_come_back_as_sent(render_url):
+@FORMS
+def test_client_only_islands_come_back_as_sent(render_url, form):
     page = ("<html><body>" + island_html("cart", ssr=False) + "</body></html>").encode()
-    body, headers = pages(render_url).render(page, PAGE_HEADERS, url=URL, request_headers={})
+    body, headers = pages(render_url, form=form).render(page, PAGE_HEADERS, url=URL, request_headers={})
     assert body == page
     assert values(headers, "cache-control") == ["private, max-age=60"]
 
 
 def test_proxy_mode():
     class Refuses:
-        def post(self, payload):
+        def pipe(self, call):
             raise AssertionError("no call in proxy mode")
 
     core = MarinerPages(MarinerConfig(url="http://127.0.0.1:1/_mariner/render", base="/shop"), client=Refuses())
@@ -162,12 +180,90 @@ def closed_port():
         return sock.getsockname()[1]
 
 
+@pytest.fixture
+def not_a_page():
+    """A page endpoint answering every call 200 with JSON."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"html": "<p>JSON</p>"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/mariner/_mariner/render"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no url", "not render", "network", "timeout", "status", "streamed status", "secret", "not a page", "base", "charset"],
+)
+def test_failures_leave_the_page_to_the_browser(render_url, not_a_page, case, caplog):
+    settings = {"url": render_url, "secret": SECRET}
+    marker = ""
+    content_type = "text/html; charset=utf-8"
+    if case == "no url":
+        settings["url"] = ""
+    elif case == "not render":
+        settings["url"] = render_url[: -len("/render")] + "/other"
+    elif case == "network":
+        settings["url"] = f"http://127.0.0.1:{closed_port()}/mariner/_mariner/render"
+    elif case == "timeout":
+        settings["timeout"] = 0.3
+        marker = "<!-- fixture:delay=1500 -->"
+    elif case == "status":
+        marker = "<!-- fixture:status=500 -->"
+    elif case == "streamed status":
+        settings["stream"] = "in-order"
+        marker = "<!-- fixture:status=500 -->"
+    elif case == "secret":
+        settings["secret"] = "wrong"
+    elif case == "not a page":
+        settings["url"] = not_a_page
+    elif case == "base":
+        settings["base"] = "shop"
+    elif case == "charset":
+        content_type = "text/html; charset=x-not-a-charset"
+    page = (
+        "<html><head></head><body>" + marker + island_html("cart", {"n": 1}, fallback="<p>fb</p>")
+        + island_html("cart", ssr=False) + "</body></html>"
+    ).encode()
+    headers = [("Content-Type", content_type), ("Content-Length", str(len(page))), *PAGE_HEADERS[2:]]
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        started = time.monotonic()
+        body, out = MarinerPages(MarinerConfig(**settings)).render(page, headers, url=URL, request_headers=REQUEST)
+    assert body == page.replace(b"<mariner-island ssr ", b"<mariner-island ")
+    assert out == [*headers[:1], *headers[2:], ("Content-Length", str(len(body)))]
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert message.startswith("Mariner: the page endpoint failed, the page's islands render in the browser: ")
+    if case == "timeout":
+        assert "within 0.3 s" in message and time.monotonic() - started < 1.2
+    if case == "not a page":
+        assert "not a page (Content-Type: application/json)" in message
+    if case == "streamed status":
+        assert "answered 500: fixture: status 500" in message
+
+
 @pytest.mark.parametrize(
     "case",
     ["no url", "not render", "network", "timeout", "status", "secret", "bad json", "bad answer", "base"],
 )
-def test_failures_leave_the_page_to_the_browser(render_url, case, caplog):
-    settings = {"url": render_url, "secret": SECRET}
+def test_failures_in_the_json_form_leave_the_page_to_the_browser(render_url, case, caplog):
+    settings = {"url": render_url, "secret": SECRET, "form": "json"}
     marker = ""
     if case == "no url":
         settings["url"] = ""
@@ -201,20 +297,109 @@ def test_failures_leave_the_page_to_the_browser(render_url, case, caplog):
     assert caplog.records[0].getMessage().startswith("Mariner: the page endpoint failed, the page's islands render in the browser: ")
 
 
-def test_the_async_path_has_the_whole_timeout(render_url, caplog):
+def test_the_timeout_is_for_the_first_byte(render_url, caplog):
+    # The first part comes at once, the rest 800 ms later: past the timeout, still the whole page
+    page = (PAGE.replace("<body>", "<body><!-- fixture:pause=800 -->")).encode()
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        body, headers = pages(render_url, timeout=0.3).render(page, PAGE_HEADERS, url=URL, request_headers={})
+    assert b"<fixture-render" in body and body.endswith(b"</body></html>")
+    assert values(headers, "content-length") == [str(len(body))]
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("mode", ["in-order", "any-order"])
+def test_a_streamed_page_goes_part_by_part(render_url, mode, caplog):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:pause=500 -->")).encode()
+    core = pages(render_url, stream=mode)
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        started = time.monotonic()
+        piped = core.pipe(page, PAGE_HEADERS, url=URL, request_headers={"cookie": "session=abc"})
+        arrived = []
+        for part in piped:
+            arrived.append((part, time.monotonic() - started))
+    # The page before its island at once, the rest after the fake's pause
+    assert len(arrived) == 2 and arrived[0][1] < 0.4 <= 0.45 < arrived[1][1]
+    assert b"<fixture-render" in arrived[1][0]
+    assert echo_of(b"".join(part for part, _ in arrived).decode())["stream"] == mode
+    assert values(piped.headers, "cache-control") == ["no-store, private"]
+    assert values(piped.headers, "x-accel-buffering") == ["no"]
+    assert values(piped.headers, "set-cookie") == ["session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"]
+    assert values(piped.headers, "content-length") == []
+    assert caplog.records == []
+
+
+def test_an_answer_that_breaks_off(render_url, caplog):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:cut -->")).encode()
+    for mode in ("buffered", "in-order"):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+            body, _ = pages(render_url, stream=mode).render(page, PAGE_HEADERS, url=URL, request_headers={})
+        # The page as far as it came (before its island), one warning
+        assert body.startswith(b"<!doctype html>") and b"<mariner-island" not in body
+        assert [record.getMessage().split(":")[1] for record in caplog.records] == [" the page endpoint's answer broke off, the page is cut short"]
+        # Iterated (a server sending it): the first part, then the error
+        piped = pages(render_url, stream=mode).pipe(page, PAGE_HEADERS, url=URL, request_headers={})
+        parts = iter(piped)
+        assert next(parts) == body
+        with pytest.raises(PageEndpointError):
+            next(parts)
+
+
+def test_a_latin_1_page_goes_in_utf_8_and_comes_back_in_latin_1(render_url):
+    props = {"name": "Žuta é 漢"}
+    page = ("<html><head></head><body><p>é</p>" + island_html("cart", props) + "</body></html>").encode("latin-1", "xmlcharrefreplace")
+    headers = [("Content-Type", "text/html; charset=ISO-8859-1")]
+    body, out = pages(render_url).render(page, headers, url=URL, request_headers={})
+    # The fake read the props whole; its HTML back in Latin-1, what Latin-1 lacks as references
+    assert b"<p>\xe9</p>" in body
+    assert b'<fixture-render app="cart">{&quot;name&quot;:&quot;&#381;uta \xe9 &#28450;&quot;}</fixture-render>' in body
+    assert values(out, "content-type") == ["text/html; charset=ISO-8859-1"]
+    assert values(out, "content-length") == [str(len(body))]
+
+
+def test_the_answer_is_written_back_part_by_part():
+    recode = _recoder("latin-1")
+    # é is two bytes in UTF-8, 漢 three: each split between two parts
+    assert recode(b"\xc3", False) == b""
+    assert recode(b"\xa9 \xe6\xbc", False) == b"\xe9 "
+    assert recode(b"\xa2 \xc3\xbc", False) == b"&#28450; \xfc"
+    assert recode(b"a\xc3", False) == b"a"
+    assert recode(b"", True) == b"&#65533;"
+
+
+@FORMS
+def test_the_async_path_has_the_whole_timeout(render_url, form, caplog):
     page = (PAGE + "<!-- fixture:delay=1500 -->").encode()
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
         body, _ = asyncio.run(
-            pages(render_url, timeout=0.3).render_async(page, PAGE_HEADERS, url=URL, request_headers={})
+            pages(render_url, timeout=0.3, form=form).render_async(page, PAGE_HEADERS, url=URL, request_headers={})
         )
     assert b"<mariner-island ssr " not in body
     assert "within 0.3 s" in caplog.records[0].getMessage()
 
 
-def test_the_async_path_renders(render_url):
-    body, headers = asyncio.run(pages(render_url).render_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={}))
+@FORMS
+def test_the_async_path_renders(render_url, form):
+    body, headers = asyncio.run(
+        pages(render_url, form=form).render_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={})
+    )
     assert b"<fixture-render" in body
     assert values(headers, "content-length") == [str(len(body))]
+
+
+def test_the_async_path_streams(render_url):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:pause=500 -->")).encode()
+
+    async def parts():
+        started = time.monotonic()
+        piped = await pages(render_url, timeout=0.3, stream="any-order").pipe_async(page, PAGE_HEADERS, url=URL, request_headers={})
+        return [(part, last, time.monotonic() - started) async for part, last in piped.parts_async()]
+
+    arrived = asyncio.run(parts())
+    assert [last for _, last, _ in arrived][-1] is True
+    assert arrived[0][2] < 0.4 and b"<fixture-render" not in arrived[0][0]
+    assert b"<fixture-render" in b"".join(part for part, _, _ in arrived)
+    assert arrived[-1][2] >= 0.45
 
 
 def test_the_page_url_is_the_render_urls_sibling():
@@ -224,6 +409,52 @@ def test_the_page_url_is_the_render_urls_sibling():
     assert MarinerConfig(url="").page_url is None
 
 
+def test_the_page_form(caplog):
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        assert MarinerConfig.from_env({}).form == "pipe"
+        assert MarinerConfig.from_env({"MARINER_PAGE_FORM": "pipe"}).form == "pipe"
+        assert MarinerConfig.from_env({"MARINER_PAGE_FORM": " JSON "}).form == "json"
+        assert caplog.records == []
+        # Anything else: the pipe, warned once
+        config = MarinerConfig.from_env({"MARINER_PAGE_FORM": "xml"})
+    assert config.form == "pipe" and MarinerPages(config).form == "pipe"
+    assert [record.getMessage() for record in caplog.records] == [
+        "Mariner: MARINER_PAGE_FORM=xml is neither pipe nor json; the pipe is used"
+    ]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        assert MarinerPages(MarinerConfig(form="xml")).form == "pipe"
+        assert MarinerPages(MarinerConfig(form="json")).form == "json"
+    assert [record.getMessage() for record in caplog.records] == [
+        "Mariner: the page form 'xml' is neither pipe nor json; the pipe is used"
+    ]
+
+
+@pytest.mark.parametrize("mode", ["in-order", "any-order"])
+def test_the_json_form_with_a_streamed_mode_warns_once_and_buffers(render_url, mode, caplog):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:pause=500 -->")).encode()
+    environ = {
+        "MARINER_RENDER_URL": render_url,
+        "MARINER_RENDER_SECRET": SECRET,
+        "MARINER_STREAM": mode,
+        "MARINER_PAGE_FORM": "json",
+    }
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        core = MarinerPages(MarinerConfig.from_env(environ))
+        assert core.form == "json" and core.config.stream == mode
+        for _ in range(2):
+            piped = core.pipe(page, PAGE_HEADERS, url=URL, request_headers={})
+            parts = list(piped)
+            # One part, the page whole: the JSON form's answer (no stream sent, the fake's pause the pipe's only)
+            assert len(parts) == 1 and b"<fixture-render" in parts[0] and parts[0].endswith(b"</body></html>")
+            assert "stream" not in echo_of(parts[0].decode())
+            assert values(piped.headers, "content-length") == [str(len(parts[0]))]
+            assert values(piped.headers, "x-accel-buffering") == []
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Mariner: the JSON form is buffered only; MARINER_STREAM={mode} is ignored"
+    ]
+
+
 def test_the_environment():
     config = MarinerConfig.from_env(
         {
@@ -231,9 +462,14 @@ def test_the_environment():
             "MARINER_RENDER_SECRET": "s",
             "MARINER_RENDER_TIMEOUT": "2.5",
             "MARINER_BASE": "/shop",
+            "MARINER_STREAM": "in-order",
             "MARINER_PROXY": "true",
         }
     )
-    assert config == MarinerConfig(url="http://m/_mariner/render", secret="s", timeout=2.5, base="/shop", proxy=True)
+    assert config == MarinerConfig(
+        url="http://m/_mariner/render", secret="s", timeout=2.5, base="/shop", stream="in-order", proxy=True
+    )
+    for value, mode in [("", "buffered"), ("false", "buffered"), ("ANY-ORDER", "any-order"), ("stream", "any-order"), ("1", "any-order"), ("in-order", "in-order")]:
+        assert MarinerConfig.from_env({"MARINER_STREAM": value}).stream == mode
     assert MarinerConfig.from_env({"MARINER_RENDER_TIMEOUT": "soon"}).timeout == 1.5
     assert MarinerConfig.from_env({}, forward_headers=["Cookie"]).forward_headers == ("cookie",)

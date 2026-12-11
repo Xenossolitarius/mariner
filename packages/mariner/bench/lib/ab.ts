@@ -1,3 +1,4 @@
+import type { PairResult } from './pairs'
 import type { ProfileDiff } from './profile'
 
 // `bench:ab`'s arithmetic (bench/ab.ts runs it): the order of its windows, what the pairs say, and its history's lines.
@@ -107,6 +108,8 @@ export type AbScenario = {
   failed?: string
   /** The profiles' comparison (`--profile`), cut */
   profile?: ProfileDiff
+  /** Every measure of the windows (lib/pairs.ts): each party's CPU and instructions, the first byte, the view */
+  measures?: PairResult[]
 }
 
 /** One A/B run: `results/ab/latest.json`, and with `--label` `bench/history/{date}-{label}.json` */

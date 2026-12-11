@@ -267,8 +267,11 @@ $_SERVER['APP_PUBLIC_PATH'] = $_ENV['APP_PUBLIC_PATH'] ?? $_SERVER['APP_PUBLIC_P
 require __DIR__.'/../vendor/laravel/octane/bin/frankenphp-worker.php';
 `
 
-/** Laravel's environment, all of it (the pool clears the rest): production, the render service on `marinerPort` */
-const laravelEnv = (marinerPort: number): Record<string, string> => ({
+/**
+ * Laravel's environment, all of it (the pool clears the rest): production, the render service on `marinerPort`, and
+ * `extra` over it (the package's form: `MARINER_PAGE_FORM`)
+ */
+const laravelEnv = (marinerPort: number, extra: Record<string, string> = {}): Record<string, string> => ({
   TESTBENCH_WORKING_PATH: WORK,
   APP_ENV: 'production',
   APP_DEBUG: 'false',
@@ -283,6 +286,7 @@ const laravelEnv = (marinerPort: number): Record<string, string> => ({
   MARINER_PREVIEW_ROOT: ROOT,
   // BENCH_PHP_REUSE=0: a connection per render call, as before PHP 8.5 (what reusing them is worth)
   ...(process.env.BENCH_PHP_REUSE === '0' && { MARINER_REUSE_CONNECTIONS: 'false' }),
+  ...extra,
 })
 
 // Laravel's config and routes are not cached (`php artisan optimize` in production): under Testbench a cached config
@@ -314,14 +318,17 @@ export const startPhpStack = async ({
   marinerPort = PHP_PORTS.mariner,
   nginxWorkers = 2,
   gzip = false,
+  env: extra = {},
 }: {
   children?: number
   marinerPort?: number
   nginxWorkers?: number
   /** nginx compresses HTML for a client that accepts gzip, as Forge's config does (the bench's scenarios: off) */
   gzip?: boolean
+  /** Laravel's environment over the stack's own (`MARINER_PAGE_FORM`: the package's form) */
+  env?: Record<string, string>
 } = {}): Promise<PhpStack> => {
-  const env = Object.entries(laravelEnv(marinerPort))
+  const env = Object.entries(laravelEnv(marinerPort, extra))
     .map(([name, value]) => `env[${name}] = "${value}"`)
     .join('\n')
   const fpmConf = path.join(FPM_DIR, 'php-fpm.conf')
@@ -446,7 +453,13 @@ const octaneState = () => path.join(SKELETON, 'storage/logs/octane-server-state.
 export const startOctaneStack = async ({
   workers = 2,
   marinerPort = PHP_PORTS.mariner,
-}: { workers?: number; marinerPort?: number } = {}): Promise<OctaneStack> => {
+  env = {},
+}: {
+  workers?: number
+  marinerPort?: number
+  /** Laravel's environment over the stack's own (`MARINER_PAGE_FORM`: the package's form) */
+  env?: Record<string, string>
+} = {}): Promise<OctaneStack> => {
   const binary = frankenPhp()!
   const caddy = path.join(PHP_DIR, 'caddy')
   fs.mkdirSync(caddy, { recursive: true })
@@ -467,7 +480,7 @@ export const startOctaneStack = async ({
     {
       cwd: WORK,
       env: {
-        ...laravelEnv(marinerPort),
+        ...laravelEnv(marinerPort, env),
         PATH: `${path.dirname(binary)}:${process.env.PATH}`,
         HOME: caddy,
         XDG_DATA_HOME: caddy,

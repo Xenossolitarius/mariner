@@ -1,18 +1,84 @@
-defmodule Mariner.Pages do
+defmodule Mariner.PipedPage do
   @moduledoc """
-  The page endpoint's side in the backend: `render/5` takes a page's bytes and its response headers (Plug's
-  `resp_headers`: `{name, value}` pairs, names lower case) and gives them back, its `ssr` islands rendered, or as they
-  were with those islands left to the browser. It never raises.
+  A page as it goes to the visitor: its `headers` (`{name, value}`, names lower case), then its parts as the page
+  endpoint's answer arrives (`read/1`: the first part, read before the page was given, then each part of the answer,
+  back in the page's charset). A page that went to no call (no island, a failure) is one part. An answer that breaks
+  off after its first part: one warning, then `{:error, reason, page}` from `read/1` (the response is to be aborted).
   """
 
   require Logger
 
-  alias Mariner.{Config, PageClient}
+  alias Mariner.PipedAnswer
+
+  defstruct headers: [], first: "", answer: nil, recoder: nil
+
+  @type t :: %__MODULE__{headers: [{String.t(), String.t()}]}
+
+  @doc "The page endpoint streams the answer (it has no length): each part is to go out as it comes"
+  def streamed?(%__MODULE__{answer: %PipedAnswer{length: nil}}), do: true
+  def streamed?(%__MODULE__{}), do: false
+
+  @doc "The page went to the page endpoint and its answer is the page"
+  def piped?(%__MODULE__{answer: answer}), do: answer != nil
+
+  @doc "The next part: `{:ok, part, page}`, `{:done, page}`, or `{:error, reason, page}` when the answer broke off"
+  def read(%__MODULE__{first: first} = page) when first != nil, do: {:ok, first, %{page | first: nil}}
+  def read(%__MODULE__{answer: nil} = page), do: {:done, page}
+
+  def read(%__MODULE__{answer: answer} = page) do
+    case PipedAnswer.read(answer) do
+      {:ok, part, answer} ->
+        {part, recoder} = Mariner.Pages.recode(page.recoder, part, false)
+        {:ok, part, %{page | answer: answer, recoder: recoder}}
+
+      {:done, answer} ->
+        # A character the answer left unfinished
+        case Mariner.Pages.recode(page.recoder, "", true) do
+          {"", _} -> {:done, %{page | answer: answer}}
+          {part, recoder} -> {:ok, part, %{page | answer: answer, recoder: recoder}}
+        end
+
+      {:error, reason, answer} ->
+        Logger.warning("Mariner: the page endpoint's answer broke off, the page is cut short: " <> reason)
+        {:error, reason, %{page | answer: answer}}
+    end
+  end
+
+  @doc "Every part joined: `{:ok, page}`, or `{:broken, page as far as it came}` when the answer broke off"
+  def read_all(%__MODULE__{} = page, parts \\ []) do
+    case read(page) do
+      {:ok, part, page} -> read_all(page, [parts | part])
+      {:done, _page} -> {:ok, IO.iodata_to_binary(parts)}
+      {:error, _reason, _page} -> {:broken, IO.iodata_to_binary(parts)}
+    end
+  end
+
+  @doc "Ends the call: the answer's connection closed when it was not read to its end"
+  def close(%__MODULE__{answer: nil} = page), do: page
+  def close(%__MODULE__{answer: answer} = page), do: %{page | answer: PipedAnswer.close(answer)}
+end
+
+defmodule Mariner.Pages do
+  @moduledoc """
+  The page endpoint's side in the backend, over Plug-style header lists (`{name, value}`, names lower case): `pipe/5`
+  takes a page's bytes and its response headers and gives the page as it goes to the visitor (`Mariner.PipedPage`),
+  its `ssr` islands rendered (streamed as it arrives when Mariner streams it), or as it was with those islands left to
+  the browser; `render/5` the same read whole. Neither raises.
+
+  The call takes the page endpoint's form `config.form` names: the pipe (`:pipe`, the default) or the JSON form
+  (`:json`: the page in a JSON object, the answer one, applied whole; buffered only).
+  """
+
+  require Logger
+
+  alias Mariner.{Config, PageCall, PageClient, PipedAnswer, PipedPage}
 
   # The response header telling Mariner in front the page base
   @base_header "mariner-base"
   # The page headers the answer depends on
   @page_headers ~w(cache-control content-security-policy vary)
+  # The answer's islands left to the browser (JSON, `[{ app, id?, error }]`)
+  @island_errors_header "mariner-island-errors"
   # The island helper's exact form, which the failure path turns into a client-only island
   @ssr_form "<mariner-island ssr "
   @client_form "<mariner-island "
@@ -28,7 +94,8 @@ defmodule Mariner.Pages do
   @doc "The headers without `name`, then `name` set to `value`"
   def put(headers, name, value), do: delete(headers, name) ++ [{name, value}]
 
-  defp delete(headers, name), do: Enum.reject(headers, fn {key, _} -> String.downcase(key) == name end)
+  @doc false
+  def delete(headers, name), do: Enum.reject(headers, fn {key, _} -> String.downcase(key) == name end)
 
   @doc "An HTML page (or a response of no type), not a download"
   def html?(headers) do
@@ -47,6 +114,9 @@ defmodule Mariner.Pages do
       trimmed_lower(header(headers, "accept-ranges")) in ["", "none"]
   end
 
+  @doc "The page holds an island (`<mariner-island`, in any case): it goes to the page endpoint"
+  def islands?(body), do: Regex.match?(~r/<mariner-island/i, body)
+
   defp trimmed_lower(nil), do: ""
   defp trimmed_lower(value), do: value |> String.trim() |> String.downcase()
 
@@ -63,14 +133,47 @@ defmodule Mariner.Pages do
   end
 
   @doc """
-  `{page, headers}`: the page with its `ssr` islands rendered, the headers with the answer's `cache-control`, its
-  `vary` names, its cookies (after the page's own) and a `content-length` updated when there was one. On any failure
-  the page as it was with every `<mariner-island ssr ` a client-only island, and one warning. `url` is the visitor's
-  URL, `request_headers` their headers.
+  The page through the page endpoint's pipe, its answer's first part read (the timeout runs until the answer's first
+  byte): the headers with the answer's `cache-control` (in place of the page's), its `vary` names added, its cookies
+  after the page's own, its `x-accel-buffering`, its `content-length` when it has one and the page is UTF-8 (else
+  none); the islands it left to the browser one warning. On any failure before the answer's first part, the page as it
+  was with every `<mariner-island ssr ` a client-only island, and one warning. A page without `<mariner-island` goes as
+  it is, no call made. `url` is the visitor's URL, `request_headers` their headers.
   """
-  def render(%Config{} = config, body, headers, url, request_headers) do
-    if Regex.match?(~r/<mariner-island/i, body) do
-      case rendered(config, body, headers, url, request_headers) do
+  def pipe(config, body, headers, url, request_headers)
+
+  # The JSON form: the page rendered whole, one part
+  def pipe(%Config{form: :json} = config, body, headers, url, request_headers) do
+    {page, headers} = render(config, body, headers, url, request_headers)
+    %PipedPage{headers: headers, first: page}
+  end
+
+  def pipe(%Config{} = config, body, headers, url, request_headers) do
+    if islands?(body) do
+      case opened(config, body, headers, url, request_headers) do
+        {:ok, page} -> page
+        {:error, reason} -> failed(body, headers, reason)
+      end
+    else
+      %PipedPage{headers: headers, first: body}
+    end
+  rescue
+    # never take the page down
+    error -> failed(body, headers, Exception.message(error))
+  end
+
+  @doc """
+  `{page, headers}`: the page read whole. The pipe: `pipe/5` read whole, its `content-length` set when the page went
+  through a call; an answer that broke off gives the page as far as it came. The JSON form: the page with its `ssr`
+  islands rendered, the headers with the answer's `cache-control`, its `vary` names, its cookies (after the page's own)
+  and a `content-length` updated when there was one; on any failure the page as it was with every
+  `<mariner-island ssr ` a client-only island, and one warning. It never raises.
+  """
+  def render(config, body, headers, url, request_headers)
+
+  def render(%Config{form: :json} = config, body, headers, url, request_headers) do
+    if islands?(body) do
+      case posted(config, body, headers, url, request_headers) do
         {:ok, page, headers} ->
           {page, headers}
 
@@ -91,17 +194,57 @@ defmodule Mariner.Pages do
       without_ssr(body, headers)
   end
 
-  defp rendered(config, body, headers, url, request_headers) do
-    charset =
-      case Regex.run(~r/charset\s*=\s*"?([^\s;"]+)/i, header(headers, "content-type") || "") do
-        [_, charset] -> String.downcase(charset)
-        nil -> "utf-8"
+  def render(%Config{} = config, body, headers, url, request_headers) do
+    page = pipe(config, body, headers, url, request_headers)
+
+    whole =
+      try do
+        page |> PipedPage.read_all() |> elem(1)
+      rescue
+        _ -> ""
       end
 
-    with {:ok, html} <- decoded(body, charset),
+    if PipedPage.piped?(page),
+      do: {whole, put(page.headers, "content-length", Integer.to_string(byte_size(whole)))},
+      else: {whole, page.headers}
+  end
+
+  # The page's charset, from its Content-Type (none: UTF-8)
+  defp charset(headers) do
+    case Regex.run(~r/charset\s*=\s*"?([^\s;"]+)/i, header(headers, "content-type") || "") do
+      [_, charset] -> String.downcase(charset)
+      nil -> "utf-8"
+    end
+  end
+
+  defp page_headers(headers),
+    do: for(name <- @page_headers, value = header(headers, name), into: %{}, do: {name, value})
+
+  defp opened(config, body, headers, url, request_headers) do
+    with {:ok, page, limit} <- utf8_page(body, charset(headers)),
+         {:ok, base} <- base(config),
+         call = %PageCall{
+           page: page,
+           url: url,
+           headers: Config.forwarded(config, request_headers),
+           page_headers: page_headers(headers),
+           base: base,
+           stream: config.stream
+         },
+         {:ok, answer} <- PageClient.pipe(config, call),
+         {:ok, first, answer} <- first_part(answer) do
+      recoder = if limit, do: {limit, ""}
+      {first, recoder} = recode(recoder, first, false)
+      {:ok, %PipedPage{headers: applied(answer, headers, limit == nil), first: first, answer: answer, recoder: recoder}}
+    end
+  end
+
+  # The JSON form's call: the answer's page back in the page's charset, its headers on the page's
+  defp posted(config, body, headers, url, request_headers) do
+    with {:ok, html, limit} <- utf8_page(body, charset(headers)),
          {:ok, payload} <- payload(config, html, headers, url, request_headers),
          {:ok, answer} <- PageClient.post(config, payload) do
-      page = encoded(answer.html, charset)
+      {page, _recoder} = recode(if(limit, do: {limit, ""}), answer.html, true)
       headers = if answer.cache_control, do: put(headers, "cache-control", answer.cache_control), else: headers
 
       headers =
@@ -125,20 +268,90 @@ defmodule Mariner.Pages do
     end
   end
 
+  # The JSON form's request body: `html`, `request` (the visitor's URL and forwarded headers), `headers` (the page's own
+  # the answer depends on), `base`
   defp payload(config, html, headers, url, request_headers) do
-    page_headers = for name <- @page_headers, value = header(headers, name), into: %{}, do: {name, value}
+    page_headers = page_headers(headers)
     payload = %{html: html, request: %{url: url, headers: Config.forwarded(config, request_headers)}}
     payload = if page_headers == %{}, do: payload, else: Map.put(payload, :headers, page_headers)
 
-    cond do
-      config.base == "" ->
-        {:ok, payload}
+    case base(config) do
+      {:ok, ""} -> {:ok, payload}
+      {:ok, base} -> {:ok, Map.put(payload, :base, base)}
+      error -> error
+    end
+  end
 
-      String.starts_with?(config.base, "/") and not String.starts_with?(config.base, "//") ->
-        {:ok, Map.put(payload, :base, config.base)}
+  defp base(%Config{base: ""}), do: {:ok, ""}
 
-      true ->
-        {:error, "MARINER_BASE is not a path starting with /: " <> config.base}
+  defp base(%Config{base: base}) do
+    if String.starts_with?(base, "/") and not String.starts_with?(base, "//"),
+      do: {:ok, base},
+      else: {:error, "MARINER_BASE is not a path starting with /: " <> base}
+  end
+
+  # Nothing goes to the visitor before the answer's first part: an answer that ends before it is a failure too
+  defp first_part(answer) do
+    case PipedAnswer.read(answer) do
+      {:ok, part, answer} -> {:ok, part, answer}
+      {:done, _answer} -> {:error, "the answer is empty"}
+      {:error, reason, _answer} -> {:error, "the answer broke off before its first byte (#{reason})"}
+    end
+  end
+
+  # The answer's headers on the page's
+  defp applied(answer, headers, same_length) do
+    headers = delete(headers, "content-length")
+
+    headers =
+      case header(answer.headers, "cache-control") do
+        value when value in [nil, ""] -> headers
+        value -> put(headers, "cache-control", value)
+      end
+
+    headers =
+      case header(answer.headers, "vary") do
+        value when value in [nil, ""] -> headers
+        value -> put(headers, "vary", merged_vary(header(headers, "vary"), value))
+      end
+
+    headers = headers ++ for({"set-cookie", cookie} <- answer.headers, do: {"set-cookie", cookie})
+
+    headers =
+      case header(answer.headers, "x-accel-buffering") do
+        value when value in [nil, ""] -> headers
+        value -> put(headers, "x-accel-buffering", value)
+      end
+
+    headers =
+      if answer.length && same_length,
+        do: headers ++ [{"content-length", Integer.to_string(answer.length)}],
+        else: headers
+
+    case header(answer.headers, @island_errors_header) do
+      report when report in [nil, ""] -> :ok
+      report -> Logger.warning("Mariner: islands left to the browser: " <> island_errors(report))
+    end
+
+    headers
+  end
+
+  defp failed(body, headers, reason) do
+    Logger.warning("Mariner: the page endpoint failed, the page's islands render in the browser: " <> reason)
+    {body, headers} = without_ssr(body, headers)
+    %PipedPage{headers: headers, first: body}
+  end
+
+  @doc """
+  The islands of `Mariner-Island-Errors`, `app (id): error; …` (the header as it came when it is not that JSON)
+  """
+  def island_errors(report) do
+    case JSON.decode(report) do
+      {:ok, islands} when is_list(islands) ->
+        islands |> Enum.filter(&is_map/1) |> Enum.map_join("; ", &described/1)
+
+      _ ->
+        report
     end
   end
 
@@ -185,33 +398,51 @@ defmodule Mariner.Pages do
   defp split(nil), do: []
   defp split(value), do: value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
-  # The page's text: UTF-8 (or US-ASCII) and ISO-8859-1
-  defp decoded(body, charset) when charset in ~w(utf-8 utf8 us-ascii ascii) do
-    if String.valid?(body), do: {:ok, body}, else: {:error, "the page is not #{charset} text"}
+  # The page in UTF-8, as the page endpoint takes it, and the largest character of its charset (nil: UTF-8 itself):
+  # UTF-8 as it is, US-ASCII checked, ISO-8859-1 converted; Erlang reads no other charset
+  defp utf8_page(body, charset) when charset in ~w(utf-8 utf8) do
+    if String.valid?(body), do: {:ok, body, nil}, else: {:error, "the page is not #{charset} text"}
   end
 
-  defp decoded(body, charset) when charset in ~w(iso-8859-1 latin1 l1 iso_8859-1) do
-    {:ok, :unicode.characters_to_binary(body, :latin1, :utf8)}
+  defp utf8_page(body, charset) when charset in ~w(us-ascii ascii) do
+    if String.valid?(body), do: {:ok, body, 0x7F}, else: {:error, "the page is not #{charset} text"}
   end
 
-  defp decoded(_body, charset),
+  defp utf8_page(body, charset) when charset in ~w(iso-8859-1 latin1 l1 iso_8859-1) do
+    {:ok, :unicode.characters_to_binary(body, :latin1, :utf8), 0xFF}
+  end
+
+  defp utf8_page(_body, charset),
     do: {:error, "the page's charset #{charset} is not one Mariner reads (UTF-8, ISO-8859-1)"}
 
-  # The answer in the page's charset, the characters it lacks as character references
-  defp encoded(html, charset) do
-    limit =
-      cond do
-        charset in ~w(us-ascii ascii) -> 0x7F
-        charset in ~w(iso-8859-1 latin1 l1 iso_8859-1) -> 0xFF
-        true -> nil
-      end
+  @doc false
+  # The answer's UTF-8 back in the page's charset, part by part: `recoder` is `{limit, carry}` (nil: UTF-8 itself), the
+  # characters past `limit` as references, a character split between two parts carried to the next, one left
+  # unfinished at the end (`final`) U+FFFD's reference, a byte that is no UTF-8 too
+  def recode(nil, part, _final), do: {part, nil}
 
-    if limit,
-      do:
-        for(<<codepoint::utf8 <- html>>,
-          into: <<>>,
-          do: if(codepoint <= limit, do: <<codepoint>>, else: "&##{codepoint};")
-        ),
-      else: html
+  def recode({limit, carry}, part, final) do
+    {out, carry} = latin(carry <> part, limit, [])
+    out = if final and carry != "", do: [out | "&#65533;"], else: out
+    {IO.iodata_to_binary(out), {limit, if(final, do: "", else: carry)}}
+  end
+
+  defp latin(text, limit, out) do
+    case :unicode.characters_to_list(text, :utf8) do
+      characters when is_list(characters) ->
+        {[out | written(characters, limit)], ""}
+
+      {:incomplete, characters, rest} ->
+        {[out | written(characters, limit)], rest}
+
+      {:error, characters, <<_byte, rest::binary>>} ->
+        latin(rest, limit, [out, written(characters, limit) | "&#65533;"])
+    end
+  end
+
+  defp written(characters, limit) do
+    for character <- characters, into: <<>> do
+      if character <= limit, do: <<character>>, else: "&##{character};"
+    end
   end
 end

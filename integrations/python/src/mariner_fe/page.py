@@ -4,13 +4,15 @@ failure path (the page as it was, its islands left to the browser)."""
 from __future__ import annotations
 
 import asyncio
+import codecs
+import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from .client import PageAnswer, PageClient, PageEndpointError
-from .config import MarinerConfig, forwarded
+from .client import ISLAND_ERRORS_HEADER, PageAnswer, PageCall, PageClient, PageEndpointError, PipedAnswer
+from .config import FORM_JSON, FORM_PIPE, STREAM_BUFFERED, MarinerConfig, forwarded
 
 Headers = List[Tuple[str, str]]
 
@@ -58,16 +60,103 @@ def charset_of(headers: Sequence[Tuple[str, str]]) -> str:
     return match.group(1) if match else "utf-8"
 
 
-@dataclass
-class _Page:
-    charset: str
-    payload: dict
+class PipedPage:
+    """A page as it goes to the visitor: its ``headers``, then its parts as the page endpoint's answer arrives
+    (iterated in a WSGI server, ``parts_async`` in an ASGI one); ``close`` ends the call. A page that went to no
+    call (no island, a failure) is one part. An answer that breaks off after its first part: one warning, then a
+    ``PageEndpointError`` from the iteration (the server aborts the response: the visitor sees no whole page)."""
+
+    def __init__(
+        self,
+        headers: Headers,
+        first: bytes,
+        answer: Optional[PipedAnswer] = None,
+        recode: Optional[Callable[[bytes, bool], bytes]] = None,
+        logger: Optional[logging.Logger] = None,
+    ) -> None:
+        self.headers = headers
+        self._first: Optional[bytes] = first
+        self._answer = answer
+        self._recode = recode
+        self._logger = logger
+
+    @property
+    def _ready(self) -> bool:
+        """The next part is here: no wait for the answer."""
+        return self._first is not None or self._answer is None or self._answer.done
+
+    def _next(self) -> Tuple[bytes, bool]:
+        """The next part (maybe empty) and whether it is the last; a sync read of the answer."""
+        if self._first is not None:
+            first, self._first = self._first, None
+            return first, self._answer is None or (self._answer.done and self._recode is None)
+        if self._answer is None:
+            return b"", True
+        try:
+            part = self._answer.read()
+        except PageEndpointError as error:
+            self._broke(error)
+            raise
+        if self._recode is not None:
+            return self._recode(part, not part), not part
+        return part, not part or self._answer.done
+
+    def _broke(self, error: PageEndpointError) -> None:
+        if self._logger is not None:
+            self._logger.warning("Mariner: the page endpoint's answer broke off, the page is cut short: %s", error)
+
+    def __iter__(self) -> Iterator[bytes]:
+        try:
+            while True:
+                part, last = self._next()
+                if part:
+                    yield part
+                if last:
+                    return
+        finally:
+            self.close()
+
+    async def parts_async(self) -> AsyncIterator[Tuple[bytes, bool]]:
+        """Each part with whether it is the last, each wait for the answer in a thread."""
+        try:
+            while True:
+                if self._ready:
+                    part, last = self._next()
+                else:
+                    part, last = await asyncio.to_thread(self._next)
+                if part or last:
+                    yield part, last
+                if last:
+                    return
+        finally:
+            self.close()
+
+    def read_all(self) -> bytes:
+        """Every part joined (an answer that broke off: the page as far as it came)."""
+        parts = []
+        try:
+            while True:
+                part, last = self._next()
+                parts.append(part)
+                if last:
+                    break
+        except PageEndpointError:
+            pass
+        finally:
+            self.close()
+        return b"".join(parts)
+
+    def close(self) -> None:
+        if self._answer is not None:
+            self._answer.close()
 
 
 class MarinerPages:
-    """The page endpoint's side in the backend: ``render`` (and ``render_async``) takes a page's bytes and its
-    response headers and gives them back, its ``ssr`` islands rendered, or as they were with those islands left to
-    the browser; it never raises."""
+    """The page endpoint's side in the backend: ``pipe`` (and ``pipe_async``) takes a page's bytes and its response
+    headers and gives the page as it goes to the visitor, its ``ssr`` islands rendered (streamed as it arrives when
+    ``stream`` says so), or as it was with those islands left to the browser; ``render`` (``render_async``) the same
+    read whole. None of them raises before the page's first part. With ``form`` ``json`` the page goes in the
+    endpoint's JSON form (``PageClient.post``) and comes back whole, one part: buffered only."""
 
     def __init__(
         self,
@@ -79,6 +168,15 @@ class MarinerPages:
         self.config = config or MarinerConfig.from_env()
         self.client = client or PageClient(self.config)
         self.logger = logger or logging.getLogger("mariner_fe")
+        form = self.config.form
+        if form not in (FORM_PIPE, FORM_JSON):
+            self.logger.warning("Mariner: the page form %r is neither pipe nor json; the pipe is used", form)
+        #: The page endpoint's form in use: ``pipe`` or ``json``
+        self.form = FORM_JSON if form == FORM_JSON else FORM_PIPE
+        self._json = self.form == FORM_JSON
+        stream = self.config.stream
+        if self._json and stream and stream != STREAM_BUFFERED:
+            self.logger.warning("Mariner: the JSON form is buffered only; MARINER_STREAM=%s is ignored", stream)
 
     def proxied(self, request_headers: Mapping[str, str]) -> bool:
         """Mariner is in front (the request's ``Mariner-Proxy`` header, or ``MARINER_PROXY``): it renders the page."""
@@ -91,32 +189,150 @@ class MarinerPages:
             return [*headers, (BASE_HEADER, base)]
         return headers
 
-    def render(self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]) -> Tuple[bytes, Headers]:
+    def pipe(self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]) -> PipedPage:
+        """The page through the page endpoint, its first part read (the call's timeout until then); the JSON form's
+        answer whole, one part."""
+        if self._json:
+            return self._posted(body, headers, url, request_headers)
         try:
-            page = self._prepare(body, headers, url, request_headers)
-            if page is None:
-                return body, headers
-            answer = self.client.post(page.payload)
-            return self._applied(page, answer, headers)
+            call = self._prepare(body, headers, url, request_headers)
+            if call is None:
+                return PipedPage(headers, body)
+            return self._opened(call, headers)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
+
+    async def pipe_async(
+        self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]
+    ) -> PipedPage:
+        """``pipe`` with the call in a thread, the timeout bounding it until the answer's first part (the JSON form:
+        the whole call)."""
+        if self._json:
+            return await self._posted_async(body, headers, url, request_headers)
+        try:
+            call = self._prepare(body, headers, url, request_headers)
+            if call is None:
+                return PipedPage(headers, body)
+            return await _within(self.config.timeout, self._opened, call, headers)
+        except Exception as error:  # never take the page down
+            return self._failed(body, headers, error)
+
+    def render(self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]) -> Tuple[bytes, Headers]:
+        """``pipe`` read whole: the page's bytes and headers, its ``Content-Length`` set; never raises."""
+        page = self.pipe(body, headers, url=url, request_headers=request_headers)
+        return _whole(page, page.read_all())
 
     async def render_async(
         self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]
     ) -> Tuple[bytes, Headers]:
+        page = await self.pipe_async(body, headers, url=url, request_headers=request_headers)
+        parts = []
         try:
-            page = self._prepare(body, headers, url, request_headers)
+            async for part, _ in page.parts_async():
+                parts.append(part)
+        except PageEndpointError:
+            pass
+        return _whole(page, b"".join(parts))
+
+    def _prepare(self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]) -> Optional[_Call]:
+        if not _ISLAND.search(body):
+            return None
+        charset = charset_of(headers)
+        try:
+            utf8 = codecs.lookup(charset).name == "utf-8"
+            page = body if utf8 else body.decode(charset).encode("utf-8")
+        except (LookupError, UnicodeError):
+            raise PageEndpointError(f"the page is not {charset} text") from None
+        base = self.config.base.strip()
+        if base and (not base.startswith("/") or base.startswith("//")):
+            raise PageEndpointError(f"MARINER_BASE is not a path starting with /: {base}")
+        call = PageCall(
+            page=page,
+            url=url,
+            headers=forwarded(request_headers, self.config.forward_headers, self.config.forward_cookies),
+            page_headers={name: value for name in PAGE_HEADERS if (value := header(headers, name))},
+            base=base,
+            stream=self.config.stream,
+        )
+        return _Call(call, None if utf8 else charset)
+
+    def _opened(self, call: _Call, headers: Headers) -> PipedPage:
+        """The call, its answer's first part read (an answer ending before it is a failure) and its headers applied."""
+        answer = self.client.pipe(call.call)
+        try:
+            first = answer.read()
+        except PageEndpointError as error:
+            answer.close()
+            raise PageEndpointError(f"the answer broke off before its first byte ({error})") from None
+        if not first:
+            answer.close()
+            raise PageEndpointError("the answer is empty")
+        recode = None if call.charset is None else _recoder(call.charset)
+        if recode is not None:
+            first = recode(first, False)
+        return PipedPage(self._applied(answer, headers, recode is None), first, answer, recode, self.logger)
+
+    def _applied(self, answer: PipedAnswer, headers: Headers, same_length: bool) -> Headers:
+        """The answer's headers on the page's: ``Cache-Control`` replaced, ``Vary`` merged, ``Set-Cookie`` added,
+        ``X-Accel-Buffering``, ``Content-Length`` the answer's (none when it streams or the page is written in another
+        charset); its islands left to the browser one warning."""
+        out = [(name, value) for name, value in headers if name.lower() != "content-length"]
+        cache_control = header(answer.headers, "cache-control")
+        if cache_control:
+            out = [(name, value) for name, value in out if name.lower() != "cache-control"]
+            out.append(("Cache-Control", cache_control))
+        vary = header(answer.headers, "vary")
+        if vary:
+            out = merged_vary(out, vary)
+        out.extend(("Set-Cookie", value) for name, value in answer.headers if name.lower() == "set-cookie")
+        buffering = header(answer.headers, "x-accel-buffering")
+        if buffering:
+            out = [(name, value) for name, value in out if name.lower() != "x-accel-buffering"]
+            out.append(("X-Accel-Buffering", buffering))
+        if answer.length is not None and same_length:
+            out.append(("Content-Length", str(answer.length)))
+        report = header(answer.headers, ISLAND_ERRORS_HEADER)
+        if report:
+            self.logger.warning("Mariner: islands left to the browser: %s", island_errors(report))
+        return out
+
+    def _failed(self, body: bytes, headers: Headers, error: Exception) -> PipedPage:
+        self.logger.warning("Mariner: the page endpoint failed, the page's islands render in the browser: %s", error)
+        page, out = without_ssr(body, headers)
+        return PipedPage(out, page)
+
+    # The JSON form: the page posted in ``html``, the answer's ``html`` the page, whole
+
+    def _posted(self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]) -> PipedPage:
+        try:
+            page = self._prepare_json(body, headers, url, request_headers)
             if page is None:
-                return body, headers
+                return PipedPage(headers, body)
+            answer = self.client.post(page.payload)
+            html, out = self._applied_json(page, answer, headers)
+            return PipedPage(out, html)
+        except Exception as error:  # never take the page down
+            return self._failed(body, headers, error)
+
+    async def _posted_async(
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]
+    ) -> PipedPage:
+        try:
+            page = self._prepare_json(body, headers, url, request_headers)
+            if page is None:
+                return PipedPage(headers, body)
             try:
                 answer = await asyncio.wait_for(asyncio.to_thread(self.client.post, page.payload), self.config.timeout)
             except asyncio.TimeoutError:
                 raise PageEndpointError(f"the page endpoint did not answer within {self.config.timeout} s") from None
-            return self._applied(page, answer, headers)
+            html, out = self._applied_json(page, answer, headers)
+            return PipedPage(out, html)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
 
-    def _prepare(self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]) -> Optional[_Page]:
+    def _prepare_json(
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]
+    ) -> Optional[_Page]:
         if not _ISLAND.search(body):
             return None
         charset = charset_of(headers)
@@ -141,7 +357,7 @@ class MarinerPages:
             payload["base"] = base
         return _Page(charset, payload)
 
-    def _applied(self, page: _Page, answer: PageAnswer, headers: Headers) -> Tuple[bytes, Headers]:
+    def _applied_json(self, page: _Page, answer: PageAnswer, headers: Headers) -> Tuple[bytes, Headers]:
         body = answer.html.encode(page.charset, errors="xmlcharrefreplace")
         out = [(name, value) for name, value in headers if name.lower() != "content-length"]
         if answer.cache_control is not None:
@@ -156,9 +372,74 @@ class MarinerPages:
             self.logger.warning("Mariner: islands left to the browser: %s", "; ".join(left))
         return body, out
 
-    def _failed(self, body: bytes, headers: Headers, error: Exception) -> Tuple[bytes, Headers]:
-        self.logger.warning("Mariner: the page endpoint failed, the page's islands render in the browser: %s", error)
-        return without_ssr(body, headers)
+
+class _Call:
+    """A call ready to go, with the page's charset when it is not UTF-8 (the answer written back in it)."""
+
+    __slots__ = ("call", "charset")
+
+    def __init__(self, call: PageCall, charset: Optional[str]) -> None:
+        self.call = call
+        self.charset = charset
+
+
+@dataclass
+class _Page:
+    """A JSON-form call ready to go: the page's charset (the answer written back in it) and the payload."""
+
+    charset: str
+    payload: dict
+
+
+def _recoder(charset: str) -> Callable[[bytes, bool], bytes]:
+    """The answer's UTF-8 back in the page's charset, part by part (a character split between two parts kept for the
+    next; characters the charset lacks as references; one left unfinished at the end U+FFFD's)."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def recode(part: bytes, final: bool) -> bytes:
+        return decoder.decode(part, final).encode(charset, errors="xmlcharrefreplace")
+
+    return recode
+
+
+async def _within(timeout: float, opened: Callable[..., PipedPage], *args: Any) -> PipedPage:
+    """``opened`` in a thread within ``timeout``; past it (or cancelled) its page is closed once the thread ends."""
+    future = asyncio.ensure_future(asyncio.to_thread(opened, *args))
+    try:
+        done, _ = await asyncio.wait({future}, timeout=timeout)
+    except asyncio.CancelledError:
+        future.add_done_callback(_close_late)
+        raise
+    if not done:
+        future.add_done_callback(_close_late)
+        raise PageEndpointError(f"the page endpoint did not answer within {timeout} s")
+    return future.result()
+
+
+def _close_late(future: "asyncio.Future[PipedPage]") -> None:
+    if not future.cancelled() and future.exception() is None:
+        future.result().close()
+
+
+def _whole(page: PipedPage, body: bytes) -> Tuple[bytes, Headers]:
+    """A page read whole with its ``Content-Length`` (a page that went to no call as it was)."""
+    if page._answer is None:
+        return body, page.headers
+    out = [(name, value) for name, value in page.headers if name.lower() != "content-length"]
+    out.append(("Content-Length", str(len(body))))
+    return body, out
+
+
+def island_errors(report: str) -> str:
+    """The islands of ``Mariner-Island-Errors``, ``app (id): error; …`` (the header as it came when it is not that
+    JSON)."""
+    try:
+        islands = json.loads(report)
+    except ValueError:
+        return report
+    if not isinstance(islands, list):
+        return report
+    return "; ".join(_described(island) for island in islands if isinstance(island, dict))
 
 
 def without_ssr(body: bytes, headers: Headers) -> Tuple[bytes, Headers]:

@@ -4,6 +4,7 @@ $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
 
 require "json"
 require "logger"
+require "socket"
 require "stringio"
 require "minitest/autorun"
 require "mariner"
@@ -68,5 +69,68 @@ class Warnings < Logger
 
   def lines
     @io.string.lines.map(&:chomp)
+  end
+end
+
+# A page endpoint of the test's own on a raw `TCPServer`, counting the connections it accepts and keeping each call's
+# request headers (names lower case) and body: every call answered `<p>n</p>` (n the call's number) as `type` (`json`:
+# the JSON form's answer, `{"html":"<p>n</p>"}`); `close` how it ends each answer: `:keep`, `:header`
+# (`Connection: close`) or `:silent` (closed after the answer without saying so, as an idle timeout does)
+class StubEndpoint
+  attr_reader :connections, :calls, :requests, :bodies, :url
+
+  def initialize(close = :keep, type: "text/html; charset=utf-8", json: false)
+    @close = close
+    @type = json ? "application/json" : type
+    @json = json
+    @connections = 0
+    @calls = 0
+    @requests = []
+    @bodies = []
+    @server = TCPServer.new("127.0.0.1", 0)
+    @url = "http://127.0.0.1:#{@server.addr[1]}/mfe/_mariner/render"
+    @thread = Thread.new { accept }
+  end
+
+  def stop
+    @thread.kill
+    @server.close
+  end
+
+  private
+
+  def accept
+    loop do
+      socket = @server.accept
+      @connections += 1
+      Thread.new(socket) { |client| serve(client) }
+    end
+  rescue IOError, SystemCallError
+    nil
+  end
+
+  def serve(socket)
+    while (line = socket.gets)
+      next if line.strip.empty?
+
+      headers = {}
+      while (header = socket.gets) && header != "\r\n"
+        name, value = header.split(":", 2)
+        headers[name.strip.downcase] = value.to_s.strip
+      end
+      @bodies << socket.read(headers["content-length"].to_i)
+      @requests << headers
+      @calls += 1
+      body = "<p>#{@calls}</p>"
+      body = JSON.generate(html: body) if @json
+      head = "HTTP/1.1 200 OK\r\nContent-Type: #{@type}\r\nContent-Length: #{body.bytesize}\r\n"
+      head += "Connection: close\r\n" if @close == :header
+      socket.write("#{head}\r\n#{body}")
+      break unless @close == :keep
+    end
+  rescue IOError, SystemCallError
+    nil
+  ensure
+    socket.close
   end
 end

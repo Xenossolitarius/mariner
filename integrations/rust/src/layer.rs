@@ -19,9 +19,13 @@ type RequestUrl = Arc<dyn Fn(&http::request::Parts) -> String + Send + Sync>;
 /// The tower layer: renders a page's `ssr` islands through Mariner's page endpoint.
 ///
 /// A `200` HTML response (see [`is_page`]) whose body is whole (its size known: `Html<String>`, a template's
-/// `String`) is sent to the endpoint and the answer goes to the browser; a streamed body (`Body::from_stream`, SSE),
-/// a file (`Accept-Ranges`), `HEAD` or a page past [`MAX_HELD`] passes as it is. In proxy mode it only adds
-/// `Mariner-Base`. `Router::new().route(…).layer(MarinerLayer::from_env())`.
+/// `String`) is piped through the endpoint ([`Pages::pipe`]) and the answer goes to the browser as it arrives, part by
+/// part (a buffered answer with its `Content-Length`, a streamed one chunked); a streamed body (`Body::from_stream`,
+/// SSE), a file (`Accept-Ranges`), `HEAD` or a page past [`MAX_HELD`] passes as it is. An answer that breaks off
+/// after its first part ends the body with an error: the server aborts the response. With the JSON form
+/// (`Config::form`) the page is posted in a JSON object and the answer's page goes out whole, with its
+/// `Content-Length` (buffered only). In proxy mode it only adds `Mariner-Base`.
+/// `Router::new().route(…).layer(MarinerLayer::from_env())`.
 #[derive(Clone)]
 pub struct MarinerLayer {
     pages: Arc<Pages>,
@@ -126,7 +130,7 @@ where
                 // The app's body failed: so does the response
                 Err(error) => return Ok(Response::from_parts(parts, MarinerBody::failed(error.into()))),
             };
-            let page = pages.render(page, &mut parts.headers, &url, &request_headers).await;
+            let page = pages.pipe(page, &mut parts.headers, &url, &request_headers).await;
             Ok(Response::from_parts(parts, MarinerBody::rendered(page)))
         })
     }

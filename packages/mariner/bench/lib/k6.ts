@@ -88,12 +88,13 @@ export const ramp = (from: number, to: number, ms: number): K6Scenario => {
 export type ViewStats = {
   views: number
   p50: number
+  p95: number
   p99: number
   max: number
   failed: number
   slow: number
   /** The first part's first byte, for a view with `ttfb` */
-  ttfb?: { p50: number; p99: number }
+  ttfb?: { p50: number; p95: number; p99: number }
   /** Views k6 could not start in time (no VU free): a client that fell behind, or a server far past its knee */
   dropped: number
 }
@@ -133,11 +134,14 @@ export const readSummary = (summary: Summary, plan: K6Plan): Omit<K6Result, 'sto
     scenarios[name] = {
       views: failed.all,
       p50: ms.med ?? 0,
+      p95: ms['p(95)'] ?? 0,
       p99: ms['p(99)'] ?? 0,
       max: ms.max ?? 0,
       failed: failed.yes,
       slow: slow.yes,
-      ...(plan.views[plan.viewOf[name]!]?.ttfb && { ttfb: { p50: ttfb.med ?? 0, p99: ttfb['p(99)'] ?? 0 } }),
+      ...(plan.views[plan.viewOf[name]!]?.ttfb && {
+        ttfb: { p50: ttfb.med ?? 0, p95: ttfb['p(95)'] ?? 0, p99: ttfb['p(99)'] ?? 0 },
+      }),
       dropped: values(summary, `dropped_iterations{scenario:${name}}`).count ?? 0,
     }
   }

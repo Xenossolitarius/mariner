@@ -19,8 +19,9 @@ class MarinerASGIMiddleware:
     """Renders a page's ``ssr`` islands through Mariner's page endpoint.
 
     It holds a ``200`` HTML response whose body comes in one message (a streamed response, one whose first body
-    message says ``more_body``, or a file sent with ``http.response.pathsend``, passes through), sends the page
-    to the endpoint and the answer to the browser; in proxy mode it only adds ``Mariner-Base``.
+    message says ``more_body``, or a file sent with ``http.response.pathsend``, passes through), pipes the page
+    through the endpoint and sends the answer to the browser as it arrives (the JSON form: whole, in one message); in
+    proxy mode it only adds ``Mariner-Base``.
 
     ``app = MarinerASGIMiddleware(app)``, or with FastAPI and Starlette ``app.add_middleware(MarinerASGIMiddleware)``.
     """
@@ -72,15 +73,19 @@ class MarinerASGIMiddleware:
                     await send(start)
                     await send(message)
                     return
-                headers = _decoded(start.get("headers", []))
-                body, headers = await self.pages.render_async(
+                page = await self.pages.pipe_async(
                     bytes(message.get("body", b"")),
-                    headers,
+                    _decoded(start.get("headers", [])),
                     url=_request_url(scope, request_headers),
                     request_headers=request_headers,
                 )
-                await send({**start, "headers": _encoded(headers)})
-                await send({**message, "body": body, "more_body": False})
+                try:
+                    await send({**start, "headers": _encoded(page.headers)})
+                    # Each part as it arrives; an answer that breaks off raises: the server aborts the response
+                    async for part, last in page.parts_async():
+                        await send({"type": "http.response.body", "body": part, "more_body": not last})
+                finally:
+                    page.close()
                 return
             if held is not None:
                 # A file (`http.response.pathsend`) or another extension's message: no page to render

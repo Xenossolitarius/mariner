@@ -88,6 +88,7 @@ defmodule Mariner.PagesTest do
 
     assert echo["base"] == "/shop"
     assert echo["authorization"] == "Bearer " <> Fixture.secret()
+    assert echo["stream"] == "buffered"
     assert html =~ ~s(id="fixture-echo" nonce="r4nd0m")
     # A returning visitor: no cookie drawn, the page's private kept
     assert Pages.header(headers, "cache-control") == "no-cache, private"
@@ -98,9 +99,11 @@ defmodule Mariner.PagesTest do
     {{html, _}, _} =
       render(config(forward_headers: ~w(Cookie X-Private), forward_cookies: ~w(mariner_release mariner_seed)))
 
+    # The User-Agent not forwarded: an empty one, never Mint's
     assert Fixture.echo_of(html)["request"]["headers"] == %{
              "cookie" => "mariner_release=cart@v2",
-             "x-private" => "not forwarded"
+             "x-private" => "not forwarded",
+             "user-agent" => ""
            }
 
     # Cookie headers in several fields (HTTP/2) are one
@@ -202,8 +205,9 @@ defmodule Mariner.PagesTest do
         {"not /render", :other, "", "MARINER_RENDER_URL does not end with /render"},
         {"a closed port", :closed, "", "the page endpoint did not answer ("},
         {"a 500", :fixture, "<!-- fixture:status=500 -->", "the page endpoint answered 500: fixture: status 500"},
-        {"bad JSON", :fixture, "<!-- fixture:bad-json -->", "the answer is not JSON"},
-        {"no html", :fixture, "<!-- fixture:bad-answer -->", "the answer has no html"},
+        {"a streamed 500", :streamed, "<!-- fixture:status=500 -->",
+         "the page endpoint answered 500: fixture: status 500"},
+        {"not a page", :not_a_page, "", "the answer is not a page (Content-Type: application/json)"},
         {"a wrong secret", :wrong_secret, "", "the page endpoint answered 401"},
         {"a bad base", :bad_base, "", "MARINER_BASE is not a path starting with /: //elsewhere"},
         {"a charset it cannot read", :charset, "", "the page's charset shift_jis is not one Mariner reads"}
@@ -215,6 +219,8 @@ defmodule Mariner.PagesTest do
           :other -> config(url: "http://127.0.0.1:1/_mariner/other")
           :closed -> config(url: "http://127.0.0.1:#{closed_port()}/_mariner/render")
           :fixture -> config()
+          :streamed -> config(stream: :in_order)
+          :not_a_page -> config(url: Fixture.not_a_page())
           :charset -> config()
           :wrong_secret -> config(secret: "wrong")
           :bad_base -> config(base: "//elsewhere")
@@ -252,6 +258,23 @@ defmodule Mariner.PagesTest do
     assert System.monotonic_time(:millisecond) - started < 1200
     assert html =~ ~s(<mariner-island name="cart")
     assert hd(warnings) =~ "the page endpoint did not answer within 0.3 s"
+    # The call ended: nothing of it left in the caller's mailbox
+    assert Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+  end
+
+  test "a call is never sent again" do
+    # The second call on the kept connection gets no answer (the connection closed): a failure, not a call sent again
+    url = Fixture.answering_once(self())
+    {{first, _}, warnings} = render(config(url: url))
+    assert first =~ "answered"
+    assert warnings == []
+    assert_received {:page_call, 1, 1}
+    {{second, _}, [warning]} = render(config(url: url))
+    assert second =~ ~s(<mariner-island name="cart")
+    assert warning =~ "the page endpoint did not answer (:closed)"
+    # On the connection the first call kept
+    assert_received {:page_call, 2, 1}
+    refute_receive {:page_call, 3, _}, 300
   end
 
   test "a page in another charset" do
@@ -265,7 +288,27 @@ defmodule Mariner.PagesTest do
     {{body, headers}, _} = render(config(), page, [{"content-type", "text/html; charset=iso-8859-1"}])
     assert body =~ "<p>Caf" <> <<0xE9>> <> "</p>"
     assert body =~ ~s(<fixture-render app="cart">)
-    refute Pages.header(headers, "content-length")
+    assert Pages.header(headers, "content-length") == Integer.to_string(byte_size(body))
+    # Piped, no length: the answer's is in UTF-8
+    piped = Pages.pipe(config(), page, [{"content-type", "text/html; charset=iso-8859-1"}], @url, @request)
+    refute Pages.header(piped.headers, "content-length")
+    assert {:ok, ^body} = Mariner.PipedPage.read_all(piped)
+  end
+
+  test "the answer goes back to the page's charset part by part" do
+    # A character Latin-1 lacks as a reference; one split between two parts of the answer whole
+    answer = "é 漢 ü"
+
+    {written, _} =
+      [binary_part(answer, 0, 1), binary_part(answer, 1, 4), binary_part(answer, 5, byte_size(answer) - 5)]
+      |> Enum.map_reduce({0xFF, ""}, fn part, recoder -> Pages.recode(recoder, part, false) end)
+
+    assert IO.iodata_to_binary(written) == <<0xE9>> <> " &#28450; " <> <<0xFC>>
+    # An answer ending inside a character; a byte that is no UTF-8
+    {part, recoder} = Pages.recode({0xFF, ""}, "a" <> <<0xE6, 0xBC>>, false)
+    assert part == "a"
+    assert Pages.recode(recoder, "", true) == {"&#65533;", {0xFF, ""}}
+    assert Pages.recode({0x7F, ""}, "a" <> <<0xFF>> <> "é", false) == {"a&#65533;&#233;", {0x7F, ""}}
   end
 
   test "the page URL and the environment" do
@@ -293,5 +336,91 @@ defmodule Mariner.PagesTest do
     assert Config.seconds("soon") == 1.5
     assert Config.seconds("-1") == 1.5
     refute Config.from_env(%{"MARINER_PROXY" => "0"}).proxy
+    # MARINER_STREAM, as the Laravel package reads it
+    assert config.stream == :buffered
+
+    for {value, mode} <- [
+          {"", :buffered},
+          {"false", :buffered},
+          {"buffered", :buffered},
+          {"0", :buffered},
+          {"soon", :buffered},
+          {"In-Order", :in_order},
+          {" in-order ", :in_order},
+          {"any-order", :any_order},
+          {"stream", :any_order},
+          {"true", :any_order},
+          {"1", :any_order},
+          {"on", :any_order}
+        ] do
+      assert Config.from_env(%{"MARINER_STREAM" => value}).stream == mode
+    end
+
+    assert Config.merge(%Config{}, stream: :in_order).stream == :in_order
+    assert Config.merge(%Config{}, stream: "any-order").stream == :any_order
+    assert Config.merge(%Config{}, stream: true).stream == :any_order
+  end
+
+  test "the timeout is for the first byte only" do
+    # The page up to its first island at once, the rest 800 ms later: past the timeout, still the answer
+    page = String.replace(Fixture.page(), "</body>", "<!-- fixture:pause=800 --></body>")
+    started = System.monotonic_time(:millisecond)
+    {{html, _}, warnings} = render(config(timeout: 0.3), page)
+    assert System.monotonic_time(:millisecond) - started >= 800
+    assert html =~ ~s(<fixture-render app="cart">)
+    assert warnings == []
+  end
+
+  for mode <- [:in_order, :any_order] do
+    test "a streamed page, #{mode}" do
+      page = String.replace(Fixture.page(), "</body>", "<!-- fixture:pause=600 --></body>")
+      started = System.monotonic_time(:millisecond)
+
+      {{first, rest, piped}, warnings} =
+        Fixture.warnings(fn ->
+          piped = Pages.pipe(config(stream: unquote(mode)), page, response_headers(page), @url, @request)
+          {:ok, first, piped} = Mariner.PipedPage.read(piped)
+          # The page's first part before the fake's pause ended, the rest after it
+          assert System.monotonic_time(:millisecond) - started < 450
+          {:ok, rest} = Mariner.PipedPage.read_all(piped)
+          assert System.monotonic_time(:millisecond) - started >= 600
+          {first, rest, piped}
+        end)
+
+      html = first <> rest
+      assert html =~ ~s(<fixture-render app="cart">{&quot;count&quot;:2}</fixture-render>)
+      assert Mariner.PipedPage.streamed?(piped)
+      assert Fixture.echo_of(html)["stream"] == unquote(mode |> to_string() |> String.replace("_", "-"))
+      assert Pages.header(piped.headers, "cache-control") == "no-store, private"
+      assert Pages.header(piped.headers, "x-accel-buffering") == "no"
+
+      assert values(piped.headers, "set-cookie") ==
+               ["session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"]
+
+      refute Pages.header(piped.headers, "content-length")
+      assert warnings == []
+      assert Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+    end
+  end
+
+  test "a buffered answer has its length" do
+    piped = Pages.pipe(config(), Fixture.page(), response_headers(Fixture.page()), @url, @request)
+    refute Mariner.PipedPage.streamed?(piped)
+    {:ok, html} = Mariner.PipedPage.read_all(piped)
+    assert Pages.header(piped.headers, "content-length") == Integer.to_string(byte_size(html))
+  end
+
+  for mode <- [:buffered, :in_order] do
+    test "an answer that breaks off, #{mode}" do
+      page = String.replace(Fixture.page(), "</body>", "<!-- fixture:cut --></body>")
+      {{html, headers}, warnings} = render(config(stream: unquote(mode)), page)
+      # The page as far as it came: up to its first island
+      assert String.starts_with?(html, "<!doctype html>")
+      refute html =~ "<mariner-island"
+      assert Pages.header(headers, "content-length") == Integer.to_string(byte_size(html))
+      assert [warning] = warnings
+      assert String.starts_with?(warning, "Mariner: the page endpoint's answer broke off, the page is cut short: ")
+      assert Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+    end
   end
 end

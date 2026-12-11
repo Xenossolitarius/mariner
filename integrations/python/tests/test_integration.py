@@ -1,23 +1,45 @@
 """Against a real page endpoint (`sail dev`, `sail serve --render`): skipped unless MARINER_RENDER_URL is set.
 
-MARINER_TEST_APP names an `ssr` app it serves (default `tides`, the playground's)."""
+MARINER_TEST_APP names an `ssr` app it serves (default `tides`, the playground's); the timeout is 5 s unless
+MARINER_RENDER_TIMEOUT is set (`sail dev`'s first render compiles the app). Both forms: the pipe in its three modes,
+the JSON form (buffered only)."""
 
+import logging
 import os
 
 import pytest
 
-from mariner_fe import MarinerConfig, PageClient, island_html
+from mariner_fe import MarinerConfig, MarinerPages, island_html
 
 pytestmark = pytest.mark.skipif(not os.environ.get("MARINER_RENDER_URL"), reason="MARINER_RENDER_URL is not set")
 
 
-def test_the_page_endpoint_renders_an_island():
+@pytest.mark.parametrize(
+    "form, mode", [("pipe", "buffered"), ("pipe", "in-order"), ("pipe", "any-order"), ("json", "buffered")]
+)
+def test_the_page_endpoint_renders_an_island(form, mode, caplog):
     app = os.environ.get("MARINER_TEST_APP", "tides")
-    page = "<!doctype html><html><head><title>t</title></head><body>" + island_html(app, {}, id="it-1") + "</body></html>"
-    answer = PageClient(MarinerConfig.from_env()).post(
-        {"html": page, "request": {"url": "http://localhost/", "headers": {}}}
+    overrides: dict = {"form": form, "stream": mode}
+    if not os.environ.get("MARINER_RENDER_TIMEOUT"):
+        overrides["timeout"] = 5.0
+    page = (
+        "<!doctype html><html><head><title>t</title></head><body>"
+        + island_html(app, {}, id="it-1", fallback="<p>fallback</p>")
+        + "</body></html>"
     )
-    assert answer.islands and answer.islands[0]["app"] == app
-    assert answer.rendered
-    assert "error" not in answer.islands[0], answer.islands[0].get("error")
-    assert f'name="{app}"' in answer.html
+    headers = [("Content-Type", "text/html; charset=utf-8")]
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        body, out = MarinerPages(MarinerConfig.from_env(**overrides)).render(
+            page.encode(), headers, url="http://localhost/", request_headers={}
+        )
+    html = body.decode()
+    assert [record.getMessage() for record in caplog.records] == []
+    assert f'name="{app}"' in html and 'id="it-1"' in html and html.endswith("</body></html>")
+    cache_control = dict((name.lower(), value) for name, value in out).get("cache-control")
+    if mode == "buffered":
+        assert "<mariner-island ssr " in html and "<p>fallback</p>" not in html
+    elif mode == "in-order":
+        assert "<mariner-swap hidden></mariner-swap>" in html and cache_control == "no-store, private"
+    else:
+        assert "<mariner-island stream " in html and f'<template data-mariner-result="{app}">' in html
+        assert cache_control == "no-store, private"

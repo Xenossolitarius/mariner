@@ -81,13 +81,14 @@ const FAMILIES: Record<string, string> = {
   nitro: 'The Nitro module',
   dev: '`sail dev`',
   laravel: 'Laravel',
+  backend: 'A backend in front of the page endpoint',
   ratios: 'Ratios',
 }
 const familyOf = (id: string) => id.split('.')[0]!
 const familyTitle = (family: string) => FAMILIES[family] ?? `\`${family}\``
 
 /** The parties' order in a load scenario's columns (lib/load-scenario.ts's `parties`), the others after them */
-const PARTIES = ['mariner', 'nitro', 'site', 'php', 'nginx']
+const PARTIES = ['mariner', 'nitro', 'site', 'php', 'nginx', 'go', 'python']
 
 /** A load scenario's metrics a row shows, by the part of the id after the scenario's */
 type LoadColumn = { name: string; suffix: string; digits: number; scale?: number }
@@ -98,9 +99,12 @@ const loadColumns = (parties: string[]): LoadColumn[] => [
   { name: 'CPU total', suffix: 'cpu.total', digits: 3 },
   ...parties.map((party) => ({ name: `M instr ${party}`, suffix: `instructions.${party}`, digits: 2 })),
   { name: 'RSS MB', suffix: 'rss', digits: 0 },
+  { name: 'peak MB', suffix: 'peak', digits: 1 },
   { name: 'p50 ms', suffix: 'fixed.p50', digits: 3 },
+  { name: 'p95 ms', suffix: 'fixed.p95', digits: 3 },
   { name: 'p99 ms', suffix: 'fixed.p99', digits: 3 },
   { name: 'first byte p50', suffix: 'fixed.ttfb.p50', digits: 3 },
+  { name: 'first byte p95', suffix: 'fixed.ttfb.p95', digits: 3 },
   { name: 'first byte p99', suffix: 'fixed.ttfb.p99', digits: 3 },
   { name: 'conn/view', suffix: 'connections', digits: 3 },
   { name: 'view KB', suffix: 'bytes', digits: 1, scale: 1 / 1024 },

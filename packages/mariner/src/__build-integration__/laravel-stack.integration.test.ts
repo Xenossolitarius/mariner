@@ -21,12 +21,18 @@ import { start, type Server } from '../../bench/lib/processes'
 // compresses too), each answering a page of three islands in any order and in order, with and without
 // `Accept-Encoding: gzip`. The render service is the package's stand-in endpoint
 // (integrations/laravel/tests/fixtures/stream-endpoint.mjs), whose apps finish 200, 400 and 600 ms after the call: the
-// test reads when each part reaches the client. Skipped without PHP-FPM, nginx or the package's vendor dir (Octane's
-// part without FrankenPHP or Octane: `octaneMissing`), and while a bench run holds the stack's dir and ports; with
-// LARAVEL_STACK_REQUIRED=1 (the Laravel workflow) a missing part fails instead
+// test reads when each part reaches the client. The same page through the page endpoint's pipe (`mariner.form` `pipe`,
+// set by its routes) goes to the shared fake page endpoint (integrations/fixtures/page-endpoint.mjs), which answers a
+// streamed page in two parts 400 ms apart (`fixture:pause`): buffered, in order and in any order, the seed for a new
+// visitor. Skipped without PHP-FPM, nginx or the package's vendor dir (Octane's part without FrankenPHP or Octane:
+// `octaneMissing`), and while a bench run holds the stack's dir and ports; with LARAVEL_STACK_REQUIRED=1 (the Laravel
+// workflow) a missing part fails instead
 
 const REPO = path.resolve(import.meta.dirname, '../../../..')
 const ENDPOINT = path.join(REPO, 'integrations/laravel/tests/fixtures/stream-endpoint.mjs')
+const PAGE_ENDPOINT = path.join(REPO, 'integrations/fixtures/page-endpoint.mjs')
+/** The fake page endpoint's port, in the stack's range (4990–4999) */
+const PIPE_PORT = 4994
 
 /** The page: fast (200 ms), slow (600 ms) and mid (400 ms), in that order, between text */
 const ROUTES = `
@@ -36,6 +42,18 @@ $timed = static fn () => '<!DOCTYPE html><html><head><title>timed</title></head>
     . \\Mariner\\Laravel\\Facades\\Mariner::tag('mid', ['delay' => 400]) . "\\n</body></html>";
 Route::get('/timed/any-order', $timed)->middleware('mariner:stream');
 Route::get('/timed/in-order', $timed)->middleware('mariner:in-order');
+$piped = static function () use ($timed) {
+    config([
+        'mariner.form' => 'pipe',
+        'mariner.url' => 'http://127.0.0.1:${PIPE_PORT}/mfe/_mariner/render',
+        'mariner.secret' => null,
+    ]);
+
+    return str_replace('<h1>Top</h1>', '<!-- fixture:pause=400 --><h1>Top</h1>', $timed());
+};
+Route::get('/pipe/buffered', $piped)->middleware('mariner:buffered');
+Route::get('/pipe/any-order', $piped)->middleware('mariner:stream');
+Route::get('/pipe/in-order', $piped)->middleware('mariner:in-order');
 `
 
 const missing = benchLockHeld() ? 'a bench run holds the PHP stack' : phpStackMissing({ build: false })
@@ -80,6 +98,7 @@ const timedPage = (port: number, pathname: string, gzip: boolean) =>
 
 let release: (() => void) | undefined
 let endpoint: Server | undefined
+let pageEndpoint: Server | undefined
 let stack: PhpStack | undefined
 let octane: OctaneStack | undefined
 
@@ -88,6 +107,15 @@ beforeAll(async () => {
   release = await acquireBenchLock(() => {})
   preparePhpStack({ routes: ROUTES, octane: !octaneSkip })
   endpoint = start('stream endpoint', process.execPath, [ENDPOINT, String(PHP_PORTS.mariner)])
+  // Its stdin a pipe: it exits when its stdin ends
+  pageEndpoint = start(
+    'page endpoint',
+    process.execPath,
+    [PAGE_ENDPOINT, '--port', String(PIPE_PORT), '--root-base', 'mfe'],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  )
   stack = await startPhpStack({ children: 2, gzip: true })
   if (!octaneSkip) octane = await startOctaneStack({ workers: 2 })
 }, 120_000)
@@ -96,6 +124,7 @@ afterAll(async () => {
   await octane?.stop()
   await stack?.stop()
   await endpoint?.stop()
+  await pageEndpoint?.stop()
   release?.()
 }, 30_000)
 
@@ -134,6 +163,17 @@ describe.each(servers)('$name', ({ port, skip, log }) => {
     )
     // Laravel's own session and XSRF cookies (the web group) aside
     expect([returning['set-cookie'] ?? []].flat().filter((cookie) => cookie.startsWith('mariner_seed='))).toEqual([])
+    // Through the pipe: the endpoint's seed for a new visitor (the cookie as it set it), none for a returning one
+    expect(seedOf(await timedPage(port, '/pipe/any-order', false))).toBe('fixture-seed')
+    const piped = await new Promise<http.IncomingHttpHeaders>((resolve, reject) =>
+      http
+        .get(
+          { host: '127.0.0.1', port, path: '/pipe/any-order', headers: { cookie: `mariner_seed=${first}` } },
+          (res) => res.resume().on('end', () => resolve(res.headers)),
+        )
+        .on('error', reject),
+    )
+    expect([piped['set-cookie'] ?? []].flat().filter((cookie) => cookie.startsWith('mariner_seed='))).toEqual([])
   })
 
   describe.skipIf(!!skip).each([
@@ -160,6 +200,28 @@ describe.each(servers)('$name', ({ port, skip, log }) => {
       expect(mid - fast).toBeGreaterThanOrEqual(150)
       expect(slow - mid).toBeGreaterThanOrEqual(150)
       expect(timed.text.indexOf('data-mariner-result="slow"')).toBeLessThan(timed.text.indexOf('</body>'))
+    })
+
+    it('through the pipe, buffered: the page whole, the answer’s headers', async () => {
+      await timedPage(port, '/pipe/buffered', gzip)
+      const timed = await timedPage(port, '/pipe/buffered', gzip)
+      expect(timed.status, log()?.slice(-3000)).toBe(200)
+      expect(timed.text).toContain('<fixture-render app="slow">')
+      expect(timed.text).toContain('"stream":"buffered"')
+      // A new visitor: the endpoint drew a seed, no-store
+      expect(timed.headers['cache-control']).toContain('no-store')
+      expect(seedOf(timed)).toBe('fixture-seed')
+      expect(timed.text.endsWith('</body></html>')).toBe(true)
+    })
+
+    it.each(['any-order', 'in-order'])('through the pipe, %s: each part as the endpoint sends it', async (mode) => {
+      const timed = await page(`/pipe/${mode}`)
+      expect(timed.text).toContain(`"stream":"${mode}"`)
+      expect(seedOf(timed)).toBe('fixture-seed')
+      const top = timed.at('<h1>Top</h1>')
+      const rest = timed.at('<fixture-render app="fast">')
+      expect(timed.at('<fixture-render app="mid">')).toBe(rest)
+      expect(rest - top, 'the first part went out before the rest came').toBeGreaterThanOrEqual(300)
     })
 
     it('in order: each island in its place as it finishes, mid right behind slow', async () => {

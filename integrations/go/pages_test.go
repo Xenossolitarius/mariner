@@ -1,10 +1,13 @@
 package mariner
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
@@ -222,8 +225,10 @@ func TestAFailureLeavesTheIslandsToTheBrowser(t *testing.T) {
 			return Config{URL: "http://127.0.0.1:" + closedPort(t) + "/_mariner/render"}
 		}},
 		{"a 500", "<!-- fixture:status=500 -->", "the page endpoint answered 500: fixture: status 500", func() Config { return Config{} }},
-		{"bad JSON", "<!-- fixture:bad-json -->", "the answer is not JSON", func() Config { return Config{} }},
-		{"no html", "<!-- fixture:bad-answer -->", "the answer has no html", func() Config { return Config{} }},
+		{"a streamed 500", "<!-- fixture:status=500 -->", "the page endpoint answered 500", func() Config { return Config{Stream: StreamInOrder} }},
+		{"not a page", "", "the answer is not a page (Content-Type: application/json)", func() Config {
+			return Config{URL: notAPage(t) + "/_mariner/render"}
+		}},
 		{"a wrong secret", "", "the page endpoint answered 401", func() Config { return Config{Secret: "wrong"} }},
 		{"a bad base", "", "MARINER_BASE is not a path starting with /: //elsewhere", func() Config { return Config{Base: "//elsewhere"} }},
 		{"a charset it cannot read", "", "the page's charset shift_jis is not one Mariner reads", func() Config { return Config{} }},
@@ -277,8 +282,20 @@ func TestAPageInAnotherCharset(t *testing.T) {
 	}
 	contains(t, string(body), `<fixture-render app="cart">`)
 	equal(t, header.Get("Content-Length"), strconv.Itoa(len(body)))
-	// A character Latin-1 lacks, from the answer, as a reference
-	equal(t, string(encoded("é 漢", "iso-8859-1")), "\xe9 &#28450;")
+	// A character Latin-1 lacks, from the answer, as a reference; one split between two parts of the answer whole
+	var written bytes.Buffer
+	writer := &charsetWriter{w: &written, limit: 0xff}
+	answer := []byte("é 漢 ü")
+	for _, part := range [][]byte{answer[:1], answer[1:5], answer[5:]} {
+		if _, err := writer.Write(part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	equal(t, written.String(), "\xe9 &#28450; \xfc")
+	// An answer ending inside a character
+	_, _ = writer.Write([]byte("a\xe6\xbc"))
+	_ = writer.finish()
+	equal(t, written.String(), "\xe9 &#28450; \xfca&#65533;")
 }
 
 func TestThePageURLAndTheEnvironment(t *testing.T) {
@@ -299,4 +316,71 @@ func TestThePageURLAndTheEnvironment(t *testing.T) {
 	equal(t, Seconds("-1"), DefaultTimeout)
 	t.Setenv("MARINER_PROXY", "0")
 	equal(t, ConfigFromEnv().Proxy, false)
+	// MARINER_STREAM, as the Laravel package reads it
+	equal(t, config.Stream, StreamBuffered)
+	for value, mode := range map[string]string{
+		"": StreamBuffered, "false": StreamBuffered, "buffered": StreamBuffered, "0": StreamBuffered, "soon": StreamBuffered,
+		"In-Order": StreamInOrder, " in-order ": StreamInOrder,
+		"any-order": StreamAnyOrder, "stream": StreamAnyOrder, "true": StreamAnyOrder, "1": StreamAnyOrder, "on": StreamAnyOrder,
+	} {
+		t.Setenv("MARINER_STREAM", value)
+		equal(t, ConfigFromEnv().Stream, mode)
+	}
+}
+
+// notAPage is an endpoint answering every call 200 with JSON
+func notAPage(t *testing.T) string {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"html":""}`)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestTheTimeoutIsForTheFirstByte(t *testing.T) {
+	// The page up to its first island at once, the rest 800 ms later: past the timeout, still the answer
+	pages, kept := pagesFor(t, Config{Timeout: 300 * time.Millisecond})
+	page := strings.Replace(fixturePage, "</body>", "<!-- fixture:pause=800 --></body>", 1)
+	started := time.Now()
+	html := render(pages, page, responseHeader(page), visitor())
+	if elapsed := time.Since(started); elapsed < 800*time.Millisecond {
+		t.Fatalf("the call took %s", elapsed)
+	}
+	contains(t, html, `<fixture-render app="cart">`)
+	equal(t, kept.all(), []string(nil))
+}
+
+func TestAStreamedPage(t *testing.T) {
+	for _, mode := range []string{StreamInOrder, StreamAnyOrder} {
+		t.Run(mode, func(t *testing.T) {
+			pages, kept := pagesFor(t, Config{Stream: mode})
+			header := responseHeader(fixturePage)
+			html := render(pages, fixturePage, header, visitor())
+			contains(t, html, `<fixture-render app="cart">{&quot;count&quot;:2}</fixture-render>`)
+			equal(t, echoOf(t, html)["stream"], mode)
+			equal(t, header.Get("Cache-Control"), "no-store, private")
+			equal(t, header.Get("X-Accel-Buffering"), "no")
+			equal(t, header.Values("Set-Cookie"), []string{"session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"})
+			equal(t, header.Get("Content-Length"), strconv.Itoa(len(html)))
+			equal(t, kept.all(), []string(nil))
+		})
+	}
+}
+
+func TestAnAnswerThatBreaksOff(t *testing.T) {
+	for _, mode := range []string{StreamBuffered, StreamInOrder} {
+		t.Run(mode, func(t *testing.T) {
+			pages, kept := pagesFor(t, Config{Stream: mode})
+			page := strings.Replace(fixturePage, "</body>", "<!-- fixture:cut --></body>", 1)
+			html := render(pages, page, responseHeader(page), visitor())
+			// The page as far as it came: up to its first island
+			if !strings.HasPrefix(html, "<!doctype html>") || strings.Contains(html, "<mariner-island") {
+				t.Fatal(html)
+			}
+			lines := kept.all()
+			equal(t, len(lines), 1)
+			contains(t, lines[0], "Mariner: the page endpoint's answer broke off, the page is cut short: ")
+		})
+	}
 }

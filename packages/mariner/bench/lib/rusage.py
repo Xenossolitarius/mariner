@@ -2,7 +2,9 @@
 # own processes: what `/usr/bin/time -l` prints): per pid, the CPU time (user + system), the part of it on the
 # performance cores, the instructions retired and the cycles. Instructions do not depend on which core ran the code nor
 # on its clock, so the work a view costs reads the same from window to window, where CPU time moves with the core
-# (lib/cpu.ts `processTreesUsage`, bench:ab). Prints one JSON object: pid -> counts; a pid it cannot read is left out.
+# (lib/cpu.ts `processTreesUsage`, bench:ab). And the most memory the process has held in its life (its peak physical
+# footprint, what Activity Monitor calls Memory): a fresh server's peak under a window's load. Prints one JSON object:
+# pid -> counts; a pid it cannot read is left out.
 #
 #   python3 rusage.py <pid>...
 import ctypes
@@ -51,5 +53,6 @@ for pid in map(int, sys.argv[1:]):
         'pCpuNs': ns(info.user_ptime + info.system_ptime),
         'instructions': info.instructions,
         'cycles': info.cycles,
+        'peakBytes': info.lifetime_max_phys_footprint,
     }
 print(json.dumps(out))

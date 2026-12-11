@@ -28,6 +28,24 @@
 // `{ error }`), `<!-- fixture:delay=2000 -->` (the answer that many ms late),
 // `<!-- fixture:bad-json -->` (a 200 that is not JSON), `<!-- fixture:bad-answer -->` (a 200
 // JSON without `html`).
+//
+// The pipe (`Content-Type: text/html`): the page's bytes as the body, the call's metadata as
+// headers, as Mariner takes them: `Mariner-Url` (an absolute http(s) URL, else 400), the
+// visitor's headers as they came (the call's own left out: `host`, `content-type`,
+// `content-length`, `authorization`, `accept`, `accept-encoding`, `connection` and the other connection
+// headers, `expect`, every `mariner-*` but `mariner-release`), `Mariner-Page-Cache-Control`,
+// `-Content-Security-Policy`, `-Vary` (the page's headers), `Mariner-Base`, `Mariner-Stream`
+// (`buffered`/`false`, `in-order`, `any-order`/`true`; else 400); a charset other than UTF-8 is a
+// 400. The same pretend render; the echo adds `stream` (the mode). The answer is the page itself,
+// `text/html; charset=utf-8`, its metadata as headers: buffered, `Cache-Control` and `Vary` (the
+// page's with `Cookie`) when an island renders here, `Set-Cookie` when it drew a seed, the
+// islands' errors as `Mariner-Island-Errors` (JSON, `[{ app, id?, error }]`), a `Content-Length`;
+// streamed (`in-order`, `any-order`), `Cache-Control: no-store, private`, `X-Accel-Buffering: no`,
+// `Set-Cookie` for a visitor without a seed, chunked, the page in two parts (before its first
+// island, then the rest). The status and delay markers work as above (the delay before the
+// headers: the first byte late); two more: `<!-- fixture:pause=500 -->` (that many ms between the
+// two parts: a first byte in time, the rest later) and `<!-- fixture:cut -->` (the connection
+// closed after the first part: Mariner gone mid-page).
 import { createServer } from 'node:http'
 
 const PAGE_MAX_BODY = 8 * 1024 * 1024
@@ -212,6 +230,7 @@ function render(input) {
     authorization: input.authorization,
     cargo: cargoScripts(html),
     islands: echoed,
+    ...(input.stream !== undefined && { stream: input.stream }),
   }
   const head =
     apps
@@ -268,6 +287,106 @@ function checkInput(input) {
   return undefined
 }
 
+// The call's own headers: never the visitor's
+const CALL_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'authorization',
+  'connection',
+  'content-length',
+  'content-type',
+  'expect',
+  'host',
+  'keep-alive',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+])
+const PIPE_MODES = {
+  buffered: 'buffered',
+  false: 'buffered',
+  'in-order': 'in-order',
+  'any-order': 'any-order',
+  true: 'any-order',
+}
+
+const islandErrors = (islands) => {
+  const failed = islands.filter((island) => island.error !== undefined)
+  if (!failed.length) return undefined
+  return JSON.stringify(failed).replace(
+    /[\u007f-\uffff]/g,
+    (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
+// A piped page: { status, headers, parts, cut? } (the body in parts: before the first island, the rest)
+async function pipe(request, type, text) {
+  const charset = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(type)?.[1]?.toLowerCase()
+  if (charset !== undefined && charset !== 'utf-8' && charset !== 'utf8')
+    return problem(400, `Content-Type: the page in UTF-8, not ${charset}`)
+  const url = (request.headers['mariner-url'] ?? '').trim()
+  if (!/^https?:\/\/[^/]/i.test(url) || !URL.canParse(url))
+    return problem(400, 'Mariner-Url: the visitor’s URL, an absolute http(s) URL')
+  const stream = request.headers['mariner-stream']?.trim().toLowerCase()
+  const mode = stream ? PIPE_MODES[stream] : 'buffered'
+  if (!mode) return problem(400, `Mariner-Stream: buffered, in-order or any-order (${stream} given)`)
+  const base = request.headers['mariner-base']?.trim()
+  if (base !== undefined && base !== '' && (!base.startsWith('/') || /[?#]/.test(base)))
+    return problem(400, 'Mariner-Base: the page base, a path starting with / (or empty)')
+  const visitor = {}
+  const pageHeaders = {}
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (name.startsWith('mariner-page-')) {
+      const header = name.slice('mariner-page-'.length)
+      if (['cache-control', 'content-security-policy', 'vary'].includes(header)) pageHeaders[header] = value
+    } else if (!CALL_HEADERS.has(name) && (!name.startsWith('mariner-') || name === 'mariner-release')) {
+      visitor[name] = value
+    }
+  }
+
+  const delay = /<!--\s*fixture:delay=(\d+)\s*-->/.exec(text)
+  if (delay) await new Promise((resolve) => setTimeout(resolve, Number(delay[1])))
+  const status = /<!--\s*fixture:status=(\d+)\s*-->/.exec(text)
+  if (status) return problem(Number(status[1]), `fixture: status ${status[1]}`)
+
+  const input = {
+    html: text,
+    request: { url, headers: visitor },
+    ...(Object.keys(pageHeaders).length && { headers: pageHeaders }),
+    ...(base !== undefined && { base }),
+  }
+  const result = render({ ...input, authorization: request.headers.authorization ?? null, stream: mode })
+  const cookie = visitor.cookie ?? ''
+  const fresh = !/(?:^|;\s*)mariner_seed=/.test(cookie)
+  const seedCookie = 'mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly'
+  const first = result.html.toLowerCase().indexOf('<mariner-island')
+  const split = first === -1 ? result.html.length : first
+  const parts = [result.html.slice(0, split), result.html.slice(split)]
+  const pause = Number(/<!--\s*fixture:pause=(\d+)\s*-->/.exec(text)?.[1] ?? 0)
+  const cut = /<!--\s*fixture:cut\s*-->/.test(text)
+  const headers = { 'content-type': 'text/html; charset=utf-8' }
+  if (mode !== 'buffered') {
+    headers['cache-control'] = 'no-store, private'
+    headers['x-accel-buffering'] = 'no'
+    if (fresh) headers['set-cookie'] = [seedCookie]
+    return { status: 200, headers, parts, pause, cut, streamed: true }
+  }
+  if (result.rendered) {
+    const drew = fresh
+    const pagePrivate = /\bprivate\b/i.test(pageHeaders['cache-control'] ?? '')
+    headers['cache-control'] = drew ? 'no-store, private' : pagePrivate ? 'no-cache, private' : 'no-cache'
+    const vary = pageHeaders.vary
+    headers.vary = !vary ? 'Cookie' : /(^|,)\s*(cookie|\*)\s*(,|$)/i.test(vary) ? vary : `${vary}, Cookie`
+    if (drew) headers['set-cookie'] = [seedCookie]
+    const errors = islandErrors(result.islands)
+    if (errors) headers['mariner-island-errors'] = errors
+  }
+  return { status: 200, headers, parts, pause, cut }
+}
+
 async function answer(request, text) {
   if (request.method !== 'POST') return problem(405, 'POST only', { allow: 'POST' })
   if (options.secret) {
@@ -279,6 +398,8 @@ async function answer(request, text) {
     }
   }
   if (text === undefined) return problem(413, `the page is larger than ${PAGE_MAX_BODY} bytes`)
+  const type = request.headers['content-type'] ?? ''
+  if (/^\s*text\/html\s*(;|$)/i.test(type)) return pipe(request, type, text)
   let input
   try {
     input = JSON.parse(text)
@@ -336,8 +457,24 @@ const server = createServer((request, response) => {
   })
   request.on('end', async () => {
     const reply = await answer(request, tooLarge ? undefined : Buffer.concat(chunks).toString('utf8'))
-    response.writeHead(reply.status, { ...reply.headers, 'content-length': Buffer.byteLength(reply.body) })
-    response.end(reply.body)
+    if (!reply.parts) {
+      response.writeHead(reply.status, { ...reply.headers, 'content-length': Buffer.byteLength(reply.body) })
+      response.end(reply.body)
+      return
+    }
+    // A piped page: its first part, then (after the pause) the rest; streamed ones chunked
+    const [first, rest] = reply.parts
+    const length = reply.streamed ? {} : { 'content-length': Buffer.byteLength(first) + Buffer.byteLength(rest) }
+    response.writeHead(reply.status, { ...reply.headers, ...length })
+    response.flushHeaders()
+    // The first part on the wire before the pause (or the cut: destroying the socket drops what it has not sent)
+    if (first) await new Promise((resolve) => response.write(first, () => resolve()))
+    if (reply.pause) await new Promise((resolve) => setTimeout(resolve, reply.pause))
+    if (reply.cut) {
+      response.destroy()
+      return
+    }
+    response.end(rest)
   })
 })
 

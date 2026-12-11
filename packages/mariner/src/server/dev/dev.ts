@@ -692,13 +692,19 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     render: (input) => renderer.renderIslands(input),
     stream: (input, signal) => renderer.renderIslandsStream(input, { signal }),
   })
-  // The page endpoint: a backend's page posted whole, rendered by the same renderer (the proxy's buffered page, no
-  // secret, the renderer's 5 s). Loaded on first use
+  // The page endpoint: a backend's page posted whole (JSON or piped), rendered by the same renderer (the proxy's
+  // buffered page, or its streamed one for a piped page with `Mariner-Stream`; no secret, the renderer's 5 s). Loaded on
+  // first use
   let paging: Promise<FetchHandler> | undefined
   const pageFetch: FetchHandler = async (request) =>
     (
       await (paging ??= import('../proxy/page-endpoint').then(({ createPageEndpoint }) =>
-        createPageEndpoint({ render: (input, callOptions) => renderer.renderIslands(input, callOptions) }),
+        createPageEndpoint({
+          render: (input, callOptions) => renderer.renderIslands(input, callOptions),
+          // A piped page streamed: the proxy's page over the same renderer, no releases (no seed)
+          service: () => Promise.resolve(renderer),
+          releases: false,
+        }),
       ))
     )(request)
   // Mariner in front of the site (`--proxy`): its pages rendered by the same renderer, no releases. Loaded on first use

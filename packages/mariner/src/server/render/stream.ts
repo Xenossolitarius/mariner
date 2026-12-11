@@ -55,6 +55,16 @@ export type PartsHooks = {
   onRest: (part: RenderedRest) => void
 }
 
+/**
+ * `run` one turn of the event loop later (`setImmediate`; `setTimeout` where there is none, and in Next's edge runtime,
+ * as `render/page-view.ts` does): once the task running now ended, so what it wrote to a socket went out (Node writes a
+ * response's chunks when the task that wrote them is over)
+ */
+export const afterTurn: (run: () => void) => void =
+  typeof setImmediate === 'function' && typeof (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime !== 'string'
+    ? (run) => setImmediate(run)
+    : (run) => setTimeout(run, 0)
+
 /** Resolves with `promise`, or with undefined once the tasks queued now ran (what is in now, and no more) */
 const soon = <T>(promise: Promise<T>) =>
   Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 0))])

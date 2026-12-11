@@ -5,7 +5,8 @@ import { renderScope } from '../render/scope'
 import { type BundledFile, bundledFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import { contentTag } from '../utils/sha256'
-import { checkPageInput, createPageEndpoint, type PageAnswer, renderPage } from './page-endpoint'
+import { checkPageInput, createPageEndpoint, ISLAND_ERRORS_HEADER, type PageAnswer, renderPage } from './page-endpoint'
+import type { ProxyRenderer } from './proxy'
 
 // The page endpoint: a backend's page posted whole and answered as the proxy answers a buffered page. The handler over
 // a bundled dist dir (the proxy's tests' apps), and the endpoint over a render function of the test's
@@ -294,5 +295,233 @@ describe('the page endpoint: its call', () => {
       islands: [{ app: 'a', id: 'x', error: 'the render call failed: the service is down' }],
       rendered: true,
     })
+  })
+})
+
+describe('the page endpoint: a piped page', () => {
+  /** The pipe's call: the page as the body, the metadata as headers */
+  const piped = (headers: Record<string, string> = {}) => ({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Mariner-Url': REQUEST.url,
+    'Accept-Language': 'de',
+    ...headers,
+  })
+
+  it("answers the page itself, byte for byte the JSON form's, its metadata as the answer's own headers", async () => {
+    const { post, page } = served()
+    const html = PAGE.replace('<h1>', '<h1 class="ü">')
+    const response = await post(
+      html,
+      piped({ 'Mariner-Page-Cache-Control': 'public, max-age=60', 'Mariner-Page-Vary': 'Accept-Language' }),
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    const json = await page({
+      html,
+      request: REQUEST,
+      headers: { 'cache-control': 'public, max-age=60', vary: 'Accept-Language' },
+    })
+    expect(await response.text()).toBe(json.html)
+    // Runtime cargo: no-store, the page's own Vary kept
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('vary')).toBe('Accept-Language')
+    expect(response.headers.get(ISLAND_ERRORS_HEADER)).toBeNull()
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
+
+    // No per-request cargo: the strictest Cache-Control, Vary the page's and the seed's cookie
+    const tags = '<body><mariner-island ssr name="tags" props=\'{"name":"T"}\'></mariner-island></body>'
+    const again = await post(
+      tags,
+      piped({ 'Mariner-Page-Cache-Control': 'private, max-age=60', 'Mariner-Page-Vary': 'Accept-Encoding' }),
+    )
+    expect(again.headers.get('cache-control')).toBe('no-cache, private')
+    expect(again.headers.get('vary')).toBe('Accept-Encoding, Cookie')
+    expect((await served({ overrides: true }).post(tags, piped())).headers.get('vary')).toBe('Cookie, Mariner-Release')
+  })
+
+  it("renders with the visitor's headers as they came, never the call's own; the base, the nonce, the cargo", async () => {
+    const render = vi.fn(async (input: RenderIslandsInput): Promise<RenderIslandsResult> => ({
+      islands: input.islands.map((island) => ({ app: island.app, html: '<b>x</b>', attributes: { ssr: '' }, ms: 1 })),
+      head: '',
+      context: '',
+      cacheControl: 'no-cache',
+      cookies: ['mariner_seed=s; Path=/', 'other=1'],
+    }))
+    const cargo = '<script type="application/json" data-mariner="cargo" data-app="a">{"n":1}</script>'
+    const response = await createPageEndpoint({ render, secret: 'k' })(
+      new Request('http://localhost/_mariner/page', {
+        method: 'POST',
+        body: `<head>${cargo}</head><body><mariner-island ssr name="a">f</mariner-island></body>`,
+        headers: piped({
+          Authorization: 'Bearer k',
+          Cookie: 'mariner_seed=abc; theme=dark',
+          'Mariner-Release': 'a@pr-1',
+          'User-Agent': 'Visitor/1',
+          'Mariner-Base': '/docs',
+          'Mariner-Stream': 'buffered',
+          'Mariner-Page-Content-Security-Policy': "script-src 'nonce-n0nce'",
+          'Mariner-Page-Etag': '"x"',
+        }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(render.mock.calls[0]![0]).toEqual({
+      islands: [{ app: 'a' }],
+      request: {
+        url: REQUEST.url,
+        headers: {
+          'accept-language': 'de',
+          cookie: 'mariner_seed=abc; theme=dark',
+          'mariner-release': 'a@pr-1',
+          'user-agent': 'Visitor/1',
+        },
+      },
+      base: '/docs',
+      cargo: { a: { n: 1 } },
+      embedded: ['a'],
+      nonce: 'n0nce',
+    })
+    expect(response.headers.getSetCookie()).toEqual(['mariner_seed=s; Path=/', 'other=1'])
+    expect(await response.text()).toBe(
+      `<head>${cargo}</head><body><mariner-island ssr name="a"><b>x</b></mariner-island></body>`,
+    )
+  })
+
+  it("the islands' errors in Mariner-Island-Errors (JSON, ASCII); a page with nothing to render as it came", async () => {
+    const { post } = served()
+    const html = `<head></head><body>
+<mariner-island ssr name="gone" id="g">a</mariner-island>
+<mariner-island ssr name="shop" props='{"fail":true,"name":"é"}'>b</mariner-island>
+<mariner-island ssr name="shop" props='{"name":"ok"}'>c</mariner-island></body>`
+    const response = await post(html, piped())
+    const errors = response.headers.get(ISLAND_ERRORS_HEADER)!
+    expect(errors).toMatch(/^[\x20-\x7e]+$/)
+    expect(JSON.parse(errors)).toEqual([
+      { app: 'gone', id: 'g', error: expect.any(String) },
+      { app: 'shop', error: expect.stringContaining('failed on purpose') },
+    ])
+    expect(await response.text()).toContain('<p class="shop">ok cargo={"from":"run"} base=- #</p>')
+
+    for (const plain of ['<p>no island é</p>', '<mariner-island name="shop">client</mariner-island>']) {
+      const asItCame = await post(plain, piped({ 'Mariner-Page-Cache-Control': 'public, max-age=5' }))
+      expect(await asItCame.text()).toBe(plain)
+      expect(asItCame.headers.get('cache-control')).toBeNull()
+      expect(asItCame.headers.get(ISLAND_ERRORS_HEADER)).toBeNull()
+    }
+  })
+
+  it('a call that fails: the page with every island left to the browser, no Cache-Control, the errors', async () => {
+    const endpoint = createPageEndpoint({
+      render: async () => {
+        throw new Error('the service is down')
+      },
+    })
+    const response = await endpoint(
+      new Request('http://localhost/_mariner/page', {
+        method: 'POST',
+        body: '<head></head><body><mariner-island ssr name="a" id="x">fallback</mariner-island></body>',
+        headers: piped({ 'Mariner-Page-Cache-Control': 'public' }),
+      }),
+    )
+    expect(await response.text()).toBe(
+      '<head></head><body><mariner-island name="a" id="x">fallback</mariner-island></body>',
+    )
+    expect(response.headers.get('cache-control')).toBeNull()
+    expect(JSON.parse(response.headers.get(ISLAND_ERRORS_HEADER)!)).toEqual([
+      { app: 'a', id: 'x', error: 'the render call failed: the service is down' },
+    ])
+  })
+
+  it("streams in order as the proxy's page in hand: no-store, private, the seed before the first byte", async () => {
+    const site = (request: Request) =>
+      new Response(PAGE, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Mariner-Stream': new URL(request.url).searchParams.get('mode')!,
+          'Content-Security-Policy': "script-src 'nonce-n1'",
+        },
+      })
+    const { handler, post } = served({}, site)
+    for (const mode of ['in-order', 'any-order']) {
+      const response = await post(
+        PAGE,
+        piped({
+          'Mariner-Stream': mode,
+          'Mariner-Page-Content-Security-Policy': "script-src 'nonce-n1'",
+          'Mariner-Page-Cache-Control': 'public, max-age=60',
+        }),
+      )
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+      expect(response.headers.get('cache-control')).toBe('no-store, private')
+      expect(response.headers.get('x-accel-buffering')).toBe('no')
+      expect(response.headers.get('content-security-policy')).toBeNull()
+      expect(response.headers.get('mariner-stream')).toBeNull()
+      // The visitor's URL is https: a secure cookie
+      expect(response.headers.getSetCookie()).toEqual([
+        expect.stringMatching(/^mariner_seed=[^;]+; .*Path=\/;.*; Secure$/),
+      ])
+      const text = await response.text()
+      const proxied = await (await handler(new Request(`http://localhost/shop?mode=${mode}`))).text()
+      expect(text).toBe(proxied)
+      expect(text).toContain('nonce="n1"')
+      if (mode === 'in-order') expect(text).toContain('<p class="shop">Bob cargo={"from":"run"} base=- #one</p>')
+      else expect(text).toMatch(/<mariner-island stream name="shop"/)
+    }
+    // A visitor with a seed keeps it
+    const known = await post(PAGE, piped({ 'Mariner-Stream': 'true', Cookie: 'mariner_seed=abc' }))
+    expect(known.headers.getSetCookie()).toEqual([])
+    await known.text()
+  })
+
+  it('streamed with no releases (sail dev): no seed; without a renderer for it, a 400', async () => {
+    const service: ProxyRenderer = {
+      renderIslands: async () => {
+        throw new Error('not buffered')
+      },
+      renderIslandsStream: async function* () {
+        await Promise.resolve()
+        yield { type: 'start' as const, head: '' }
+        yield { type: 'end' as const, context: '', cacheControl: 'no-store', cookies: [] }
+      },
+    }
+    const body = '<body><mariner-island ssr name="a" id="x">f</mariner-island></body>'
+    const request = () =>
+      new Request('http://localhost/_mariner/page', {
+        method: 'POST',
+        body,
+        headers: piped({ 'Mariner-Stream': 'in-order' }),
+      })
+    const response = await createPageEndpoint({
+      render: service.renderIslands,
+      service: async () => service,
+      releases: false,
+    })(request())
+    expect(response.headers.getSetCookie()).toEqual([])
+    expect(await response.text()).toContain('<mariner-island name="a" id="x">f</mariner-island>')
+    const without = await createPageEndpoint({ render: service.renderIslands })(request())
+    expect(without.status).toBe(400)
+    expect(((await without.json()) as { error: string }).error).toMatch(/^Mariner-Stream: in-order/)
+  })
+
+  it('checks its headers: 400 naming what is wrong, after the 405, 401 and 413', async () => {
+    const { post } = served({ render: { secret: 's3cret' } })
+    const auth = { Authorization: 'Bearer s3cret' }
+    expect((await post('<p></p>', piped())).status).toBe(401)
+    expect((await post('x', piped({ ...auth, 'Content-Length': String(PAGE_MAX_BODY + 1) }))).status).toBe(413)
+    expect((await post('<p></p>', piped(auth))).status).toBe(200)
+    expect((await post('<p></p>', piped({ ...auth, 'Content-Type': 'TEXT/HTML' }))).status).toBe(200)
+    const bad = async (headers: Record<string, string>) => {
+      const response = await post('<p></p>', piped({ ...auth, ...headers }))
+      expect(response.status, JSON.stringify(headers)).toBe(400)
+      expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
+      return ((await response.json()) as { error: string }).error
+    }
+    expect(await bad({ 'Content-Type': 'text/html; charset=iso-8859-1' })).toMatch(/^Content-Type: .*iso-8859-1/)
+    expect(await bad({ 'Mariner-Url': '' })).toMatch(/^Mariner-Url/)
+    expect(await bad({ 'Mariner-Url': '/shop' })).toMatch(/^Mariner-Url/)
+    expect(await bad({ 'Mariner-Url': 'ftp://a.test/' })).toMatch(/^Mariner-Url/)
+    expect(await bad({ 'Mariner-Stream': 'later' })).toMatch(/^Mariner-Stream: .*later/)
+    expect(await bad({ 'Mariner-Base': 'docs' })).toMatch(/^Mariner-Base/)
   })
 })

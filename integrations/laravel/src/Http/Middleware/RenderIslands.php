@@ -7,6 +7,7 @@ namespace Mariner\Laravel\Http\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Mariner\Laravel\PagePipe;
 use Mariner\Laravel\PageRenderer;
 use Mariner\Laravel\PageStreamer;
 use Mariner\Laravel\PageView;
@@ -29,7 +30,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * `</head>`; streamed, there for an app with no `ssr` island, else by the end of the body). In proxy mode (Mariner in
  * front of the site, `sail serve --proxy`: the request's `Mariner-Proxy` header, or `mariner.proxy`) it renders
  * nothing and streams nothing: the page keeps its `ssr` islands and gets its cargo scripts, and the response tells
- * Mariner the mode (`Mariner-Stream`) and the base (`Mariner-Base`) it would have used.
+ * Mariner the mode (`Mariner-Stream`) and the base (`Mariner-Base`) it would have used. With the pipe form
+ * (`mariner.form` `pipe`, `PagePipe`) the page goes to Mariner's page endpoint as proxy mode makes it, and Mariner's
+ * answer goes to the client: read whole (buffered), or as it arrives (streamed, the same parameters choosing the mode).
  */
 final class RenderIslands
 {
@@ -39,6 +42,7 @@ final class RenderIslands
         private readonly RenderClient $client,
         private readonly PageStreamer $streamer,
         private readonly StreamOutput $output,
+        private readonly PagePipe $pipe,
     ) {
     }
 
@@ -66,6 +70,9 @@ final class RenderIslands
             return $response;
         }
         if ($this->renders($request, $response)) {
+            if ($this->pipe->takes($response)) {
+                return $this->piped($response, $request, $base, $stream);
+            }
             if ($stream !== null && $this->client->enabled()) {
                 $streamed = $this->stream($response, $request, $base, $stream);
                 if ($streamed !== null) {
@@ -116,6 +123,38 @@ final class RenderIslands
         if ($base !== '' && !$response->headers->has(RenderClient::BASE_HEADER)) {
             $response->headers->set(RenderClient::BASE_HEADER, $base);
         }
+    }
+
+    /**
+     * The page through the page endpoint's pipe: Mariner's answer read whole into the response (or the page without
+     * `ssr` when the call failed), or a streamed response with the page's headers that writes the answer as it
+     * arrives; the answer's `Cache-Control`, `Vary`, cookies and `X-Accel-Buffering` on it. Buffered when PHP
+     * compresses its output
+     */
+    private function piped(Response $response, Request $request, ?string $base, ?string $stream): Response
+    {
+        if ($stream !== null && $this->output->compressed()) {
+            Log::warning('Mariner: PHP compresses the output (zlib.output_compression or ob_gzhandler), so the page '
+                . 'renders buffered: streamed mode needs it off');
+            $stream = null;
+        }
+        $piped = $this->pipe->send((string) $response->getContent(), $request, $base, $stream, $response->headers);
+        if ($piped->send !== null) {
+            $streamed = self::streamedResponse($piped->send, $response->getStatusCode(), clone $response->headers);
+            $streamed->setProtocolVersion($response->getProtocolVersion());
+            $streamed->headers->remove('Content-Length');
+            $piped->applyTo($streamed->headers);
+            $this->view->applyTo($streamed);
+
+            return $streamed;
+        }
+        if ($piped->html !== null) {
+            $this->replaceContent($response, $piped->html);
+        }
+        $piped->applyTo($response->headers);
+        $this->view->applyTo($response);
+
+        return $response;
     }
 
     /**

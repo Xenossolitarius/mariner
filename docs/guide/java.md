@@ -4,7 +4,7 @@
 The Java package is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Spring Boot 4.2 (Spring Framework 7, Thymeleaf 3.1, Tomcat 11) on Java 27 and declares Java 17 and later.
 :::
 
-`mariner-spring` puts server-rendered Mariner islands in Spring Boot pages (Spring MVC on servlets, Kotlin too). A Thymeleaf dialect writes the islands, and a servlet filter sends each finished page to Mariner's page endpoint in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+`mariner-spring` puts server-rendered Mariner islands in Spring Boot pages (Spring MVC on servlets, Kotlin too). A Thymeleaf dialect writes the islands, and a servlet filter pipes each finished page through Mariner's page endpoint: one call that sends the page as it is and copies Mariner's answer to the browser as it arrives. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
 
 ```html
 <head>
@@ -57,15 +57,17 @@ Spring Boot's auto-configuration then registers `MarinerPages`, the filter (in a
 
 Spring Boot binds the environment's names to the properties (`MARINER_RENDER_URL` is `mariner.render.url`), so either works.
 
-| Environment              | Property                  | Default                                                      |
-| ------------------------ | ------------------------- | ------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `mariner.render.url`      | none: nothing rendered, the islands mount in the browser     |
-| `MARINER_RENDER_SECRET`  | `mariner.render.secret`   | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `mariner.render.timeout`  | `1.5` seconds, the whole call                                |
-| `MARINER_BASE`           | `mariner.base`            | none: the page base of the apps' routes                      |
-| `MARINER_PROXY`          | `mariner.proxy`           | `false`: Mariner in front for every request                  |
-|                          | `mariner.forward-headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
-|                          | `mariner.forward-cookies` | none: every cookie of the `Cookie` header                    |
+| Environment              | Property                  | Default                                                                        |
+| ------------------------ | ------------------------- | ------------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`     | `mariner.render.url`      | none: nothing rendered, the islands mount in the browser                       |
+| `MARINER_RENDER_SECRET`  | `mariner.render.secret`   | none (`Authorization: Bearer …` when set)                                      |
+| `MARINER_RENDER_TIMEOUT` | `mariner.render.timeout`  | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
+| `MARINER_BASE`           | `mariner.base`            | none: the page base of the apps' routes                                        |
+| `MARINER_STREAM`         | `mariner.stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)      |
+| `MARINER_PAGE_FORM`      | `mariner.page.form`       | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                 |
+| `MARINER_PROXY`          | `mariner.proxy`           | `false`: Mariner in front for every request                                    |
+|                          | `mariner.forward-headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
+|                          | `mariner.forward-cookies` | none: every cookie of the `Cookie` header                                      |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the package calls its sibling, the page endpoint `…/_mariner/page`. A `MarinerPages` bean of your own replaces the one the auto-configuration makes.
 
@@ -88,12 +90,21 @@ Other template engines (FreeMarker, Mustache, JSP) print what `IslandTag.island(
 
 ## The filter
 
-`MarinerFilter` (order `Ordered.HIGHEST_PRECEDENCE + 10`, before Spring Security's) looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file is held while the app writes it, its flushes too. When the page holds `<mariner-island`, the filter posts it to the page endpoint in one call, within the timeout, and sends what the endpoint answers:
+`MarinerFilter` (order `Ordered.HIGHEST_PRECEDENCE + 10`, before Spring Security's) looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file is held while the app writes it, its flushes too. When the page holds `<mariner-island`, the filter posts it as it is to the page endpoint ([the pipe](#the-page-endpoint)) and sends what the endpoint answers, as it arrives:
 
-- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set;
+- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set when Mariner sends one (a buffered page);
 - `Cache-Control`: the answer's, in place of the page's (the strictest of the two; see [Caching](#caching));
 - `Vary`: the answer's names added to the page's;
-- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own.
+- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own;
+- `X-Accel-Buffering: no` on a streamed page.
+
+A buffered answer is copied as it arrives too, never read whole first. `MarinerPages.pipe(page, header, url, requestHeaders)` does the same for code that holds its pages another way (a `PipedPage`: the headers to set, then `writeTo` an output stream), and `MarinerPages.render` gives the page's bytes (the answer read whole). With `MARINER_PAGE_FORM=json` the filter posts the page in [the JSON form](#the-json-form) instead and sends the answer's page whole, with its `Content-Length`; both methods take the form from the config.
+
+### Streamed pages
+
+With `MARINER_STREAM=in-order` (`mariner.stream=in-order`) the page comes back streamed top to bottom, each island in its place once its app's HTML is ready (what follows a slow island waits for it), visible without JavaScript. With `MARINER_STREAM=any-order` (or `true`) each island comes with its fallback at once and the apps' HTML at the end of the body as each render finishes, which the island runtime swaps in. Both send each app's stylesheet and module early, and the filter flushes each part to the browser as it comes. A streamed page goes out `no-store, private` with `X-Accel-Buffering: no`, chunked, and the canary seed cookie is set for every visitor without one. Leave compression to the server (`server.compression.enabled` works on what the filter sends) and put no buffering proxy in front (nginx honours `X-Accel-Buffering`). The app's page is still held whole before the call: what streams is Mariner's answer. The request's thread copies it until it ends. [The JSON form](#the-json-form) is buffered only: with it a streamed `MARINER_STREAM` is logged once at start-up and ignored.
+
+A streamed mode sends the page's first byte before any island renders: on the bench's heavy page it fell from about 30 ms to 0.7–0.9 ms, and on the light page it came 31–38% sooner, while Mariner's CPU and the page's total time stay the same. The backend pays for it: the first part arrives on its own, so the filter reads, writes and flushes it apart from the rest (the Go package measured +0.13–0.16 ms of CPU per streamed light page, +40–48%, and +6–7% on the heavy page; this package pays in its own measure). Buffered, the default, is unchanged and costs the backend least; the streamed modes trade backend CPU for an early first byte.
 
 What is not held goes out as the app writes it: another status or type, a static resource (`Accept-Ranges`), a request that went asynchronous (`StreamingResponseBody`, `SseEmitter`, `DeferredResult`, `Callable`), a response committed early, and a page past 8 MiB (the endpoint's own limit). The server's compression (`server.compression.enabled`) works on what the filter sends.
 
@@ -116,9 +127,13 @@ The `Cookie` header goes as the browser sent it, the session cookie included. To
 
 ## Failures
 
-A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not JSON of the right shape: the page goes out with its content as it was, and one warning is logged (`System.Logger` `mariner`, which Spring Boot's logging shows). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
+A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not a page: the page goes out with its content as it was, and one warning is logged (`System.Logger` `mariner`, which Spring Boot's logging shows). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
 
-An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser.
+An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser (the answer's `Mariner-Island-Errors`; on a streamed page Mariner logs them).
+
+The timeout is the deadline for the answer's first byte: connecting, sending the page and Mariner's render (a buffered page) or its first part (a streamed one); in the JSON form, for the whole answer. Once the answer started, it is the page: it is not bounded by the timeout (Mariner's own `--render-timeout` bounds the renders), and an answer that breaks off (Mariner gone mid-page) leaves the page cut short, one warning logged. The filter then throws a `PageEndpointException` (an `IOException`) out of `doFilter`, and the servlet container ends the committed response without its end: Tomcat closes the connection, so the browser and any cache see it incomplete. Tomcat logs that exception too, and Spring Boot's error handling finds the response committed and writes nothing into it.
+
+Pages are read in their `Content-Type`'s charset (UTF-8 when it names none); one the JDK cannot read and write is a failure, its islands left to the browser. A page in another charset than UTF-8 goes to Mariner in UTF-8 and comes back in its own charset, the characters it lacks as character references, without a `Content-Length` (the server chunks it).
 
 ## CSP nonce
 
@@ -146,9 +161,48 @@ The timeout is longer because `sail dev` takes up to 5 seconds, an app's first r
 
 ## The page endpoint
 
-The package is a helper and one call, the same in every language; this is the call.
+The package is a helper and one call; this is the call, the page endpoint's pipe ([in the Server API](/api/server#the-pipe), with the endpoint's JSON form beside it).
 
-`POST /{rootBase}/_mariner/page`, JSON in and out, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad field, errors as `{ "error": "…" }`.
+`POST /{rootBase}/_mariner/page`, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad header, errors as `{ "error": "…" }`. The body is the page as the app wrote it; the rest goes in the call's headers:
+
+```http
+POST /cdn/_mariner/page HTTP/1.1
+Content-Type: text/html; charset=utf-8
+Authorization: Bearer …
+Mariner-Url: https://shop.example/product/1
+Mariner-Page-Cache-Control: private, max-age=60
+Mariner-Page-Content-Security-Policy: script-src 'nonce-…' 'strict-dynamic'
+Mariner-Page-Vary: Accept-Encoding
+Mariner-Base: /shop
+Mariner-Stream: in-order
+cookie: …
+accept-language: hr
+user-agent: …
+
+<!doctype html>…
+```
+
+`Mariner-Url` is the visitor's URL, the forwarded headers go as they are (the visitor's `User-Agent`, or an empty one when none is forwarded: the JDK's client adds its own, `Java-http-client/…`, to a call without one), `Mariner-Page-*` are the page's own response headers the answer depends on, `Mariner-Base` the page base, `Mariner-Stream` the stream mode (none: buffered). Mariner renders every `ssr` island (not `stream`, not `data-mariner-rendered`) with the request, the base and the nonce, the page's cargo scripts as the call's cargo, and answers the page:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store, private
+Vary: Accept-Encoding, Cookie
+Set-Cookie: mariner_seed=…; Path=/; SameSite=Lax; HttpOnly
+Mariner-Island-Errors: [{"app":"cart","id":"cart","error":"…"}]
+Content-Length: …
+
+<!doctype html>… (the islands rendered, the head part in) …
+```
+
+The package copies the body as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `PageClient.pipe(PageCall)` makes the call alone and gives the answer (`HttpResponse<InputStream>`) with its body unread, for code that builds its pages another way.
+
+### The JSON form
+
+The pipe is the default. The package also speaks the endpoint's JSON form ([in the Server API](/api/server#the-page-endpoint)), as it did before the pipe: set `MARINER_PAGE_FORM=json` (`mariner.page.form=json`; any other value than `pipe` or `json` is the pipe, with one warning). It is the better fit when the backend wants each island's result as data (`islands`, each with its `error` and `cached`, and `rendered`) rather than a header to parse, or when the calls pass an intermediary (a WAF, a proxy) that refuses HTML request bodies. The pipe costs the backend less and streams.
+
+The JSON form is buffered only: with `MARINER_STREAM=in-order` or `any-order` the package logs one warning at start-up (`Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignored`) and buffers. The call is JSON in and out (`Content-Type: application/json`, the same secret and checks):
 
 ```json
 {
@@ -159,7 +213,7 @@ The package is a helper and one call, the same in every language; this is the ca
 }
 ```
 
-`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the [proxy](./proxy) renders a buffered page: every `ssr` island (not `stream`, not `data-mariner-rendered`) in one render with the request, the base and the nonce, the page's cargo scripts as the call's cargo.
+`html` is the page (read in its charset), `request` the visitor's URL and the forwarded headers (names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders it as the pipe's buffered page and answers:
 
 ```json
 {
@@ -171,7 +225,7 @@ The package is a helper and one call, the same in every language; this is the ca
 }
 ```
 
-The package sends `html`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent.
+The filter sends `html` in the page's charset (a character the charset lacks as `?`) with its `Content-Length`, sets `cache-control`, adds `vary`'s names to the page's `Vary`, appends `cookies`, and logs the `islands` with an `error` in one warning. `rendered: false`: nothing to render here, `html` is the page as sent. The timeout is the deadline for the whole answer. A failure (no URL, the network, the timeout, an error status, an answer that is not JSON of the right shape) leaves the islands to the browser as the pipe's do. `PageClient.post(payload)` makes the call alone and gives the checked answer (`PageAnswer`).
 
 ## Testing your app
 
@@ -179,7 +233,7 @@ Leave `mariner.render.url` unset in tests: the filter then calls nothing and onl
 
 ## Limits
 
-- Buffered: the page waits for the call, and an asynchronous or streamed response is not rendered; [Mariner in front](./proxy) streams.
+- The page waits for the app: an asynchronous or streamed response is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Spring MVC on servlets only: no WebFlux.
 - Islands do not nest: an island's content is its fallback or its HTML.
 - A redirect while an app renders does not redirect the page: the island is left to the browser.

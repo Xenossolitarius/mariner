@@ -4,7 +4,7 @@
 The Rust crate is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Rust 1.100, Axum 0.8, minijinja 3.1 and askama 0.16, and declares Rust 1.88 and later.
 :::
 
-`mariner-fe` puts server-rendered Mariner islands in Axum pages, and in any tower service's. Helpers write the islands (in minijinja and askama templates too), and a tower layer sends each finished page to Mariner's page endpoint in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+`mariner-fe` puts server-rendered Mariner islands in Axum pages, and in any tower service's. Helpers write the islands (in minijinja and askama templates too), and a tower layer pipes each finished page through Mariner's page endpoint: one call that sends the page as it is and copies Mariner's answer to the browser as it arrives (or, with [the JSON form](#the-json-form), sends it in a JSON object and reads the answer whole). The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
 
 ```jinja
 <head>
@@ -57,17 +57,19 @@ config.base = "/shop".into();
 config.forward_cookies = Some(vec!["mariner_seed".into(), "mariner_release".into()]);
 ```
 
-| Environment              | `mariner::Config` | Default                                                            |
-| ------------------------ | ----------------- | ------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser           |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                          |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                      |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                            |
-| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
-|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                        |
+| Environment              | `mariner::Config` | Default                                                                   |
+| ------------------------ | ----------------- | ------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                  |
+| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                 |
+| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                             |
+| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                   |
+| `MARINER_STREAM`         | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages) |
+| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only            |
+| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request        |
+|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`              |
+|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                               |
 
-`MARINER_RENDER_URL` is the render endpoint, `http://mariner.internal:3000/cdn/_mariner/render`; the crate calls its sibling, the page endpoint `…/_mariner/page`.
+`MARINER_RENDER_URL` is the render endpoint, `http://mariner.internal:3000/cdn/_mariner/render`; the crate calls its sibling, the page endpoint `…/_mariner/page`. `MARINER_PAGE_FORM` (`config.form = mariner::PageForm::Json`) chooses the endpoint's form: the pipe (the default) or [the JSON form](#the-json-form); a value that is neither is the pipe, with one warning.
 
 ## The helpers
 
@@ -138,14 +140,23 @@ let app = Router::new()
     .layer(mariner::MarinerLayer::from_env());
 ```
 
-Add it inside any compression layer (tower-http's `CompressionLayer` goes after it in `.layer()` calls, so it wraps Mariner's). The layer looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file, whose body is whole (its size known: `Html<String>`, a template rendered to a `String`), up to 8 MiB, is the page. When it holds `<mariner-island`, the layer posts it to the page endpoint in one call, within the timeout, and sends what the endpoint answers:
+Add it inside any compression layer (tower-http's `CompressionLayer` goes after it in `.layer()` calls, so it wraps Mariner's). The layer looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file, whose body is whole (its size known: `Html<String>`, a template rendered to a `String`), up to 8 MiB, is the page. When it holds `<mariner-island`, the layer posts it as it is to the page endpoint ([the pipe](#the-page-endpoint)) and sends what the endpoint answers, as it arrives:
 
-- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set;
+- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set when Mariner sends one (a buffered page);
 - `Cache-Control`: the answer's, in place of the page's (the strictest of the two; see [Caching](#caching));
 - `Vary`: the answer's names added to the page's;
-- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own.
+- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own;
+- `X-Accel-Buffering: no` on a streamed page.
 
-What is not a page goes out as the handler made it: another status or type, tower-http's `ServeDir` and `ServeFile` (they send `Accept-Ranges`), a streamed body (`Body::from_stream`, `Sse`), and a page past 8 MiB (the endpoint's own limit).
+The response's body is Mariner's answer itself, each part handed to the server as it comes (`mariner::PipedPage`): the layer reads no answer whole, a buffered one goes out as it arrives too, with its `Content-Length`. With `MARINER_PAGE_FORM=json` the layer posts the page in [the JSON form](#the-json-form) instead and sends the answer's page whole, with its `Content-Length`. `mariner::Pages::pipe(body, &mut headers, url, &request)` does the same for a server that holds its pages another way, and `Pages::render` gives the page's bytes (the answer read whole).
+
+### Streamed pages
+
+With `MARINER_STREAM=in-order` (`config.stream = mariner::StreamMode::InOrder`) the page comes back streamed top to bottom, each island in its place once its app's HTML is ready (what follows a slow island waits for it), visible without JavaScript. With `MARINER_STREAM=any-order` (or `true`) each island comes with its fallback at once and the apps' HTML at the end of the body as each render finishes, which the island runtime swaps in. Both send each app's stylesheet and module early, and hyper writes each part to the browser as it comes, chunked. A streamed page goes out `no-store, private` with `X-Accel-Buffering: no`, and the canary seed cookie is set for every visitor without one. Keep compression outside the layer and no buffering proxy in front (nginx honours `X-Accel-Buffering`). The handler's page is still whole before the call: what streams is Mariner's answer. [The JSON form](#the-json-form) is buffered only: with `MARINER_PAGE_FORM=json` a streamed `MARINER_STREAM` is ignored, with one warning.
+
+What a streamed mode costs: its first byte leaves before any island renders. On the bench's heavy page it fell from about 30 ms to 0.7–0.9 ms, and on the light page it came 31–38% sooner, with Mariner's CPU and the page's total time unchanged. The cost is the backend's: the answer's first part arrives on its own, so the layer reads it and hyper writes and flushes it apart from the rest (the Go package measured +0.13–0.16 ms of CPU per streamed light page, +40–48%, and +6–7% on the heavy page; the crate pays in its own measure). Buffered, the default, is unchanged and costs the backend least: the streamed modes trade backend CPU for an early first byte.
+
+What is not a page goes out as the handler made it: another status or type, tower-http's `ServeDir` and `ServeFile` (they send `Accept-Ranges`), a streamed body (`Body::from_stream`, `Sse`), and a page past 8 MiB (the endpoint's own limit). A visitor gone drops the response's body, which ends the call.
 
 The page's URL is `http://`, the `Host` header and the path and query. Behind a load balancer that terminates TLS, give the URL the visitor asked for:
 
@@ -174,11 +185,13 @@ The `Cookie` header goes as the browser sent it, your session cookie included. T
 
 ## Failures
 
-A missing or wrong `MARINER_RENDER_URL` (one that is not `http://` too), a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not JSON of the right shape: the page goes out with its content as it was, and one warning is logged (`tracing::warn!`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
+A missing or wrong `MARINER_RENDER_URL` (one that is not `http://` too), a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not a page (with the JSON form: not JSON of the right shape): the page goes out with its content as it was, and one warning is logged (`tracing::warn!`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
 
-An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser.
+An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser (the answer's `Mariner-Island-Errors`, the JSON form's `islands`; on a streamed page Mariner logs them).
 
-The timeout bounds the whole call: connecting, sending the page and reading the answer. Pages are read in UTF-8 (or US-ASCII) and ISO-8859-1; a page in another charset is a failure, its islands left to the browser.
+The timeout is the deadline for the answer's first byte: connecting, sending the page and Mariner's render (a buffered page) or its first part (a streamed one). Once the answer started, it is the page: it is not bounded by the timeout (Mariner's own `--render-timeout` bounds the renders), and an answer that breaks off (Mariner gone mid-page) leaves the page cut short, one warning logged, and the body ends with an error, so hyper aborts the response (the connection closed before the length it announced, or without the last chunk) and the browser and any cache see it incomplete. With the JSON form the timeout bounds the whole call: connecting, sending the page and reading the answer.
+
+Pages are read in UTF-8 (or US-ASCII) and ISO-8859-1; a page in another charset is a failure, its islands left to the browser. An ISO-8859-1 page goes to Mariner in UTF-8 and comes back in ISO-8859-1 as it arrives, the characters it lacks as character references (and no `Content-Length`; the JSON form's page whole, with its length).
 
 ## CSP nonce
 
@@ -215,9 +228,46 @@ In `sail dev` each island's `src` is the app's dev `navigator.js`, the answer is
 
 ## The page endpoint
 
-The crate is a helper and one call, the same in every language; this is the call.
+The crate is a helper and one call; this is the call, the page endpoint's pipe ([in the Server API](/api/server#the-pipe)), and [its JSON form](#the-json-form) below.
 
-`POST /{rootBase}/_mariner/page`, JSON in and out, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad field, errors as `{ "error": "…" }`.
+`POST /{rootBase}/_mariner/page`, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad header, errors as `{ "error": "…" }`. The body is the page as the handler made it; the rest goes in the call's headers:
+
+```http
+POST /cdn/_mariner/page HTTP/1.1
+Content-Type: text/html; charset=utf-8
+Authorization: Bearer …
+Mariner-Url: https://shop.example/product/1
+Mariner-Page-Cache-Control: private, max-age=60
+Mariner-Page-Content-Security-Policy: script-src 'nonce-…' 'strict-dynamic'
+Mariner-Page-Vary: Accept-Encoding
+Mariner-Base: /shop
+Mariner-Stream: in-order
+Cookie: …
+Accept-Language: hr
+User-Agent: …
+
+<!doctype html>…
+```
+
+`Mariner-Url` is the visitor's URL, the forwarded headers go as they are (the visitor's `User-Agent`, or none: hyper sends none of its own), `Mariner-Page-*` are the page's own response headers the answer depends on, `Mariner-Base` the page base, `Mariner-Stream` the stream mode (none: buffered). Mariner renders every `ssr` island (not `stream`, not `data-mariner-rendered`) with the request, the base and the nonce, the page's cargo scripts as the call's cargo, and answers the page:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store, private
+Vary: Accept-Encoding, Cookie
+Set-Cookie: mariner_seed=…; Path=/; SameSite=Lax; HttpOnly
+Mariner-Island-Errors: [{"app":"cart","id":"cart","error":"…"}]
+Content-Length: …
+
+<!doctype html>… (the islands rendered, the head part in) …
+```
+
+The crate copies the body as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `mariner::PageClient::pipe` makes the call alone and gives the answer once its first part came, the rest of its body unread (hyper's `Incoming`), for a server that builds its pages another way.
+
+### The JSON form
+
+The pipe is the default. The crate also speaks the endpoint's JSON form ([in the Server API](/api/server#the-page-endpoint)): `MARINER_PAGE_FORM=json` (`config.form = mariner::PageForm::Json`). The page goes in a JSON object, `Content-Type: application/json`, and the answer is one, read whole:
 
 ```json
 {
@@ -228,7 +278,7 @@ The crate is a helper and one call, the same in every language; this is the call
 }
 ```
 
-`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the [proxy](./proxy) renders a buffered page: every `ssr` island (not `stream`, not `data-mariner-rendered`) in one render with the request, the base and the nonce, the page's cargo scripts as the call's cargo.
+`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the pipe's buffered mode does and answers:
 
 ```json
 {
@@ -240,7 +290,9 @@ The crate is a helper and one call, the same in every language; this is the call
 }
 ```
 
-The crate sends `html`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `mariner::PageClient::post` makes the call alone.
+The crate sends `html` with its `Content-Length`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `mariner::PageClient::post` makes the call alone and gives the answer as a `mariner::PageAnswer` (`islands` as `IslandResult`s).
+
+It fits better when you want each island's outcome as data (`islands`, each with its `error` or `cached`, and `rendered`) rather than a header to parse, or when something in front of Mariner (a WAF, a proxy) refuses requests with an HTML body. It is buffered only: the page goes out once the whole answer came, the timeout bounds the whole answer, and a streamed `MARINER_STREAM` is ignored, with one warning. The pipe costs the backend less (no JSON to build or read on either side) and streams.
 
 ## Testing your app
 
@@ -248,7 +300,7 @@ Leave `MARINER_RENDER_URL` unset in tests: the layer then calls nothing and only
 
 ## Limits
 
-- Buffered: the page waits for the call, and a streamed body is not rendered; [Mariner in front](./proxy) streams.
+- The page waits for the handler: a streamed body is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Islands do not nest: an island's content is its fallback or its HTML.
 - A redirect while an app renders does not redirect the page: the island is left to the browser.
 - The render service is called over `http://` only.

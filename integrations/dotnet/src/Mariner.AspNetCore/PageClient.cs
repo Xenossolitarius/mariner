@@ -5,10 +5,13 @@ using System.Text.Json;
 
 namespace Mariner.AspNetCore;
 
-/// <summary>The call failed: no URL, the network, the timeout, a status other than 200, an answer that is not one</summary>
+/// <summary>
+/// The call failed: no URL, the network, the timeout, a status other than 200, an answer that is not a page (the
+/// pipe) or not one (the JSON form); or the answer broke off after its first part (<see cref="MarinerPages.WriteAsync"/>)
+/// </summary>
 public sealed class PageEndpointException(string message) : Exception(message);
 
-/// <summary>What the page endpoint answered</summary>
+/// <summary>What the page endpoint answered in the JSON form</summary>
 public sealed record PageAnswer(
     string Html,
     string? CacheControl,
@@ -85,9 +88,64 @@ public sealed record PageAnswer(
       root.TryGetProperty(name, out value) && value.ValueKind != JsonValueKind.Null;
 }
 
-/// <summary>Posts a page to Mariner's page endpoint (<c>POST /{rootBase}/_mariner/page</c>) with .NET's <see cref="HttpClient"/></summary>
+/// <summary>One page for the page endpoint: its bytes go as the call's body, the rest as the call's headers</summary>
+public sealed record PageCall
+{
+  /// <summary>The page's HTML in UTF-8</summary>
+  public required byte[] Page { get; init; }
+
+  /// <summary>The visitor's URL (<c>Mariner-Url</c>)</summary>
+  public required string Url { get; init; }
+
+  /// <summary>The visitor's headers that go with it (names lower case: a call header's name is skipped)</summary>
+  public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+
+  /// <summary>
+  /// The page's own response headers the answer depends on (<c>cache-control</c>, <c>content-security-policy</c>,
+  /// <c>vary</c>), sent as <c>Mariner-Page-…</c>
+  /// </summary>
+  public IReadOnlyDictionary<string, string> PageHeaders { get; init; } = new Dictionary<string, string>();
+
+  /// <summary>The page base of the apps' routes (<c>Mariner-Base</c>; empty: none)</summary>
+  public string Base { get; init; } = "";
+
+  /// <summary>How the page comes back (<c>Mariner-Stream</c>): <see cref="MarinerOptions.StreamBuffered"/> and the others</summary>
+  public string Stream { get; init; } = MarinerOptions.StreamBuffered;
+}
+
+/// <summary>
+/// Calls Mariner's page endpoint (<c>POST /{rootBase}/_mariner/page</c>) with .NET's <see cref="HttpClient"/>, one
+/// for both forms: <see cref="PipeAsync"/> pipes a page through it (<c>Content-Type: text/html</c>: the page's bytes
+/// as the body, its metadata as headers, the answer the page itself), <see cref="PostAsync"/> posts one in the JSON
+/// form.
+/// </summary>
 public sealed class PageClient : IDisposable
 {
+  /// <summary>The call's header with the visitor's URL</summary>
+  public const string UrlHeader = "Mariner-Url";
+
+  /// <summary>The call's header saying how the page comes back (<c>in-order</c>, <c>any-order</c>; none: buffered)</summary>
+  public const string StreamHeader = "Mariner-Stream";
+
+  /// <summary>
+  /// The prefix of the page's own response headers the answer depends on (<c>Mariner-Page-Cache-Control</c>,
+  /// <c>Mariner-Page-Content-Security-Policy</c>, <c>Mariner-Page-Vary</c>)
+  /// </summary>
+  public const string PageHeaderPrefix = "Mariner-Page-";
+
+  /// <summary>The answer's islands left to the browser, JSON: <c>[{ "app", "id", "error" }]</c></summary>
+  public const string IslandErrorsHeader = "Mariner-Island-Errors";
+
+  /// <summary>
+  /// The call's own headers: a forwarded header of these names cannot go (Mariner would take it for the call's); every
+  /// <c>Mariner-*</c> header but <c>Mariner-Release</c> is the call's too
+  /// </summary>
+  private static readonly HashSet<string> CallHeaders = new(StringComparer.OrdinalIgnoreCase)
+  {
+    "accept", "accept-encoding", "authorization", "connection", "content-length", "content-type", "expect", "host",
+    "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+  };
+
   private static readonly JsonSerializerOptions Payload = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
   private readonly MarinerOptions _options;
@@ -101,13 +159,93 @@ public sealed class PageClient : IDisposable
       AllowAutoRedirect = false,
       PooledConnectionLifetime = TimeSpan.FromMinutes(2),
       ConnectTimeout = options.Timeout,
+      // The answer's Set-Cookie headers are the visitor's, never kept for the next call
+      UseCookies = false,
+      // No traceparent of its own: Mariner would take it for the visitor's (as a User-Agent, which HttpClient sends
+      // none of)
+      ActivityHeadersPropagator = null,
     })
     {
+      // The deadline is the call's own: the pipe's until the answer's headers (a streamed answer is not cut), the JSON
+      // form's the whole call
       Timeout = System.Threading.Timeout.InfiniteTimeSpan,
     };
   }
 
-  /// <summary>One call, the whole of it within the configured timeout</summary>
+  /// <summary>
+  /// Posts the page as it is and gives Mariner's answer once its headers came: a 200 HTML page whose body the caller
+  /// reads as it arrives (<c>Content.ReadAsStreamAsync</c>) and disposes. The timeout bounds the call until then
+  /// (connecting, sending the page, Mariner's headers); after it only the caller's token ends it (the visitor gone).
+  /// Any failure is a <see cref="PageEndpointException"/>, the answer disposed.
+  /// </summary>
+  public async Task<HttpResponseMessage> PipeAsync(PageCall call, CancellationToken cancellationToken = default)
+  {
+    var url = _options.PageUrl ?? throw new PageEndpointException(
+        string.IsNullOrWhiteSpace(_options.Url) ? "MARINER_RENDER_URL is not set" : "MARINER_RENDER_URL does not end with /render");
+    using var request = new HttpRequestMessage(HttpMethod.Post, url)
+    {
+      Content = new ByteArrayContent(call.Page)
+      {
+        Headers = { ContentType = new MediaTypeHeaderValue("text/html") { CharSet = "utf-8" } },
+      },
+      Version = HttpVersion.Version11,
+    };
+    foreach (var (name, value) in call.Headers)
+    {
+      if (IsCallHeader(name)) continue;
+      // A content header's name (Content-Language) goes with the content's
+      if (!request.Headers.TryAddWithoutValidation(name, value)) request.Content.Headers.TryAddWithoutValidation(name, value);
+    }
+    foreach (var (name, value) in call.PageHeaders)
+    {
+      request.Headers.TryAddWithoutValidation(PageHeaderPrefix + Canonical(name), value);
+    }
+    request.Headers.TryAddWithoutValidation(UrlHeader, call.Url);
+    if (call.Base.Length > 0) request.Headers.TryAddWithoutValidation(MarinerPages.BaseHeader, call.Base);
+    var stream = MarinerOptions.StreamMode(call.Stream);
+    if (stream != MarinerOptions.StreamBuffered) request.Headers.TryAddWithoutValidation(StreamHeader, stream);
+    if (!string.IsNullOrEmpty(_options.Secret))
+    {
+      request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.Secret);
+    }
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    timeout.CancelAfter(_options.Timeout);
+    HttpResponseMessage response;
+    try
+    {
+      // Until the headers: the handler leaves the body's reads to the token they are given
+      response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+    }
+    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    {
+      throw new PageEndpointException($"the page endpoint did not answer within {_options.TimeoutText} s");
+    }
+    catch (HttpRequestException error)
+    {
+      throw new PageEndpointException($"the page endpoint did not answer ({error.Message})");
+    }
+    try
+    {
+      if (response.StatusCode != HttpStatusCode.OK)
+      {
+        throw new PageEndpointException(
+            $"the page endpoint answered {(int)response.StatusCode}{ErrorOf(await ErrorBodyAsync(response, timeout.Token))}");
+      }
+      var type = response.Content.Headers.NonValidated.TryGetValues("Content-Type", out var values) ? values.ToString().Trim() : "";
+      if (!type.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+      {
+        throw new PageEndpointException($"the answer is not a page (Content-Type: {(type.Length > 0 ? type.ToLowerInvariant() : "none")})");
+      }
+      return response;
+    }
+    catch
+    {
+      response.Dispose();
+      throw;
+    }
+  }
+
+  /// <summary>The JSON form: one call, the whole of it within the configured timeout</summary>
   public async Task<PageAnswer> PostAsync(object payload, CancellationToken cancellationToken = default)
   {
     var url = _options.PageUrl ?? throw new PageEndpointException(
@@ -148,6 +286,33 @@ public sealed class PageClient : IDisposable
   }
 
   public void Dispose() => _http.Dispose();
+
+  /// <summary>A header the call sets itself, never one of the visitor's</summary>
+  internal static bool IsCallHeader(string name) =>
+      CallHeaders.Contains(name)
+      || (name.StartsWith("mariner-", StringComparison.OrdinalIgnoreCase) && !name.Equals("mariner-release", StringComparison.OrdinalIgnoreCase));
+
+  /// <summary><c>content-security-policy</c> as <c>Content-Security-Policy</c></summary>
+  private static string Canonical(string name) =>
+      string.Join('-', name.Split('-').Select(part => part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..].ToLowerInvariant()));
+
+  /// <summary>An error answer's body, 64 KiB at most (what came when it cannot be read)</summary>
+  private static async Task<byte[]> ErrorBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+  {
+    var body = new MemoryStream();
+    try
+    {
+      await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+      var buffer = new byte[8192];
+      int read;
+      while (body.Length < 64 * 1024 && (read = await stream.ReadAsync(buffer, cancellationToken)) > 0) body.Write(buffer, 0, read);
+    }
+    catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
+    {
+      // The status says enough
+    }
+    return body.ToArray();
+  }
 
   /// <summary>The <c>error</c> of an error answer, <c>": …"</c>, or nothing</summary>
   private static string ErrorOf(byte[] body)

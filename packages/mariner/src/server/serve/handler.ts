@@ -698,6 +698,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
             await (paging ??= loadProxy().then(({ createPageEndpoint }) =>
               createPageEndpoint({
                 render: async (input, callOptions) => (await renderService()).service.renderIslands(input, callOptions),
+                service: async () => (await renderService()).service,
                 ...(renderOptions.secret && { secret: renderOptions.secret }),
                 overrides,
               }),

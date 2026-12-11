@@ -8,7 +8,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * What the page endpoint answered
+ * What the page endpoint answered in the JSON form ({@link PageClient#post})
  *
  * @param html the page to send
  * @param cacheControl the {@code Cache-Control} to set (null: the page's stays)

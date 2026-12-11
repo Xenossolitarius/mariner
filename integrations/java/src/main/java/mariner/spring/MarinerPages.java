@@ -1,11 +1,15 @@
 package mariner.spring;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -17,10 +21,14 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The page endpoint's side in the backend: which responses are pages, the call, the answer to apply, and the
- * failure path (the page as it was, its {@code ssr} islands left to the browser). {@link #render} never throws.
+ * The page endpoint's side in the backend: which responses are pages, the call (the page piped through the endpoint,
+ * or posted in its JSON form with {@code form} {@link MarinerConfig#FORM_JSON}), the answer's headers to apply, and
+ * the failure path (the page as it was, its {@code ssr} islands left to the browser). {@link #pipe} and {@link #render}
+ * never throw.
  */
 public final class MarinerPages {
 
@@ -35,6 +43,7 @@ public final class MarinerPages {
   private static final byte[] SSR_FORM = "<mariner-island ssr ".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] CLIENT_FORM = "<mariner-island ".getBytes(StandardCharsets.US_ASCII);
   private static final Pattern CHARSET = Pattern.compile("charset\\s*=\\s*\"?([^\\s;\"]+)", Pattern.CASE_INSENSITIVE);
+  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private final MarinerConfig config;
   private final PageClient client;
@@ -45,13 +54,20 @@ public final class MarinerPages {
   }
 
   /**
+   * The JSON form is buffered only: with a streamed mode its config's {@code stream} is buffered, and one warning goes
+   * out here
+   *
    * @param warn where the warnings go (null: the JDK's {@code System.Logger} named {@code mariner})
    */
   public MarinerPages(MarinerConfig config, PageClient client, Consumer<String> warn) {
-    this.config = config;
-    this.client = client;
     System.Logger logger = System.getLogger("mariner");
     this.warn = warn != null ? warn : message -> logger.log(System.Logger.Level.WARNING, message);
+    if (config.form().equals(MarinerConfig.FORM_JSON) && !config.stream().equals(MarinerConfig.STREAM_BUFFERED)) {
+      this.warn.accept("Mariner: the JSON form is buffered only; MARINER_STREAM=" + config.stream() + " is ignored");
+      config = config.withStream(MarinerConfig.STREAM_BUFFERED);
+    }
+    this.config = config;
+    this.client = client;
   }
 
   public MarinerConfig config() {
@@ -99,13 +115,111 @@ public final class MarinerPages {
   }
 
   /**
-   * The page with its {@code ssr} islands rendered, or as it was with those islands left to the browser (one
-   * warning); unchanged when it holds no island
+   * The page through the page endpoint's pipe: its {@code ssr} islands rendered, the answer's first part read (the
+   * timeout bounds the call until its headers), the rest read as {@link PipedPage#writeTo} writes it; or the page as
+   * it was with those islands left to the browser (one warning) when anything fails before that first part; unchanged
+   * when it holds no {@code <mariner-island} (in any case), no call made. Never throws. With {@code form}
+   * {@link MarinerConfig#FORM_JSON} the page is posted in the JSON form instead ({@link #render}'s), the answer's page
+   * whole, its length known.
+   *
+   * @param responseHeader the response's headers by name (any case; several values joined with {@code ", "})
+   * @param url the visitor's URL, absolute
+   * @param requestHeaders the request's headers, names lower case
+   */
+  public PipedPage pipe(
+      byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
+    if (json()) {
+      return PipedPage.whole(posted(body, responseHeader, url, requestHeaders));
+    }
+    if (indexOf(body, ISLAND, true, 0) < 0) {
+      return PipedPage.whole(body, false);
+    }
+    HttpResponse<InputStream> answer = null;
+    try {
+      Charset charset = charsetOf(responseHeader.apply("Content-Type"));
+      boolean utf8 = charset.equals(StandardCharsets.UTF_8);
+      Map<String, String> pageHeaders = new LinkedHashMap<>();
+      for (String name : PAGE_HEADERS) {
+        String value = responseHeader.apply(name);
+        if (value != null && !value.isEmpty()) {
+          pageHeaders.put(name, value);
+        }
+      }
+      if (!config.base().isEmpty() && (!config.base().startsWith("/") || config.base().startsWith("//"))) {
+        throw new PageEndpointException("MARINER_BASE is not a path starting with /: " + config.base());
+      }
+      byte[] page = utf8 ? body : utf8(body, charset);
+      PageCall call = new PageCall(page, url, forwarded(requestHeaders), pageHeaders, config.base(), config.stream());
+      answer = client.pipe(call);
+      // Nothing goes to the visitor before the answer's first part came: an answer that ends before it is a failure
+      byte[] buffer = new byte[PipedPage.PART_SIZE];
+      int read;
+      try {
+        read = answer.body().read(buffer);
+      } catch (IOException error) {
+        throw new PageEndpointException("the answer broke off before its first byte (" + reasonOf(error) + ")");
+      }
+      if (read < 0) {
+        throw new PageEndpointException("the answer is empty");
+      }
+      HttpHeaders headers = answer.headers();
+      long length = headers.firstValueAsLong("Content-Length").orElse(-1);
+      String vary = joined(headers.allValues("Vary"));
+      String report = joined(headers.allValues(PageClient.ISLAND_ERRORS_HEADER));
+      if (report != null) {
+        warn.accept("Mariner: islands left to the browser: " + islandErrors(report));
+      }
+      Recoder recoder = utf8 ? null : new Recoder(charset);
+      byte[] first = recoder == null ? buffer : recoder.part(buffer, 0, read);
+      return new PipedPage(
+          first,
+          recoder == null ? read : first.length,
+          answer.body(),
+          recoder,
+          joined(headers.allValues("Cache-Control")),
+          vary == null ? null : mergedVary(responseHeader.apply("Vary"), vary),
+          headers.allValues("Set-Cookie"),
+          headers.firstValue("X-Accel-Buffering").orElse(null),
+          utf8 ? length : -1,
+          length < 0,
+          true,
+          warn);
+    } catch (PageEndpointException | RuntimeException error) {
+      if (answer != null) {
+        PageClient.close(answer.body());
+      }
+      warn.accept("Mariner: the page endpoint failed, the page's islands render in the browser: " + error.getMessage());
+      byte[] stripped = withoutSsr(body);
+      return PipedPage.whole(stripped, stripped != body);
+    }
+  }
+
+  /**
+   * {@link #pipe} read whole, for a caller that needs the page's bytes: the page with its {@code ssr} islands
+   * rendered (as far as it came when the answer broke off, one warning), or as it was with those islands left to the
+   * browser (one warning); unchanged when it holds no island. Never throws. With {@code form}
+   * {@link MarinerConfig#FORM_JSON}: the page posted in the JSON form, one call within the timeout, its answer's
+   * {@code html} in the page's charset, the islands with an {@code error} logged in one warning.
    *
    * @param responseHeader the response's headers by name (any case; several values joined with {@code ", "})
    * @param requestHeaders the request's headers, names lower case
    */
   public PageResult render(
+      byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
+    if (json()) {
+      return posted(body, responseHeader, url, requestHeaders);
+    }
+    PipedPage page = pipe(body, responseHeader, url, requestHeaders);
+    return new PageResult(
+        page.readAll(), page.cacheControl(), page.vary(), page.cookies(), page.accelBuffering(), page.changed());
+  }
+
+  private boolean json() {
+    return config.form().equals(MarinerConfig.FORM_JSON);
+  }
+
+  /** The JSON form's call: the page in {@code html}, the answer applied, or the failure path */
+  private PageResult posted(
       byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
     try {
       if (indexOf(body, ISLAND, true, 0) < 0) {
@@ -145,11 +259,11 @@ public final class MarinerPages {
         warn.accept("Mariner: islands left to the browser: " + String.join("; ", left));
       }
       String vary = answer.vary() == null ? null : mergedVary(responseHeader.apply("Vary"), answer.vary());
-      return new PageResult(answer.html().getBytes(charset), answer.cacheControl(), vary, answer.cookies(), true);
+      return new PageResult(answer.html().getBytes(charset), answer.cacheControl(), vary, answer.cookies(), null, true);
     } catch (PageEndpointException | RuntimeException error) {
       warn.accept("Mariner: the page endpoint failed, the page's islands render in the browser: " + error.getMessage());
       byte[] stripped = withoutSsr(body);
-      return new PageResult(stripped, null, null, List.of(), stripped != body);
+      return new PageResult(stripped, null, null, List.of(), null, stripped != body);
     }
   }
 
@@ -204,6 +318,31 @@ public final class MarinerPages {
     return added ? String.join(", ", names) : null;
   }
 
+  /**
+   * The islands of {@code Mariner-Island-Errors}, {@code app (id): error; …} (the header as it came when it is not
+   * that JSON)
+   */
+  static String islandErrors(String report) {
+    JsonNode islands;
+    try {
+      islands = JSON.readTree(report);
+    } catch (RuntimeException error) {
+      return report;
+    }
+    if (islands == null || !islands.isArray()) {
+      return report;
+    }
+    List<String> left = new ArrayList<>();
+    for (JsonNode island : islands) {
+      if (island.isObject()) {
+        String id = island.path("id").asString("");
+        String name = island.path("app").asString("?") + (id.isEmpty() ? "" : " (" + id + ")");
+        left.add(name + ": " + island.path("error").asString(""));
+      }
+    }
+    return String.join("; ", left);
+  }
+
   /** Every {@code <mariner-island ssr } made {@code <mariner-island }: those islands mount in the browser */
   public static byte[] withoutSsr(byte[] body) {
     int at = indexOf(body, SSR_FORM, false, 0);
@@ -239,18 +378,39 @@ public final class MarinerPages {
     return -1;
   }
 
+  /** The page's charset ({@code Content-Type}'s, else UTF-8); one Java cannot write is a failure */
   private static Charset charsetOf(String contentType) {
     Matcher match = CHARSET.matcher(contentType == null ? "" : contentType);
-    if (match.find()) {
-      try {
-        return Charset.forName(match.group(1));
-      } catch (RuntimeException error) {
-        throw new IllegalArgumentException("the page's charset " + match.group(1) + " is not known");
-      }
+    if (!match.find()) {
+      return StandardCharsets.UTF_8;
     }
-    return StandardCharsets.UTF_8;
+    Charset charset;
+    try {
+      charset = Charset.forName(match.group(1));
+    } catch (RuntimeException error) {
+      throw new IllegalArgumentException("the page's charset " + match.group(1) + " is not known");
+    }
+    if (!charset.canEncode()) {
+      throw new IllegalArgumentException("the page's charset " + match.group(1) + " cannot be written");
+    }
+    return charset;
   }
 
+  /** The page in UTF-8, as the page endpoint takes it */
+  private static byte[] utf8(byte[] body, Charset charset) throws PageEndpointException {
+    CharsetDecoder decoder =
+        charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
+    try {
+      ByteBuffer page = StandardCharsets.UTF_8.encode(decoder.decode(ByteBuffer.wrap(body)));
+      byte[] bytes = new byte[page.remaining()];
+      page.get(bytes);
+      return bytes;
+    } catch (CharacterCodingException error) {
+      throw new PageEndpointException("the page is not " + charset.name() + " text");
+    }
+  }
+
+  /** The page as text, for the JSON form's {@code html} */
   private static String decode(byte[] body, Charset charset) throws PageEndpointException {
     CharsetDecoder decoder =
         charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -259,5 +419,13 @@ public final class MarinerPages {
     } catch (CharacterCodingException error) {
       throw new PageEndpointException("the page is not " + charset.name() + " text");
     }
+  }
+
+  private static String joined(List<String> values) {
+    return values.isEmpty() ? null : String.join(", ", values);
+  }
+
+  private static String reasonOf(IOException error) {
+    return error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
   }
 }

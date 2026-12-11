@@ -23,9 +23,10 @@ composer require mariner-fe/laravel:@dev
 MARINER_RENDER_URL=http://mariner.internal:3000/cdn/_mariner/render
 MARINER_RENDER_SECRET=…        # sail serve's SAIL_RENDER_SECRET
 MARINER_RENDER_TIMEOUT=1.5     # seconds
+MARINER_PAGE_FORM=render       # render (the default) or pipe
 ```
 
-`php artisan vendor:publish --tag=mariner-config` writes `config/mariner.php`: `url`, `secret`, `timeout`, `forward_headers` (`cookie`, `mariner-release`, `accept-language`, `user-agent`) and `forward_cookies` (`null`: all).
+`php artisan vendor:publish --tag=mariner-config` writes `config/mariner.php`: `url`, `secret`, `timeout`, `form`, `forward_headers` (`cookie`, `mariner-release`, `accept-language`, `user-agent`) and `forward_cookies` (`null`: all).
 
 ## Use
 
@@ -58,6 +59,8 @@ echo Mariner::island('catalog', ['category' => $category], ['id' => 'catalog-1']
 
 A failed call (a timeout, a connection failure, an error status, an answer that is not JSON) logs one warning. The page keeps its content, but its islands lose `ssr`, so each app mounts in the browser over its fallback.
 
+With `MARINER_PAGE_FORM=pipe` the middleware posts the finished page as it is to Mariner's page endpoint (`POST /{rootBase}/_mariner/page`, the render URL's sibling, `Content-Type: text/html`, the metadata as `Mariner-*` headers) and sends Mariner's answer, the page with its islands rendered, to the browser as it arrives: read whole when buffered, written part by part when streamed (`MARINER_STREAM` or the route's `mariner:stream`, `mariner:in-order`). Its timeout runs until the answer's first byte; until then a failure sends the page as it was, without `ssr`. A page whose view called `Mariner::island()` first, or in a charset other than UTF-8, keeps the render calls. The guide's "The pipe form" says how to choose.
+
 ## Develop
 
 ```bash
@@ -75,6 +78,6 @@ SAIL_RENDER_SECRET=dev node packages/mariner/bin/index.mjs serve --render --root
 MARINER_RENDER_URL=http://localhost:4950/laravel-it/_mariner/render MARINER_RENDER_SECRET=dev composer test
 ```
 
-`MARINER_RENDER_APPS` names the apps it renders (default `tides,logbook`).
+`MARINER_RENDER_APPS` names the apps it renders (default `tides,logbook`). The same test pipes pages through the page endpoint too, buffered and in both orders. `tests/PipeEndpointTest.php` runs the pipe against the repository's fake page endpoint (`integrations/fixtures/page-endpoint.mjs`, Node), skipped without Node.
 
 MIT License.

@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 module Mariner
-  # Rails: `config.mariner` (`url`, `secret`, `timeout`, `base`, `proxy`, `forward_headers`, `forward_cookies`, on top of
-  # the environment's `MARINER_*`), the middleware at the end of the stack (inside `Rack::ETag`, so the ETag is the
-  # rendered page's), the request's CSP nonce for the call, and the view helper.
+  # Rails: `config.mariner` (`url`, `secret`, `timeout`, `base`, `stream`, `form`, `proxy`, `forward_headers`,
+  # `forward_cookies`, on top of the environment's `MARINER_*`), the middleware at the end of the stack (inside
+  # `Rack::ETag`, so the ETag is the rendered page's when the answer is buffered), the request's CSP nonce for the call,
+  # and the view helper.
   class Railtie < ::Rails::Railtie
     config.mariner = ActiveSupport::OrderedOptions.new
 

@@ -30,7 +30,12 @@ import { expectedKnee, HEAVY_CEILING } from './mariner'
 //   buffered (one call per page), one call per app (`?calls=app`), streamed in any order (`/stream`) and in order
 //   (`/in-order`);
 // - `laravel.mariner-{mode}.{page}.w{n}`: `sail serve --proxy --workers n` → nginx → PHP-FPM, Laravel in its proxy mode
-//   (the `Mariner-Proxy` header: no call, the islands left `ssr`), buffered, in order and in any order.
+//   (the `Mariner-Proxy` header: no call, the islands left `ssr`), buffered, in order and in any order;
+// - `laravel.pipe-{mode}.{page}.w1`: Laravel in front as `front-`, the package's other form (`MARINER_PAGE_FORM=pipe`,
+//   its own PHP-FPM pool: the variable is the form, set by its environment; `front-` runs `render`): the middleware
+//   posts the page to the page endpoint's pipe and copies the answer as it arrives, buffered (`/`), in order
+//   (`/in-order`) and in any order (`/stream`). Each `front-`/`pipe-` view's PHP peak memory is what `bench:pairs`
+//   compares (`memory`), and with it the first byte of every view (`ScenarioContext.firstByte`).
 //
 // The CPU per view is every party's (PHP-FPM's master and children, nginx's, Mariner's), at one fixed rate per page for
 // all of them (laravelRate). The CPU window counts the new connections a view opens (`{id}.connections`): Laravel in
@@ -41,9 +46,10 @@ import { expectedKnee, HEAVY_CEILING } from './mariner'
 // their ramp is capped at CONNECTION_CAP connections: a steeper, shorter ramp around the knee they expect (cappedRamp),
 // its knee a lower bound when the cap comes first
 
-type Setup = 'alone' | 'front' | 'mariner'
+type Setup = 'alone' | 'front' | 'mariner' | 'pipe'
 const FRONT_MODES = ['buffered', 'calls-app', 'any-order', 'in-order'] as const
 const MARINER_MODES = ['buffered', 'in-order', 'any-order'] as const
+const PIPE_MODES = ['buffered', 'in-order', 'any-order'] as const
 type LaravelMode = (typeof FRONT_MODES)[number] | (typeof MARINER_MODES)[number]
 
 const APPS: Record<Page, string[]> = { light: ['tides', 'logbook', 'buoy'], heavy: ['ledger', 'roster'] }
@@ -68,6 +74,9 @@ const DEFAULT_KNEE: Record<Page, Record<string, number>> = {
     'mariner-buffered': 1500,
     'mariner-in-order': 1500,
     'mariner-any-order': 1250,
+    'pipe-buffered': 1250,
+    'pipe-in-order': 1250,
+    'pipe-any-order': 1000,
   },
   heavy: {
     alone: 2500,
@@ -78,6 +87,9 @@ const DEFAULT_KNEE: Record<Page, Record<string, number>> = {
     'mariner-buffered': 30,
     'mariner-in-order': 30,
     'mariner-any-order': 27,
+    'pipe-buffered': 30,
+    'pipe-in-order': 30,
+    'pipe-any-order': 30,
   },
 }
 const HEAVY_SCALE: Record<number, number> = { 1: 1, 4: 3 }
@@ -92,15 +104,20 @@ const route = (page: Page, mode: LaravelMode | 'alone') => {
   return base || '/'
 }
 
-/** The render calls a view makes (Laravel in front: one per page, or one per app) */
+/** The render calls a view makes (Laravel in front: one per page, or one per app; on the pipe the page's one) */
 const callsOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page) =>
-  setup !== 'front' ? 0 : mode === 'calls-app' ? APPS[page].length : 1
+  setup === 'pipe' ? 1 : setup !== 'front' ? 0 : mode === 'calls-app' ? APPS[page].length : 1
 
 /** The connections a view is expected to open: a render call's own before PHP 8.5, none after (the CPU window counts) */
 const churnOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page) =>
   phpReusesConnections() ? 0 : callsOf(setup, mode, page)
 
-const phpKey = 'php'
+/**
+ * The PHP stack of a setup: one pool per form of the package (`MARINER_PAGE_FORM`), `render` (the render endpoint:
+ * `alone`, `front-`, and `mariner-`, where it makes no call) or `pipe` (the page endpoint's pipe)
+ */
+const phpKey = (setup: Setup) => (setup === 'pipe' ? 'php-pipe' : 'php')
+const formOf = (setup: Setup) => (setup === 'pipe' ? 'pipe' : 'render')
 const marinerKey = (workers: number) => `mariner-php:w${workers}`
 
 let prepared: Promise<void> | undefined
@@ -183,22 +200,29 @@ const rampOf = (
 }
 
 const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, workers: number): Scenario => {
-  const id =
-    setup === 'alone'
-      ? `laravel.alone.${page}`
-      : `laravel.${setup === 'front' ? 'front' : 'mariner'}-${mode}.${page}.w${workers}`
+  const id = setup === 'alone' ? `laravel.alone.${page}` : `laravel.${setup}-${mode}.${page}.w${workers}`
   const port = setup === 'mariner' ? PHP_PORTS.mariner : PHP_PORTS.nginx
   const what =
     setup === 'alone'
       ? 'Laravel alone (no render call)'
       : setup === 'front'
         ? `Laravel in front, ${mode}`
-        : `Mariner in front of Laravel, ${mode}`
+        : setup === 'pipe'
+          ? `Laravel in front on the page endpoint's pipe, ${mode}`
+          : `Mariner in front of Laravel, ${mode}`
+  // Laravel calling Mariner, either form: PHP's peak memory and every view's first byte for `bench:pairs`
+  const inFront = setup === 'front' || setup === 'pipe'
   return {
     id,
     title: `${what}, the ${page} page${setup === 'alone' ? '' : `, ${workers} Mariner worker${workers > 1 ? 's' : ''}`}`,
-    servers: setup === 'alone' ? [phpKey] : [phpKey, marinerKey(workers)],
+    servers: setup === 'alone' ? [phpKey(setup)] : [phpKey(setup), marinerKey(workers)],
     missing: phpStackMissing,
+    // `bench:pairs` against `front-`: Laravel's rate, not the page's FIXED_RATE (read when asked: PHP's version)
+    ...(setup === 'pipe' && {
+      get rate() {
+        return laravelRate(page)
+      },
+    }),
     k6: true,
     load: true,
     prepare,
@@ -208,7 +232,9 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
         rampMs: churnOf(setup, mode, page) ? durations.rampCapped : durations.ramp,
       }),
     run: async (context) => {
-      const stack = await context.servers.use(phpKey, () => startPhpStack({ children: DEFAULT_CHILDREN }))
+      const stack = await context.servers.use(phpKey(setup), () =>
+        startPhpStack({ children: DEFAULT_CHILDREN, env: { MARINER_PAGE_FORM: formOf(setup) } }),
+      )
       let mariner: Server | undefined
       if (setup !== 'alone') {
         // With a variant (`bench:ab`): its build, under a key of its own (the runner stops it before the other's starts)
@@ -234,7 +260,10 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
       const target: LoadTarget = {
         id,
         port,
-        view: { parts: [{ path: requestPath, expect }], ttfb: mode === 'any-order' || mode === 'in-order' },
+        view: {
+          parts: [{ path: requestPath, expect }],
+          ttfb: mode === 'any-order' || mode === 'in-order' || (inFront && !!context.firstByte),
+        },
         rate: context.rate ?? laravelRate(page),
         parties: () => [
           { name: 'php', pids: [stack.fpm.child.pid!] },
@@ -242,11 +271,12 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
           ...(mariner ? [{ name: 'mariner', pids: [mariner.child.pid!] }] : []),
         ],
         main: mariner ? 'mariner' : 'php',
+        ...(inFront && { memory: 'php' }),
         cpuKind: 'laravel',
         latencyKind: 'laravel',
         ramp: rampOf(context, id, setup, mode, page, workers),
         // Counted in Mariner's processes: PHP's connections it accepted (Laravel in front), its own to nginx (in front)
-        ...(setup === 'front' && {
+        ...(inFront && {
           connections: {
             party: 'mariner',
             count: 'accepted',
@@ -267,7 +297,10 @@ const scenarioOf = (setup: Setup, mode: LaravelMode | 'alone', page: Page, worke
   }
 }
 
-/** Laravel's scenarios in run order: alone, then by Mariner's worker count (one server each), page, setup and mode */
+/**
+ * Laravel's scenarios in run order: alone, then by Mariner's worker count (one server each), page, setup and mode, then
+ * the pipe's (a PHP-FPM pool of its own, one Mariner worker)
+ */
 export const laravelScenarios = (): Scenario[] => [
   ...PAGES.map((page) => scenarioOf('alone', 'alone', page, 0)),
   ...WORKERS.flatMap((workers) =>
@@ -276,4 +309,5 @@ export const laravelScenarios = (): Scenario[] => [
       ...MARINER_MODES.map((mode) => scenarioOf('mariner', mode, page, workers)),
     ]),
   ),
+  ...PAGES.flatMap((page) => PIPE_MODES.map((mode) => scenarioOf('pipe', mode, page, 1))),
 ]

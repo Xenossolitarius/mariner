@@ -1,8 +1,10 @@
 # mariner-fe for Ruby
 
 Mariner islands in Rails (and any Rack) pages: a view helper that writes the island tags and an app's cargo script,
-and a Rack middleware that sends each page holding islands to Mariner's page endpoint
-(`POST /{rootBase}/_mariner/page`), which renders its `ssr` islands on the server. In Rails a Railtie adds both.
+and a Rack middleware that pipes each page holding islands through Mariner's page endpoint
+(`POST /{rootBase}/_mariner/page`), which renders its `ssr` islands on the server and answers the page itself, passed
+on to the browser as it arrives (or posts it in the endpoint's JSON form, `MARINER_PAGE_FORM=json`). In Rails a
+Railtie adds both.
 
 Server rendering is **experimental**, and so is this gem. Guide: [docs/guide/ruby.md](../../docs/guide/ruby.md).
 Not on RubyGems: install it from a checkout (`gem "mariner-fe", path: "../mariner/integrations/ruby"`). Ruby 3.2+,
@@ -30,14 +32,29 @@ request's CSP nonce). Outside Rails: `Mariner::Html.island(…)` and `Mariner::H
 
 The Railtie puts `Mariner::Middleware` at the end of the stack (inside `Rack::ETag`); in another Rack app,
 `use Mariner::Middleware`. On a `200` HTML response whose body is complete (`to_ary`), neither streamed
-(`ActionController::Live`) nor a file (`send_file`, `Accept-Ranges`), and holds `<mariner-island`, it posts the page
-(with the request's URL and forwarded headers, the page's `Cache-Control`, `Content-Security-Policy` (in Rails, the
-request's nonce) and `Vary`, the page base) to the page endpoint within the timeout, and sends the answer: its HTML
-(`Content-Length` set), its `Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own.
-Any failure (no URL, the network, the timeout, a status other than `200`, an answer that is not one) sends the page as
-it was, every `<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs one
-warning (`Rails.logger`). With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or
-`MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+(`ActionController::Live`) nor a file (`send_file`, `Accept-Ranges`), and holds `<mariner-island`, it pipes it through
+the page endpoint: the page's bytes as the call's body, the request's URL (`Mariner-Url`), the forwarded headers as
+they are, the page's `Cache-Control`, `Content-Security-Policy` (in Rails, the request's nonce) and `Vary`
+(`Mariner-Page-*`), the page base (`Mariner-Base`) and the stream mode (`Mariner-Stream`) as headers, and sends the
+answer, the page itself: its `Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own,
+`X-Accel-Buffering`. A buffered answer is read whole and goes out as an Array body with its `Content-Length` (so
+`Rack::ETag` and `Rack::ConditionalGet` see the rendered page); a streamed one (`MARINER_STREAM`: `in-order`,
+`any-order`) goes out as a body whose `each` yields each part as it arrives. Any failure before the answer's first
+byte (no URL, the network, the timeout, a status other than `200`, an answer that is not a page) sends the page as it
+was, every `<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs one warning
+(`Rails.logger`). After it the answer is the page: one that breaks off leaves it cut short, one warning, and an error
+raised from the body's `each`, so the server drops the connection. With Mariner in front (`sail serve --proxy`: the
+request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+
+The pipe is the default form. With `MARINER_PAGE_FORM=json` (`config.mariner.form = "json"`) the middleware posts the
+page in the endpoint's JSON form instead, as the gem did before the pipe: the page in `html`, the request, the page's
+headers and the base in the JSON, the answer's `html` sent with its `Content-Length`, its `headers` and `cookies`
+applied, each island's `error` logged in one warning; the same fallback when the call fails, its timeout the deadline
+for the whole answer. It is buffered only: a streamed `MARINER_STREAM` is logged once, when the middleware is built,
+and ignored; any value of `MARINER_PAGE_FORM` but `pipe` and `json` is the pipe, with one warning. The JSON form fits
+an app that wants each island's result as data (`Mariner::PageClient#post` gives a `Mariner::PageAnswer`: `islands`
+with `error` and `cached`, `rendered`), or one whose calls pass an intermediary (a WAF, a proxy) that refuses HTML
+request bodies; the pipe costs less and streams.
 
 ## Configuration
 
@@ -47,11 +64,15 @@ warning (`Rails.logger`). With Mariner in front (`sail serve --proxy`: the reque
 | `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                    |
 | `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                |
 | `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                      |
+| `MARINER_STREAM`         | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed      |
+| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: the JSON form, buffered only                 |
 | `MARINER_PROXY`          | `proxy`           | off: Mariner in front for every request                      |
 |                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
 |                          | `forward_cookies` | nil: every cookie of the `Cookie` header                     |
 
-`config.mariner.*` wins over the environment. `MARINER_RENDER_URL` is the render endpoint
+`config.mariner.*` wins over the environment. The timeout is the deadline for the answer's first byte (the JSON form:
+for the whole answer).
+`MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`. Outside Rails,
 `use Mariner::Middleware, Mariner::Config.from_env(forward_cookies: %w[mariner_seed mariner_release])`.
 
@@ -62,5 +83,6 @@ bundle config set --local path vendor/bundle && bundle install
 bundle exec rake test
 ```
 
-The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node). `test/integration_test.rb` runs against a
-real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).
+The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node), the JSON form's beside the pipe's.
+`test/integration_test.rb` runs against a real endpoint, the pipe in each stream mode and the JSON form, when
+`MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).

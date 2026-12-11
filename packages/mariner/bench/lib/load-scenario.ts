@@ -39,6 +39,11 @@ export type LoadTarget = {
   parties: () => Array<{ name: string; pids: number[] }>
   /** The party whose CPU per view is gated and whose memory is recorded (Mariner's) */
   main: string
+  /**
+   * The party whose peak memory `bench:pairs` compares, when not `main`: one started fresh for each of its windows
+   * (Laravel in front: PHP's, while Mariner stays up)
+   */
+  memory?: string
   /** The kinds of the CPU and latency metrics (`cpu`/`http`; Laravel's `laravel`, compared only with its PHP) */
   cpuKind: Kind
   latencyKind: Kind
@@ -58,6 +63,12 @@ export type LoadTarget = {
   probe: () => Promise<number>
   /** What a view sends the browser, bytes (recorded as `{id}.bytes`) */
   bytes?: number
+  /**
+   * The views' p95 too (`.fixed.p95`, and `.fixed.ttfb.p95` for a view with `ttfb`), and the main party's peak memory
+   * (`{id}.peak`, MB: macOS's peak physical footprint of its processes, lib/rusage.py, after the window): a backend's
+   * scenario (scenarios/backends.ts)
+   */
+  detail?: boolean
   /** Why views failed, from the servers' logs (nginx's last error) */
   why?: () => string
 }
@@ -226,6 +237,8 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
               pCpuMs: to.pCpuMs - from.pCpuMs,
               instructions: to.instructions - from.instructions,
               cycles: to.cycles - from.cycles,
+              // The most it held in its life: a fresh server's peak under this window's load (and its warm-up)
+              peakBytes: to.peakBytes,
             },
           }
         })
@@ -257,8 +270,11 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
     views: stats.views,
     cpu: Object.fromEntries(cpu.map((party) => [party.name, party.ms])),
     main: target.main,
+    ...(target.memory && { memory: target.memory }),
     p50: stats.p50,
+    p95: stats.p95,
     p99: stats.p99,
+    ...(stats.ttfb && { ttfb: stats.ttfb }),
     failed: stats.failed,
     kept: clean,
     ...(usage && { usage: Object.fromEntries(usage.map((party) => [party.name, party.usage])) }),
@@ -266,11 +282,16 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
   const main = parties.findIndex((party) => party.name === target.main)
   record(`${id}.rss`, after[main]!.rssKb / 1024, at(metricOf(target.cpuKind, 'MB', 'lower', false)))
   record(`${id}.fixed.p50`, stats.p50, at(ms(target.latencyKind, clean)))
+  if (target.detail) record(`${id}.fixed.p95`, stats.p95, at(ms(target.latencyKind, false)))
   record(`${id}.fixed.p99`, stats.p99, at(ms(target.latencyKind, false)))
   if (stats.ttfb) {
     record(`${id}.fixed.ttfb.p50`, stats.ttfb.p50, at(ms(target.latencyKind, clean)))
+    if (target.detail) record(`${id}.fixed.ttfb.p95`, stats.ttfb.p95, at(ms(target.latencyKind, false)))
     record(`${id}.fixed.ttfb.p99`, stats.ttfb.p99, at(ms(target.latencyKind, false)))
   }
+  const peak = usage?.find((party) => party.name === target.main)?.usage.peakBytes
+  if (target.detail && peak)
+    record(`${id}.peak`, peak / 1024 / 1024, at(metricOf(target.cpuKind, 'MB', 'lower', false)))
   if (target.bytes !== undefined) record(`${id}.bytes`, target.bytes, metricOf('size', 'B', 'lower', false))
   const instructions = usage?.find((party) => party.name === target.main)?.usage.instructions
   log(
@@ -278,6 +299,7 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
       `${cpu.length > 1 ? ` = ${(total / views).toFixed(3)}` : ''} ms/view` +
       `${instructions === undefined ? '' : ` · ${target.main} ${(instructions / views / 1e6).toFixed(2)} M instructions/view`}` +
       ` · RSS ${(after[main]!.rssKb / 1024).toFixed(0)} MB` +
+      (target.detail && peak ? ` (peak ${(peak / 1024 / 1024).toFixed(1)} MB)` : '') +
       ` · ${statsLine(stats)}${clean ? '' : ' ✗ not kept at this rate: not gated'}${clean ? '' : whyOf(target)}`,
   )
   // A churning stack's connections, the warm-up's too, hold their ports a while

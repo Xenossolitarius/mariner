@@ -30,6 +30,24 @@ return [
     'timeout' => (float) env('MARINER_RENDER_TIMEOUT', 1.5),
 
     /*
+    | How the middleware has a page's ssr islands rendered. `render`: through
+    | the render endpoint, the package placing each island's HTML in the page
+    | itself (one call per page or per microfrontend, see `calls`; streamed
+    | on its own, see `stream`). `pipe`: through the page endpoint's pipe
+    | (POST /{rootBase}/_mariner/page, the same server): the page goes to
+    | Mariner as it is, and Mariner's answer, the page with its islands
+    | rendered, goes to the browser as it arrives, buffered or streamed (see
+    | `stream`); `timeout` then bounds the call until the answer's first byte
+    | (a page that fails before it goes out with its islands mounting in the
+    | browser), after which the answer takes as long as it takes. A page the
+    | pipe cannot take renders as `render` does: one whose page view called
+    | the render service already (Mariner::island()), one in a charset other
+    | than UTF-8. Mariner::island() always calls the render endpoint.
+    */
+
+    'form' => env('MARINER_PAGE_FORM', 'render'),
+
+    /*
     | Keep the connections to the render service open across requests (PHP
     | 8.5+: a persistent curl share in each PHP-FPM child), so a page view
     | opens none. Without it each call opens a connection, whose port the

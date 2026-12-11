@@ -4,7 +4,7 @@
 The Ruby gem is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Ruby 4.0 and Rails 8.1 (Rack 3.2) and declares Ruby 3.2 and later.
 :::
 
-`mariner-fe` puts server-rendered Mariner islands in Rails pages, and in any Rack app's. A view helper writes the islands, and a Rack middleware sends each finished page to Mariner's page endpoint in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+`mariner-fe` puts server-rendered Mariner islands in Rails pages, and in any Rack app's. A view helper writes the islands, and a Rack middleware pipes each finished page through Mariner's page endpoint in one call. The page then goes out, as Mariner answers it, with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
 
 ```erb
 <head>
@@ -57,15 +57,17 @@ config.mariner.base = "/shop"
 config.mariner.forward_cookies = %w[mariner_seed mariner_release]
 ```
 
-| Environment              | `config.mariner.` | Default                                                            |
-| ------------------------ | ----------------- | ------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser           |
-| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                          |
-| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                      |
-| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                            |
-| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request |
-|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
-|                          | `forward_cookies` | nil: every cookie of the `Cookie` header                           |
+| Environment              | `config.mariner.` | Default                                                                    |
+| ------------------------ | ----------------- | -------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser                   |
+| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                                  |
+| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds, until the answer's first byte (JSON form: the whole answer) |
+| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                                    |
+| `MARINER_STREAM`         | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)  |
+| `MARINER_PAGE_FORM`      | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only             |
+| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request         |
+|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`               |
+|                          | `forward_cookies` | nil: every cookie of the `Cookie` header                                   |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the gem calls its sibling, the page endpoint `…/_mariner/page`.
 
@@ -88,12 +90,31 @@ Outside a view, `Mariner::Html.island(…)` and `Mariner::Html.cargo(…)` retur
 
 ## The middleware
 
-The Railtie puts `Mariner::Middleware` at the end of Rails' stack, inside `Rack::ETag` and `Rack::ConditionalGet`, so the `ETag` is the rendered page's. It looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file, whose body is complete (it responds to `to_ary`, as a rendered view's does), is the page. When it holds `<mariner-island`, the middleware posts it to the page endpoint in one call, within the timeout, and sends what the endpoint answers:
+The Railtie puts `Mariner::Middleware` at the end of Rails' stack, inside `Rack::ETag` and `Rack::ConditionalGet`, so the `ETag` is the rendered page's. It looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file, whose body is complete (it responds to `to_ary`, as a rendered view's does), is the page. When it holds `<mariner-island`, the middleware posts it as it is to the page endpoint ([the pipe](#the-page-endpoint)) and sends what the endpoint answers, as it arrives:
 
-- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set;
+- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set when Mariner sends one (a buffered page);
 - `Cache-Control`: the answer's, in place of the page's (the strictest of the two; see [Caching](#caching));
 - `Vary`: the answer's names added to the page's;
-- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own.
+- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own;
+- `X-Accel-Buffering: no` on a streamed page.
+
+A buffered answer (Mariner sends it whole, once rendered, with its `Content-Length`) is read whole and returned as an Array body, so `Rack::ETag`, `Rack::ConditionalGet` and `Rack::ContentLength` outside the middleware see the rendered page as before. A streamed answer is returned as a body (`Mariner::PipedPage`) whose `each` yields each part as it arrives and whose `close` ends the call; it has no `to_ary`, so those middlewares let it pass, and the server sends it chunked. `Net::HTTP` reads an answer inside its request's block, so the call runs in a `Fiber` that stops after the headers and after each part: the server iterates the body on the thread that called the middleware, as Puma, Falcon and Unicorn do.
+
+`Mariner::Pages.new(config).pipe(body, headers, url:, request_headers:)` does the same for a server that holds its pages another way (a `Mariner::PipedPage`: the headers updated in place, its parts to iterate), and `render` gives the page's bytes, the answer read whole. With `MARINER_PAGE_FORM=json` both post the page in the endpoint's [JSON form](#the-json-form) instead (`pipe` gives it as one part).
+
+### Streamed pages
+
+With `MARINER_STREAM=in-order` (`config.mariner.stream = "in-order"`) the page comes back streamed top to bottom, each island in its place once its app's HTML is ready (what follows a slow island waits for it), visible without JavaScript. With `MARINER_STREAM=any-order` (or `true`) each island comes with its fallback at once and the apps' HTML at the end of the body as each render finishes, which the island runtime swaps in. Both send each app's stylesheet and module early, and the middleware hands each part to the server as it comes. A streamed page goes out `no-store, private` with `X-Accel-Buffering: no`, and the canary seed cookie is set for every visitor without one. Keep compression outside the middleware and no buffering proxy in front (nginx honours `X-Accel-Buffering`); Rails' `Rack::ETag` lets a streamed page pass without an `ETag`. The view's page is still rendered whole before the call: what streams is Mariner's answer.
+
+A streamed mode's first byte leaves before any island renders: on the bench's heavy page it came after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner, with Mariner's CPU and the page's total time unchanged. The cost is the backend's: the answer's first part arrives on its own, so the middleware reads it and the server writes and flushes it apart from the rest (the Go package measured +0.13–0.16 ms of CPU per streamed light page, +40–48%, and +6–7% on the heavy page; the gem's own cost was not measured). Buffered, the default, is unchanged and costs the backend least; the streamed modes trade its CPU for an early first byte.
+
+### The JSON form
+
+The middleware speaks the page endpoint in two forms. The pipe, the default, sends the page as it is and passes the answer on as it arrives ([The page endpoint](#the-page-endpoint)). The JSON form posts the page inside a JSON object and reads the answer, JSON too, whole ([its call](#the-json-call)). Choose it with `MARINER_PAGE_FORM=json` (`config.mariner.form = "json"`); `pipe`, or no value, is the pipe, and any other value is the pipe with one warning when the middleware is built.
+
+The pipe costs the backend less (no JSON to build or read on either side) and streams. The JSON form fits an app that wants each island's result as data rather than a header to parse (`Mariner::PageClient#post` gives a `Mariner::PageAnswer`: its `islands`, each with its `error` and `cached`, and `rendered`), or one whose calls to Mariner pass an intermediary (a WAF, a proxy) that refuses HTML request bodies.
+
+The JSON form is buffered only: with `MARINER_STREAM=in-order` or `any-order` the middleware logs `Mariner: the page endpoint's JSON form is buffered only; MARINER_STREAM=in-order is ignored` once, when it is built, and sends each page whole, an Array body with its `Content-Length`. Everything else is as with the pipe: the same `Cache-Control`, `Vary` and cookies on the page, the same warning for the islands left to the browser (the answer's `islands` with an `error`), the same [failures](#failures). Its timeout bounds the whole answer.
 
 What is not a page goes out as the app wrote it: another status or type, `send_file` and static files (`to_path`, `Accept-Ranges`), and a streamed body (`ActionController::Live`, `render stream: true`, a body that only responds to `each`).
 
@@ -124,11 +145,13 @@ The `Cookie` header goes as the browser sent it, Rails' session cookie included.
 
 ## Failures
 
-A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not JSON of the right shape: the page goes out with its content as it was, and one warning is logged (`Rails.logger`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
+A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not a page (with the JSON form: not JSON of the right shape, no `html`, a `headers` that is not an object of strings, …): the page goes out with its content as it was, and one warning is logged (`Rails.logger`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
 
-An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser.
+An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser (the answer's `Mariner-Island-Errors`; on a streamed page Mariner logs them).
 
-The timeout is `Net::HTTP`'s: it bounds connecting, sending and each wait for bytes, not the whole call.
+The timeout is the deadline for the answer's first byte: connecting, sending the page and Mariner's render (a buffered page) or its first part (a streamed one), as `Net::HTTP` counts it (each wait for bytes). Once the answer started, it is the page: it is not bounded by the timeout (Mariner's own `--render-timeout` bounds the renders), and an answer that breaks off (Mariner gone mid-page) leaves the page cut short, one warning logged, and a `Mariner::PageEndpointError` raised from the body's `each`, so the server drops the connection and the browser and any cache see the response incomplete. A visitor gone ends the call when the server closes the body. `Mariner::Pages#render` gives the page as far as it came. With the JSON form the timeout bounds the whole answer: connecting, sending the page and each wait for the answer's bytes, its body's too, as `Net::HTTP` counts it.
+
+A page in a charset other than UTF-8 goes to Mariner in UTF-8 and comes back in its own charset, the characters it lacks as character references; a charset Ruby does not know, or bytes that are not of it, is a failure, its islands left to the browser.
 
 ## CSP nonce
 
@@ -136,7 +159,7 @@ Rails writes the `Content-Security-Policy` header in a middleware outside Marine
 
 ## Caching
 
-The page is never made more cacheable than it was. The answer's `Cache-Control` is `no-store, private` when the page view depends on the visitor (per-request cargo, cargo from the backend, a canary, an override); otherwise `no-cache`, with the page's own `private` kept. Each island's `src` pins the release that rendered it, so a cached page loads the code that matches its HTML: keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). Rails' `ETag` (from `Rack::ETag`, outside the middleware) is the rendered page's; `fresh_when`/`stale?` in a controller decide from the template's data before Mariner renders, so a `304` there keeps the browser's copy, islands included.
+The page is never made more cacheable than it was. The answer's `Cache-Control` is `no-store, private` when the page view depends on the visitor (per-request cargo, cargo from the backend, a canary, an override); otherwise `no-cache`, with the page's own `private` kept. Each island's `src` pins the release that rendered it, so a cached page loads the code that matches its HTML: keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). Rails' `ETag` (from `Rack::ETag`, outside the middleware) is the rendered page's (a streamed page has none); `fresh_when`/`stale?` in a controller decide from the template's data before Mariner renders, so a `304` there keeps the browser's copy, islands included.
 
 ## Proxy mode
 
@@ -167,9 +190,46 @@ In `sail dev` each island's `src` is the app's dev `navigator.js`, the answer is
 
 ## The page endpoint
 
-The gem is a helper and one call, the same in every language; this is the call.
+The gem is a helper and one call, the same in every language; this is the call, the page endpoint's pipe ([in the Server API](/api/server#the-pipe)), and below it [the JSON form's](#the-json-call).
 
-`POST /{rootBase}/_mariner/page`, JSON in and out, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad field, errors as `{ "error": "…" }`.
+`POST /{rootBase}/_mariner/page`, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad header, errors as `{ "error": "…" }`. The body is the page as the view rendered it (in UTF-8); the rest goes in the call's headers:
+
+```http
+POST /cdn/_mariner/page HTTP/1.1
+Content-Type: text/html; charset=utf-8
+Authorization: Bearer …
+Mariner-Url: https://shop.example/product/1
+Mariner-Page-Cache-Control: private, max-age=60
+Mariner-Page-Content-Security-Policy: script-src 'nonce-…' 'strict-dynamic'
+Mariner-Page-Vary: Accept-Encoding
+Mariner-Base: /shop
+Mariner-Stream: in-order
+Cookie: …
+Accept-Language: hr
+User-Agent: …
+
+<!doctype html>…
+```
+
+`Mariner-Url` is the visitor's URL, the forwarded headers go as they are (the visitor's `User-Agent`, or none: never `Net::HTTP`'s), `Mariner-Page-*` are the page's own response headers the answer depends on, `Mariner-Base` the page base, `Mariner-Stream` the stream mode (none: buffered). Mariner renders every `ssr` island (not `stream`, not `data-mariner-rendered`) with the request, the base and the nonce, the page's cargo scripts as the call's cargo, and answers the page:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store, private
+Vary: Accept-Encoding, Cookie
+Set-Cookie: mariner_seed=…; Path=/; SameSite=Lax; HttpOnly
+Mariner-Island-Errors: [{"app":"cart","id":"cart","error":"…"}]
+Content-Length: …
+
+<!doctype html>… (the islands rendered, the head part in) …
+```
+
+The gem passes the body on as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `Mariner::PageClient.new(config).pipe(Mariner::PageCall.new(…))` makes the call alone and gives the answer (a `Mariner::PipedAnswer`) with its body unread, to `read` part by part and `close`.
+
+### The JSON call
+
+With `MARINER_PAGE_FORM=json` the same endpoint gets the page in JSON ([in the Server API](/api/server#the-page-endpoint)): `Content-Type: application/json`, the secret as before, and the rest in the body:
 
 ```json
 {
@@ -180,7 +240,7 @@ The gem is a helper and one call, the same in every language; this is the call.
 }
 ```
 
-`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the [proxy](./proxy) renders a buffered page: every `ssr` island (not `stream`, not `data-mariner-rendered`) in one render with the request, the base and the nonce, the page's cargo scripts as the call's cargo.
+`html` is the page, `request` the visitor's URL and forwarded headers (names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders it as it renders the pipe's buffered page and answers JSON:
 
 ```json
 {
@@ -192,7 +252,7 @@ The gem is a helper and one call, the same in every language; this is the call.
 }
 ```
 
-The gem sends `html`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent.
+The gem sends `html` (in the page's charset) with its `Content-Length`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `Mariner::PageClient.new(config).post(payload)` makes the call alone and gives the answer parsed (a `Mariner::PageAnswer`: `html`, `cache_control`, `vary`, `cookies`, `islands`, `rendered`).
 
 ## Testing your app
 
@@ -200,7 +260,8 @@ Leave `MARINER_RENDER_URL` unset in tests: the middleware then calls nothing and
 
 ## Limits
 
-- Buffered: the page waits for the call, and a streamed response is not rendered; [Mariner in front](./proxy) streams.
+- The page waits for the view: a streamed response is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Islands do not nest: an island's content is its fallback or its HTML.
 - A redirect while an app renders does not redirect the page: the island is left to the browser.
+- The JSON form is buffered only ([The JSON form](#the-json-form)).
 - The gem is not on RubyGems yet ([Install](#install)).

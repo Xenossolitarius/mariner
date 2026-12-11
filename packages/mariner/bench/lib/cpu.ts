@@ -67,8 +67,11 @@ export const processTreesCpu = async (groups: number[][]): Promise<Array<{ cpuMs
   })
 }
 
-/** What a process tree did, from macOS's counters (lib/rusage.py): CPU time, the part on performance cores, the work */
-export type Usage = { cpuMs: number; pCpuMs: number; instructions: number; cycles: number }
+/**
+ * What a process tree did, from macOS's counters (lib/rusage.py): CPU time, the part on performance cores, the work;
+ * `peakBytes` the most memory each process held in its life (its peak physical footprint), summed over the tree
+ */
+export type Usage = { cpuMs: number; pCpuMs: number; instructions: number; cycles: number; peakBytes: number }
 
 const RUSAGE = path.join(import.meta.dirname, 'rusage.py')
 /** Whether the counters can be read here (macOS with python3): known after the first try */
@@ -81,7 +84,7 @@ export const processUsage = async (pids: number[]): Promise<Map<number, Usage> |
     const { stdout } = await run('python3', [RUSAGE, ...pids.map(String)])
     const read = JSON.parse(stdout) as Record<
       string,
-      { cpuNs: number; pCpuNs: number; instructions: number; cycles: number }
+      { cpuNs: number; pCpuNs: number; instructions: number; cycles: number; peakBytes: number }
     >
     counters = true
     return new Map(
@@ -92,6 +95,7 @@ export const processUsage = async (pids: number[]): Promise<Map<number, Usage> |
           pCpuMs: usage.pCpuNs / 1e6,
           instructions: usage.instructions,
           cycles: usage.cycles,
+          peakBytes: usage.peakBytes,
         },
       ]),
     )
@@ -120,9 +124,10 @@ export const processTreesUsage = async (groups: number[][]): Promise<Usage[] | u
           pCpuMs: sum.pCpuMs + one.pCpuMs,
           instructions: sum.instructions + one.instructions,
           cycles: sum.cycles + one.cycles,
+          peakBytes: sum.peakBytes + one.peakBytes,
         }
       },
-      { cpuMs: 0, pCpuMs: 0, instructions: 0, cycles: 0 },
+      { cpuMs: 0, pCpuMs: 0, instructions: 0, cycles: 0, peakBytes: 0 },
     ),
   )
 }

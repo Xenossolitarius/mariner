@@ -84,10 +84,10 @@ describe('readSummary', () => {
     const summary = {
       state: { testRunDurationMs: 21_000 },
       metrics: {
-        'view_ms{scenario:window}': { values: { count: 4000, med: 1.2, 'p(99)': 4.5, max: 20 } },
+        'view_ms{scenario:window}': { values: { count: 4000, med: 1.2, 'p(95)': 3.1, 'p(99)': 4.5, max: 20 } },
         'view_failed{scenario:window}': { values: { passes: 2, fails: 3998 } },
         'view_slow{scenario:window}': { values: { passes: 1, fails: 3999 } },
-        'view_ttfb{scenario:window}': { values: { med: 0.6, 'p(99)': 2 } },
+        'view_ttfb{scenario:window}': { values: { med: 0.6, 'p(95)': 1.4, 'p(99)': 2 } },
         'dropped_iterations{scenario:window}': { values: { count: 5 } },
         'view_failed{b:0}': { values: { passes: 0, fails: 40 } },
         'view_slow{b:0}': { values: { passes: 0, fails: 40 } },
@@ -102,11 +102,12 @@ describe('readSummary', () => {
     expect(result.scenarios.window).toEqual({
       views: 4000,
       p50: 1.2,
+      p95: 3.1,
       p99: 4.5,
       max: 20,
       failed: 2,
       slow: 1,
-      ttfb: { p50: 0.6, p99: 2 },
+      ttfb: { p50: 0.6, p95: 1.4, p99: 2 },
       dropped: 5,
     })
     expect(result.buckets).toEqual([

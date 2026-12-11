@@ -13,8 +13,9 @@ namespace Microsoft.Extensions.DependencyInjection
   {
     /// <summary>
     /// Mariner's settings from the configuration's <c>MARINER_RENDER_URL</c>, <c>MARINER_RENDER_SECRET</c>,
-    /// <c>MARINER_RENDER_TIMEOUT</c>, <c>MARINER_BASE</c> and <c>MARINER_PROXY</c> (the environment's, in a default
-    /// host), then <paramref name="configure"/>; the page endpoint's client and <see cref="MarinerPages"/>.
+    /// <c>MARINER_RENDER_TIMEOUT</c>, <c>MARINER_BASE</c>, <c>MARINER_STREAM</c>, <c>MARINER_PAGE_FORM</c> and
+    /// <c>MARINER_PROXY</c> (the environment's, in a default host), then <paramref name="configure"/>; the page
+    /// endpoint's client and <see cref="MarinerPages"/>.
     /// </summary>
     public static IServiceCollection AddMariner(this IServiceCollection services, Action<MarinerOptions>? configure = null)
     {
@@ -35,8 +36,9 @@ namespace Microsoft.AspNetCore.Builder
   public static class MarinerApplicationBuilderExtensions
   {
     /// <summary>
-    /// The middleware rendering each page's <c>ssr</c> islands in one call of Mariner's page endpoint. Put it after
-    /// the exception handler and before what makes pages (static files, routing, Razor Pages, MVC, Blazor).
+    /// The middleware rendering each page's <c>ssr</c> islands in one call of Mariner's page endpoint, its answer sent
+    /// as it arrives (the JSON form's once complete). Put it after the exception handler and compression and before
+    /// what makes pages (static files, routing, Razor Pages, MVC, Blazor).
     /// </summary>
     public static IApplicationBuilder UseMariner(this IApplicationBuilder app) => app.UseMiddleware<MarinerMiddleware>();
   }

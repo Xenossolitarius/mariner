@@ -1,5 +1,5 @@
-# A Phoenix 1.8 app (endpoint, router, a controller's HEEx page, a LiveView's first render) with Mariner.Plug in its
-# endpoint, through Phoenix.ConnTest
+# A Phoenix 1.8 app (endpoint, router, a controller's HEEx page, a LiveView's first render) with `use Mariner.Plug` in
+# its endpoint, through Phoenix.ConnTest
 Application.put_env(:mariner_fe, MarinerTest.Endpoint,
   secret_key_base: String.duplicate("mariner", 10),
   live_view: [signing_salt: "mariner-live"],
@@ -93,9 +93,9 @@ end
 
 defmodule MarinerTest.Endpoint do
   use Phoenix.Endpoint, otp_app: :mariner_fe
+  use Mariner.Plug
 
   plug Plug.Static, at: "/", from: Path.expand("static", __DIR__), only: ~w(static-page.html)
-  plug Mariner.Plug
   plug Plug.Head
   plug Plug.Session, store: :cookie, key: "_shop", signing_salt: "mariner-session"
   plug MarinerTest.Router
@@ -123,7 +123,7 @@ defmodule Mariner.PhoenixTest do
     Application.put_env(:mariner_fe, :base, "/shop")
 
     on_exit(fn ->
-      for key <- [:url, :secret, :base], do: Application.delete_env(:mariner_fe, key)
+      for key <- [:url, :secret, :base, :stream, :form], do: Application.delete_env(:mariner_fe, key)
     end)
   end
 
@@ -149,6 +149,34 @@ defmodule Mariner.PhoenixTest do
     assert echo["request"]["url"] == "http://www.example.com/page"
     assert get_resp_header(conn, "cache-control") == ["no-store, private"]
     assert Enum.any?(get_resp_header(conn, "set-cookie"), &String.starts_with?(&1, "mariner_seed=fixture-seed"))
+    assert Enum.any?(get_resp_header(conn, "set-cookie"), &String.starts_with?(&1, "_shop="))
+    assert conn.state == :sent
+    assert {Plug.Adapters.Test.Conn, _} = conn.adapter
+    assert warnings == []
+  end
+
+  test "a streamed page goes out chunked" do
+    Application.put_env(:mariner_fe, :stream, "in-order")
+    {conn, warnings} = request(:get, "/page")
+    html = html_response(conn, 200)
+    assert conn.state == :chunked
+    assert html =~ ~s(<fixture-render app="cart">{&quot;count&quot;:2}</fixture-render>)
+    assert Fixture.echo_of(html)["stream"] == "in-order"
+    assert get_resp_header(conn, "content-length") == []
+    assert get_resp_header(conn, "x-accel-buffering") == ["no"]
+    assert Enum.any?(get_resp_header(conn, "set-cookie"), &String.starts_with?(&1, "_shop="))
+    assert warnings == []
+  end
+
+  test "the JSON form renders the page whole" do
+    Application.put_env(:mariner_fe, :form, :json)
+    {conn, warnings} = request(:get, "/page")
+    html = html_response(conn, 200)
+    assert conn.state == :sent
+    assert html =~ ~s(<fixture-render app="cart">{&quot;count&quot;:2}</fixture-render>)
+    refute Map.has_key?(Fixture.echo_of(html), "stream")
+    assert Fixture.echo_of(html)["cargo"] == %{"cart" => %{"tip" => "<b>"}}
+    assert get_resp_header(conn, "cache-control") == ["no-store, private"]
     assert Enum.any?(get_resp_header(conn, "set-cookie"), &String.starts_with?(&1, "_shop="))
     assert warnings == []
   end

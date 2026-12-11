@@ -83,6 +83,15 @@ final class PageView
         return $this->seed = rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
     }
 
+    /**
+     * Whether a render call of the page view went before (`Mariner::island()`): its context, or a seed it drew. The
+     * pipe carries neither, so such a page keeps the render form
+     */
+    public function calledBefore(): bool
+    {
+        return $this->contexts !== [] || $this->seed !== null;
+    }
+
     /** The seed's cookie, as the service sets it, when the page view drew one */
     public function seedCookie(Request $request): ?Cookie
     {

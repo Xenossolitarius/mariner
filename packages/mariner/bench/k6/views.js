@@ -50,7 +50,7 @@ export const options = {
   // Every part of a view at once, each on a connection of its own (kept alive between the VU's views)
   batch: 64,
   batchPerHost: 64,
-  summaryTrendStats: ['count', 'med', 'p(99)', 'max'],
+  summaryTrendStats: ['count', 'med', 'p(95)', 'p(99)', 'max'],
   systemTags: ['scenario', 'status', 'error_code'],
   noConnectionReuse: false,
   insecureSkipTLSVerify: true,

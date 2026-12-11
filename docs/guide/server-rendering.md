@@ -417,7 +417,19 @@ curl -X POST http://mariner.internal:3000/cdn/_mariner/page \
 }
 ```
 
-Send `html`, set `headers['cache-control']` as the page's `Cache-Control`, add `headers.vary`'s names to its `Vary`, append each of `cookies` as a `Set-Cookie`, and log the `islands` that have an `error` (they mount in the browser). When the call fails, send the page as it was without `ssr` on its islands. One call per page view, buffered: a streamed page is the render endpoint's (NDJSON, below) or the proxy's. The packages in `integrations/` (Go, Python, Ruby, Java, .NET, Elixir, Rust) do all of it in a middleware ([the page endpoint in the Server API](/api/server#the-page-endpoint), with its fields and status codes).
+Send `html`, set `headers['cache-control']` as the page's `Cache-Control`, add `headers.vary`'s names to its `Vary`, append each of `cookies` as a `Set-Cookie`, and log the `islands` that have an `error` (they mount in the browser). When the call fails, send the page as it was without `ssr` on its islands. One call per page view, buffered.
+
+Or pipe the page: post its bytes as they are (`Content-Type: text/html`), the visitor's URL and the page's headers as the call's headers, and copy what comes back to the visitor as it arrives. The answer is the page itself with its `Cache-Control`, `Vary` and `Set-Cookie` as the answer's headers, so neither side builds or reads JSON, and with `Mariner-Stream: in-order` or `any-order` it comes streamed, as the [proxy](./proxy) streams a page:
+
+```bash
+curl -N -X POST http://mariner.internal:3000/cdn/_mariner/page \
+  -H "Authorization: Bearer $SAIL_RENDER_SECRET" -H 'Content-Type: text/html; charset=utf-8' \
+  -H 'Mariner-Url: https://www.example.com/shop' -H 'Mariner-Page-Cache-Control: private, max-age=60' \
+  -H 'Mariner-Stream: in-order' -H 'Cookie: mariner_seed=…' \
+  --data-binary '<!doctype html><html><head><title>Shop</title></head><body><mariner-island ssr name="catalog" props="{}">Loading…</mariner-island></body></html>'
+```
+
+Until the answer's first byte, a failure leaves the page as it was without `ssr`; after it, the answer is the page. The headers and what the answer carries are in [the pipe in the Server API](/api/server#the-pipe). The packages in `integrations/` (Go, Python, Ruby, Java, .NET, Elixir, Rust) do all of it in a middleware ([the page endpoint in the Server API](/api/server#the-page-endpoint), with its fields and status codes), through the pipe by default or, with `MARINER_PAGE_FORM=json`, in the JSON form (buffered only: for each island's result as data, or calls passing an intermediary that refuses HTML request bodies; [the packages' side](/api/server#the-packages-side)). The [Laravel package](./laravel#the-pipe-form) pipes the page with `MARINER_PAGE_FORM=pipe`; by default it places the islands itself through the render endpoint.
 
 A Node backend renders in its own process instead, with no call over HTTP: [`mariner-fe/express`](./express) is a middleware doing the same over `createMarinerRenderer` (and streams the page in order or in any order), and the page's code is the same as the proxy's. A Next.js app renders its islands in its Server Components: [`mariner-fe/next`](./next), `<MarinerIsland>` over `createMarinerRenderer`, streamed through Suspense. A Nuxt app renders them in its Vue components: [`mariner-fe/nuxt`](./nuxt), a module whose `<MarinerIsland>` renders through `useAsyncData` and writes its head part with `useHead`. Both render over HTTP too, with this endpoint in place of the renderer (`url`, `MARINER_RENDER_URL`): the same components, Next's edge runtime and Nuxt's edge presets included.
 
@@ -442,7 +454,8 @@ Both:
 - **Load the island runtime with `async`**: a module script without it runs only once the whole document has arrived, so nothing would start before the last result
 - **Status 200 always**: a redirect while rendering leaves the island to the browser, as in a buffered page
 - **No inline script**: a result is `<template>`s and the `<mariner-swap>` marker, so a strict CSP with Trusted Types needs nothing more (the tags carry the page's nonce)
-- **The cost**: a streamed page is never cached whole
+- **The first byte before any render**: Mariner sends a streamed call's first part (the NDJSON start line, the page up to its first island) a turn of its event loop before the islands render. On the bench's heavy page (an island of about 30 ms of CPU) it leaves after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner. Mariner's CPU and the page's total time are unchanged
+- **The cost**: a streamed page is never cached whole, and it costs the backend more CPU. The first part arrives on its own, so the backend reads, writes and flushes it apart from the rest: the Go package measured +0.13–0.16 ms per streamed light page (+40–48%) and +6–7% on the heavy page. A buffered page costs the backend least; a streamed one trades backend CPU for an early first byte
 
 #### The early head
 
@@ -532,7 +545,7 @@ Experimental. `sail serve --render-threads <n>` (`SAIL_RENDER_THREADS`; with `--
 - **A render that never ends is stopped.** A thread that has not answered a second after the call's timeout is terminated and another starts in its place (`[mariner] Render thread 1 did not answer in time: stopped and replaced`). The call's islands on it come back without HTML (`render timed out`: their fallbacks mount in the browser), and so do the other calls that thread was rendering (`the render thread was replaced`); the next calls go to the new thread. A thread that exits is replaced the same way. Threads that cannot start (three tries) leave the rendering to the process's thread, with a warning
 - **A call is split by app.** Apps that import nothing from each other (an app stays with the apps it imports, [`ssr.imports`](#an-app-importing-another)) go to threads apart and render in parallel; an app goes back to the thread it last rendered on (its modules imported there) unless that thread is busier than another. The answers are merged as one call's: the islands in order, the head parts in first-island order (byte for byte what one thread gives), one `context`, the strictest `Cache-Control`, the cookies once, and one canary seed drawn for a visitor without one, so every app of the page view is on the same side. Streamed calls too: the early head once every group gave its own, then each app's line as it finishes
 - **Each thread is a whole render service** over the dir on disk: its own release state, cargo and server module caches, and its part of the render cache (`--render-cache`'s size divided among the threads; `cacheStats()` sums them). `onCargoRun` and the preview panel's cargo runs come from every thread. `--warm` warms every thread
-- **What it costs**: a thread's memory (a V8 isolate, its own copy of each server module and cache: tens of MB), and the messages between threads. For the playground's `ssr` fleet (three small apps, about 115 µs of CPU per call in one thread), each call took about 45 µs of the process's own thread with threads (the renders moved off it), 20 to 65 µs longer, and more CPU in all (about 255 µs per call with one thread, 395 with three). Threads pay off when an app may hang, or when a page's apps are slow enough to gain from rendering in parallel; with `--workers`, each worker has its threads
+- **What it costs**: a thread's memory (a V8 isolate, its own copy of each server module and cache: tens of MB), and the messages between threads. For the playground's `ssr` fleet (three small apps, about 115 µs of CPU per call in one thread), each call took about 45 µs of the process's own thread with threads (the renders moved off it), 20 to 65 µs longer, and more CPU in all (about 255 µs per call with one thread, 395 with three). Threads pay off when an app may hang, or when a page's apps are slow enough to gain from rendering in parallel; with `--workers`, each worker has its threads. A streamed page's first byte is early with or without threads (0.6–0.8 ms on the bench's heavy page with one thread, the same as without)
 - **Where**: `sail serve`, `createMarinerRenderer` and `createMarinerHandler`, with the dir on disk (`dist`: each thread reads it and imports its modules itself; `files` and `origin` are refused with threads). Not the Nitro module (serverless and edge runtimes have no threads of their own) and not `sail dev`
 
 For a Laravel backend, the [Laravel](./laravel) package does all of this from Blade. Helpers for the other template engines come next; until then the endpoint is plain JSON over HTTP.
@@ -720,7 +733,7 @@ What differs from `sail serve --render`:
 
 The checks and answers are `sail serve --render`'s: `405` with `Allow: POST` for another method, `413` past 2 MiB, `400` for a body that is not JSON, more than 64 islands or input it cannot take, and no CORS headers.
 
-[The page endpoint](#a-whole-page-the-page-endpoint) is answered alike, at `POST /{rootBase}/_mariner/page`: a page posted whole, its islands rendered from the sources with the dev URLs and links above, no secret, at most 5 seconds.
+[The page endpoint](#a-whole-page-the-page-endpoint) is answered alike, at `POST /{rootBase}/_mariner/page`: a page posted whole (as JSON or piped, streamed too), its islands rendered from the sources with the dev URLs and links above, no secret, at most 5 seconds, no seed cookie.
 
 ## In the dev preview pages
 

@@ -43,12 +43,24 @@ log.Fatal(http.ListenAndServe(":8080", mariner.New(mariner.ConfigFromEnv()).Hand
 
 It holds a `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an
 attachment and not a file (`http.ServeContent` and `http.FileServer` send `Accept-Ranges`) until the handler returns;
-a handler that flushes streams on, and so does a body past 8 MiB. When the page holds `<mariner-island`, it posts it
-(with the request's URL and forwarded headers, the page's `Cache-Control`, `Content-Security-Policy` and `Vary`, the
-page base) to the page endpoint within the timeout, and sends the answer: its HTML (`Content-Length` set), its
-`Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own. Any failure (no URL, the
-network, the timeout, a status other than `200`, an answer that is not one) sends the page as it was, every
-`<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs one warning (`slog`).
+a handler that flushes streams on, and so does a body past 8 MiB. When the page holds `<mariner-island`, it pipes it
+through the page endpoint: the page's bytes as the call's body, the request's URL (`Mariner-Url`), the forwarded
+headers as they are, the page's `Cache-Control`, `Content-Security-Policy` and `Vary` (`Mariner-Page-*`), the page base
+(`Mariner-Base`) and the stream mode (`Mariner-Stream`) as headers, and copies the answer, the page itself, to the
+browser as it arrives: its `Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own,
+`X-Accel-Buffering`, its `Content-Length` when buffered; streamed (`MARINER_STREAM`: `in-order`, `any-order`) each part
+flushed as it comes. Any failure before the answer's first byte (no URL, the network, the timeout, a status other than
+`200`, an answer that is not a page) sends the page as it was, every `<mariner-island ssr ` made `<mariner-island `,
+so those islands mount in the browser, and logs one warning (`slog`). After it the answer is the page: one that breaks
+off leaves it cut short and the response aborted.
+
+The pipe is the default. With `MARINER_PAGE_FORM=json` (`Config.Form = mariner.FormJSON`) it posts the page in the
+endpoint's JSON form instead: the page in `html`, the request, the page's headers and the base in the JSON; the
+answer's `html` sent with its `Content-Length`, its `headers` and `cookies` applied, each island's `error` logged; the
+timeout the deadline for the whole answer. It fits a backend that wants each island's result as data
+(`PageClient.Post`: `Islands` with `Error` and `Cached`, `Rendered`) or whose calls pass a WAF or proxy that refuses
+HTML request bodies. It is buffered only: a streamed `MARINER_STREAM` is logged once and ignored.
+
 With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing
 and adds `Mariner-Base` when one is configured.
 
@@ -60,11 +72,15 @@ and adds `Mariner-Base` when one is configured.
 | `MARINER_RENDER_SECRET`  | `Secret`         | none (`Authorization: Bearer …` when set)                    |
 | `MARINER_RENDER_TIMEOUT` | `Timeout`        | `1.5` seconds                                                |
 | `MARINER_BASE`           | `Base`           | none: the page base of the apps' routes                      |
+| `MARINER_STREAM`         | `Stream`         | buffered; `in-order`, or `any-order` (`true`): streamed      |
+| `MARINER_PAGE_FORM`      | `Form`           | `pipe`; `json`: the JSON form (buffered only)                |
 | `MARINER_PROXY`          | `Proxy`          | off: Mariner in front for every request                      |
 |                          | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
 |                          | `ForwardCookies` | nil: every cookie of the `Cookie` header                     |
 
-`ConfigFromEnv()` reads the environment; change the fields after it. `MARINER_RENDER_URL` is the render endpoint
+`ConfigFromEnv()` reads the environment; change the fields after it. The timeout is the deadline for the answer's first
+byte (the JSON form: the whole answer). `MARINER_PAGE_FORM` other than `pipe` or `json` is the pipe, with one warning.
+`MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.
 
 ## Tests

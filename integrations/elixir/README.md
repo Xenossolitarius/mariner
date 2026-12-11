@@ -1,12 +1,15 @@
 # Mariner for Elixir
 
 Mariner islands in Phoenix (and any Plug app's) pages: HEEx function components that write the island tags and an
-app's cargo script, and a plug that sends each page holding islands to Mariner's page endpoint
-(`POST /{rootBase}/_mariner/page`), which renders its `ssr` islands on the server.
+app's cargo script, and a plug that pipes each page holding islands through Mariner's page endpoint
+(`POST /{rootBase}/_mariner/page`), which renders its `ssr` islands on the server and answers with the page itself,
+sent to the browser as it arrives.
 
 Server rendering is **experimental**, and so is this package. Guide: [docs/guide/elixir.md](../../docs/guide/elixir.md).
 Not on Hex: add it from a checkout (`{:mariner_fe, path: "../mariner/integrations/elixir"}`). Elixir 1.18+ (its
-`JSON` module), Erlang's `:httpc` for the call; Plug for the plug, Phoenix LiveView 1.x for the components (both
+`JSON` module); the call goes through Finch (HTTP/1.1 on Mint, a dependency of the package), which hands each part of
+Mariner's answer on as soon as it is read (Erlang's `:httpc` held the bytes that came with the headers until more
+came) and keeps its connections between calls. Plug for the plug, Phoenix LiveView 1.x for the components (both
 optional dependencies: your app has them).
 
 ## Templates
@@ -31,19 +34,41 @@ Outside HEEx: `Mariner.Html.island/3` and `Mariner.Html.cargo/3` return strings.
 ## The plug
 
 ```elixir
-# lib/my_app_web/endpoint.ex, after Plug.Static and before Plug.Head
-plug Mariner.Plug
+# lib/my_app_web/endpoint.ex
+defmodule MyAppWeb.Endpoint do
+  use Phoenix.Endpoint, otp_app: :my_app
+  use Mariner.Plug
+  # … the endpoint's plugs as they were
+end
 ```
 
-It registers a `before_send` callback. On a `200` HTML response sent whole (`send_resp`, as a controller's `render`
-and a LiveView's first render are), not chunked (`send_chunked`), not a file (`send_file`, `Accept-Ranges`), not
-`HEAD`, and holding `<mariner-island`, it posts the page (with the request's URL and forwarded headers, the page's
-`Cache-Control`, `Content-Security-Policy` and `Vary`, the page base) to the page endpoint within the timeout, and
-sends the answer: its HTML, its `Cache-Control`, its `Vary` names added to the page's, its cookies after the page's
-own. Any failure (no URL, the network, the timeout, a status other than `200`, an answer that is not one) sends the
-page as it was, every `<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs
-one warning (`Logger`). With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or
-`MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+`use Mariner.Plug` (after `use Phoenix.Endpoint`, `use Plug.Router` or `use Plug.Builder`) wraps the module's `call/2`:
+the app runs with an adapter of the plug's in front of the server's, which holds a `200` HTML response sent whole
+(`send_resp`, as a controller's `render` and a LiveView's first render are) to a request that is not `HEAD`, holding
+`<mariner-island`, and not compressed, an attachment or a file. Everything else (chunked, `send_file`, another status
+or type, `HEAD`, an upgrade) goes to the server as it is. The held page goes to the page endpoint as it is (the pipe:
+the page as the body, the request's URL, forwarded headers, the page's `Cache-Control`, `Content-Security-Policy` and
+`Vary` and the page base as headers), and the answer goes to the browser as it arrives: whole with its
+`Content-Length` (buffered), or chunked part by part (`MARINER_STREAM`: `in-order`, `any-order`), with its
+`Cache-Control`, its `Vary` names added to the page's, its cookies after the page's own and its `X-Accel-Buffering`.
+The timeout is the deadline for the answer's first byte. Any failure before it (no URL, the network, the timeout, a
+status other than `200`, an answer that is not a page) sends the page as it was, every `<mariner-island ssr ` made
+`<mariner-island `, so those islands mount in the browser, and logs one warning (`Logger`); an answer that breaks off
+after it ends the response incomplete (`Mariner.PageEndpointError`, one warning). With Mariner in front
+(`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds
+`Mariner-Base` when one is configured.
+
+A `before_send` callback cannot stream (it must give the page back whole before it is sent): that is why the plug wraps
+`call/2`. The first form, `plug Mariner.Plug` (after `Plug.Static`, before `Plug.Head`), still works, the answer read
+whole.
+
+### Two forms
+
+The page endpoint has two forms; the pipe is the default. `MARINER_PAGE_FORM=json` (`form: :json`) takes the JSON form
+instead: the page and its metadata in a JSON object, the answer one (`html`, `headers`, `cookies`, and each island's
+outcome in `islands` with its `error` or `cached`, `rendered`), read whole. It fits when you want those outcomes as
+data, or when a WAF or proxy in front of Mariner refuses requests with an HTML body. It is buffered only: with a
+streamed `MARINER_STREAM` it is buffered anyway, with one warning.
 
 ## Configuration
 
@@ -51,14 +76,16 @@ one warning (`Logger`). With Mariner in front (`sail serve --proxy`: the request
 | ------------------------ | --------------------- | ------------------------------------------------------------ |
 | `MARINER_RENDER_URL`     | `url:`                | none: nothing rendered, the islands mount in the browser     |
 | `MARINER_RENDER_SECRET`  | `secret:`             | none (`Authorization: Bearer …` when set)                    |
-| `MARINER_RENDER_TIMEOUT` | `timeout:`            | `1.5` seconds                                                |
+| `MARINER_RENDER_TIMEOUT` | `timeout:`            | `1.5` seconds: the deadline for the answer's first byte      |
 | `MARINER_BASE`           | `base:`               | none: the page base of the apps' routes                      |
+| `MARINER_STREAM`         | `stream:`             | `:buffered`; `in-order`, `any-order` (`true`): streamed      |
+| `MARINER_PAGE_FORM`      | `form:`               | `:pipe`; `json`: the JSON form, buffered only                |
 | `MARINER_PROXY`          | `proxy:`              | off: Mariner in front for every request                      |
 |                          | `forward_headers:`    | `cookie`, `mariner-release`, `accept-language`, `user-agent` |
 |                          | `forward_cookies:`    | nil: every cookie of the `Cookie` header                     |
 
 Read on each request: the environment, then `config :mariner_fe` (`config/runtime.exs`), then the plug's options
-(`plug Mariner.Plug, base: "/shop"`). `MARINER_RENDER_URL` is the render endpoint
+(`use Mariner.Plug, base: "/shop"`). `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.
 
 ## Tests
@@ -70,4 +97,4 @@ mix test
 
 The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node; skipped without it).
 `test/integration_test.exs` runs against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default
-`tides`).
+`tides`): the JSON form, then the pipe buffered, in order and in any order.

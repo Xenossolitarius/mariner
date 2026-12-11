@@ -233,6 +233,104 @@ final class EndpointTest extends TestCase
     }
 
     /**
+     * The pipe form, buffered: the page Mariner's page endpoint renders is the page the render form makes (but for
+     * the numbers the cargo draws per run)
+     */
+    public function testThePipeGivesThePageTheRenderFormGives(): void
+    {
+        Log::spy();
+        $islands = implode('', array_map(
+            fn (string $app): string => "@mariner('{$app}', [], ['id' => '{$app}-1'])",
+            self::apps(),
+        ));
+        Route::get('/page', fn () => Blade::render("<html><head><title>t</title></head><body>{$islands}</body></html>"))
+            ->middleware('mariner');
+
+        $first = $this->get('/page')->assertOk();
+        $rendered = (string) $first->getContent();
+        $this->app->forgetScopedInstances();
+        config(['mariner.form' => 'pipe']);
+        $response = $this->get('/page')->assertOk();
+        $piped = (string) $response->getContent();
+
+        Log::shouldNotHaveReceived('warning');
+        $this->assertSame(preg_replace('/\d+/', '0', $rendered), preg_replace('/\d+/', '0', $piped));
+        // A seed's cookie when the service set one for the render form (a canary on)
+        $this->assertSame(
+            $first->getCookie('mariner_seed', false) === null,
+            $response->getCookie('mariner_seed', false) === null,
+        );
+    }
+
+    /**
+     * The pipe form, streamed in each order: Mariner's streamed page (its early head before the first island, where
+     * Mariner in front writes it)
+     */
+    #[DataProvider('orders')]
+    public function testThePipeStreamsThePage(string $order): void
+    {
+        Log::spy();
+        config(['mariner.form' => 'pipe']);
+        $apps = self::apps();
+        $islands = implode('<hr>', array_map(fn (string $app): string => "@mariner('{$app}')", $apps));
+        $page = "<html><head><title>t</title></head><body>{$islands}</body></html>";
+        Route::get('/piped', fn () => Blade::render($page))->middleware("mariner:{$order}");
+
+        $response = $this->get('/piped')->assertOk();
+        $this->assertInstanceOf(StreamedResponse::class, $response->baseResponse);
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        $this->assertSame('no', $response->headers->get('X-Accel-Buffering'));
+        // (The seed's cookie: `sail serve`'s for a new visitor; `sail dev` has no releases, so no seed)
+        $html = $response->streamedContent();
+
+        Log::shouldNotHaveReceived('warning');
+        $this->assertStringEndsWith('</body></html>', $html);
+        // Mariner's early head (each app's stylesheet and module) before the app's first island, once
+        foreach ($apps as $app) {
+            preg_match('~<mariner-island[^>]*name="' . preg_quote($app, '~') . '"~', $html, $tag, PREG_OFFSET_CAPTURE);
+            $first = $tag[0][1] ?? 0;
+            // (`sail dev` links each of an app's CSS modules: one stylesheet or more, each once)
+            preg_match_all(
+                '~<link [^>]*data-mariner-css="' . preg_quote($app, '~') . '"[^>]*>~',
+                $html,
+                $links,
+                PREG_OFFSET_CAPTURE,
+            );
+            $this->assertNotSame([], $links[0], "{$app}'s stylesheet");
+            $this->assertSame(array_unique(array_column($links[0], 0)), array_column($links[0], 0));
+            $this->assertLessThan($first, max(array_column($links[0], 1)), "{$app}'s stylesheets before its island");
+            $this->assertMatchesRegularExpression(
+                '~<link rel="modulepreload" href="[^"]*/' . preg_quote($app, '~') . '/[^"]+\.js[^"]*"~',
+                substr($html, 0, $first),
+                "{$app}'s module before its island",
+            );
+        }
+        $parsed = Page::parse($html);
+        $this->assertCount(count($apps), $parsed->islands);
+        foreach ($parsed->islands as $i => $island) {
+            $app = $apps[$i];
+            $this->assertSame($app, $island->app());
+            $this->assertSame('mariner-' . ($i + 1), $island->id());
+            if ($order === 'in-order') {
+                $this->assertTrue($island->tag->has('ssr'), "{$app} rendered in place");
+                $content = substr($html, $island->tag->end, $island->contentEnd - $island->tag->end);
+                $this->assertNotSame('', trim($content), "{$app}'s server HTML");
+                continue;
+            }
+            $this->assertTrue($island->tag->has('stream'), "{$app} waits for its result");
+            $result = strpos($html, "<template data-mariner-result=\"{$app}\">");
+            $this->assertNotFalse($result, "{$app}'s result");
+            $this->assertLessThan(strrpos($html, '</body>'), $result);
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function orders(): array
+    {
+        return ['in any order' => ['stream'], 'in order' => ['in-order']];
+    }
+
+    /**
      * The start lines before `</head>`: each app's stylesheet and module, and no stylesheet of an app anywhere else
      *
      * @param list<string> $apps

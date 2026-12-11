@@ -29,7 +29,11 @@ final class Page
     ) {
     }
 
-    public static function parse(string $html): self
+    /**
+     * @param bool $toHeadEnd stop at the first `</head>` outside the islands (what comes after it unread: the islands,
+     *     ids and body's ends past it missing); a page without one is read whole
+     */
+    public static function parse(string $html, bool $toHeadEnd = false): self
     {
         $islands = [];
         $ids = [];
@@ -45,6 +49,9 @@ final class Page
                 if ($open === null) {
                     if ($token->name === 'head') {
                         $headEnd ??= $token->start;
+                        if ($toHeadEnd) {
+                            break;
+                        }
                     } elseif ($token->name === 'body') {
                         $bodyEnd = $token->start;
                     }

@@ -146,15 +146,15 @@ const ndjson = (parts: AsyncIterableIterator<RenderStreamPart>) => {
 }
 
 /**
- * A request's body as text, read up to `limit` bytes: null past it (a `Content-Length` over it is not read at all),
- * the rest of the body left unread
+ * A request's body as bytes, read up to `limit` bytes: null past it (a `Content-Length` over it is not read at all),
+ * the rest of the body left unread. One chunk (the usual body) is given as it came, no copy
  */
-export const readBody = async (request: Request, limit: number): Promise<string | null> => {
+export const readBodyBytes = async (request: Request, limit: number): Promise<Uint8Array | null> => {
   if (Number(request.headers.get('content-length') ?? 0) > limit) {
     await request.body?.cancel().catch(() => {})
     return null
   }
-  if (!request.body) return ''
+  if (!request.body) return new Uint8Array(0)
   const reader = request.body.getReader()
   const chunks: Uint8Array[] = []
   let size = 0
@@ -168,13 +168,21 @@ export const readBody = async (request: Request, limit: number): Promise<string 
     }
     chunks.push(value)
   }
-  // One chunk (the usual body): decoded as it is, no copy
-  if (chunks.length === 1) return decoder.decode(chunks[0])
+  if (chunks.length === 1) return chunks[0]!
   const bytes = new Uint8Array(size)
   let at = 0
   for (const chunk of chunks) {
     bytes.set(chunk, at)
     at += chunk.byteLength
   }
-  return decoder.decode(bytes)
+  return bytes
+}
+
+/**
+ * A request's body as text, read up to `limit` bytes: null past it (a `Content-Length` over it is not read at all),
+ * the rest of the body left unread
+ */
+export const readBody = async (request: Request, limit: number): Promise<string | null> => {
+  const bytes = await readBodyBytes(request, limit)
+  return bytes === null ? null : decoder.decode(bytes)
 }

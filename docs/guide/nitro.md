@@ -115,7 +115,7 @@ mariner({ dist: './dist', rootBase: 'cdn', render: true })
 
 `POST /{rootBase}/_mariner/render` answers a backend's call (JSON, or NDJSON streamed with `Accept: application/x-ndjson`) as [`sail serve --render`](./server-rendering#the-render-service-over-http) does, with the same checks and answers. Set `SAIL_RENDER_SECRET` in the server's environment: the backend sends it as `Authorization: Bearer …`. Without one the endpoint answers anyone, and the server warns once. A `secret` in the options is written into the server build: prefer the environment. Mariner's CORS middleware leaves the endpoint alone (a backend calls it, not a browser).
 
-With `render`, [the page endpoint](./server-rendering#a-whole-page-the-page-endpoint) is answered too: `POST /{rootBase}/_mariner/page`, a backend's page posted whole and rendered as the proxy renders a buffered page, with the same secret (the server build then holds the proxy's part too, loaded on the first call).
+With `render`, [the page endpoint](./server-rendering#a-whole-page-the-page-endpoint) is answered too: `POST /{rootBase}/_mariner/page`, a backend's page posted whole (as JSON, or piped: its bytes in, the page out, streamed in order or in any order too) and rendered as the proxy renders it, with the same secret (the server build then holds the proxy's part too, loaded on the first call).
 
 `origin` is the URL the islands' `src` start with (the module's own origin when they load from it: leave it out for root-relative URLs); `timeout` is the render's, 3000 ms by default.
 

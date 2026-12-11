@@ -1,13 +1,17 @@
 """The WSGI middleware around a Flask app."""
 
+import http.client
 import logging
+import threading
+import time
+from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
-from conftest import SECRET, echo_of
+from conftest import PAGE, SECRET, echo_of
 from flask import Flask, Response, render_template_string, send_file
 from werkzeug.test import Client
 
-from mariner_fe import MarinerConfig, MarinerWSGIMiddleware
+from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerWSGIMiddleware
 from mariner_fe.jinja import install
 
 TEMPLATE = """<!doctype html><html><head><title>{{ title }}</title></head><body>
@@ -45,11 +49,21 @@ def make_app(config: MarinerConfig, tmp_path) -> Flask:
     return app
 
 
+#: The tests that hold for both forms run once with each
+FORMS = pytest.mark.parametrize("form", [FORM_PIPE, FORM_JSON])
+
+
 @pytest.fixture
-def client(render_url, tmp_path):
-    return make_app(MarinerConfig(url=render_url, secret=SECRET), tmp_path).test_client()
+def form():
+    return FORM_PIPE
 
 
+@pytest.fixture
+def client(render_url, tmp_path, form):
+    return make_app(MarinerConfig(url=render_url, secret=SECRET, form=form), tmp_path).test_client()
+
+
+@FORMS
 def test_a_page_is_rendered(client):
     client.set_cookie("mariner_seed", "s")
     client.set_cookie("a", "b")
@@ -82,8 +96,9 @@ def test_proxy_mode(render_url, tmp_path):
     assert response.headers["Mariner-Base"] == "/shop"
 
 
-def test_a_failure_leaves_the_islands_to_the_browser(tmp_path, caplog):
-    app = make_app(MarinerConfig(url=""), tmp_path)
+@FORMS
+def test_a_failure_leaves_the_islands_to_the_browser(tmp_path, form, caplog):
+    app = make_app(MarinerConfig(url="", form=form), tmp_path)
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
         response = Client(app).get("/page")
     html = response.get_data(as_text=True)
@@ -102,10 +117,46 @@ def test_a_generator_app_that_starts_late_passes():
     assert response.get_data() == b'<mariner-island ssr name="cart"></mariner-island>'
 
 
-def test_a_list_body_is_a_page(render_url):
+@FORMS
+def test_a_list_body_is_a_page(render_url, form):
     def app(environ, start_response):
         start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
         return [b"<html><head></head><body>", b'<mariner-island ssr name="cart"></mariner-island></body></html>']
 
-    wrapped = MarinerWSGIMiddleware(app, MarinerConfig(url=render_url, secret=SECRET))
+    wrapped = MarinerWSGIMiddleware(app, MarinerConfig(url=render_url, secret=SECRET, form=form))
     assert b"<fixture-render" in Client(wrapped).get("/").get_data()
+
+
+class _Quiet(WSGIRequestHandler):
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize("mode", ["in-order", "buffered"])
+def test_an_answer_goes_out_as_it_arrives(render_url, mode):
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+        return [PAGE.replace("<body>", "<body><!-- fixture:pause=600 -->").encode()]
+
+    wrapped = MarinerWSGIMiddleware(app, MarinerConfig(url=render_url, secret=SECRET, stream=mode))
+    server = make_server("127.0.0.1", 0, wrapped, handler_class=_Quiet)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        started = time.monotonic()
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        first = response.read1()
+        first_at = time.monotonic() - started
+        rest = response.read()
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    # wsgiref writes each part as the middleware gives it: the page before its island before the fake's pause ended
+    assert first_at < 0.45 and time.monotonic() - started >= 0.6
+    assert b"<mariner-island" not in first and b"<fixture-render" in rest
+    if mode == "buffered":
+        assert int(response.getheader("content-length")) == len(first) + len(rest)
+    else:
+        assert response.getheader("cache-control") == "no-store, private"

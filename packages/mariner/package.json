@@ -244,6 +244,7 @@
     "bench:capacity": "tsx bench/run.ts --full",
     "bench:update": "tsx bench/run.ts --full --update",
     "bench:ab": "tsx bench/ab.ts",
+    "bench:pairs": "tsx bench/pairs.ts",
     "bench:results": "tsx bench/results.ts"
   },
   "dependencies": {

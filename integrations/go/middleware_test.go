@@ -72,6 +72,15 @@ func testApp(t *testing.T) http.Handler {
 		_, _ = io.WriteString(w, testPage)
 		_, _ = w.Write(bytes.Repeat([]byte("<p>filler</p>\n"), MaxHeld/14+1))
 	})
+	// The fake's markers: its answer paused for 600 ms after the page's first part, or broken off there
+	mux.HandleFunc("/paused", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, strings.Replace(testPage, "</body>", "<!-- fixture:pause=600 --></body>", 1))
+	})
+	mux.HandleFunc("/cut", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, strings.Replace(testPage, "</body>", "<!-- fixture:cut --></body>", 1))
+	})
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir(dir))))
 	return mux
 }
@@ -193,4 +202,69 @@ func TestAFailingEndpointLeavesThePageAsItWas(t *testing.T) {
 	lines := kept.all()
 	equal(t, len(lines), 1)
 	contains(t, lines[0], "the page endpoint answered 401")
+}
+
+func TestAStreamedAnswerGoesOutAsItArrives(t *testing.T) {
+	server, kept := serve(t, Config{Stream: StreamAnyOrder})
+	request, err := http.NewRequest("GET", server.URL+"/paused", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Accept-Encoding", "identity")
+	started := time.Now()
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	first := make([]byte, 64)
+	if _, err := io.ReadAtLeast(response.Body, first, 1); err != nil {
+		t.Fatal(err)
+	}
+	// The page's first part before the fake's pause ended, the rest after it
+	if elapsed := time.Since(started); elapsed > 450*time.Millisecond {
+		t.Fatalf("the first part came after %s", elapsed)
+	}
+	rest, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < 600*time.Millisecond {
+		t.Fatalf("the page ended after %s", elapsed)
+	}
+	contains(t, string(first)+string(rest), `<fixture-render app="cart">{}</fixture-render>`)
+	equal(t, response.ContentLength, int64(-1))
+	equal(t, response.Header.Get("Cache-Control"), "no-store, private")
+	equal(t, response.Header.Get("X-Accel-Buffering"), "no")
+	equal(t, response.Header.Values("Set-Cookie"), []string{"mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"})
+	equal(t, kept.all(), []string(nil))
+}
+
+func TestAnAnswerThatBreaksOffAbortsTheResponse(t *testing.T) {
+	for _, mode := range []string{StreamBuffered, StreamInOrder} {
+		t.Run(mode, func(t *testing.T) {
+			server, kept := serve(t, Config{Stream: mode})
+			request, err := http.NewRequest("GET", server.URL+"/cut", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Accept-Encoding", "identity")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			// Cut short, and the browser told so: the connection ends before the page does
+			if err == nil {
+				t.Fatalf("the response ended as a whole page: %s", body)
+			}
+			if !strings.HasPrefix(string(body), "<!doctype html>") || strings.Contains(string(body), "<mariner-island") {
+				t.Fatal(string(body))
+			}
+			lines := kept.all()
+			equal(t, len(lines), 1)
+			contains(t, lines[0], "the page endpoint's answer broke off")
+		})
+	}
 }

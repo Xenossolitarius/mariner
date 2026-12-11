@@ -482,3 +482,75 @@ test.describe('a page posted to the page endpoint: rendered whole, sent as a bac
     ])
   })
 })
+
+test.describe('a page piped through the page endpoint: the page raw both ways, copied to the browser as it arrives', () => {
+  /** Each island's first node before the runtime ran: still its first node */
+  const keptNodes = (page: Page) =>
+    page.evaluate(() =>
+      Object.fromEntries(
+        Object.entries((window as unknown as { serverNodes: Record<string, Element | null> }).serverNodes).map(
+          ([id, node]) => [id, !!node && node.isConnected && document.getElementById(id)!.firstElementChild === node],
+        ),
+      ),
+    )
+
+  for (const mode of ['buffered', 'in-order', 'any-order'] as const) {
+    test(`${mode}: hydrated with no mismatch, the answer's headers`, async ({ page }) => {
+      const found = problems(page)
+      const asked: string[] = []
+      page.on('request', (request) => asked.push(request.url()))
+      const response = await page.goto(`${PAGES}/page-endpoint?pipe=${mode}`)
+      const headers = response!.headers()
+      // Buffered: vue-shop's runtime cargo is the request's (no-store, the page's private kept); streamed: always so
+      expect(headers['cache-control']).toBe('no-store, private')
+      expect(headers['mariner-island-errors']).toBeUndefined()
+      if (mode === 'buffered') expect(headers['x-accel-buffering']).toBeUndefined()
+      else expect(headers['x-accel-buffering']).toBe('no')
+      // The page's own cookie first; a streamed page's seed for this new visitor after it
+      const cookies = (await response!.headerValue('set-cookie'))?.split('\n') ?? []
+      expect(cookies[0]).toBe('session=page; Path=/')
+      if (mode !== 'buffered') expect(cookies[1]).toMatch(/^mariner_seed=/)
+      await mounted(page, 2)
+      const { events } = await recorded(page)
+      expect(mounts(events)).toEqual({ vue: 'hydrated', react: 'hydrated' })
+      expect(events.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+      expect(found).toEqual([])
+      // In any order the islands' HTML arrives after them: their first node is the result's
+      if (mode !== 'any-order') expect(await keptNodes(page)).toEqual({ vue: true, react: true })
+      await expect(page.locator('#vue .greeting')).toHaveText('runtime cargo N')
+      await expect(page.locator('#react label')).toHaveText('T inline cargo')
+      expect(asked.filter((url) => /\/navigator\.js|cargo-data\.js/.test(url))).toEqual([])
+      await page.locator('#vue button').click()
+      await page.locator('#react button').click()
+      await expect(page.locator('#vue button')).toHaveText('clicked 1')
+      await expect(page.locator('#react button')).toHaveText('clicked 1')
+    })
+  }
+
+  test('buffered: an island that fails is in Mariner-Island-Errors, keeps its fallback and mounts', async ({
+    page,
+  }) => {
+    const found = problems(page)
+    const response = await page.goto(`${PAGES}/page-endpoint?pipe=buffered&broken`)
+    expect(JSON.parse(response!.headers()['mariner-island-errors']!)).toEqual([
+      { app: 'vue-broken', id: 'broken', error: expect.stringContaining('vue-broken does not render on a server') },
+    ])
+    await mounted(page, 3)
+    const { events } = await recorded(page)
+    expect(mounts(events)).toEqual({ vue: 'hydrated', broken: 'mounted', react: 'hydrated' })
+    expect(events.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(found).toEqual([])
+    await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
+  })
+
+  test('in order: an island that fails keeps its fallback and mounts; the others hydrate', async ({ page }) => {
+    const found = problems(page)
+    await page.goto(`${PAGES}/page-endpoint?pipe=in-order&broken`)
+    await mounted(page, 3)
+    const { events } = await recorded(page)
+    expect(mounts(events)).toEqual({ vue: 'hydrated', broken: 'mounted', react: 'hydrated' })
+    expect(events.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(found).toEqual([])
+    await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
+  })
+})

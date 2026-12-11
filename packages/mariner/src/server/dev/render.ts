@@ -50,7 +50,7 @@ import {
   usesRoutes,
 } from '../render/runtimes'
 import { provideNavigator, renderIsland, type RenderScope, runRender } from '../render/scope'
-import { checkStreamInput, drainRest, type RenderStreamPart, streamParts } from '../render/stream'
+import { afterTurn, checkStreamInput, drainRest, type RenderStreamPart, streamParts } from '../render/stream'
 
 export { embeddedCargo, NO_RENDER, REDIRECTED, RENDER_TIMED_OUT } from '../render/page'
 
@@ -833,25 +833,40 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     // Streamed: the start part once the navigators are imported (no cargo, no render): each app's CSS modules and its
     // navigator.js, in first-island order, for the running ssr apps the context does not list, and the CSS modules of
     // the apps it imports whose head part it gives
+    /**
+     * Streamed: a turn of the event loop after the start part, before the call's first render, as the render service's
+     * `started`. A render is synchronous work on this thread, and what the start part's reader wrote meanwhile (the
+     * render endpoint's start line; `sail dev --proxy`'s page up to its first island) would wait in the socket until
+     * the renders' task ended. So an app whose navigator is ready renders once the start part went out, not while
+     * another app's navigator loads. Buffered calls and the preview pages render as before
+     */
+    let started: Promise<void> | undefined
     if (onStart) {
+      let gave!: () => void
+      started = new Promise<void>((resolve) => (gave = resolve))
+      const turned = () => afterTurn(gave)
       void Promise.all([Promise.all(apps.map(async (app) => [app, await imports.get(app)] as const)), owners]).then(
         ([ready, owner]) => {
-          const early: string[] = []
-          for (const [app, needed] of ready) {
-            const target = options.target(app)
-            if (!needed || !target) continue
-            early.push(
-              ...cssLinks(app, target.vite, reachedModules(target.vite, target.navigator), options.origin, nonce),
-              modulePreload(`${base}/${app}/${FILES.navigator}.js`, nonce),
-            )
-            for (const need of needed) {
-              if (owner.get(need.app)?.by === app && !listed.has(need.app))
-                early.push(...neededCss(app, need, owner, nonce))
+          try {
+            const early: string[] = []
+            for (const [app, needed] of ready) {
+              const target = options.target(app)
+              if (!needed || !target) continue
+              early.push(
+                ...cssLinks(app, target.vite, reachedModules(target.vite, target.navigator), options.origin, nonce),
+                modulePreload(`${base}/${app}/${FILES.navigator}.js`, nonce),
+              )
+              for (const need of needed) {
+                if (owner.get(need.app)?.by === app && !listed.has(need.app))
+                  early.push(...neededCss(app, need, owner, nonce))
+              }
             }
+            onStart(early.join('\n'))
+          } finally {
+            turned()
           }
-          onStart(early.join('\n'))
         },
-        () => {},
+        turned,
       )
     }
     await note()
@@ -952,7 +967,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
 
     const { state } = await renderView(
       input.islands.map((island) => ({ app: island.app, props: island.props ?? {}, id: island.id })),
-      preparing,
+      started ? new Map([...preparing].map(([app, one]) => [app, started.then(() => one)])) : preparing,
       signal,
       {
         ...(request && { request }),

@@ -6,6 +6,7 @@ namespace Mariner\Laravel;
 
 use GuzzleHttp\Handler\CurlMultiHandler;
 use GuzzleHttp\Promise;
+use GuzzleHttp\TransferStats;
 use GuzzleHttp\Utils;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Http\Client\ConnectionException;
@@ -14,6 +15,7 @@ use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Vite;
 use Illuminate\Support\Str;
 use Psr\Http\Message\ResponseInterface;
@@ -36,6 +38,30 @@ final class RenderClient
 
     /** The answer's header telling Mariner in front the page's Helm base */
     public const BASE_HEADER = 'Mariner-Base';
+
+    /** The form that calls the render endpoint, the package placing the islands itself (`mariner.form`, the default) */
+    public const FORM_RENDER = 'render';
+
+    /** The form that sends the page through the page endpoint's pipe (`POST {rootBase}/_mariner/page`) */
+    public const FORM_PIPE = 'pipe';
+
+    /** A piped call's header naming the visitor's URL */
+    public const URL_HEADER = 'Mariner-Url';
+
+    /** A piped call's headers carrying the page's own `Cache-Control`, `Content-Security-Policy` and `Vary` */
+    public const PAGE_HEADER_PREFIX = 'Mariner-Page-';
+
+    /** A piped answer's header naming the islands that did not render, `[{ app, id?, error }]` as JSON */
+    public const ISLAND_ERRORS_HEADER = 'Mariner-Island-Errors';
+
+    /**
+     * A piped call's own headers, never the visitor's (the page endpoint's `CALL_HEADERS`): a forwarded header of one
+     * of these names is left out, as is every `mariner-*` header but `mariner-release`
+     */
+    private const CALL_HEADERS = [
+        'accept', 'accept-encoding', 'authorization', 'connection', 'content-length', 'content-type', 'expect', 'host',
+        'keep-alive', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade',
+    ];
 
     /**
      * The render endpoint's streamed answer: a start line (the early head), one JSON line per microfrontend as it
@@ -129,6 +155,128 @@ final class RenderClient
     public function url(): string
     {
         return trim((string) $this->config->get('mariner.url', ''));
+    }
+
+    /**
+     * The form the middleware uses (`mariner.form`, `MARINER_PAGE_FORM`): `FORM_PIPE` (`pipe`) or `FORM_RENDER`
+     * (`render`, the default); another value is `render`, with one warning in the process
+     */
+    public function form(): string
+    {
+        static $warned = false;
+        $value = strtolower(trim((string) ($this->config->get('mariner.form') ?? '')));
+        if ($value === self::FORM_PIPE) {
+            return self::FORM_PIPE;
+        }
+        if ($value !== '' && $value !== self::FORM_RENDER && !$warned) {
+            $warned = true;
+            Log::warning("Mariner: mariner.form (MARINER_PAGE_FORM) is pipe or render, not {$value}: render it is");
+        }
+
+        return self::FORM_RENDER;
+    }
+
+    /** The page endpoint's URL: the render service's with its last `/render` made `/page`; `''` for none */
+    public function pageUrl(): string
+    {
+        $url = rtrim($this->url(), '/');
+
+        return str_ends_with($url, '/render') ? substr($url, 0, -strlen('render')) . 'page' : '';
+    }
+
+    /**
+     * Starts a call through the page endpoint's pipe (`POST {rootBase}/_mariner/page`, `Content-Type: text/html`): the
+     * page's bytes as the body; the visitor's URL (`Mariner-Url`), the forwarded headers and cookies as headers of
+     * their own (an empty `User-Agent` when none goes along: Guzzle's would be taken for the visitor's), the page's own
+     * headers the answer depends on (`Mariner-Page-*`), the base and the mode. On the client's own `CurlMultiHandler`
+     * (Laravel's fakes answer it too), its body into a `php://temp` sink the answer reads as it arrives; no total
+     * timeout on the transfer: `PipedAnswer::first()` holds the timeout until the answer's first byte.
+     *
+     * @param array<string, string> $pageHeaders the page's `cache-control`, `content-security-policy` and `vary`
+     * @param string|null $base the page base (null: `mariner.base`; `''`: none)
+     * @param string|null $stream `PageStreamer::ANY_ORDER`, `PageStreamer::IN_ORDER`, or null (buffered)
+     *
+     * @throws RenderFailed for a URL that does not end with `/render`, or a page base that is no path (no call made)
+     */
+    public function pipe(
+        string $page,
+        Request $request,
+        array $pageHeaders,
+        ?string $base,
+        ?string $stream,
+    ): PipedAnswer {
+        $url = $this->pageUrl();
+        if ($url === '') {
+            throw new RenderFailed('MARINER_RENDER_URL does not end with /render: no page endpoint to call');
+        }
+        $headers = [];
+        foreach ((array) $this->requestInfo($request)['headers'] as $name => $value) {
+            $mariner = str_starts_with($name, 'mariner-') && $name !== 'mariner-release';
+            if (!$mariner && !in_array($name, self::CALL_HEADERS, true)) {
+                $headers[$name] = $value;
+            }
+        }
+        $headers['user-agent'] ??= '';
+        foreach ($pageHeaders as $name => $value) {
+            $headers[self::PAGE_HEADER_PREFIX . $name] = $value;
+        }
+        $headers[self::URL_HEADER] = $request->fullUrl();
+        $base = $this->base($base);
+        if ($base !== null) {
+            $headers[self::BASE_HEADER] = $base;
+        }
+        if ($stream !== null) {
+            $headers[self::STREAM_HEADER] = $stream;
+        }
+
+        $timeout = $this->timeout();
+        $handler = function_exists('curl_multi_exec') ? new CurlMultiHandler(['select_timeout' => self::POLL]) : null;
+        $sink = fopen('php://temp', 'w+b');
+        if ($sink === false) {
+            throw new RenderFailed('no temporary stream for the call');
+        }
+        $answer = new PipedAnswer($sink, $handler, $timeout);
+        $options = [
+            'connect_timeout' => $timeout,
+            // The first byte's deadline is the answer's (PipedAnswer::first()); after it the page takes as long as it
+            // takes. Without curl's multi handle the call is waited for whole, within the timeout
+            'timeout' => $handler === null ? $timeout : 0,
+            'sink' => $sink,
+            'on_headers' => fn (ResponseInterface $response) => $answer->headers($response),
+            'on_stats' => fn (TransferStats $stats) => $answer->stats($stats),
+            // A redirect would write a second body into the sink
+            'allow_redirects' => false,
+            // No `Expect: 100-Continue` round trip for a page past 1 MB
+            'expect' => false,
+        ];
+        $curl = $this->connectionOptions();
+        if ($curl !== []) {
+            $options['curl'] = $curl;
+        }
+        try {
+            $pending = Http::createPendingRequest()
+                ->withOptions($options)
+                ->withHeaders($headers)
+                ->accept('text/html')
+                ->withBody($page, 'text/html; charset=utf-8');
+            if ($handler !== null) {
+                $pending = $pending->setHandler($handler);
+            }
+            $secret = (string) $this->config->get('mariner.secret', '');
+            if ($secret !== '') {
+                $pending = $pending->withToken($secret);
+            }
+            $promise = $pending->async()->post($url);
+            // Laravel 13's lazy promise starts the transfer when built
+            if (method_exists($promise, 'buildPromise')) {
+                $promise = $promise->buildPromise();
+            }
+            $answer->start($promise);
+        } catch (Throwable $error) {
+            $answer->fail($error);
+        }
+
+        return $answer;
     }
 
     /**

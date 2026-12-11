@@ -1,5 +1,6 @@
 package mariner.spring.app;
 
+import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -18,11 +19,17 @@ public class TestApp {
 
   static final String ISLAND = "<mariner-island ssr name=\"cart\"></mariner-island>";
 
+  /** A page whose island the fake answers with the marker's behaviour */
+  static String marked(String marker) {
+    return "<!doctype html><html><head></head><body>" + ISLAND + marker + "</body></html>";
+  }
+
   @Controller
   static class Pages {
 
     @GetMapping("/page")
-    String page(Model model) {
+    String page(Model model, HttpServletResponse response) {
+      response.addHeader("Set-Cookie", "theme=dark; Path=/");
       Map<String, Object> props = new LinkedHashMap<>();
       props.put("title", "Fish & <Chips> é");
       model.addAttribute("title", "Shop");
@@ -37,6 +44,28 @@ public class TestApp {
     @ResponseBody
     String raw() {
       return "<html><head></head><body>" + ISLAND + "</body></html>";
+    }
+
+    /** The fake's answer paused for 600 ms after the page's first part */
+    @GetMapping(value = "/paused", produces = MediaType.TEXT_HTML_VALUE)
+    @ResponseBody
+    String paused(HttpServletResponse response) {
+      response.addHeader("Set-Cookie", "theme=dark; Path=/");
+      return marked("<!-- fixture:pause=600 -->");
+    }
+
+    /** The fake's answer broken off after the page's first part */
+    @GetMapping(value = "/cut", produces = MediaType.TEXT_HTML_VALUE)
+    @ResponseBody
+    String cut() {
+      return marked("<!-- fixture:cut -->");
+    }
+
+    /** The fake's answer a 500 */
+    @GetMapping(value = "/failing", produces = MediaType.TEXT_HTML_VALUE)
+    @ResponseBody
+    String failing() {
+      return marked("<!-- fixture:status=500 -->");
     }
 
     @GetMapping("/stream")

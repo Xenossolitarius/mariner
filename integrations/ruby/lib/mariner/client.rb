@@ -6,10 +6,20 @@ require "openssl"
 require "uri"
 
 module Mariner
-  # The call failed: no URL, the network, the timeout, a status other than 200, an answer that is not one
+  # The call failed: no URL, the network, the timeout, a status other than 200, an answer that is not a page (the JSON
+  # form: not one of its answers), or an answer that broke off
   class PageEndpointError < StandardError; end
 
-  # What the page endpoint answered
+  # One page through the page endpoint: the page in UTF-8, the visitor's URL and forwarded headers (names lower case),
+  # the page's headers the answer depends on (`cache-control`, `content-security-policy`, `vary`), the page base, the
+  # stream mode
+  PageCall = Data.define(:page, :url, :headers, :page_headers, :base, :stream) do
+    def initialize(page:, url:, headers: {}, page_headers: {}, base: "", stream: Config::STREAM_BUFFERED)
+      super(page: page.to_s.b, url: url.to_s, headers: headers, page_headers: page_headers, base: base.to_s, stream: stream)
+    end
+  end
+
+  # What the page endpoint answered in the JSON form
   PageAnswer = Data.define(:html, :cache_control, :vary, :cookies, :islands, :rendered) do
     # The answer's JSON, checked: `html` a string, `headers` an object of strings, `cookies` a list of strings,
     # `islands` a list of objects
@@ -63,11 +73,14 @@ module Mariner
         @idle_seconds || IDLE_SECONDS
       end
 
-      # The answer to `request` at `uri`, on a kept connection when there is one; a kept one the server closed is tried
-      # again once on a new connection
+      # `request` at `uri`, on a kept connection when there is one: the block gets the connection and the answer, its
+      # body unread (`Net::HTTP` reads a body inside the request's block). The connection is kept again only once the
+      # block read the answer to its end; when it raises, the connection is closed. A kept one the server closed before
+      # answering is tried again once on a new connection.
       def request(uri, request, timeout)
         origin = [uri.scheme, uri.host, uri.port]
         http = take(origin)
+        answered = false
         begin
           reused = !http.nil?
           http ||= connection(uri)
@@ -75,10 +88,13 @@ module Mariner
           http.read_timeout = timeout
           http.write_timeout = timeout
           http.start unless http.started?
-          response = http.request(request)
+          http.request(request) do |response|
+            answered = true
+            yield http, response
+          end
         rescue *CLOSED
           close(http)
-          raise unless reused
+          raise if answered || !reused
 
           http = nil
           retry
@@ -87,11 +103,16 @@ module Mariner
           raise
         end
         give(origin, http)
-        response
       end
 
       def clear
         @lock.synchronize { @idle.clear }
+      end
+
+      def close(http)
+        http&.finish if http&.started?
+      rescue IOError, SystemCallError
+        nil
       end
 
       private
@@ -100,6 +121,8 @@ module Mariner
         http = Net::HTTP.new(uri.host, uri.port)
         http.use_ssl = uri.scheme == "https"
         http.keep_alive_timeout = idle_seconds
+        # An answer shorter than its Content-Length broke off: an error, not the end
+        http.ignore_eof = false
         http
       end
 
@@ -134,24 +157,161 @@ module Mariner
           true
         end
         close(http) unless kept
-      end
-
-      def close(http)
-        http&.finish if http&.started?
-      rescue IOError, SystemCallError
         nil
       end
     end
   end
 
-  # Posts a page to Mariner's page endpoint (`POST /{rootBase}/_mariner/page`) with Ruby's `Net::HTTP`, on a connection
-  # kept for the next page view
+  # The page endpoint's answer to a pipe once its headers came: `code`, the headers (`[]`, every value of one with
+  # `fields`), `length` (`Content-Length`; nil when streamed) and the body part by part as it arrives (`read`).
+  #
+  # `Net::HTTP` reads a body inside the request's block, so the call runs in a `Fiber` that stops there after the
+  # headers and after each part: the middleware returns with the headers and the first part, and the Rack server reads
+  # the rest later. The fiber is resumed on the thread that started it (as Rack servers call a body: Puma, Falcon,
+  # Unicorn). `close` ends the call: the connection is kept for the next page view only when the answer was read to
+  # its end, else closed.
+  class PipedAnswer
+    # The answer was left before its end: raised inside the call, where `Net::HTTP` closes the connection
+    class Left < StandardError; end
+    private_constant :Left
+
+    # The call made, up to the answer's headers (the connection's timeouts until then, none after them)
+    def initialize(uri, request, timeout)
+      @done = false
+      @http = nil
+      @fiber = Fiber.new do
+        Connections.request(uri, request, timeout) do |http, response|
+          @http = http
+          # The first byte came: the rest as long as it takes (Mariner bounds its renders)
+          http.read_timeout = nil
+          raise Left unless Fiber.yield(response) == :read
+
+          response.read_body { |part| raise Left unless Fiber.yield(part) == :read }
+        end
+        nil
+      rescue Left
+        nil
+      end
+      @response = @fiber.resume
+      raise PageEndpointError, "the page endpoint did not answer" unless @response.is_a?(Net::HTTPResponse)
+    end
+
+    def code
+      @response.code
+    end
+
+    # A header's values joined with `, ` (nil when there is none)
+    def [](name)
+      @response[name]
+    end
+
+    # Every value of a header (`set-cookie` once per cookie)
+    def fields(name)
+      @response.get_fields(name) || []
+    end
+
+    # The answer's `Content-Length`; nil when it is streamed (chunked)
+    def length
+      @response.chunked? ? nil : @response.content_length
+    rescue Net::HTTPHeaderSyntaxError
+      nil
+    end
+
+    # The answer's next part as it arrives (binary), nil at its end; a `PageEndpointError` when it broke off
+    def read
+      until @done
+        part = @fiber.resume(:read)
+        if part.nil?
+          @done = true
+        elsif !part.empty?
+          return part.b
+        end
+      end
+      nil
+    rescue StandardError => e
+      @done = true
+      Connections.close(@http)
+      raise PageEndpointError, "the answer broke off (#{e.message})"
+    end
+
+    def close
+      return if @done
+
+      @done = true
+      @fiber.resume(:close)
+    rescue StandardError
+      Connections.close(@http)
+    end
+  end
+
+  # Pipes a page through Mariner's page endpoint (`POST /{rootBase}/_mariner/page`, `Content-Type: text/html`) with
+  # Ruby's `Net::HTTP`, on a connection kept for the next page view: the page as the body, its metadata as headers, the
+  # answer the page itself (`pipe`); or posts it in the endpoint's JSON form, the answer read whole (`post`)
   class PageClient
+    # The visitor's URL, absolute
+    URL_HEADER = "Mariner-Url"
+    # The stream mode (`in-order`, `any-order`; none: buffered)
+    STREAM_HEADER = "Mariner-Stream"
+    # The page base of the apps' routes
+    BASE_HEADER = "Mariner-Base"
+    # Before the page's own headers the answer depends on: `Mariner-Page-Cache-Control`, `-Content-Security-Policy`,
+    # `-Vary`
+    PAGE_HEADER_PREFIX = "Mariner-Page-"
+    # The answer's islands that could not render here and were left to the browser (JSON, `[{ app, id?, error }]`)
+    ISLAND_ERRORS_HEADER = "Mariner-Island-Errors"
+    # The call's own headers, never the visitor's (Mariner leaves them out of what it forwards; so does every
+    # `mariner-*` header but `mariner-release`)
+    CALL_HEADERS = %w[
+      accept accept-encoding authorization connection content-length content-type expect host keep-alive
+      proxy-authorization proxy-connection te trailer transfer-encoding upgrade
+    ].freeze
+    # The most of an error answer read for its `error`
+    ERROR_SIZE = 64 * 1024
+
+    # A name the call sets itself: a visitor's header of that name is not sent
+    def self.call_header?(name)
+      name = name.to_s.downcase
+      CALL_HEADERS.include?(name) || (name.start_with?("mariner-") && name != "mariner-release")
+    end
+
     def initialize(config)
       @config = config
     end
 
-    # One call with the configured timeout (connecting, writing and each wait for bytes, as `Net::HTTP` counts it)
+    # The call, with the configured timeout until the answer's headers (connecting, writing and each wait for bytes,
+    # as `Net::HTTP` counts it), none after them; the answer to read (and close)
+    def pipe(call)
+      url = @config.page_url
+      unless url
+        raise PageEndpointError, @config.url.empty? ? "MARINER_RENDER_URL is not set" : "MARINER_RENDER_URL does not end with /render"
+      end
+
+      uri = URI(url)
+      headers = headers(call)
+      request = Net::HTTP::Post.new(uri, headers)
+      # None forwarded: Net::HTTP's own would be taken for the visitor's
+      request.delete("user-agent") unless headers.key?("user-agent")
+      request.body = call.page
+      timeout = @config.timeout
+      begin
+        answer = PipedAnswer.new(uri, request, timeout)
+      rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout
+        raise PageEndpointError, "the page endpoint did not answer within #{format("%g", timeout)} s"
+      rescue SystemCallError, IOError, SocketError, OpenSSL::SSL::SSLError => e
+        raise PageEndpointError, "the page endpoint did not answer (#{e.message})"
+      end
+      raise PageEndpointError, "the page endpoint answered #{answer.code}#{error_of(bounded(answer))}" unless answer.code == "200"
+
+      type = answer["content-type"].to_s.strip
+      unless type.downcase.start_with?("text/html")
+        answer.close
+        raise PageEndpointError, "the answer is not a page (Content-Type: #{type.empty? ? "none" : type})"
+      end
+      answer
+    end
+
+    # The JSON form: one call with the configured timeout (connecting, writing and each wait for bytes, as `Net::HTTP`
+    # counts it, the answer's body included), the answer read whole
     def post(payload)
       url = @config.page_url
       unless url
@@ -165,8 +325,10 @@ module Mariner
       request["Authorization"] = "Bearer #{@config.secret}" unless @config.secret.empty?
       request.body = JSON.generate(payload)
       timeout = @config.timeout
+      response = nil
       begin
-        response = Connections.request(uri, request, timeout)
+        # Read to its end inside the request's block: the connection is kept for the next page view
+        Connections.request(uri, request, timeout) { |_http, answer| (response = answer).body }
       rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout
         raise PageEndpointError, "the page endpoint did not answer within #{format("%g", timeout)} s"
       rescue SystemCallError, IOError, SocketError, OpenSSL::SSL::SSLError => e
@@ -178,6 +340,40 @@ module Mariner
     end
 
     private
+
+    def headers(call)
+      headers = {}
+      call.headers.each do |name, value|
+        name = name.to_s.downcase
+        headers[name] = value.to_s unless value.to_s.empty? || self.class.call_header?(name)
+      end
+      call.page_headers.each do |name, value|
+        headers["#{PAGE_HEADER_PREFIX}#{name}"] = value.to_s unless value.to_s.empty?
+      end
+      headers["Content-Type"] = "text/html; charset=utf-8"
+      headers["Accept"] = "text/html"
+      # The answer's bytes go to the visitor as they come, with its Content-Length
+      headers["Accept-Encoding"] = "identity"
+      headers[URL_HEADER] = call.url
+      headers[BASE_HEADER] = call.base unless call.base.empty?
+      stream = Config.stream_mode(call.stream)
+      headers[STREAM_HEADER] = stream unless stream == Config::STREAM_BUFFERED
+      headers["Authorization"] = "Bearer #{@config.secret}" unless @config.secret.empty?
+      headers
+    end
+
+    # An error answer's first `ERROR_SIZE` bytes, the answer closed
+    def bounded(answer)
+      body = "".b
+      while body.bytesize < ERROR_SIZE && (part = answer.read)
+        body << part
+      end
+      body
+    rescue PageEndpointError
+      body
+    ensure
+      answer.close
+    end
 
     # The `error` of an error answer, `": …"`, or nothing
     def error_of(body)

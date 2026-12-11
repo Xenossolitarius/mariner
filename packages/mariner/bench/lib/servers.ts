@@ -227,6 +227,28 @@ export const capacityServer = async (workers: number, options: ServerOptions = {
 }
 
 /**
+ * Mariner behind a backend (scenarios/backends.ts): `sail serve --render --workers <n>` over the bench build, no
+ * proxy, on its port: the render and page endpoints (the bench's secret), the island runtime and the apps' files; the
+ * connection counter preloaded (what the backend's calls open). Ready once every worker listens and answers a file
+ */
+export const renderServer = async (workers: number, { profile, cli }: ServerOptions = {}) => {
+  const server = sailServe(
+    `sail serve --render --workers ${workers}${cli && cli !== CLI ? ' (saved build)' : ''}`,
+    PORTS.render,
+    ['--render', '--workers', String(workers)],
+    { SAIL_RENDER_SECRET: RENDER_SECRET, ...withConnectionCounter(profileEnv(profile)) },
+    cli,
+  )
+  const file = answers(PORTS.render, `${ROOT}/importmap.js`)
+  await waitFor(
+    server,
+    'its files',
+    async () => (workers === 1 || server.output().includes(`workers: ${workers}`)) && file(),
+  )
+  return server
+}
+
+/**
  * `sail dev --proxy` on the bench's workspace (the apps' sources, its own Vite caches) in front of the site; its
  * render endpoint too. Ready once a page went through rendered (the first server render of each app takes seconds)
  */

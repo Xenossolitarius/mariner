@@ -1,6 +1,6 @@
 # Mariner bench
 
-Every server-rendering mode measured with the built package and CLI, and compared with a committed baseline: what a page view costs in CPU, how many views a second each mode serves within a p99 of 100 ms (its knee) with 1 to 8 worker processes, the Nitro module, the Laravel package on nginx and PHP-FPM, how the server starts, the page in Chromium, `sail dev`, and the sizes of what pages download and servers load.
+Every server-rendering mode measured with the built package and CLI, and compared with a committed baseline: what a page view costs in CPU, how many views a second each mode serves within a p99 of 100 ms (its knee) with 1 to 8 worker processes, the Nitro module, the Laravel package on nginx and PHP-FPM, the Go and Python packages in front of the page endpoint, how the server starts, the page in Chromium, `sail dev`, and the sizes of what pages download and servers load.
 
 The bench is a list of **scenarios**: one mode, one page, one worker count or PHP setup each, each done within **2 minutes**. k6 sends all the HTTP load.
 
@@ -18,6 +18,7 @@ pnpm bench:results                          # the baseline as markdown: RESULTS.
 pnpm bench --profile mariner.proxy-any-order.light.w1   # one scenario's hot spots, see Profiling
 pnpm bench:ab save                          # before a change: keep the build to compare with
 pnpm bench:ab --label <name>                # after it (built): before against after, see A/B
+pnpm bench:pairs backend.go.json.light backend.go.buffered.light   # one scenario against another, see Pairs
 ```
 
 Flags:
@@ -34,7 +35,7 @@ The run writes `bench/results/latest.json` (in the baseline's format, with each 
 
 **One run at a time.** Every run holds the bench's lock: the directory `$TMPDIR/mariner-bench.lock`, made with `mkdir` (atomic), with the run's pid in it (`lib/lock.ts`). A second run prints one line and waits; a lock whose pid is gone (or that never got one in 10 s) is taken over; the run removes it when it exits, on Ctrl+C and SIGTERM too. A load you run by hand should hold it as well (`acquireBenchLock()` from a script): two loads on one machine measure nothing.
 
-**What it needs.** k6 on the PATH (`brew install k6`; without it the HTTP scenarios are skipped, with a note). Playwright's Chromium for the browser scenarios, as the E2E tests. For Laravel's: `php-fpm` and `nginx` (Homebrew's), `composer install` in `integrations/laravel`; skipped, with a note, without them.
+**What it needs.** k6 on the PATH (`brew install k6`; without it the HTTP scenarios are skipped, with a note). Playwright's Chromium for the browser scenarios, as the E2E tests. For Laravel's: `php-fpm` and `nginx` (Homebrew's), `composer install` in `integrations/laravel`; skipped, with a note, without them. For the backends': `go` on the PATH, Python 3.10+ (`BENCH_PYTHON`, else `python3`), and `git` for the `json` clients; skipped, with a note, without them.
 
 ## Scenarios
 
@@ -51,6 +52,8 @@ The run writes `bench/results/latest.json` (in the baseline's format, with each 
 | `laravel.alone.{page}`                                              | Laravel's workbench on nginx + PHP-FPM with no render call (`?ssr=0`): what PHP serves                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `laravel.front-{buffered,calls-app,any-order,in-order}.{page}.w{n}` | Laravel in front: nginx → PHP-FPM → the `mariner` middleware → `sail serve --render --workers n` (1 and 4): one call per page, one per app, streamed in any order, in order                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `laravel.mariner-{buffered,in-order,any-order}.{page}.w{n}`         | Mariner in front of Laravel: `sail serve --proxy <nginx> --workers n` → nginx → PHP-FPM, Laravel in its proxy mode (no call; the islands left `ssr`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `laravel.pipe-{buffered,in-order,any-order}.{page}.w1`              | Laravel in front on the page endpoint's pipe (`MARINER_PAGE_FORM=pipe`, a PHP-FPM pool of its own): the `mariner` middleware posts the page to `sail serve --render --workers 1` and sends the answer as it arrives, buffered, in order, in any order; for `bench:pairs` against `laravel.front-*`                                                                                                                                                                                                                                                                                                                                                                                    |
+| `backend.{go,python}.{json,buffered,in-order,any-order}.{page}`     | A backend package in front of the page endpoint (see [Backends](#backends)): the Go or Python backend writes the light or heavy page with its package's helper and middleware, which sends it to `sail serve --render` (one worker); `json` the endpoint's JSON form (the package before the pipe), the others the pipe in each stream mode. The CPU per view of every party (the backend's the main one), the first byte and the view at p50, p95 and p99, the backend's peak memory, the knee                                                                                                                                                                                       |
 
 `pnpm bench --list --full` lists every id with its estimate. A metric's id is its scenario's, then what: `mariner.render.light.w1.cpu.mariner`, `.knee`, `.fixed.p50`; `startup.w4.ready`; `browser.light.buffered.fcp`. The ratios (`ratios.…`) are computed from them.
 
@@ -87,6 +90,7 @@ Measured on the M5 (2026-12-09, a busy machine: 1.5 to 6 cores of other work), e
 | `laravel.alone.*`                          | 34–36 s                        | 76 s                    |
 | `laravel.front-*` (16)                     | 14–30 s                        | 63 s                    |
 | `laravel.mariner-*` (12)                   | 24–35 s                        | 76 s                    |
+| `laravel.pipe-*` (6)                       | added after that run           | 63 s                    |
 
 The quick full set took 32 minutes (73 scenarios; estimated 40), none near its budget; the fast check 2 minutes of scenarios (its load scenarios 15 s each, its estimate 3 minutes). A ramp that stops at its knee ends well before its 60 s, so the full set should come in under its estimate of 2 hours too.
 
@@ -111,6 +115,9 @@ Every server under test is a child process (production mode, except `sail dev`) 
 | 4980 | the startup scenarios' `sail serve` (started again and again)                                                                 |
 | 4990 | nginx, in front of PHP-FPM (a unix socket): Laravel's workbench                                                               |
 | 4991 | `sail serve --render --proxy http://localhost:4990 --workers <n>`: Laravel's render service and Mariner in front of it        |
+| 4981 | the Go backend (`servers/go/`, `net/http` with the Go package's middleware), in front of 4983                                 |
+| 4982 | the Python backend (`servers/python/`, ASGI under uvicorn with the Python package's middleware), in front of 4983             |
+| 4983 | `sail serve --render --workers 1` (secret `bench-secret`): the backends' page endpoint                                        |
 
 The site's pages, from `lib/pages.mjs`: `/three` (one island of each app: the light page), `/ten`, `/slow` (drift first, then the three), `/heavy` (ledger and roster at 500 rows: the heavy page), `/medium` (100 rows), `/mixed`, each also as `/{page}/in-order` and `/{page}/any-order` (with `Mariner-Stream`); `/client` and `/client-slow` (the islands without `ssr`); `/data.json`. Each page carries about 6 KB of the site's own text. `BENCH_SITE_DELAY_MS=n` holds every answer of the site n ms (see [Noise](#noise)).
 
@@ -151,8 +158,8 @@ What a view costs in CPU is what ranks the modes and what catches a slower code 
 - `.cpu.site`, `.cpu.php`, `.cpu.nginx`: the other parties' (shown); `.cpu.total` (shown);
 - `{id}.instructions.mariner` (and every other party's): millions of instructions per view (macOS only), gated for the main party (±15%, a floor of 0.05 M) where the window had at least 1,000 views (the light page's; fewer carry the server's idle work, its timers and the state reread once a second, over too few views: the heavy page's client-warm read 4.7 to 6.1 M in four runs) and they kept the SLO. The same work retires the same instructions whichever core ran it at whatever clock, so this moves far less than CPU time: between two runs of every mode on the M5, ±4% for the rendered, render and proxied modes where their CPU per view moved up to 26% (an A/A run's windows: ±0.7% on the render call), ±7% for the cold modes (every file sent: their I/O). A busy machine reads fewer, never more: behind, the server takes several requests a turn of the event loop (the cold modes read about half, 12 to 14 M against 24 to 28, with 4 to 8 cores of other work). So the baseline must come from a quiet machine, and a busy run reads as `faster`. It misses what makes the same instructions slower (cache misses, memory layout), which CPU per view still catches;
 - `.connections`: the new connections a view made between the stack's servers (Laravel's scenarios: PHP's render calls to Mariner, Mariner's calls to nginx; shown), counted in Mariner's processes: `servers/connections.mjs`, preloaded like the profiler, counts the sockets each process accepted and opened (Node's `net.server.socket` and `net.client.socket` diagnostics channels) and writes them when the bench sends it SIGWINCH (`lib/connections.ts`). Not the system's lists: on macOS 27 `netstat` lists no socket at all to a process pnpm 12 started (an ad-hoc signed binary), and its counters (`netstat -s`) read 0; `lsof` sees only open sockets;
-- `.rss`: the main party's resident memory after the window, MB (shown);
-- `.fixed.p50` (gated, ±25%, a floor of 0.25 ms) and `.fixed.p99` (shown): the views' times at that rate; `.fixed.ttfb.p50`/`.p99` for a streamed page;
+- `.rss`: the main party's resident memory after the window, MB (shown); `.peak`: its peak physical footprint over its life, MB (macOS's `lifetime_max_phys_footprint`, through `rusage.py`; the backends' scenarios, whose server starts fresh for each, so the peak is the scenario's; shown);
+- `.fixed.p50` (gated, ±25%, a floor of 0.25 ms), `.fixed.p95` and `.fixed.p99` (shown): the views' times at that rate; `.fixed.ttfb.p50`/`.p95`/`.p99` for a streamed page and the backends' pages;
 - `.bytes`: what a view sends the browser (one worker; shown).
 
 **Read it at one rate only.** A view costs more when the server idles between views (timers, the event loop waking, GC with nothing to amortize it over): the same mode reads more ms per view at 15 views/s than at 400. So every mode compared on a page is read at that page's one rate, and a number from another rate is not comparable: each reading records its rate, and the comparison leaves out one whose baseline was read at another (`not compared`). The knee never gives CPU numbers.
@@ -269,13 +276,37 @@ pnpm bench:ab --history                                 # the labeled runs, olde
 ```
 
 - **The copy** (`results/ab/before/`, gitignored): the package's `bin/`, `dist/` and `package.json` (its own scope, so its `mariner-fe/…` imports resolve in it; the dependencies come from the package's `node_modules`, up the tree). `pnpm-workspace.yaml` leaves `bench/results/` out of the workspace: a `package.json` under `packages/**` would otherwise become a project, and the next `pnpm` command would link the workspace's `mariner-fe` to it. `save` says when `src/` changed after the last build.
-- **The windows**: each on a server started fresh with that build's CLI (the scenario's own code: `sail serve` on its port, Laravel's nginx and PHP-FPM kept), warmed 4 s, then 6 s measured at the page's rate (light 400 views/s, heavy 15; Laravel's setups at the same rates, well under their knees; `--rate`, `--window <s>` to try others). A scenario's pairs go before, after, then after, before, … (a drift over the run cancels out); a window whose views broke the SLO measured an overload, and its pair is left out.
-- **The measure: instructions per view.** CPU time is a poor one for a few percent: macOS moves a process that is busy part of the time between its performance and efficiency cores and changes their clocks, so the same build's CPU per view moved ±8% from window to window in an A/A run on a busy M5. The instructions a process retires do not depend on the core or the clock: `lib/rusage.py` reads them (with the cycles, the CPU time and its share on the performance cores) for each process of Mariner's tree from macOS's `proc_pid_rusage` (RUSAGE_INFO_V6, one's own processes need no privileges: what `/usr/bin/time -l` prints), through `python3`'s `ctypes`, before and after each window. The A/B's verdict is Mariner's instructions per view; its CPU per view (the same counters, to the nanosecond) and the performance cores' share are shown beside it. A change that makes the same work faster without fewer instructions (memory layout, cache misses) shows in the CPU only: read both. Elsewhere (Linux, no `python3`) the measure is CPU time from `ps`.
+- **The windows**: each on a server started fresh with that build's CLI (the scenario's own code: `sail serve` on its port, Laravel's nginx and PHP-FPM kept, a backend scenario's backend the working tree's), warmed 4 s, then 6 s measured at the scenario's rate (its own when it has one, as Python's light page, else the page's: light 400 views/s, heavy 15; Laravel's setups at the same rates, well under their knees; `--rate`, `--window <s>` to try others). A scenario's pairs go before, after, then after, before, … (a drift over the run cancels out); a window whose views broke the SLO measured an overload, and its pair is left out.
+- **The measure: instructions per view.** CPU time is a poor one for a few percent: macOS moves a process that is busy part of the time between its performance and efficiency cores and changes their clocks, so the same build's CPU per view moved ±8% from window to window in an A/A run on a busy M5. The instructions a process retires do not depend on the core or the clock: `lib/rusage.py` reads them (with the cycles, the CPU time and its share on the performance cores) for each process of Mariner's tree from macOS's `proc_pid_rusage` (RUSAGE_INFO_V6, one's own processes need no privileges: what `/usr/bin/time -l` prints), through `python3`'s `ctypes`, before and after each window. The A/B's verdict is Mariner's instructions per view; its CPU per view (the same counters, to the nanosecond) and the performance cores' share are shown beside it. A change that makes the same work faster without fewer instructions (memory layout, cache misses) shows in the CPU only: read both. Elsewhere (Linux, no `python3`) the measure is CPU time from `ps`. Below the verdict, every measure of the windows as `bench:pairs` gives it (each party's CPU and instructions, the stack's CPU, the first byte and the view at p50 and p95: `AbScenario.measures`), each with its interval: a change of latency, such as a streamed page's first byte, is read there.
 - **The answer**: each pair's change, `after / before − 1`; their mean with a 95% interval over the pairs (Student's t): `faster` or `slower` when the whole interval is on one side of 0, else `no clear change`. 4 pairs (3 with `--profile`), `--pairs n`; each scenario within 2 minutes. Saved and after builds with the same files are an A/A run: the noise of the machine, worth one before believing a small change.
 - **`--profile`**: then one profiled window of each build, compared per view by owned time and allocations (`lib/profile.ts` `diffProfiles`: a function found by its name and file, its line moved or not). One window each: where the change went, not the measure.
+- **The scenarios it takes**: Mariner's load scenarios, Laravel's with Mariner's server and the backends' (`MARINER_LOAD`).
 - **The optimization set** (no ids): `mariner.client-warm.light.w1`, `mariner.rendered-warm.light.w1`, `mariner.render.light.w1`, `mariner.proxy-buffered.light.w1`, `laravel.mariner-buffered.light.w1`, `mariner.rendered-warm.heavy.w1`: about 11 minutes.
 - **What it compares**: Mariner's server. Both builds serve the same bench build (the workspace, built by the package's CLI): code the apps bundle (the adapters, Lighthouse, Helm) is not compared.
 - **The record**: `results/ab/latest.json`; with `--label`, `bench/history/{date}-{label}.json` too (tracked): the optimizations one by one, each with its pairs, interval and profile comparison.
+
+## Pairs: comparing two scenarios
+
+`bench:ab` compares two builds of Mariner on one scenario; `bench:pairs` compares two scenarios of one setup that differ in one parameter, on one build: a backend package's client before and after a change of protocol, say.
+
+```bash
+pnpm bench:pairs backend.go.json.light backend.go.buffered.light --pairs 5 --label go-json-vs-buffered-light
+pnpm bench:pairs backend.python.json.heavy backend.python.in-order.heavy
+pnpm bench:pairs laravel.front-in-order.light.w1 laravel.pipe-in-order.light.w1   # Laravel's two forms
+```
+
+- **The windows**: the same as the A/B's (`lib/ab.ts` `abOrder`: before, after, after, before, …), at one rate (the scenario's, else the page's: light 400 views/s, heavy 15; `--rate`), warmed 4 s (`--warmup`), each long enough for about 1,000 views (6 to 15 s; `--window`). The servers both scenarios use stay up for the whole run (Mariner, warm, as a deployment's); the others start fresh for each window (the backend, so its peak memory is that window's; Laravel's two forms each have a PHP-FPM pool of their own, `php` and `php-pipe`). Every view's first byte is measured, a buffered page's too (`ScenarioContext.firstByte`), so both scenarios measure alike.
+- **The measures**, per view: each party's CPU and instructions (macOS's counters, see [A/B](#ab-measuring-a-change)), the stack's CPU, the first byte's and the whole view's p50 and p95, the main party's peak memory (Laravel's scenarios: PHP's, every process of its pool, `LoadTarget.memory`, while Mariner stays up). Each measure's change is the mean of the pairs' `after / before − 1` with a 95% interval (Student's t over the pairs, `lib/pairs.ts`), `lower` or `higher` when the whole interval is on one side of 0, else `no clear change`. A window whose views broke the SLO is left out with its pair. 5 pairs (`--pairs`).
+- **The record**: `results/pairs/latest.json`, with `--label` also `results/pairs/{date}-{label}.json` (gitignored); one line per window as it runs, then a table of the measures.
+
+## Backends
+
+The `backend.*` scenarios put a backend package of `integrations/` in front of the page endpoint (`lib/backends.ts`, `scenarios/backends.ts`): the backend writes the bench's light page (`/three`) or heavy page (`/heavy`) with its template engine and the package's island helper (each island `ssr`), its middleware posts it to `sail serve --render` (port 4983, one worker, the secret), and k6 reads the answer. One view is the page alone; the islands rendered, the page's end, else a failure.
+
+- **Go** (port 4981): `servers/go/main.go`, `net/http` and `html/template` with the Go package's `Handler` and `marinerIsland`, built per client in the workspace (`backends/go/json-{revision}` and `backends/go/tree`: a `go.mod` with a `replace` to the package's source; again only when it changed).
+- **Python** (port 4982): `servers/python/app.py`, an ASGI app with Jinja2 under uvicorn (one process, h11) wrapped in the Python package's `MarinerASGIMiddleware`, in a venv of the workspace (`backends/python/venv`: `uvicorn` and `Jinja2` pinned, the package on `PYTHONPATH`). One uvicorn process is one core: its light page's rate is 200 views/s.
+- **The clients**: `json` is the package as of commit 78c191d, taken from git (`git archive`; `BENCH_JSON_REVISION` for another), posting the page endpoint's JSON form; `buffered`, `in-order` and `any-order` are the working tree's package on the pipe with that `MARINER_STREAM`.
+- The CPU window reads each party (the backend main, Mariner beside it), the backend's peak memory and the connections it opened to Mariner (Mariner's accepted: a kept connection opens none a view). In the full set (`pnpm bench:capacity`), not the fast check; no baseline yet: compare them with `bench:pairs`.
 
 ## Where to optimize
 
@@ -351,8 +382,8 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
 
 ## Files
 
-- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files). `ab.ts`: `bench:ab` (save, the pairs, the record). `results.ts`: `bench:results`.
-- `scenarios/`: `index.ts` (every scenario in the full set's order, the fast check, the patterns), one module per family: `sizes.ts`, `in-process.ts`, `startup.ts`, `mariner.ts` (the modes and head-of-line blocking), `browser.ts`, `nitro.ts`, `dev.ts`, `laravel.ts`.
+- `run.ts`: the runner (the plan, the lock, the header, the budgets, the guard, the comparison, the files). `ab.ts`: `bench:ab` (save, the pairs, the record). `pairs.ts`: `bench:pairs`. `results.ts`: `bench:results`.
+- `scenarios/`: `index.ts` (every scenario in the full set's order, the fast check, the patterns), one module per family: `sizes.ts`, `in-process.ts`, `startup.ts`, `mariner.ts` (the modes and head-of-line blocking), `browser.ts`, `nitro.ts`, `dev.ts`, `laravel.ts`, `backends.ts`.
 - `k6/views.js`: the one k6 script.
 - `lib/`:
   - `scenario.ts`: what a scenario is and gets, the server pool, ids and globs;
@@ -366,9 +397,10 @@ p99s move up to 2× from run to run (one slow view in a window is a p99), which 
   - `machine.ts`: the fingerprint (TCP limits, memory); `ports.ts`: the sockets in TIME_WAIT, by their ends (`listed` false where netstat lists none); `connections.ts` (+ test): the servers' connection counts;
   - `lock.ts`: the bench's lock;
   - `profile-agent.mjs`, `profile.ts` (+ test): `--profile` (self, owned and total time, allocations, the comparison of two profiles);
-  - `ab.ts` (+ test): `bench:ab`'s order, its statistics over the pairs, the history's lines;
+  - `ab.ts` (+ test): `bench:ab`'s order, its statistics over the pairs, the history's lines; `pairs.ts` (+ test): `bench:pairs`' measures, changes and lines;
+  - `backends.ts`: the Go and Python backends (the clients, their builds and venv, their servers);
   - `load.ts`: one request, its whole answer (checks and probes);
   - `pages.mjs`: the site's pages and the scanner's;
   - `ratios.ts`, `compare.ts` (+ test), `report.ts` (the comparison, the lead tables), `results-md.ts` (+ test): a bench file as markdown, `stats.ts`.
-- `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/connections.mjs`: the connection counter; `servers/php/`: nginx's and PHP-FPM's config templates.
+- `servers/site.mjs`: the bench's site; `servers/slowdown.mjs`: `BENCH_SERVER_SPIN_MS`'s busy wait; `servers/connections.mjs`: the connection counter; `servers/php/`: nginx's and PHP-FPM's config templates; `servers/go/`, `servers/python/`: the backends.
 - `baseline.json`: the committed numbers; `RESULTS.md`: the same as tables. `history/`: the labeled A/Bs (committed with their changes). `results/`: each run's, the A/B's copy and profiles (gitignored).

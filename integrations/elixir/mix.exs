@@ -19,11 +19,13 @@ defmodule Mariner.MixProject do
   end
 
   def application do
-    [extra_applications: [:logger, :inets, :ssl, :public_key]]
+    [mod: {Mariner.Application, []}, extra_applications: [:logger, :ssl, :public_key]]
   end
 
   defp deps do
     [
+      # The page endpoint's call: Finch's HTTP/1 pool (over Mint), its answer streamed to the caller as messages
+      {:finch, "~> 0.25"},
       {:plug, "~> 1.16", optional: true},
       {:phoenix_live_view, "~> 1.0", optional: true},
       {:phoenix, "~> 1.7", optional: true}

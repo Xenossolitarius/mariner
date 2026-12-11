@@ -4,7 +4,7 @@
 The Go module is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Go 1.27 and declares Go 1.22 and later.
 :::
 
-The `mariner` package puts server-rendered Mariner islands in Go pages: any `net/http` server (the standard `ServeMux`, chi, gorilla/mux, Echo or Gin through their `net/http` adapters). `html/template` functions write the islands, and a middleware sends each finished page to Mariner's page endpoint in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+The `mariner` package puts server-rendered Mariner islands in Go pages: any `net/http` server (the standard `ServeMux`, chi, gorilla/mux, Echo or Gin through their `net/http` adapters). `html/template` functions write the islands, and a middleware pipes each finished page through Mariner's page endpoint: one call that sends the page as it is and copies Mariner's answer to the browser as it arrives. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
 
 ```html
 <head>
@@ -63,15 +63,17 @@ config.Base = "/shop"
 config.ForwardCookies = []string{"mariner_seed", "mariner_release"}
 ```
 
-| Environment              | `mariner.Config` | Default                                                            |
-| ------------------------ | ---------------- | ------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`     | `URL`            | none: nothing rendered, the islands mount in the browser           |
-| `MARINER_RENDER_SECRET`  | `Secret`         | none (`Authorization: Bearer …` when set)                          |
-| `MARINER_RENDER_TIMEOUT` | `Timeout`        | `1.5` seconds                                                      |
-| `MARINER_BASE`           | `Base`           | none: the page base of the apps' routes                            |
-| `MARINER_PROXY`          | `Proxy`          | off (`1`, `true`, `on`, `yes`): Mariner in front for every request |
-|                          | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
-|                          | `ForwardCookies` | nil: every cookie of the `Cookie` header                           |
+| Environment              | `mariner.Config` | Default                                                                   |
+| ------------------------ | ---------------- | ------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`     | `URL`            | none: nothing rendered, the islands mount in the browser                  |
+| `MARINER_RENDER_SECRET`  | `Secret`         | none (`Authorization: Bearer …` when set)                                 |
+| `MARINER_RENDER_TIMEOUT` | `Timeout`        | `1.5` seconds                                                             |
+| `MARINER_BASE`           | `Base`           | none: the page base of the apps' routes                                   |
+| `MARINER_STREAM`         | `Stream`         | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages) |
+| `MARINER_PAGE_FORM`      | `Form`           | `pipe`; `json`: [the JSON form](#the-json-form) (buffered only)           |
+| `MARINER_PROXY`          | `Proxy`          | off (`1`, `true`, `on`, `yes`): Mariner in front for every request        |
+|                          | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`              |
+|                          | `ForwardCookies` | nil: every cookie of the `Cookie` header                                  |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the module calls its sibling, the page endpoint `…/_mariner/page`.
 
@@ -109,12 +111,29 @@ handler := mariner.New(mariner.ConfigFromEnv()).Handler(mux)
 log.Fatal(http.ListenAndServe(":8080", handler))
 ```
 
-Wrap your router (inside any compression middleware: chi's `middleware.Compress`, `gziphandler`). The middleware looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file is the page: it holds what the handler writes until the handler returns. When the page holds `<mariner-island`, the middleware posts it to the page endpoint in one call, within the timeout, and sends what the endpoint answers:
+Wrap your router (inside any compression middleware: chi's `middleware.Compress`, `gziphandler`). The middleware looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file is the page: it holds what the handler writes until the handler returns. When the page holds `<mariner-island`, the middleware posts it as it is to the page endpoint ([the pipe](#the-page-endpoint)) and sends what the endpoint answers, as it arrives:
 
-- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set;
+- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set when Mariner sends one (a buffered page);
 - `Cache-Control`: the answer's, in place of the page's (the strictest of the two; see [Caching](#caching));
 - `Vary`: the answer's names added to the page's;
-- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own.
+- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own;
+- `X-Accel-Buffering: no` on a streamed page.
+
+`mariner.Pages.Write(ctx, w, page, url, header)` does the same for a server that holds its pages another way, and `Pages.Render` gives the page's bytes (the answer read whole). With `MARINER_PAGE_FORM=json` both post the page in the endpoint's [JSON form](#the-json-form) instead.
+
+### Streamed pages
+
+With `MARINER_STREAM=in-order` (`Config.Stream = mariner.StreamInOrder`) the page comes back streamed top to bottom, each island in its place once its app's HTML is ready (what follows a slow island waits for it), visible without JavaScript. With `MARINER_STREAM=any-order` (or `true`) each island comes with its fallback at once and the apps' HTML at the end of the body as each render finishes, which the island runtime swaps in. Both send each app's stylesheet and module early, and the middleware flushes each part to the browser as it comes. A streamed page goes out `no-store, private` with `X-Accel-Buffering: no`, and the canary seed cookie is set for every visitor without one. Keep compression outside the middleware and no buffering proxy in front (nginx honours `X-Accel-Buffering`). The handler's page is still held whole before the call: what streams is Mariner's answer.
+
+A streamed mode's first byte leaves before any island renders: on the bench's heavy page it came after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner, with Mariner's CPU and the page's total time unchanged. The cost is the backend's: the answer's first part arrives on its own, so the middleware reads, writes and flushes it apart from the rest, which costs this module +0.13–0.16 ms of CPU per streamed light page (+40–48%) and +6–7% on the heavy page. Buffered, the default, is unchanged and costs the backend least; the streamed modes trade its CPU for an early first byte.
+
+### The JSON form
+
+The middleware speaks the page endpoint in two forms. The pipe, the default, sends the page as it is and copies the answer as it arrives ([The page endpoint](#the-page-endpoint)). The JSON form posts the page inside a JSON object and reads the answer, JSON too, whole ([its call](#the-json-call)). Choose it with `MARINER_PAGE_FORM=json` (`config.Form = mariner.FormJSON`); `pipe`, or no value, is the pipe, and any other value is the pipe with one warning.
+
+The pipe costs the backend less (no JSON to build or read on either side) and streams. The JSON form fits a backend that wants each island's result as data rather than a header to parse (`mariner.PageClient`'s `Post` gives `PageAnswer.Islands`, each with its `Error` and `Cached`, and `Rendered`), or one whose calls to Mariner pass an intermediary (a WAF, a proxy) that refuses HTML request bodies.
+
+The JSON form is buffered only: with `MARINER_STREAM=in-order` or `any-order` the middleware logs `Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignored` once and sends each page whole, with its `Content-Length`. Everything else is as with the pipe: the same `Cache-Control`, `Vary` and cookies on the page, the same warning for the islands left to the browser (the answer's `islands` with an `error`), the same [failures](#failures). Its timeout bounds the whole call, the answer read whole.
 
 What is not a page goes out as the handler wrote it: another status or type, `http.ServeContent` and `http.FileServer` (they send `Accept-Ranges`), a response the handler flushes (`http.Flusher`, `http.ResponseController`: what was held goes out and the rest streams), and a page past 8 MiB (the endpoint's own limit). The writer it gives the handler has `Unwrap`, so `http.ResponseController` reaches the server's (deadlines, `Hijack`). The call is made with the request's context: a visitor gone ends it.
 
@@ -146,13 +165,15 @@ The `Cookie` header goes as the browser sent it, your session cookie included. T
 
 ## Failures
 
-A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not JSON of the right shape: the page goes out with its content as it was, and one warning is logged (`slog.Default()`, or the `Logger` of `middleware.Pages`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
+A missing or wrong `MARINER_RENDER_URL`, a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not a page: the page goes out with its content as it was, and one warning is logged (`slog.Default()`, or the `Logger` of `middleware.Pages`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
 
-An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser.
+An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser (the answer's `Mariner-Island-Errors`; on a streamed page Mariner logs them).
 
-The timeout bounds the whole call: connecting, sending the page and reading the answer.
+The timeout is the deadline for the answer's first byte: connecting, sending the page and Mariner's render (a buffered page) or its first part (a streamed one). Once the answer started, it is the page: it is not bounded by the timeout (Mariner's own `--render-timeout` bounds the renders), and an answer that breaks off (Mariner gone mid-page) leaves the page cut short, one warning logged, and the response aborted (`http.ErrAbortHandler`, as `httputil.ReverseProxy` aborts one) so the browser and any cache see it incomplete.
 
-Pages are read in UTF-8 (or US-ASCII) and ISO-8859-1, the charsets of the `Content-Type` the standard library can read; a page in another charset is a failure, its islands left to the browser.
+In the JSON form an answer that is not JSON of the right shape (no `html`, a `headers` that is not an object of strings, …) fails the call too, and the timeout bounds the whole call: connecting, sending the page and reading the answer.
+
+Pages are read in UTF-8 (or US-ASCII) and ISO-8859-1, the charsets of the `Content-Type` the standard library can read; a page in another charset is a failure, its islands left to the browser. An ISO-8859-1 page goes to Mariner in UTF-8 and comes back in ISO-8859-1, the characters it lacks as character references.
 
 ## CSP nonce
 
@@ -189,9 +210,46 @@ In `sail dev` each island's `src` is the app's dev `navigator.js`, the answer is
 
 ## The page endpoint
 
-The module is a helper and one call, the same in every language; this is the call.
+The module is a helper and one call; this is the call, the page endpoint's pipe ([in the Server API](/api/server#the-pipe)), and below it [the JSON form's](#the-json-call).
 
-`POST /{rootBase}/_mariner/page`, JSON in and out, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad field, errors as `{ "error": "…" }`.
+`POST /{rootBase}/_mariner/page`, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad header, errors as `{ "error": "…" }`. The body is the page as the handler wrote it; the rest goes in the call's headers:
+
+```http
+POST /cdn/_mariner/page HTTP/1.1
+Content-Type: text/html; charset=utf-8
+Authorization: Bearer …
+Mariner-Url: https://shop.example/product/1
+Mariner-Page-Cache-Control: private, max-age=60
+Mariner-Page-Content-Security-Policy: script-src 'nonce-…' 'strict-dynamic'
+Mariner-Page-Vary: Accept-Encoding
+Mariner-Base: /shop
+Mariner-Stream: in-order
+Cookie: …
+Accept-Language: hr
+User-Agent: …
+
+<!doctype html>…
+```
+
+`Mariner-Url` is the visitor's URL, the forwarded headers go as they are (the visitor's `User-Agent`, or none: never Go's), `Mariner-Page-*` are the page's own response headers the answer depends on, `Mariner-Base` the page base, `Mariner-Stream` the stream mode (none: buffered). Mariner renders every `ssr` island (not `stream`, not `data-mariner-rendered`) with the request, the base and the nonce, the page's cargo scripts as the call's cargo, and answers the page:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store, private
+Vary: Accept-Encoding, Cookie
+Set-Cookie: mariner_seed=…; Path=/; SameSite=Lax; HttpOnly
+Mariner-Island-Errors: [{"app":"cart","id":"cart","error":"…"}]
+Content-Length: …
+
+<!doctype html>… (the islands rendered, the head part in) …
+```
+
+The module copies the body as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `mariner.PageClient`'s `Pipe` makes the call alone and gives the answer with its body unread, for a server that builds its pages another way.
+
+### The JSON call
+
+With `MARINER_PAGE_FORM=json` the same endpoint gets the page in JSON ([in the Server API](/api/server#the-page-endpoint)): `Content-Type: application/json`, the secret as before, and the rest in the body:
 
 ```json
 {
@@ -202,7 +260,7 @@ The module is a helper and one call, the same in every language; this is the cal
 }
 ```
 
-`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the [proxy](./proxy) renders a buffered page: every `ssr` island (not `stream`, not `data-mariner-rendered`) in one render with the request, the base and the nonce, the page's cargo scripts as the call's cargo.
+`html` is the page, `request` the visitor's URL and forwarded headers (names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders it as it renders the pipe's buffered page and answers JSON:
 
 ```json
 {
@@ -214,7 +272,7 @@ The module is a helper and one call, the same in every language; this is the cal
 }
 ```
 
-The module sends `html`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `mariner.PageClient` makes the call alone, for a server that builds its pages another way.
+The module sends `html` with its `Content-Length`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `mariner.PageClient`'s `Post` makes the call alone and gives the answer parsed (`mariner.PageAnswer`).
 
 ## Testing your app
 
@@ -222,8 +280,9 @@ Leave `MARINER_RENDER_URL` unset in tests: the middleware then calls nothing and
 
 ## Limits
 
-- Buffered: the page waits for the call, and a flushed response is not rendered; [Mariner in front](./proxy) streams.
+- The page waits for the handler: a flushed response is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Islands do not nest: an island's content is its fallback or its HTML.
 - A redirect while an app renders does not redirect the page: the island is left to the browser.
+- The JSON form is buffered only ([The JSON form](#the-json-form)).
 - UTF-8 and ISO-8859-1 pages only ([Failures](#failures)).
 - The module is not tagged yet ([Install](#install)).

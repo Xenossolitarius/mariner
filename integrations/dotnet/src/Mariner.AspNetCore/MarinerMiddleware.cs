@@ -8,10 +8,12 @@ namespace Mariner.AspNetCore;
 
 /// <summary>
 /// Renders a page's <c>ssr</c> islands through Mariner's page endpoint once the app made the page: a 200 HTML response
-/// is held (its writes and flushes) until the app is done, then goes through <see cref="MarinerPages"/>. A response
-/// that is not a page, a file (<c>SendFileAsync</c>), a stream (<c>DisableBuffering()</c>, except a Blazor page's
-/// <c>[StreamRendering]</c>, which is held whole) or a body past <see cref="MaxHeld"/> goes out as the app writes it.
-/// In proxy mode it renders nothing and adds <c>Mariner-Base</c>.
+/// is held (its writes and flushes) until the app is done, then piped through the endpoint, Mariner's answer going
+/// out as it arrives (<see cref="MarinerPages.WriteAsync"/>; one that breaks off mid-page aborts the response); in
+/// the JSON form (<see cref="MarinerOptions.FormJson"/>) posted, then sent rendered whole
+/// (<see cref="MarinerPages.RenderAsync"/>). A response that is not a page, a file (<c>SendFileAsync</c>), a stream
+/// (<c>DisableBuffering()</c>, except a Blazor page's <c>[StreamRendering]</c>, which is held whole) or a body past
+/// <see cref="MaxHeld"/> goes out as the app writes it. In proxy mode it renders nothing and adds <c>Mariner-Base</c>.
 /// </summary>
 public sealed class MarinerMiddleware(RequestDelegate next, MarinerPages pages)
 {
@@ -48,15 +50,34 @@ public sealed class MarinerMiddleware(RequestDelegate next, MarinerPages pages)
       // Whatever the app threw, a page it had not sent is dropped (an error handler before this one can answer)
       context.Features.Set(inner);
     }
-    if (held.Body is { } body)
+    if (held.Body is not { } body) return;
+    var response = context.Response;
+    if (body.Length == 0 || !MarinerPages.IsPage(context.Request.Method, response.StatusCode, response.Headers))
     {
-      var response = context.Response;
-      if (body.Length > 0 && MarinerPages.IsPage(context.Request.Method, response.StatusCode, response.Headers))
-      {
-        body = await pages.RenderAsync(body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, context.RequestAborted);
-      }
       await held.SendAsync(body, context.RequestAborted);
     }
+    else if (pages.Form == MarinerOptions.FormJson)
+    {
+      // The JSON form: the page rendered whole, then sent as the app's would have been
+      var page = await pages.RenderAsync(body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, context.RequestAborted);
+      await held.SendAsync(page, context.RequestAborted);
+    }
+    else
+    {
+      try
+      {
+        await pages.WriteAsync(
+            body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, response.Body, context.RequestAborted);
+      }
+      catch (PageEndpointException)
+      {
+        // The answer broke off after its first part (one warning logged): the response is aborted, as YARP aborts
+        // one, so the browser and any cache see it incomplete (what the server's output still held is dropped)
+        context.Abort();
+        return;
+      }
+    }
+    await held.EndAsync();
   }
 
   /// <summary>
@@ -116,11 +137,16 @@ public sealed class MarinerMiddleware(RequestDelegate next, MarinerPages pages)
       if (_writer is not null) await _writer.FlushAsync();
     }
 
-    /// <summary>The held page (rendered or not) sent, and what the app asked for meanwhile</summary>
+    /// <summary>The held body sent as it is (a start when it is empty and the app asked for one)</summary>
     public async Task SendAsync(byte[] body, CancellationToken cancellationToken)
     {
       if (body.Length > 0) await inner.Stream.WriteAsync(body, cancellationToken);
       else if (_started) await inner.StartAsync(cancellationToken);
+    }
+
+    /// <summary>The response completed when the app asked for it meanwhile</summary>
+    public async Task EndAsync()
+    {
       if (_completed) await inner.CompleteAsync();
     }
 

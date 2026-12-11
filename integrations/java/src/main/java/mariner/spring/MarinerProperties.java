@@ -6,14 +6,17 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * {@code mariner.*}: the environment's {@code MARINER_RENDER_URL}, {@code MARINER_RENDER_SECRET},
- * {@code MARINER_RENDER_TIMEOUT}, {@code MARINER_BASE} and {@code MARINER_PROXY} bind here as Spring Boot maps them
- * ({@code mariner.render.url}, …), as do {@code application.properties}' keys
+ * {@code MARINER_RENDER_TIMEOUT}, {@code MARINER_BASE}, {@code MARINER_STREAM}, {@code MARINER_PAGE_FORM} and
+ * {@code MARINER_PROXY} bind here as Spring Boot maps them ({@code mariner.render.url}, {@code mariner.page.form}, …),
+ * as do {@code application.properties}' keys
  */
 @ConfigurationProperties("mariner")
 public class MarinerProperties {
 
   private final Render render = new Render();
+  private final Page page = new Page();
   private String base = "";
+  private String stream = MarinerConfig.STREAM_BUFFERED;
   private boolean proxy;
   private List<String> forwardHeaders = new ArrayList<>(MarinerConfig.DEFAULT_FORWARD_HEADERS);
   private List<String> forwardCookies;
@@ -22,12 +25,25 @@ public class MarinerProperties {
     return render;
   }
 
+  public Page getPage() {
+    return page;
+  }
+
   public String getBase() {
     return base;
   }
 
   public void setBase(String base) {
     this.base = base;
+  }
+
+  /** {@code buffered}, {@code in-order}, {@code any-order} (or {@code true}): read by {@link MarinerConfig#streamMode} */
+  public String getStream() {
+    return stream;
+  }
+
+  public void setStream(String stream) {
+    this.stream = stream;
   }
 
   public boolean isProxy() {
@@ -57,7 +73,7 @@ public class MarinerProperties {
 
   public MarinerConfig toConfig() {
     return new MarinerConfig(
-        render.url, render.secret, render.timeout, base, proxy, forwardHeaders, forwardCookies);
+        render.url, render.secret, render.timeout, base, stream, page.form, proxy, forwardHeaders, forwardCookies);
   }
 
   /** {@code mariner.render.*} */
@@ -84,13 +100,28 @@ public class MarinerProperties {
       this.secret = secret;
     }
 
-    /** Seconds */
+    /** Seconds until the answer's first byte (the JSON form: the whole answer) */
     public double getTimeout() {
       return timeout;
     }
 
     public void setTimeout(double timeout) {
       this.timeout = timeout;
+    }
+  }
+
+  /** {@code mariner.page.*} */
+  public static class Page {
+
+    private String form = MarinerConfig.FORM_PIPE;
+
+    /** {@code pipe} or {@code json} (buffered only): read by {@link MarinerConfig#pageForm} */
+    public String getForm() {
+      return form;
+    }
+
+    public void setForm(String form) {
+      this.form = form;
     }
   }
 }
