@@ -9,9 +9,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
-from .client import ISLAND_ERRORS_HEADER, PageAnswer, PageCall, PageClient, PageEndpointError, PipedAnswer
+from .aio import AsyncPageClient, AsyncPipedAnswer, ThreadPageClient, default_client
+from .client import ISLAND_ERRORS_HEADER, PageAnswer, PageCall, PageClient, PageEndpointError, PipedAnswer, first_part
 from .config import FORM_JSON, FORM_PIPE, STREAM_BUFFERED, MarinerConfig, forwarded
 
 Headers = List[Tuple[str, str]]
@@ -62,15 +63,16 @@ def charset_of(headers: Sequence[Tuple[str, str]]) -> str:
 
 class PipedPage:
     """A page as it goes to the visitor: its ``headers``, then its parts as the page endpoint's answer arrives
-    (iterated in a WSGI server, ``parts_async`` in an ASGI one); ``close`` ends the call. A page that went to no
-    call (no island, a failure) is one part. An answer that breaks off after its first part: one warning, then a
-    ``PageEndpointError`` from the iteration (the server aborts the response: the visitor sees no whole page)."""
+    (iterated in a WSGI server, ``parts_async`` in an ASGI one); ``close`` (``aclose``) ends the call. A page that
+    went to no call (no island, a failure) is one part. An answer that breaks off after its first part: one warning,
+    then a ``PageEndpointError`` from the iteration (the server aborts the response: the visitor sees no whole page).
+    A page ``pipe_async`` gave is read with ``parts_async``."""
 
     def __init__(
         self,
         headers: Headers,
         first: bytes,
-        answer: Optional[PipedAnswer] = None,
+        answer: Optional[Union[PipedAnswer, AsyncPipedAnswer]] = None,
         recode: Optional[Callable[[bytes, bool], bytes]] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
@@ -80,26 +82,47 @@ class PipedPage:
         self._recode = recode
         self._logger = logger
 
-    @property
-    def _ready(self) -> bool:
-        """The next part is here: no wait for the answer."""
-        return self._first is not None or self._answer is None or self._answer.done
-
     def _next(self) -> Tuple[bytes, bool]:
         """The next part (maybe empty) and whether it is the last; a sync read of the answer."""
         if self._first is not None:
-            first, self._first = self._first, None
-            return first, self._answer is None or (self._answer.done and self._recode is None)
-        if self._answer is None:
+            return self._taken_first()
+        answer = self._answer
+        if answer is None:
             return b"", True
+        if not isinstance(answer, PipedAnswer):
+            raise TypeError("a page pipe_async gave is read with parts_async()")
         try:
-            part = self._answer.read()
+            part = answer.read()
         except PageEndpointError as error:
             self._broke(error)
             raise
+        return self._part(part, answer.done)
+
+    async def _next_async(self) -> Tuple[bytes, bool]:
+        """The next part (maybe empty) and whether it is the last, awaited (a sync answer's wait in a thread)."""
+        if self._first is not None:
+            return self._taken_first()
+        answer = self._answer
+        if answer is None:
+            return b"", True
+        try:
+            if isinstance(answer, PipedAnswer):
+                part = answer.read() if answer.done else await asyncio.to_thread(answer.read)
+            else:
+                part = await answer.read()
+        except PageEndpointError as error:
+            self._broke(error)
+            raise
+        return self._part(part, answer.done)
+
+    def _taken_first(self) -> Tuple[bytes, bool]:
+        first, self._first = self._first or b"", None
+        return first, self._answer is None or (self._answer.done and self._recode is None)
+
+    def _part(self, part: bytes, done: bool) -> Tuple[bytes, bool]:
         if self._recode is not None:
             return self._recode(part, not part), not part
-        return part, not part or self._answer.done
+        return part, not part or done
 
     def _broke(self, error: PageEndpointError) -> None:
         if self._logger is not None:
@@ -117,19 +140,16 @@ class PipedPage:
             self.close()
 
     async def parts_async(self) -> AsyncIterator[Tuple[bytes, bool]]:
-        """Each part with whether it is the last, each wait for the answer in a thread."""
+        """Each part with whether it is the last, each wait for the answer awaited."""
         try:
             while True:
-                if self._ready:
-                    part, last = self._next()
-                else:
-                    part, last = await asyncio.to_thread(self._next)
+                part, last = await self._next_async()
                 if part or last:
                     yield part, last
                 if last:
                     return
         finally:
-            self.close()
+            await self.aclose()
 
     def read_all(self) -> bytes:
         """Every part joined (an answer that broke off: the page as far as it came)."""
@@ -150,23 +170,35 @@ class PipedPage:
         if self._answer is not None:
             self._answer.close()
 
+    async def aclose(self) -> None:
+        if isinstance(self._answer, AsyncPipedAnswer):
+            await self._answer.aclose()
+        elif self._answer is not None:
+            self._answer.close()
+
 
 class MarinerPages:
     """The page endpoint's side in the backend: ``pipe`` (and ``pipe_async``) takes a page's bytes and its response
     headers and gives the page as it goes to the visitor, its ``ssr`` islands rendered (streamed as it arrives when
     ``stream`` says so), or as it was with those islands left to the browser; ``render`` (``render_async``) the same
     read whole. None of them raises before the page's first part. With ``form`` ``json`` the page goes in the
-    endpoint's JSON form (``PageClient.post``) and comes back whole, one part: buffered only."""
+    endpoint's JSON form (``PageClient.post``) and comes back whole, one part: buffered only.
+
+    ``client`` is the WSGI path's (``PageClient``), ``async_client`` the ASGI path's (``async_client``: the ``asgi``
+    extra's, else ``client`` in worker threads)."""
 
     def __init__(
         self,
         config: Optional[MarinerConfig] = None,
         *,
         client: Optional[PageClient] = None,
+        async_client: Optional[AsyncPageClient] = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         self.config = config or MarinerConfig.from_env()
         self.client = client or PageClient(self.config)
+        self._async_client = async_client
+        self._client_given = client is not None
         self.logger = logger or logging.getLogger("mariner_fe")
         form = self.config.form
         if form not in (FORM_PIPE, FORM_JSON):
@@ -177,6 +209,17 @@ class MarinerPages:
         stream = self.config.stream
         if self._json and stream and stream != STREAM_BUFFERED:
             self.logger.warning("Mariner: the JSON form is buffered only; MARINER_STREAM=%s is ignored", stream)
+
+    @property
+    def async_client(self) -> AsyncPageClient:
+        """The ASGI path's client, made when first asked: the ``asgi`` extra's async client, else (or for a ``client``
+        given alone) ``client`` in worker threads, the extra missing warned once per process."""
+        if self._async_client is None:
+            if self._client_given:
+                self._async_client = ThreadPageClient(self.config, self.client)
+            else:
+                self._async_client = default_client(self.config, self.logger)
+        return self._async_client
 
     def proxied(self, request_headers: Mapping[str, str]) -> bool:
         """Mariner is in front (the request's ``Mariner-Proxy`` header, or ``MARINER_PROXY``): it renders the page."""
@@ -205,15 +248,16 @@ class MarinerPages:
     async def pipe_async(
         self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]
     ) -> PipedPage:
-        """``pipe`` with the call in a thread, the timeout bounding it until the answer's first part (the JSON form:
-        the whole call)."""
+        """``pipe`` on the ASGI path's client (``async_client``), the timeout bounding the call until the answer's
+        first part (the JSON form: the whole call); the page read with ``parts_async``."""
         if self._json:
             return await self._posted_async(body, headers, url, request_headers)
         try:
             call = self._prepare(body, headers, url, request_headers)
             if call is None:
                 return PipedPage(headers, body)
-            return await _within(self.config.timeout, self._opened, call, headers)
+            answer, first = await self.async_client.pipe(call.call)
+            return self._piped(call, headers, answer, first)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
 
@@ -259,20 +303,17 @@ class MarinerPages:
     def _opened(self, call: _Call, headers: Headers) -> PipedPage:
         """The call, its answer's first part read (an answer ending before it is a failure) and its headers applied."""
         answer = self.client.pipe(call.call)
-        try:
-            first = answer.read()
-        except PageEndpointError as error:
-            answer.close()
-            raise PageEndpointError(f"the answer broke off before its first byte ({error})") from None
-        if not first:
-            answer.close()
-            raise PageEndpointError("the answer is empty")
+        return self._piped(call, headers, answer, first_part(answer))
+
+    def _piped(
+        self, call: _Call, headers: Headers, answer: Union[PipedAnswer, AsyncPipedAnswer], first: bytes
+    ) -> PipedPage:
         recode = None if call.charset is None else _recoder(call.charset)
         if recode is not None:
             first = recode(first, False)
         return PipedPage(self._applied(answer, headers, recode is None), first, answer, recode, self.logger)
 
-    def _applied(self, answer: PipedAnswer, headers: Headers, same_length: bool) -> Headers:
+    def _applied(self, answer: Union[PipedAnswer, AsyncPipedAnswer], headers: Headers, same_length: bool) -> Headers:
         """The answer's headers on the page's: ``Cache-Control`` replaced, ``Vary`` merged, ``Set-Cookie`` added,
         ``X-Accel-Buffering``, ``Content-Length`` the answer's (none when it streams or the page is written in another
         charset); its islands left to the browser one warning."""
@@ -321,10 +362,7 @@ class MarinerPages:
             page = self._prepare_json(body, headers, url, request_headers)
             if page is None:
                 return PipedPage(headers, body)
-            try:
-                answer = await asyncio.wait_for(asyncio.to_thread(self.client.post, page.payload), self.config.timeout)
-            except asyncio.TimeoutError:
-                raise PageEndpointError(f"the page endpoint did not answer within {self.config.timeout} s") from None
+            answer = await self.async_client.post(page.payload)
             html, out = self._applied_json(page, answer, headers)
             return PipedPage(out, html)
         except Exception as error:  # never take the page down
@@ -400,25 +438,6 @@ def _recoder(charset: str) -> Callable[[bytes, bool], bytes]:
         return decoder.decode(part, final).encode(charset, errors="xmlcharrefreplace")
 
     return recode
-
-
-async def _within(timeout: float, opened: Callable[..., PipedPage], *args: Any) -> PipedPage:
-    """``opened`` in a thread within ``timeout``; past it (or cancelled) its page is closed once the thread ends."""
-    future = asyncio.ensure_future(asyncio.to_thread(opened, *args))
-    try:
-        done, _ = await asyncio.wait({future}, timeout=timeout)
-    except asyncio.CancelledError:
-        future.add_done_callback(_close_late)
-        raise
-    if not done:
-        future.add_done_callback(_close_late)
-        raise PageEndpointError(f"the page endpoint did not answer within {timeout} s")
-    return future.result()
-
-
-def _close_late(future: "asyncio.Future[PipedPage]") -> None:
-    if not future.cancelled() and future.exception() is None:
-        future.result().close()
 
 
 def _whole(page: PipedPage, body: bytes) -> Tuple[bytes, Headers]:

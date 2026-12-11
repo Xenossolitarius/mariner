@@ -1,5 +1,6 @@
 """The page endpoint's client: the page piped through it (or posted in its JSON form) on a kept connection, standard
-library only (``http.client``)."""
+library only (``http.client``). The WSGI path's; the ASGI path's is in ``aio`` (an async client with the ``asgi``
+extra, else this one in worker threads)."""
 
 from __future__ import annotations
 
@@ -171,10 +172,16 @@ _BROKEN = (http.client.HTTPException, OSError, ValueError)
 
 
 @functools.lru_cache(maxsize=64)
+def proxy_for(scheme: str, host: str) -> Optional[str]:
+    """The proxy from the environment (or the system's) that applies to the URL, as ``urllib`` finds it (read once per
+    scheme and host, as ``urllib``'s own opener does); None when there is none."""
+    proxy = urllib.request.getproxies().get(scheme)
+    return proxy if proxy and not urllib.request.proxy_bypass(host) else None
+
+
 def _proxied(scheme: str, host: str) -> bool:
-    """A proxy from the environment (or the system's) applies to the URL: the call goes through ``urllib``, as before
-    (read once per process, as ``urllib``'s own opener does)."""
-    return scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(host)
+    """A proxy applies to the URL: the call goes through ``urllib``, as before."""
+    return proxy_for(scheme, host) is not None
 
 
 @functools.lru_cache(maxsize=1)
@@ -183,6 +190,41 @@ def _opener() -> urllib.request.OpenerDirector:
     opener = urllib.request.build_opener()
     opener.addheaders = []
     return opener
+
+
+def page_endpoint(config: MarinerConfig) -> Tuple[str, urllib.parse.SplitResult]:
+    """The page endpoint's URL (the render URL's sibling) and its parts; a ``PageEndpointError`` when there is none or
+    it is not an http or https URL."""
+    url = config.page_url
+    if not url:
+        raise PageEndpointError(
+            "MARINER_RENDER_URL is not set" if not config.url else "MARINER_RENDER_URL does not end with /render"
+        )
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise PageEndpointError(f"the page endpoint did not answer (not an http or https URL: {url})")
+    return url, parts
+
+
+def pipe_headers(call: PageCall, secret: str) -> Dict[str, str]:
+    """The pipe's headers: the visitor's (a call header's name skipped), ``Mariner-Page-*``, ``Content-Type``,
+    ``Mariner-Url``, ``Mariner-Base``, ``Mariner-Stream`` when streamed, ``Authorization: Bearer`` with a secret."""
+    headers: Dict[str, str] = {}
+    for name, value in call.headers.items():
+        if value and not is_call_header(name):
+            headers[name] = value
+    for name, value in call.page_headers.items():
+        if value:
+            headers[PAGE_HEADER_PREFIX + name] = value
+    headers["Content-Type"] = "text/html; charset=utf-8"
+    headers[URL_HEADER] = call.url
+    if call.base:
+        headers[BASE_HEADER] = call.base
+    if call.stream and call.stream != STREAM_BUFFERED:
+        headers[STREAM_HEADER] = call.stream
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    return headers
 
 
 class PipedAnswer:
@@ -229,6 +271,19 @@ class PipedAnswer:
         self._release(reusable)
 
 
+def first_part(answer: PipedAnswer) -> bytes:
+    """The answer's first part: a break-off before it or an empty answer a failure (the answer closed)."""
+    try:
+        first = answer.read()
+    except PageEndpointError as error:
+        answer.close()
+        raise PageEndpointError(f"the answer broke off before its first byte ({error})") from None
+    if not first:
+        answer.close()
+        raise PageEndpointError("the answer is empty")
+    return first
+
+
 class PageClient:
     """Pipes a page through Mariner's page endpoint (``POST /{rootBase}/_mariner/page``, ``Content-Type: text/html``):
     the page as the body, its metadata as headers, the answer the page itself; or posts it in the endpoint's JSON form
@@ -241,47 +296,22 @@ class PageClient:
         """The call, on a kept connection when the process has one for the endpoint's origin, with the configured
         timeout until the answer's headers (connecting and each wait for bytes, as ``http.client`` counts it), none
         after them (Mariner bounds its renders); the answer to read (and close)."""
-        url = self.config.page_url
-        if not url:
-            raise PageEndpointError(
-                "MARINER_RENDER_URL is not set" if not self.config.url else "MARINER_RENDER_URL does not end with /render"
-            )
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise PageEndpointError(f"the page endpoint did not answer (not an http or https URL: {url})")
-        headers = self._headers(call)
-        if _proxied(parts.scheme, parts.hostname):
+        url, parts = page_endpoint(self.config)
+        headers = pipe_headers(call, self.config.secret)
+        if _proxied(parts.scheme, parts.hostname or ""):
             response, release = self._through_urllib(url, call.page, headers)
         else:
             response, release = self._kept(parts, call.page, headers)
         if response.status != 200:
             body = _bounded(response)
             release(False)
-            raise PageEndpointError(f"the page endpoint answered {response.status}{_error_of(body)}")
+            raise PageEndpointError(f"the page endpoint answered {response.status}{error_of(body)}")
         content_type = response.getheader("Content-Type") or ""
         if not content_type.strip().lower().startswith("text/html"):
             response.close()
             release(False)
             raise PageEndpointError(f"the answer is not a page (Content-Type: {content_type or 'none'})")
         return PipedAnswer(response, release)
-
-    def _headers(self, call: PageCall) -> Dict[str, str]:
-        headers: Dict[str, str] = {}
-        for name, value in call.headers.items():
-            if value and not is_call_header(name):
-                headers[name] = value
-        for name, value in call.page_headers.items():
-            if value:
-                headers[PAGE_HEADER_PREFIX + name] = value
-        headers["Content-Type"] = "text/html; charset=utf-8"
-        headers[URL_HEADER] = call.url
-        if call.base:
-            headers[BASE_HEADER] = call.base
-        if call.stream and call.stream != STREAM_BUFFERED:
-            headers[STREAM_HEADER] = call.stream
-        if self.config.secret:
-            headers["Authorization"] = f"Bearer {self.config.secret}"
-        return headers
 
     def _kept(
         self, parts: urllib.parse.SplitResult, body: bytes, headers: Dict[str, str]
@@ -343,7 +373,7 @@ class PageClient:
                 answer = b""
             finally:
                 error.close()
-            raise PageEndpointError(f"the page endpoint answered {error.code}{_error_of(answer)}") from None
+            raise PageEndpointError(f"the page endpoint answered {error.code}{error_of(answer)}") from None
         except (urllib.error.URLError, OSError, ValueError) as error:
             raise _did_not_answer(getattr(error, "reason", error), self.config.timeout) from None
         sock = getattr(getattr(response.fp, "raw", None), "_sock", None)
@@ -357,24 +387,17 @@ class PageClient:
         """One call in the JSON form with the configured timeout (connecting and each wait for bytes, as
         ``http.client`` counts it, the answer's body too), on a kept connection when the process has one for the
         endpoint's origin."""
-        url = self.config.page_url
-        if not url:
-            raise PageEndpointError(
-                "MARINER_RENDER_URL is not set" if not self.config.url else "MARINER_RENDER_URL does not end with /render"
-            )
+        url, parts = page_endpoint(self.config)
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.config.secret:
             headers["Authorization"] = f"Bearer {self.config.secret}"
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise PageEndpointError(f"the page endpoint did not answer (not an http or https URL: {url})")
-        if _proxied(parts.scheme, parts.hostname):
+        if _proxied(parts.scheme, parts.hostname or ""):
             status, answer = self._through_urllib_json(url, body, headers)
         else:
             status, answer = self._kept_json(parts, body, headers)
         if status != 200:
-            raise PageEndpointError(f"the page endpoint answered {status}{_error_of(answer)}")
+            raise PageEndpointError(f"the page endpoint answered {status}{error_of(answer)}")
         return parse_answer(answer)
 
     def _kept_json(self, parts: urllib.parse.SplitResult, body: bytes, headers: Dict[str, str]) -> Tuple[int, bytes]:
@@ -443,7 +466,8 @@ def _bounded(response: http.client.HTTPResponse) -> bytes:
         response.close()
 
 
-def _error_of(body: bytes) -> str:
+def error_of(body: bytes) -> str:
+    """``: {error}`` from an error answer's JSON (nothing when it has none)."""
     try:
         error = json.loads(body.decode("utf-8")).get("error")
     except (UnicodeDecodeError, ValueError, AttributeError):

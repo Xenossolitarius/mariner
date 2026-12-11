@@ -14,13 +14,33 @@ import { start, waitFor, type Server } from './processes'
 //
 // A client is the package's code a backend runs: `json`, the package as of JSON_REVISION (the page endpoint's JSON
 // form: the page in a JSON body, the answer a JSON object), read from git; the others the package as the working tree
-// has it, with its stream mode (MARINER_STREAM: `buffered`, `in-order`, `any-order`)
+// has it, with its stream mode (MARINER_STREAM: `buffered`, `in-order`, `any-order`). Python's also with the ASGI
+// path's client named (`in-order-threads`: PYTHON_HTTP, BENCH_PYTHON_HTTP in servers/python/app.py)
 
 /** The revision whose packages speak the page endpoint's JSON form (BENCH_JSON_REVISION: another) */
 export const JSON_REVISION = process.env.BENCH_JSON_REVISION || '78c191d'
 
 export const CLIENTS = ['json', 'buffered', 'in-order', 'any-order'] as const
 export type Client = (typeof CLIENTS)[number]
+
+/**
+ * The ASGI path's clients a Python scenario may name: `threads` the WSGI path's `http.client` client in worker threads
+ * (the package without its `asgi` extra), `aiohttp` the extra's; a client without one is the package's default (here,
+ * with the extra installed, aiohttp)
+ */
+export const PYTHON_HTTP = ['threads', 'aiohttp'] as const
+type PythonHttp = (typeof PYTHON_HTTP)[number]
+const STREAMS = ['buffered', 'in-order', 'any-order'] as const
+/** Python's clients: Go's, then each stream mode with each ASGI client named (`in-order-threads`) */
+export const PYTHON_CLIENTS: readonly string[] = [
+  ...CLIENTS,
+  ...STREAMS.flatMap((mode) => PYTHON_HTTP.map((http) => `${mode}-${http}`)),
+]
+/** A client's stream mode (`in-order-threads`: `in-order`) and the ASGI client it names */
+export const clientParts = (client: string): { mode: string; http?: PythonHttp } => {
+  const http = PYTHON_HTTP.find((name) => client.endsWith(`-${name}`))
+  return http ? { mode: client.slice(0, -http.length - 1), http } : { mode: client }
+}
 
 /** The bench's dir for the backends: the pages' JSON, each language's builds */
 const BACKENDS_DIR = path.join(WORKSPACE, 'backends')
@@ -50,7 +70,7 @@ const hasRevision = () =>
  * A package's source for a client: the working tree's dir, or the revision's copy (`git archive`, extracted once into
  * the bench's dir)
  */
-const sourceOf = (dir: string, client: Client) => {
+const sourceOf = (dir: string, client: string) => {
   if (client !== 'json') return path.join(REPO_ROOT, dir)
   const target = path.join(BACKENDS_DIR, 'sources', JSON_REVISION)
   const extracted = path.join(target, dir)
@@ -82,7 +102,7 @@ const GO_MODULE = 'github.com/xenossolitarius/mariner/integrations/go'
 const goVersion = () => spawnSync('go', ['version'], { encoding: 'utf8' }).stdout?.trim()
 
 /** Why the Go backend cannot run here */
-export const goMissing = (client: Client) => {
+export const goMissing = (client: string) => {
   if (!goVersion()) return 'no go (https://go.dev/dl/)'
   if (client === 'json' && !hasRevision()) return `no ${JSON_REVISION} in git (the JSON client's revision)`
   return undefined
@@ -92,7 +112,7 @@ export const goMissing = (client: Client) => {
  * The Go backend's binary for a client: servers/go/main.go built against the module's source (a go.mod of its own
  * with a `replace`), again when the source, the app or Go changed
  */
-const goBinary = (client: Client) => {
+const goBinary = (client: string) => {
   const source = sourceOf('integrations/go', client)
   const dir = path.join(BACKENDS_DIR, 'go', client === 'json' ? `json-${JSON_REVISION}` : 'tree')
   const app = path.join(BENCH_DIR, 'servers/go/main.go')
@@ -120,18 +140,21 @@ const goBinary = (client: Client) => {
 }
 
 /** Builds the Go backend for each client that can run here (before a scenario's budget starts) */
-export const prepareGo = (clients: readonly Client[]) => {
+export const prepareGo = (clients: readonly string[]) => {
   writePages()
   for (const client of clients) if (!goMissing(client)) goBinary(client)
 }
 
 /** The page endpoint's settings a backend package reads (the render endpoint's URL: the package asks its page one) */
-const packageEnv = (client: Client): Record<string, string> => ({
-  MARINER_RENDER_URL: `http://localhost:${PORTS.render}${ROOT}/_mariner/render`,
-  MARINER_RENDER_SECRET: RENDER_SECRET,
-  MARINER_RENDER_TIMEOUT: '5',
-  MARINER_STREAM: client === 'json' || client === 'buffered' ? '' : client,
-})
+const packageEnv = (client: string): Record<string, string> => {
+  const { mode } = clientParts(client)
+  return {
+    MARINER_RENDER_URL: `http://localhost:${PORTS.render}${ROOT}/_mariner/render`,
+    MARINER_RENDER_SECRET: RENDER_SECRET,
+    MARINER_RENDER_TIMEOUT: '5',
+    MARINER_STREAM: mode === 'json' || mode === 'buffered' ? '' : mode,
+  }
+}
 
 /** The pages it serves, at once, with each app's status line: a page whose islands rendered */
 const rendered = (port: number) => async () => {
@@ -140,7 +163,7 @@ const rendered = (port: number) => async () => {
 }
 
 /** The Go backend for a client on its port, ready once a page came back rendered (start Mariner's first) */
-export const goServer = async (client: Client): Promise<Server> => {
+export const goServer = async (client: string): Promise<Server> => {
   const server = start(
     `go backend (${client})`,
     goBinary(client),
@@ -155,13 +178,16 @@ export const goServer = async (client: Client): Promise<Server> => {
 
 // Python
 
-/** The Python backend's packages besides the one measured: uvicorn (h11 and asyncio, no extras) and Jinja2 */
-const PYTHON_REQUIREMENTS = ['uvicorn==0.56.0', 'Jinja2==3.1.6']
+/**
+ * The Python backend's packages besides the one measured: uvicorn (h11 and asyncio, no extras), Jinja2 and the
+ * package's `asgi` extra (aiohttp)
+ */
+const PYTHON_REQUIREMENTS = ['uvicorn==0.56.0', 'Jinja2==3.1.6', 'aiohttp==3.14.5']
 const pythonCommand = () => process.env.BENCH_PYTHON || 'python3'
 const pythonVersion = () => spawnSync(pythonCommand(), ['--version'], { encoding: 'utf8' }).stdout?.trim()
 
 /** Why the Python backend cannot run here */
-export const pythonMissing = (client: Client) => {
+export const pythonMissing = (client: string) => {
   const version = pythonVersion()
   if (!version) return 'no python3 (BENCH_PYTHON: another)'
   const [, major = '0', minor = '0'] = /Python (\d+)\.(\d+)/.exec(version) ?? []
@@ -192,7 +218,7 @@ const pythonVenv = () => {
 }
 
 /** Makes the Python backend's venv and each client's source that can run here (before a scenario's budget starts) */
-export const preparePython = (clients: readonly Client[]) => {
+export const preparePython = (clients: readonly string[]) => {
   writePages()
   if (pythonMissing('buffered')) return
   pythonVenv()
@@ -200,8 +226,9 @@ export const preparePython = (clients: readonly Client[]) => {
 }
 
 /** The Python backend for a client on its port (the package from PYTHONPATH), ready once a page came back rendered */
-export const pythonServer = async (client: Client): Promise<Server> => {
+export const pythonServer = async (client: string): Promise<Server> => {
   const source = sourceOf('integrations/python', client)
+  const { http } = clientParts(client)
   const server = start(
     `python backend (${client})`,
     pythonVenv(),
@@ -213,6 +240,7 @@ export const pythonServer = async (client: Client): Promise<Server> => {
         PYTHONPATH: path.join(source, 'src'),
         // The working tree's package left as it is
         PYTHONDONTWRITEBYTECODE: '1',
+        ...(http && { BENCH_PYTHON_HTTP: http }),
       },
     },
   )

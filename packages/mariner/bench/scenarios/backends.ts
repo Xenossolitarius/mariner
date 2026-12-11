@@ -1,12 +1,13 @@
 import {
   CLIENTS,
+  clientParts,
   goMissing,
   goServer,
   prepareGo,
   preparePython,
+  PYTHON_CLIENTS,
   pythonMissing,
   pythonServer,
-  type Client,
 } from '../lib/backends'
 import { PORTS } from '../lib/config'
 import { fetchOnce } from '../lib/load'
@@ -23,7 +24,8 @@ import { expectedKnee, FIXED_RATE, HEAVY_CEILING } from './mariner'
 // middleware sends it to the page endpoint of
 // `sail serve --render` (one worker, no proxy); the browser gets the answer. The client is the package's code: `json`
 // the page endpoint's JSON form (the package as of lib/backends.ts JSON_REVISION), the others its pipe in each stream
-// mode (the working tree's package).
+// mode (the working tree's package); Python's also with the ASGI path's client named (`in-order-threads`: the package
+// without its `asgi` extra, the call and each wait for the answer in worker threads).
 //
 // Each view is the page alone (k6 reads its first byte and its whole time). The CPU window reads every party's CPU
 // and instructions (the backend's the main one), the views' p50, p95 and p99, the first byte's, and the backend's peak
@@ -38,9 +40,11 @@ const PAGE_LIST: Page[] = ['light', 'heavy']
 type Backend = {
   name: string
   port: number
-  missing: (client: Client) => string | undefined
-  prepare: (clients: readonly Client[]) => void
-  server: (client: Client) => Promise<Server>
+  /** The clients it runs: one scenario each per page */
+  clients: readonly string[]
+  missing: (client: string) => string | undefined
+  prepare: (clients: readonly string[]) => void
+  server: (client: string) => Promise<Server>
   /** The knee when nothing is known, views/s */
   knee: Record<Page, number>
   /** The CPU window's rate, views/s (one uvicorn process is one core: Python's light page at half of Go's) */
@@ -52,6 +56,7 @@ const BACKENDS: Record<Language, Backend> = {
   go: {
     name: 'Go',
     port: PORTS.go,
+    clients: CLIENTS,
     missing: goMissing,
     prepare: prepareGo,
     server: goServer,
@@ -61,6 +66,7 @@ const BACKENDS: Record<Language, Backend> = {
   python: {
     name: 'Python',
     port: PORTS.python,
+    clients: PYTHON_CLIENTS,
     missing: pythonMissing,
     prepare: preparePython,
     server: pythonServer,
@@ -71,7 +77,7 @@ const BACKENDS: Record<Language, Backend> = {
 
 const marinerKey = 'mariner-render:w1'
 /** A backend per scenario: its peak memory is its own scenario's */
-const backendKey = (language: Language, client: Client, page: Page) => `${language}:${client}:${page}`
+const backendKey = (language: Language, client: string, page: Page) => `${language}:${client}:${page}`
 
 const prepared = new Map<Language, Promise<void>>()
 const prepare = (language: Language) => async (log: (line: string) => void) => {
@@ -79,7 +85,7 @@ const prepare = (language: Language) => async (log: (line: string) => void) => {
   if (!done) {
     done = (async () => {
       const started = performance.now()
-      BACKENDS[language].prepare(CLIENTS)
+      BACKENDS[language].prepare(BACKENDS[language].clients)
       log(`  the ${BACKENDS[language].name} backend built (${((performance.now() - started) / 1000).toFixed(1)} s)`)
     })()
     prepared.set(language, done)
@@ -110,9 +116,14 @@ const rampOf = (context: ScenarioContext, id: string, page: Page, backend: Backe
   return { from: Math.max(2, to / 10), to, ms: context.durations.ramp }
 }
 
-const scenarioOf = (language: Language, client: Client, page: Page): Scenario => {
+/** What the ASGI path's client named in a Python client is */
+const HTTP_TITLES = { threads: 'in worker threads', aiohttp: 'on aiohttp' } as const
+
+const scenarioOf = (language: Language, client: string, page: Page): Scenario => {
   const id = `backend.${language}.${client}.${page}`
-  const how = client === 'json' ? 'the JSON form' : `the pipe, ${client}`
+  const { mode, http } = clientParts(client)
+  const how =
+    mode === 'json' ? 'the JSON form' : `the pipe, ${mode}${http ? `, the ASGI path ${HTTP_TITLES[http]}` : ''}`
   const backend = BACKENDS[language]
   return {
     id,
@@ -174,5 +185,5 @@ const scenarioOf = (language: Language, client: Client, page: Page): Scenario =>
 /** The backends' scenarios in run order: by language, client (one Mariner for all) and page */
 export const backendScenarios = (): Scenario[] =>
   LANGUAGES.flatMap((language) =>
-    CLIENTS.flatMap((client) => PAGE_LIST.map((page) => scenarioOf(language, client, page))),
+    BACKENDS[language].clients.flatMap((client) => PAGE_LIST.map((page) => scenarioOf(language, client, page))),
   )

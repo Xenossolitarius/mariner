@@ -21,7 +21,8 @@ class MarinerASGIMiddleware:
     It holds a ``200`` HTML response whose body comes in one message (a streamed response, one whose first body
     message says ``more_body``, or a file sent with ``http.response.pathsend``, passes through), pipes the page
     through the endpoint and sends the answer to the browser as it arrives (the JSON form: whole, in one message); in
-    proxy mode it only adds ``Mariner-Base``.
+    proxy mode it only adds ``Mariner-Base``. The call and each part of the answer are awaited on the event loop
+    (the ``asgi`` extra's async client; without it, in worker threads, warned once).
 
     ``app = MarinerASGIMiddleware(app)``, or with FastAPI and Starlette ``app.add_middleware(MarinerASGIMiddleware)``.
     """
@@ -36,6 +37,8 @@ class MarinerASGIMiddleware:
     ) -> None:
         self.app = app
         self.pages = pages or MarinerPages(config, logger=logger)
+        # The ASGI path's client made now: without the `asgi` extra, its warning at startup
+        self.pages.async_client
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -85,7 +88,7 @@ class MarinerASGIMiddleware:
                     async for part, last in page.parts_async():
                         await send({"type": "http.response.body", "body": part, "more_body": not last})
                 finally:
-                    page.close()
+                    await page.aclose()
                 return
             if held is not None:
                 # A file (`http.response.pathsend`) or another extension's message: no page to render

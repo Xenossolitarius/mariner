@@ -2,7 +2,9 @@
 bench's pages with Jinja2 and the Mariner Python package's helper (mariner_island), its ASGI middleware rendering their
 ssr islands through Mariner's page endpoint. The package's own settings from the environment (MARINER_RENDER_URL,
 MARINER_RENDER_SECRET, MARINER_RENDER_TIMEOUT, MARINER_STREAM); the bench runs it against the package it measures
-(PYTHONPATH, lib/backends.ts) in a venv of its own (uvicorn, Jinja2).
+(PYTHONPATH, lib/backends.ts) in a venv of its own (uvicorn, Jinja2, the package's `asgi` extra: aiohttp).
+BENCH_PYTHON_HTTP names the ASGI path's client when the scenario chooses one (`threads`: the WSGI path's client in
+worker threads, as without the extra; `aiohttp`: the extra's); unset, the package's default (aiohttp, installed here).
 
     python app.py --port 4982 --pages pages.json
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import socket
 
 import uvicorn
@@ -79,7 +82,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=4982)
     parser.add_argument("--pages", default="pages.json")
     options = parser.parse_args()
-    app = MarinerASGIMiddleware(site(options.pages), MarinerConfig.from_env())
+    config = MarinerConfig.from_env()
+    http = os.environ.get("BENCH_PYTHON_HTTP")
+    if http:
+        from mariner_fe import MarinerPages, aio
+
+        clients = {"threads": aio.ThreadPageClient, "aiohttp": aio.AiohttpPageClient}
+        app = MarinerASGIMiddleware(site(options.pages), pages=MarinerPages(config, async_client=clients[http](config)))
+    else:
+        app = MarinerASGIMiddleware(site(options.pages), config)
     # Both loopback addresses: k6 dials the one that answers, Node's clients either
     sockets = []
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):

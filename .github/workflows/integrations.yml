@@ -89,7 +89,13 @@ jobs:
 
       - run: python -m pip install -e '.[test]'
 
-      - run: python -m pytest
+      - name: Tests without the asgi extra (the ASGI path in threads)
+        run: python -m pytest
+
+      - run: python -m pip install -e '.[test,asgi]'
+
+      - name: Tests with the asgi extra
+        run: python -m pytest
 
   java:
     name: Java (Spring Boot)

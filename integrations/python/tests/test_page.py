@@ -1,6 +1,7 @@
 """The core both middlewares use, against the fake page endpoint."""
 
 import asyncio
+import importlib.util
 import json
 import logging
 import socket
@@ -11,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from conftest import PAGE, SECRET, echo_of
 
-from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerPages, PageEndpointError, cargo_html, island_html
+from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerPages, PageEndpointError, aio, cargo_html, island_html
 from mariner_fe.page import _recoder, is_page
 
 URL = "https://shop.example/product/1?color=red"
@@ -31,8 +32,11 @@ PAGE_HEADERS = [
 ]
 
 
-def pages(render_url, **settings):
-    return MarinerPages(MarinerConfig(**{"url": render_url, "secret": SECRET, **settings}))
+def pages(render_url, http="default", **settings):
+    """The core with these settings; ``http`` the ASGI path's client: the package's default (the ``asgi`` extra's when
+    installed, else threads) or ``threads``."""
+    config = MarinerConfig(**{"url": render_url, "secret": SECRET, **settings})
+    return MarinerPages(config, async_client=aio.ThreadPageClient(config) if http == "threads" else None)
 
 
 def values(headers, name):
@@ -41,6 +45,10 @@ def values(headers, name):
 
 #: The tests that hold for both forms run once with each
 FORMS = pytest.mark.parametrize("form", [FORM_PIPE, FORM_JSON])
+#: The ASGI path's tests run with the package's default client (the `asgi` extra's when installed) and the thread path
+HTTP = pytest.mark.parametrize("http", ["default", "threads"])
+#: Whether the `asgi` extra is installed
+EXTRA = importlib.util.find_spec("aiohttp") is not None
 
 
 @FORMS
@@ -207,11 +215,12 @@ def not_a_page():
     server.server_close()
 
 
+@pytest.mark.parametrize("path", ["wsgi", "asgi"])
 @pytest.mark.parametrize(
     "case",
     ["no url", "not render", "network", "timeout", "status", "streamed status", "secret", "not a page", "base", "charset"],
 )
-def test_failures_leave_the_page_to_the_browser(render_url, not_a_page, case, caplog):
+def test_failures_leave_the_page_to_the_browser(render_url, not_a_page, case, path, caplog):
     settings = {"url": render_url, "secret": SECRET}
     marker = ""
     content_type = "text/html; charset=utf-8"
@@ -242,9 +251,14 @@ def test_failures_leave_the_page_to_the_browser(render_url, not_a_page, case, ca
         + island_html("cart", ssr=False) + "</body></html>"
     ).encode()
     headers = [("Content-Type", content_type), ("Content-Length", str(len(page))), *PAGE_HEADERS[2:]]
+    core = MarinerPages(MarinerConfig(**settings))
+    core.async_client  # made before the clock starts
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
         started = time.monotonic()
-        body, out = MarinerPages(MarinerConfig(**settings)).render(page, headers, url=URL, request_headers=REQUEST)
+        if path == "wsgi":
+            body, out = core.render(page, headers, url=URL, request_headers=REQUEST)
+        else:
+            body, out = asyncio.run(core.render_async(page, headers, url=URL, request_headers=REQUEST))
     assert body == page.replace(b"<mariner-island ssr ", b"<mariner-island ")
     assert out == [*headers[:1], *headers[2:], ("Content-Length", str(len(body)))]
     assert len(caplog.records) == 1
@@ -367,39 +381,146 @@ def test_the_answer_is_written_back_part_by_part():
     assert recode(b"", True) == b"&#65533;"
 
 
+@HTTP
 @FORMS
-def test_the_async_path_has_the_whole_timeout(render_url, form, caplog):
+def test_the_async_path_has_the_whole_timeout(render_url, form, http, caplog):
     page = (PAGE + "<!-- fixture:delay=1500 -->").encode()
+    core = pages(render_url, http, timeout=0.3, form=form)
+    core.async_client  # made before the clock starts
     with caplog.at_level(logging.WARNING, logger="mariner_fe"):
-        body, _ = asyncio.run(
-            pages(render_url, timeout=0.3, form=form).render_async(page, PAGE_HEADERS, url=URL, request_headers={})
-        )
-    assert b"<mariner-island ssr " not in body
+        started = time.monotonic()
+        body, _ = asyncio.run(core.render_async(page, PAGE_HEADERS, url=URL, request_headers={}))
+    assert b"<mariner-island ssr " not in body and time.monotonic() - started < 1.2
     assert "within 0.3 s" in caplog.records[0].getMessage()
 
 
+@HTTP
 @FORMS
-def test_the_async_path_renders(render_url, form):
+def test_the_async_path_renders(render_url, form, http):
     body, headers = asyncio.run(
-        pages(render_url, form=form).render_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={})
+        pages(render_url, http, form=form).render_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={})
     )
     assert b"<fixture-render" in body
     assert values(headers, "content-length") == [str(len(body))]
 
 
-def test_the_async_path_streams(render_url):
+@HTTP
+def test_the_async_path_has_the_answers_headers(render_url, http):
+    body, headers = asyncio.run(
+        pages(render_url, http, base="/shop").render_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers=REQUEST)
+    )
+    echo = echo_of(body.decode())
+    assert echo["request"]["headers"]["cookie"] == REQUEST["cookie"] and echo["base"] == "/shop"
+    assert echo["authorization"] == f"Bearer {SECRET}"
+    assert values(headers, "cache-control") == ["no-store, private"]
+    assert values(headers, "vary") == ["Accept-Encoding, Cookie"]
+    assert values(headers, "set-cookie") == ["session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"]
+
+
+@HTTP
+def test_the_async_path_ends_a_buffered_answer_with_its_last_bytes(render_url, http):
+    async def parts():
+        piped = await pages(render_url, http).pipe_async(PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={})
+        return piped, [(part, last) async for part, last in piped.parts_async()]
+
+    piped, arrived = asyncio.run(parts())
+    # The answer's Content-Length read: its last bytes say so (no empty message after them)
+    assert [last for _, last in arrived] == [False] * (len(arrived) - 1) + [True] and all(part for part, _ in arrived)
+    body = b"".join(part for part, _ in arrived)
+    assert b"<fixture-render" in body and values(piped.headers, "content-length") == [str(len(body))]
+
+
+@HTTP
+@pytest.mark.parametrize("mode", ["in-order", "any-order"])
+def test_the_async_path_streams(render_url, mode, http, caplog):
     page = (PAGE.replace("<body>", "<body><!-- fixture:pause=500 -->")).encode()
+    core = pages(render_url, http, timeout=0.3, stream=mode)
+    core.async_client
 
     async def parts():
         started = time.monotonic()
-        piped = await pages(render_url, timeout=0.3, stream="any-order").pipe_async(page, PAGE_HEADERS, url=URL, request_headers={})
-        return [(part, last, time.monotonic() - started) async for part, last in piped.parts_async()]
+        piped = await core.pipe_async(page, PAGE_HEADERS, url=URL, request_headers={})
+        return piped, [(part, last, time.monotonic() - started) async for part, last in piped.parts_async()]
 
-    arrived = asyncio.run(parts())
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        piped, arrived = asyncio.run(parts())
+    # The page before its island at once, the rest after the fake's pause (past the timeout: it bounds the first byte)
     assert [last for _, last, _ in arrived][-1] is True
     assert arrived[0][2] < 0.4 and b"<fixture-render" not in arrived[0][0]
     assert b"<fixture-render" in b"".join(part for part, _, _ in arrived)
     assert arrived[-1][2] >= 0.45
+    assert echo_of(b"".join(part for part, _, _ in arrived).decode())["stream"] == mode
+    assert values(piped.headers, "cache-control") == ["no-store, private"]
+    assert values(piped.headers, "x-accel-buffering") == ["no"]
+    assert values(piped.headers, "content-length") == []
+    assert caplog.records == []
+
+
+@HTTP
+def test_the_async_path_breaks_off(render_url, http, caplog):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:cut -->")).encode()
+    for mode in ("buffered", "in-order"):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+            body, _ = asyncio.run(pages(render_url, http, stream=mode).render_async(page, PAGE_HEADERS, url=URL, request_headers={}))
+        # The page as far as it came (before its island), one warning
+        assert body.startswith(b"<!doctype html>") and b"<mariner-island" not in body
+        assert [record.getMessage().split(":")[1] for record in caplog.records] == [" the page endpoint's answer broke off, the page is cut short"]
+
+        # Part by part (a server sending it): the first part, then the error
+        async def parts():
+            piped = await pages(render_url, http, stream=mode).pipe_async(page, PAGE_HEADERS, url=URL, request_headers={})
+            arrived = []
+            with pytest.raises(PageEndpointError):
+                async for part, _ in piped.parts_async():
+                    arrived.append(part)
+            return arrived
+
+        assert asyncio.run(parts()) == [body]
+
+
+@HTTP
+def test_the_async_path_writes_a_latin_1_page_back(render_url, http):
+    page = ("<html><head></head><body><p>é</p>" + island_html("cart", {"name": "Žuta é 漢"}) + "</body></html>").encode("latin-1", "xmlcharrefreplace")
+    headers = [("Content-Type", "text/html; charset=ISO-8859-1")]
+    body, out = asyncio.run(pages(render_url, http, stream="in-order").render_async(page, headers, url=URL, request_headers={}))
+    assert b"<p>\xe9</p>" in body
+    assert b'<fixture-render app="cart">{&quot;name&quot;:&quot;&#381;uta \xe9 &#28450;&quot;}</fixture-render>' in body
+    assert values(out, "content-length") == [str(len(body))]
+
+
+def test_the_asgi_paths_client(render_url, monkeypatch, caplog):
+    # With the extra its async client, else the thread path; a `client` given alone in threads, as before
+    expected = "aiohttp" if EXTRA else "threads"
+    assert pages(render_url).async_client.kind == expected
+    assert MarinerPages(MarinerConfig(url=render_url), client=aio.PageClient(MarinerConfig(url=render_url))).async_client.kind == "threads"
+
+    # Without the extra: the thread path, one warning for the process
+    def missing(config):
+        raise ImportError("No module named 'aiohttp'")
+
+    monkeypatch.setattr(aio, "AiohttpPageClient", missing)
+    monkeypatch.setattr(aio, "_WARNED", False)
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        kinds = [pages(render_url).async_client.kind for _ in range(3)]
+    assert kinds == ["threads"] * 3
+    assert [record.getMessage() for record in caplog.records] == [
+        "Mariner: aiohttp is not installed (No module named 'aiohttp'); the ASGI middleware calls the page endpoint "
+        "in worker threads. pip install 'mariner-fe[asgi]'"
+    ]
+
+
+@pytest.mark.skipif(not EXTRA, reason="the asgi extra is not installed")
+@pytest.mark.parametrize("mode", ["buffered", "in-order", "any-order"])
+def test_with_the_extra_no_wait_is_in_a_thread(render_url, mode, monkeypatch):
+    page = (PAGE.replace("<body>", "<body><!-- fixture:pause=200 -->")).encode()
+
+    def refused(*args, **kwargs):
+        raise AssertionError("a wait in a worker thread")
+
+    monkeypatch.setattr(asyncio, "to_thread", refused)
+    body, _ = asyncio.run(pages(render_url, stream=mode).render_async(page, PAGE_HEADERS, url=URL, request_headers={}))
+    assert b"<fixture-render" in body and body.endswith(b"</body></html>")
 
 
 def test_the_page_url_is_the_render_urls_sibling():

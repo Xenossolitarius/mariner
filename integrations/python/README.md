@@ -9,7 +9,8 @@ Server rendering is **experimental**, and so is this package. Guide: [docs/guide
 Not on PyPI: install it from a checkout.
 
 ```bash
-pip install ./integrations/python        # Jinja2 too: pip install './integrations/python[jinja]'
+pip install './integrations/python[asgi]'   # ASGI (FastAPI, Starlette): aiohttp; Jinja2 too: '[jinja,asgi]'
+pip install ./integrations/python           # WSGI only (Flask, Django): the standard library; Jinja2: '[jinja]'
 ```
 
 ## Templates
@@ -58,6 +59,13 @@ mount in the browser, and logs one warning (logger `mariner_fe`); an answer that
 short, one warning, and the response aborted (the body raises). With Mariner in front (`sail serve --proxy`: the
 request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
 
+The WSGI middleware calls with `http.client` (the standard library). The ASGI middleware awaits the call and each part
+of the answer on the event loop through aiohttp, the `asgi` extra (`aiohttp>=3.13`; one pool of kept connections per
+event loop, closed with it; the environment's or the system's proxy honoured as on the WSGI path). Without the extra it
+logs one warning when it is made (`Mariner: aiohttp is not installed …`) and makes the call and each wait for the
+answer in a worker thread (the WSGI path's client, `asyncio.to_thread`), as before the extra: it works, at more CPU
+per page view.
+
 The pipe is the default. `MARINER_PAGE_FORM=json` (`MarinerConfig(form="json")`) posts the page in the endpoint's JSON
 form instead, as the package did before the pipe: `Content-Type: application/json`, the page in `html`, the request, the
 page's headers and the base in the JSON; the answer's `html` sent whole with its `headers` and `cookies` applied, the
@@ -89,9 +97,10 @@ its sibling, `…/_mariner/page`. `MarinerASGIMiddleware(app, MarinerConfig.from
 ## Tests
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[test,asgi]'
 .venv/bin/python -m pytest
 ```
 
-The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node). `tests/test_integration.py` runs against a
-real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).
+The unit tests run against `integrations/fixtures/page-endpoint.mjs` (Node). Installed with `.[test]` alone they test
+the ASGI path in worker threads (the extra's own tests skipped); CI runs them both ways. `tests/test_integration.py`
+runs against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).

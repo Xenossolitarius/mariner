@@ -61,6 +61,10 @@ def make_app(config: MarinerConfig, page_file=None) -> FastAPI:
     def cut():
         return HTMLResponse(PAGE.replace("<body>", "<body><!-- fixture:cut -->"))
 
+    @app.get("/late")
+    def late():
+        return HTMLResponse(PAGE.replace("<body>", "<body><!-- fixture:delay=1500 -->"))
+
     app.add_middleware(MarinerASGIMiddleware, config=config)
     return app
 
@@ -162,8 +166,9 @@ def served(app):
         thread.join(5)
 
 
-def test_a_streamed_answer_goes_out_as_it_arrives(render_url):
-    app = make_app(MarinerConfig(url=render_url, secret=SECRET, stream="any-order"))
+@pytest.mark.parametrize("mode", ["in-order", "any-order"])
+def test_a_streamed_answer_goes_out_as_it_arrives(render_url, mode):
+    app = make_app(MarinerConfig(url=render_url, secret=SECRET, stream=mode))
     with served(app) as port:
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         started = time.monotonic()
@@ -181,8 +186,9 @@ def test_a_streamed_answer_goes_out_as_it_arrives(render_url):
     assert response.getheader("content-length") is None
 
 
-def test_an_answer_that_breaks_off_aborts_the_response(render_url, caplog):
-    app = make_app(MarinerConfig(url=render_url, secret=SECRET))
+@pytest.mark.parametrize("mode", ["buffered", "in-order"])
+def test_an_answer_that_breaks_off_aborts_the_response(render_url, mode, caplog):
+    app = make_app(MarinerConfig(url=render_url, secret=SECRET, stream=mode))
     with caplog.at_level(logging.WARNING, logger="mariner_fe"), served(app) as port:
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         connection.request("GET", "/cut")
@@ -193,3 +199,26 @@ def test_an_answer_that_breaks_off_aborts_the_response(render_url, caplog):
         connection.close()
     assert first.startswith(b"<!doctype html>")
     assert "the page is cut short" in caplog.records[0].getMessage()
+
+
+@pytest.mark.parametrize("mode", ["buffered", "in-order"])
+def test_the_timeout_bounds_the_first_byte_under_uvicorn(render_url, mode, caplog):
+    app = make_app(MarinerConfig(url=render_url, secret=SECRET, timeout=0.3, stream=mode))
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"), served(app) as port:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        # No first byte within 300 ms: the page as it was, its islands left to the browser
+        started = time.monotonic()
+        connection.request("GET", "/late")
+        late = connection.getresponse().read()
+        late_at = time.monotonic() - started
+        # The first byte in time, the rest 600 ms later: the whole page
+        connection.request("GET", "/paused")
+        response = connection.getresponse()
+        paused = response.read()
+        connection.close()
+    assert late_at < 1.2 and b'<mariner-island name="cart"' in late and b"<fixture-render" not in late
+    assert b"<fixture-render" in paused and paused.endswith(b"</body></html>")
+    assert [record.getMessage() for record in caplog.records] == [
+        "Mariner: the page endpoint failed, the page's islands render in the browser: "
+        "the page endpoint did not answer within 0.3 s"
+    ]

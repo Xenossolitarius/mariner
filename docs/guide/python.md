@@ -31,7 +31,7 @@ The Python package is part of [server rendering](./server-rendering), which is e
 
 ## What you need
 
-- Python 3.10 or later. The package uses the standard library only (`http.client` for the call, on a connection kept for the next page view); the template helpers need Jinja2.
+- Python 3.10 or later. The WSGI middleware uses the standard library only (`http.client` for the call, on a connection kept for the next page view); the ASGI middleware takes aiohttp, the `asgi` extra, to wait for Mariner's answer on the event loop ([FastAPI and Starlette](#fastapi-and-starlette)); the template helpers need Jinja2.
 - Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), served by `sail serve --render` (or `createMarinerHandler({ render })`, the Nitro module with `render`), with `SAIL_RENDER_SECRET` set. Your app calls it from the server, so it can be on an internal address. `--render-origin` is the origin the browser loads the build from.
 - The island runtime on the page (`mariner-island.js` from the build, [Islands](./islands)).
 
@@ -40,8 +40,11 @@ The Python package is part of [server rendering](./server-rendering), which is e
 The package lives in the Mariner repository, in `integrations/python/`, and is not on PyPI yet. Until it is, install it from a checkout:
 
 ```bash
-pip install '../mariner/integrations/python[jinja]'   # without [jinja]: the middleware only
+pip install '../mariner/integrations/python[jinja,asgi]'   # FastAPI, Starlette, Django under ASGI
+pip install '../mariner/integrations/python[jinja]'        # Flask, Django under WSGI
 ```
+
+Without `jinja` you get the middleware only. `asgi` adds aiohttp (3.13 or later) for the ASGI middleware; a WSGI app does not need it.
 
 ## Configuration
 
@@ -98,7 +101,9 @@ templates = Jinja2Templates("templates")
 install(templates.env)
 ```
 
-The ASGI middleware holds a `200` HTML response whose body comes in one message (`HTMLResponse`, `TemplateResponse`), pipes it through the page endpoint, and sends the answer as it arrives, one body message per part. A `StreamingResponse` (its first body message says more is coming), a `FileResponse` (`Accept-Ranges`) and a file sent with `http.response.pathsend` go out as they are. The call and each read of the answer run in a thread; the timeout bounds the call until the answer's first part (the JSON form: the whole call).
+The ASGI middleware holds a `200` HTML response whose body comes in one message (`HTMLResponse`, `TemplateResponse`), pipes it through the page endpoint, and sends the answer as it arrives, one body message per part. A `StreamingResponse` (its first body message says more is coming), a `FileResponse` (`Accept-Ranges`) and a file sent with `http.response.pathsend` go out as they are. With the `asgi` extra the call and each read of the answer are awaited on the event loop, through aiohttp, on connections kept for the next page view: one pool per event loop (each uvicorn worker has its own), closed with the loop, through the environment's or the system's proxy when one applies, as on the WSGI path. The timeout bounds the call until the answer's first part (the JSON form: the whole call).
+
+Without the extra the middleware works all the same: it logs `Mariner: aiohttp is not installed (…); the ASGI middleware calls the page endpoint in worker threads. pip install 'mariner-fe[asgi]'` once, when it is made, and makes the call and each wait for the answer in a worker thread (`asyncio.to_thread`), as the package did before the extra. That costs your process more CPU per page view: on the bench's pages, with the extra, Python's CPU per streamed page view was 28–40% lower and its instructions per view 19–48% fewer on every page and mode; the extra adds about 10 MB to each process. A `MarinerPages(config, client=…)` given a client of your own runs it in threads too.
 
 ## Flask
 
@@ -160,7 +165,7 @@ Both middlewares look at each response the app makes. A `200` HTML response (`te
 
 With `MARINER_STREAM=in-order` (`MarinerConfig(stream="in-order")`) the page comes back streamed top to bottom, each island in its place once its app's HTML is ready (what follows a slow island waits for it), visible without JavaScript. With `MARINER_STREAM=any-order` (or `true`) each island comes with its fallback at once and the apps' HTML at the end of the body as each render finishes, which the island runtime swaps in. Both send each app's stylesheet and module early, and the middleware hands each part to the server as it comes (an ASGI body message, a WSGI iterable's next part). A streamed page goes out `no-store, private` with `X-Accel-Buffering: no`, and the canary seed cookie is set for every visitor without one. Keep compression outside the middleware and no buffering proxy in front (nginx honours `X-Accel-Buffering`); WSGI servers that buffer an iterable whole before sending it undo the streaming. The app's page is still held whole before the call: what streams is Mariner's answer. The [JSON form](#the-json-form) is buffered only: with it, a streamed `MARINER_STREAM` is logged once and ignored.
 
-Mariner sends a streamed page's first part before any island renders, so its first byte leaves early (on the bench's heavy page after 0.7–0.9 ms instead of about 30 ms, on the light page 31–38% sooner), with Mariner's CPU and the page's total time unchanged. The cost is your app's: that first part arrives on its own, and the middleware reads, writes and flushes it apart from the rest (the Go package measured +0.13–0.16 ms of CPU per streamed light page, +40–48%, and +6–7% on the heavy page; the other packages, this one included, pay in their own measure). Buffered, the default, is unchanged and costs your app least: the streamed modes trade its CPU for an early first byte.
+Mariner sends a streamed page's first part before any island renders, so its first byte leaves early (on the bench's heavy page after 0.7–0.9 ms instead of about 30 ms, on the light page 31–38% sooner), with Mariner's CPU and the page's total time unchanged. The cost is your app's: that first part arrives on its own, and the middleware reads, writes and flushes it apart from the rest (the Go package measured +0.13–0.16 ms of CPU per streamed light page, +40–48%, and +6–7% on the heavy page; the other packages pay in their own measure). Buffered, the default, is unchanged and costs your app least: the streamed modes trade its CPU for an early first byte. With the `asgi` extra this package's streamed heavy page cost Python 0.64–0.71 ms per view on the bench, less than a buffered page in worker threads (0.70–0.93 ms), and 16% more than a buffered page with the extra, within the measure's noise (its instructions 30% more: each part is a read and a body message).
 
 The middleware must see the page uncompressed: a compressed page goes out as it is. With FastAPI and Starlette, add `GZipMiddleware` after `MarinerASGIMiddleware` (the last one added is the outermost); Django's `GZipMiddleware` runs inside the application the Mariner middleware wraps, so leave compression to the server in front (nginx, a CDN).
 
