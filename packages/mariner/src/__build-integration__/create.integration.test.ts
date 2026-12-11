@@ -12,8 +12,10 @@ import { getMarinerSetup } from '../setup'
 
 // `sail create`'s templates, built for real: an app of each framework and language is written into a
 // workspace of its own (a temp dir), the way `sail create` writes it, then built with the built workers
-// (dist/ of the package, so `pnpm build` first). The frameworks come from the playground's installs,
-// linked into the workspace's node_modules: vue and react must resolve from the new apps' folders.
+// (dist/ of the package, so `pnpm build` first). The frameworks come from the playground's installs (Preact, its
+// preset and renderer, Svelte, Solid and their Vite plugins, Lit and its SSR packages from the package's devDependencies),
+// linked into the workspace's
+// node_modules: they must resolve from the new apps' folders.
 
 const repo = path.resolve(import.meta.dirname, '../../../..')
 const pkgDir = path.join(repo, 'packages/mariner')
@@ -27,6 +29,18 @@ const LINKS: Record<string, string> = {
   react: path.join(repo, 'playground/app3/node_modules/react'),
   'react-dom': path.join(repo, 'playground/app3/node_modules/react-dom'),
   '@vitejs/plugin-react': path.join(repo, 'playground/app3/node_modules/@vitejs/plugin-react'),
+  preact: path.join(pkgDir, 'node_modules/preact'),
+  'preact-render-to-string': path.join(pkgDir, 'node_modules/preact-render-to-string'),
+  '@preact/preset-vite': path.join(pkgDir, 'node_modules/@preact/preset-vite'),
+  '@babel/core': path.join(pkgDir, 'node_modules/@babel/core'),
+  svelte: path.join(pkgDir, 'node_modules/svelte'),
+  '@sveltejs/vite-plugin-svelte': path.join(pkgDir, 'node_modules/@sveltejs/vite-plugin-svelte'),
+  'solid-js': path.join(pkgDir, 'node_modules/solid-js'),
+  '@solidjs/web': path.join(pkgDir, 'node_modules/@solidjs/web'),
+  '@solidjs/vite-plugin': path.join(pkgDir, 'node_modules/@solidjs/vite-plugin'),
+  lit: path.join(pkgDir, 'node_modules/lit'),
+  '@lit-labs/ssr-client': path.join(pkgDir, 'node_modules/@lit-labs/ssr-client'),
+  '@lit-labs/ssr': path.join(pkgDir, 'node_modules/@lit-labs/ssr'),
 }
 
 const APPS: (Pick<CreateAnswers, 'name' | 'framework' | 'language'> & Partial<CreateAnswers>)[] = [
@@ -34,11 +48,23 @@ const APPS: (Pick<CreateAnswers, 'name' | 'framework' | 'language'> & Partial<Cr
   { name: 'vue-js', framework: 'vue', language: 'js' },
   { name: 'react-ts', framework: 'react', language: 'ts', cargo: true },
   { name: 'react-js', framework: 'react', language: 'js' },
+  { name: 'preact-ts', framework: 'preact', language: 'ts', shared: ['preact'], cargo: true },
+  { name: 'preact-js', framework: 'preact', language: 'js' },
+  { name: 'svelte-ts', framework: 'svelte', language: 'ts', cargo: true },
+  { name: 'svelte-js', framework: 'svelte', language: 'js' },
+  { name: 'solid-ts', framework: 'solid', language: 'ts', cargo: true },
+  { name: 'solid-jsx', framework: 'solid', language: 'js' },
+  { name: 'lit-ts', framework: 'lit', language: 'ts', cargo: true },
+  { name: 'lit-js', framework: 'lit', language: 'js' },
   { name: 'vanilla-ts', framework: 'vanilla', language: 'ts' },
   { name: 'vanilla-js', framework: 'vanilla', language: 'js', cargo: true },
   // sail create --ssr (server rendering, experimental): a server module too, rendered below
   { name: 'vue-ssr', framework: 'vue', language: 'ts', cargo: true, ssr: true },
   { name: 'react-ssr', framework: 'react', language: 'js', cargo: true, ssr: true },
+  { name: 'preact-ssr', framework: 'preact', language: 'ts', cargo: true, ssr: true },
+  { name: 'svelte-ssr', framework: 'svelte', language: 'ts', cargo: true, ssr: true },
+  { name: 'solid-ssr', framework: 'solid', language: 'ts', cargo: true, ssr: true },
+  { name: 'lit-ssr', framework: 'lit', language: 'ts', cargo: true, ssr: true },
   // A plain one: its own render (HTML as a string, escaped) and hydrate
   { name: 'vanilla-ssr', framework: 'vanilla', language: 'ts', cargo: true, ssr: true },
 ]
@@ -117,6 +143,17 @@ describe('sail create, built', () => {
     expect(fs.existsSync(path.join(workspace, 'dist', '_shared', 'vue@3', 'mariner-package.json'))).toBe(true)
     // vue-js bundles its Vue: no shared URL
     expect(entry('vue-js')).not.toMatch(/\/_shared\//)
+    // Preact shared: the app's hooks and JSX runtime and the adapter's Preact, all by the shared package's URLs
+    for (const module of ['index', 'hooks', 'jsx-runtime'])
+      expect(entry('preact-ts'), module).toMatch(new RegExp(`/_shared/preact@11/${module}-[\\w-]{8}\\.js`))
+    expect(entry('preact-ts')).not.toContain('__H')
+    expect(entry('preact-js')).not.toMatch(/\/_shared\//)
+    // Svelte is never shared (its compiled components import svelte/internal): bundled
+    expect(entry('svelte-ts')).not.toMatch(/\/_shared\//)
+    // So is Solid (its compiled templates import @solidjs/web's internals)
+    expect(entry('solid-ts')).not.toMatch(/\/_shared\//)
+    // And Lit (one element registry: the hydration support patches the app's own copy)
+    expect(entry('lit-ts')).not.toMatch(/\/_shared\//)
   })
 
   it('writes navigators of contract v2: the adapter of its framework, or defineNavigator', () => {
@@ -127,6 +164,18 @@ describe('sail create, built', () => {
     expect(navigator('vue-js', 'js')).toContain('createVueNavigator(App)')
     expect(navigator('react-ts', 'ts')).toContain("import { createReactNavigator } from 'mariner-fe/navigator/react'")
     expect(navigator('react-js', 'js')).toContain('createReactNavigator(App)')
+    expect(navigator('preact-ts', 'ts')).toContain(
+      "import { createPreactNavigator } from 'mariner-fe/navigator/preact'",
+    )
+    expect(navigator('preact-js', 'js')).toContain('createPreactNavigator(App)')
+    expect(navigator('svelte-ts', 'ts')).toContain(
+      "import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'",
+    )
+    expect(navigator('svelte-js', 'js')).toContain('createSvelteNavigator(App)')
+    expect(navigator('solid-ts', 'ts')).toContain("import { createSolidNavigator } from 'mariner-fe/navigator/solid'")
+    expect(navigator('solid-jsx', 'js')).toContain('createSolidNavigator(App)')
+    expect(navigator('lit-ts', 'ts')).toContain("import { createLitNavigator } from 'mariner-fe/navigator/lit'")
+    expect(navigator('lit-js', 'js')).toContain('createLitNavigator(App)')
     for (const [name, language] of [
       ['vanilla-ts', 'ts'],
       ['vanilla-js', 'js'],
@@ -148,7 +197,22 @@ describe('sail create, built', () => {
   })
 
   it('bakes the cargo into the apps that have one', () => {
-    for (const name of ['vue-ts', 'react-ts', 'vanilla-js', 'vue-ssr', 'react-ssr', 'vanilla-ssr']) {
+    for (const name of [
+      'vue-ts',
+      'react-ts',
+      'preact-ts',
+      'svelte-ts',
+      'solid-ts',
+      'lit-ts',
+      'vanilla-js',
+      'vue-ssr',
+      'react-ssr',
+      'preact-ssr',
+      'svelte-ssr',
+      'solid-ssr',
+      'lit-ssr',
+      'vanilla-ssr',
+    ]) {
       const app = report.apps.find((one) => one.name === name)!
       const files = fs.readdirSync(path.join(workspace, 'dist', name), { recursive: true }) as string[]
       const code = files
@@ -161,7 +225,7 @@ describe('sail create, built', () => {
   })
 
   it('--ssr: builds a server module, which renders the app with its cargo (the renderer of the built package)', () => {
-    for (const name of ['vue-ssr', 'react-ssr', 'vanilla-ssr']) {
+    for (const name of ['vue-ssr', 'react-ssr', 'preact-ssr', 'svelte-ssr', 'solid-ssr', 'lit-ssr', 'vanilla-ssr']) {
       const app = report.apps.find((one) => one.name === name)!
       expect(app.server?.file, name).toMatch(/^server-[\w-]{8}\.mjs$/)
       expect(fs.existsSync(path.join(workspace, 'dist', name, app.server!.file)), name).toBe(true)
@@ -179,6 +243,10 @@ const result = await renderer.renderIslands({
     { app: 'vue-ssr', props: { title: 'Vue here' } },
     { app: 'react-ssr', props: { title: 'React here' } },
     { app: 'vanilla-ssr', props: { title: 'Plain <here> & "now"' } },
+    { app: 'preact-ssr', props: { title: 'Preact here' } },
+    { app: 'svelte-ssr', props: { title: 'Svelte here' }, id: 'svelte-1' },
+    { app: 'solid-ssr', props: { title: 'Solid here' }, id: 'solid-1' },
+    { app: 'lit-ssr', props: { title: 'Lit here' }, id: 'lit-1' },
   ],
 })
 await renderer.close()
@@ -198,16 +266,38 @@ process.stdout.write(JSON.stringify(result))
       [result.islands[0], 'Vue here'],
       [result.islands[1], 'React here'],
       [result.islands[2], 'Plain &lt;here&gt; &amp; &quot;now&quot;'],
+      [result.islands[3], 'Preact here'],
+      [result.islands[4], 'Svelte here'],
+      [result.islands[5], 'Solid here'],
+      [result.islands[6], 'Lit here'],
     ] as const) {
       expect(island.error, island.app).toBeUndefined()
       expect(island.html, island.app).toContain(title)
       expect(island.html, island.app).toContain('Hello from the server')
-      expect(island.html, island.app).toMatch(/count is (?:<!-- -->)?0/)
+      expect(island.html, island.app).toMatch(/count is (?:<!-- -->|<!--\$-->|<!--lit-part-->)?0/)
       expect(island.attributes, island.app).toMatchObject({ ssr: '' })
     }
     // The plain app's own HTML, as its template writes it: escaped by escapeHtml, the button the browser wires
     expect(result.islands[2].html).toMatch(
       /^<section class="vanilla-ssr"><h1>Plain &lt;here&gt; &amp; &quot;now&quot;<\/h1><p>Hello from the server at [^<]+<\/p><button type="button">count is 0<\/button><\/section>$/,
+    )
+    // Preact's: its class attribute as written, no markers
+    expect(result.islands[3].html).toMatch(
+      /^<section class="preact-ssr"><h1>Preact here<\/h1><p>Hello from the server at [^<]+<\/p><button type="button">count is 0<\/button><\/section>$/,
+    )
+    // Svelte's: its hydration markers (the adapter's root, the error boundary, the component; `{#if}`'s first branch)
+    expect(result.islands[4].html).toMatch(
+      /^<!--\[--><!--\[--><!--\[--><section class="svelte-ssr"><h1>Svelte here<\/h1> <!--\[0--><p>Hello from the server at [^<]+<\/p><!--\]--> <button type="button">count is 0<\/button><\/section><!--\]--><!--\]--><!--\]-->$/,
+    )
+    // Solid's: its hydration keys, prefixed with the island's id (the plugin's ssr: true: hydratable), its markers
+    // around each dynamic part
+    expect(result.islands[5].html).toMatch(
+      /^<section _hk=solid-solid-1-0000 class="solid-ssr"><h1>Solid here<\/h1><!--\$--><p _hk=solid-solid-1-0002><!--\$-->Hello from the server<!--\/--> at <!--\$-->[^<]+<!--\/--><\/p><!--\/--><button type="button">count is <!--\$-->0<!--\/--><\/button><\/section>$/,
+    )
+    // Lit's: the element its adapter defines (`mariner-lit`: the template's navigator gives no `name`), a declarative
+    // shadow root with the component's styles, Lit's part markers (each template's digest) and node markers
+    expect(result.islands[6].html).toMatch(
+      /^<!--lit-part [\w+/]+=*--><!--lit-node 0--><mariner-lit ><template shadowroot="open" shadowrootmode="open" shadowrootclonable><style>\s*button \{\s*font: inherit;\s*\}\s*<\/style><!--lit-part [\w+/]+=*--><section class="lit-ssr">\s*<h1><!--lit-part-->Lit here<!--\/lit-part--><\/h1>\s*<!--lit-part [\w+/]+=*--><p><!--lit-part-->Hello from the server<!--\/lit-part--> at <!--lit-part-->[^<]+<!--\/lit-part--><\/p><!--\/lit-part-->\s*<!--lit-node 4--><button type="button" >count is <!--lit-part-->0<!--\/lit-part--><\/button>\s*<\/section><!--\/lit-part--><\/template><\/mariner-lit><!--\/lit-part-->$/,
     )
   })
 

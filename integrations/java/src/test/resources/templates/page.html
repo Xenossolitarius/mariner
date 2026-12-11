@@ -1,0 +1,13 @@
+<!doctype html>
+<html xmlns:th="http://www.thymeleaf.org">
+  <head>
+    <title th:text="${title}">Title</title>
+  </head>
+  <body>
+    <th:block
+      th:utext="${#mariner.island('cart', props, {fallback: fallback, id: 'cart-1', attributes: {'class': 'wide', 'hidden': true}})}"
+    ></th:block>
+    <th:block th:utext="${#mariner.cargo('cart', cargo, nonce)}"></th:block>
+    <th:block th:utext="${#mariner.island('note', null, {fallback: '<p>Loading…</p>', ssr: false})}"></th:block>
+  </body>
+</html>

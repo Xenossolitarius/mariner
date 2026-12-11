@@ -14,8 +14,23 @@ export const SSR_E2E = {
   dev: 4903,
 }
 
+/** The secret the render endpoint on `SSR_E2E.port` takes (`sail serve --render`, `SAIL_RENDER_SECRET`) */
+export const RENDER_SECRET = 'e2e-render-secret'
+
 /** proxy-entry.ts: `sail serve --proxy` over the same build, and the site behind it */
 export const PROXY_E2E = { proxy: 4911, site: 4912 }
+
+/** express-entry.ts: an Express app rendering the same build's islands in its own process (`mariner-fe/express`) */
+export const EXPRESS_E2E = { port: 4913 }
+
+/** next-entry.ts: a Next.js app rendering the same build's islands in its own process (`mariner-fe/next`) */
+export const NEXT_E2E = { port: 4914 }
+
+/**
+ * nuxt-entry.ts: a Nuxt app rendering the same build's islands in its own process (`mariner-fe/nuxt`), serving it too,
+ * and one rendering them over HTTP through `SSR_E2E.port`'s render endpoint (`http`)
+ */
+export const NUXT_E2E = { port: 4915, http: 4916 }
 
 /**
  * proxy-dev-entry.ts: `sail dev --proxy` (port 4931) on a workspace of its own, in front of a site of its own (4932;

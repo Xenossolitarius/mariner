@@ -824,6 +824,103 @@ describe('the render service streamed (server rendering, experimental)', () => {
     expect(next[0]).toEqual({ type: 'start', head: modulePreload('/bare/navigator.js') })
   })
 
+  describe('in order (inOrder): an island’s HTML in parts', () => {
+    /** shop's module giving its first part, then the pieces `pieces` gives, as the context asked (or whole) */
+    const parted = (pieces: () => AsyncIterable<string>, contexts: RenderContext[] = []) =>
+      serverModule('shop', 'v2', {
+        render: async (props: AnyProps, context: RenderContext) => {
+          contexts.push(context)
+          const html = `<p>shell ${String(props.name)}</p>`
+          return context.stream ? { html, rest: pieces() } : { html: `${html}<p>whole</p>` }
+        },
+      })
+    async function* two() {
+      yield '<div hidden id="S:0">one</div>'
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      yield '<script nonce="n1">swap()</script>'
+    }
+
+    it('gives the first part in the app part (rest: true), each piece as a rest part, the last marked, then the end', async () => {
+      const contexts: RenderContext[] = []
+      const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': parted(two, contexts) } })
+      const parts = await collect(
+        service.renderIslandsStream({ islands: islands('bare', 'shop'), inOrder: true, nonce: 'n1' }),
+      )
+      expect(parts.map((part) => (part.type === 'app' ? part.app : part.type))).toEqual([
+        'start',
+        'bare',
+        'shop',
+        'rest',
+        'rest',
+        'rest',
+        'end',
+      ])
+      expect(contexts[0]).toMatchObject({ stream: true, nonce: 'n1', id: 'i1' })
+      const shop = parts[2]
+      if (shop?.type !== 'app') throw new Error('no shop part')
+      expect(shop.islands[0]).toMatchObject({ html: '<p>shell n1</p>', rest: true, attributes: { ssr: '' } })
+      // bare's island had no rest
+      const bare = parts[1]
+      if (bare?.type !== 'app') throw new Error('no bare part')
+      expect(bare.islands[0]).not.toHaveProperty('rest')
+      expect(parts.slice(3, 6)).toEqual([
+        { type: 'rest', app: 'shop', id: 'i1', html: '<div hidden id="S:0">one</div>' },
+        { type: 'rest', app: 'shop', id: 'i1', html: '<script nonce="n1">swap()</script>' },
+        { type: 'rest', app: 'shop', id: 'i1', html: '', last: true },
+      ])
+    })
+
+    it('whole without inOrder, in a buffered call, and for an app keeping its renders', async () => {
+      const contexts: RenderContext[] = []
+      const { service } = serviceOf({ modules: { 'shop/server-v2.mjs': parted(two, contexts) } })
+      const streamed = await collect(service.renderIslandsStream({ islands: islands('shop') }))
+      expect(streamed.map((part) => part.type)).toEqual(['start', 'app', 'end'])
+      const buffered = await service.renderIslands({ islands: islands('shop'), inOrder: true })
+      expect(buffered.islands[0]).toMatchObject({ html: '<p>shell n0</p><p>whole</p>' })
+      expect(buffered.islands[0]).not.toHaveProperty('rest')
+      expect(contexts.map((context) => context.stream)).toEqual([undefined, undefined])
+    })
+
+    it('a rest that fails or outlasts the timeout ends with its error in the last piece; the end part still comes', async () => {
+      async function* failing() {
+        yield '<i>one</i>'
+        throw new Error('no harbour')
+      }
+      const failed = await collect(
+        serviceOf({ modules: { 'shop/server-v2.mjs': parted(failing) } }).service.renderIslandsStream({
+          islands: islands('shop'),
+          inOrder: true,
+        }),
+      )
+      expect(failed.slice(2)).toEqual([
+        { type: 'rest', app: 'shop', id: 'i0', html: '<i>one</i>' },
+        { type: 'rest', app: 'shop', id: 'i0', html: '', last: true, error: 'no harbour' },
+        expect.objectContaining({ type: 'end' }),
+      ])
+      async function* stuck() {
+        yield '<i>one</i>'
+        await new Promise(() => {})
+      }
+      const started = performance.now()
+      const timed = await collect(
+        serviceOf({ modules: { 'shop/server-v2.mjs': parted(stuck) }, timeout: 40 }).service.renderIslandsStream({
+          islands: islands('shop'),
+          inOrder: true,
+        }),
+      )
+      expect(performance.now() - started).toBeLessThan(1000)
+      expect(timed.slice(2)).toEqual([
+        { type: 'rest', app: 'shop', id: 'i0', html: '<i>one</i>' },
+        { type: 'rest', app: 'shop', id: 'i0', html: '', last: true, error: RENDER_TIMED_OUT(40) },
+        expect.objectContaining({ type: 'end' }),
+      ])
+    })
+
+    it('checks inOrder: a boolean', () => {
+      expect(() => checkRenderInput({ islands: [], inOrder: 'yes' })).toThrow('inOrder: a boolean')
+    })
+  })
+
   it('throws a TypeError before any render for an island without its id', () => {
     const { service, imports } = serviceOf()
     expect(() => service.renderIslandsStream({ islands: [{ app: 'shop' }] })).toThrow(
@@ -1224,6 +1321,32 @@ describe('the render cache (server rendering, experimental)', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('an app keeping its renders renders whole in a call in order (a kept render has no parts)', async () => {
+    const contexts: RenderContext[] = []
+    const { service } = keepService(undefined, {
+      modules: {
+        'keep/server-k1.mjs': {
+          navigator: {
+            render: async (_props: AnyProps, context: RenderContext) => {
+              contexts.push(context)
+              return { html: '<p>keep</p>' }
+            },
+          },
+        },
+      },
+    })
+    for await (const _part of service.renderIslandsStream({
+      islands: [{ app: 'keep', id: 'k1' }],
+      inOrder: true,
+      nonce: 'n1',
+    })) {
+      // drained
+    }
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0]).not.toHaveProperty('stream')
+    expect(contexts[0]).not.toHaveProperty('nonce')
+  })
+
   it('replays a kept render for the same inputs: the same answer as its render, the island marked cached', async () => {
     const { service } = keepService()
     const input: RenderIslandsInput = {
@@ -1514,5 +1637,312 @@ describe('the render cache and Helm (server rendering, experimental)', () => {
       Array(3).fill('routed'),
       Array(4).fill('reader'),
     ])
+  })
+})
+
+describe('apps importing other apps in the render service (server rendering, experimental)', () => {
+  const lookup = (app: string) =>
+    (globalThis as unknown as Record<symbol, RenderGlobal>)[Symbol.for('mariner.render')]!.navigator!(app) as
+      | ServerModule
+      | undefined
+  /** nav's module: what it reads of cart's module and cargo while it renders (the cart module's own render's HTML) */
+  const navModule: ServerModule = {
+    navigator: {
+      render: async (props: AnyProps, context: RenderContext) => {
+        const cart = await lookup('cart')!.navigator!.render!({ name: 'from nav' }, context)
+        return { html: `<nav>${String(props.name)} ${cart.html}</nav>` }
+      },
+    },
+  }
+  /**
+   * nav: build cargo, its module imports cart (inline cargo, live c1) and bundles bundle (runtime cargo, no `ssr`).
+   * hub imports plain (no server module); lost imports an app the dir lacks; stack imports nav (and so cart)
+   */
+  const dist: Record<string, string | null> = {
+    ...DIST,
+    'cart/style-c1.css': 'p{}',
+    'cart/mariner-manifest.json': JSON.stringify(
+      manifest('cart', { cargo: 'inline', ...ssr('server-c1.mjs', ['style-c1.css']), release: { id: 'c1', at: AT1 } }),
+    ),
+    '_releases/cart/c1/release.json': record('cart', 'c1', AT1, {
+      entry: 'navigator-cccc3333.js',
+      cargo: 'inline',
+      ...ssr('server-c1.mjs', ['style-c1.css']),
+    }),
+    'nav/navigator.js': 'export const navigator = "nav"\n',
+    'nav/mariner-manifest.json': JSON.stringify(
+      manifest('nav', {
+        cargo: 'build',
+        ssr: { server: 'server-n1.mjs', css: [], imports: ['cart'], bundles: ['bundle'] },
+      }),
+    ),
+    'nav/server-n1.mjs': 'server n1',
+    'bundle/navigator.js': 'export const navigator = "bundle"\n',
+    'bundle/mariner-manifest.json': JSON.stringify(manifest('bundle', { cargo: 'runtime' })),
+    'bundle/cargo.mjs': 'export const cargo = () => ({})\n',
+    'hub/navigator.js': 'export const navigator = "hub"\n',
+    'hub/mariner-manifest.json': JSON.stringify(
+      manifest('hub', { ssr: { server: 'server-h1.mjs', css: [], imports: ['plain'] } }),
+    ),
+    'hub/server-h1.mjs': 'server h1',
+    'lost/navigator.js': 'export const navigator = "lost"\n',
+    'lost/mariner-manifest.json': JSON.stringify(
+      manifest('lost', { ssr: { server: 'server-l1.mjs', css: [], imports: ['nowhere'] } }),
+    ),
+    'lost/server-l1.mjs': 'server l1',
+    'stack/navigator.js': 'export const navigator = "stack"\n',
+    'stack/mariner-manifest.json': JSON.stringify(
+      manifest('stack', { ssr: { server: 'server-s1.mjs', css: [], imports: ['nav'] } }),
+    ),
+    'stack/server-s1.mjs': 'server s1',
+  }
+  const setup = (more: Setup = {}) =>
+    serviceOf({
+      dist,
+      modules: {
+        'nav/server-n1.mjs': navModule,
+        'hub/server-h1.mjs': serverModule('hub', 'h1'),
+        'lost/server-l1.mjs': serverModule('lost', 'l1'),
+        'stack/server-s1.mjs': serverModule('stack', 's1'),
+      },
+      cargoModules: { 'bundle/cargo.mjs': { cargo: () => ({ from: 'bundle live' }) } },
+      ...more,
+    })
+
+  it("loads the imported app's module of the page view's release, runs its cargo and the bundled app's, embeds both", async () => {
+    const { service, runs, imports } = setup()
+    const result = await service.renderIslands({ islands: islands('nav'), nonce: 'n0nce' })
+    // nav's render read cart's module, whose render read cart's cargo of the page view
+    expect(result.islands).toEqual([
+      {
+        app: 'nav',
+        id: 'i0',
+        html: '<nav>n0 <p>cart c1 from nav {"from":"cart live"} #i0</p></nav>',
+        attributes: { src: '/nav/navigator.js', ssr: '' },
+        ms: expect.any(Number),
+      },
+    ])
+    // cart's module first (code at nav's module scope may read it), once
+    expect(imports).toEqual(['cart/server-c1.mjs', 'nav/server-n1.mjs'])
+    expect(runs).toEqual(['cart live'])
+    // cart's stylesheet (nav's HTML holds cart's) and both cargo scripts, for their code in the browser
+    expect(result.head).toBe(
+      [
+        cssLink('cart', '/cart/style-c1.css', 'n0nce'),
+        '<script type="application/json" data-mariner="cargo" data-app="cart" nonce="n0nce">{"from":"cart live"}</script>',
+        '<script type="application/json" data-mariner="cargo" data-app="bundle" nonce="n0nce">{"from":"bundle live"}</script>',
+      ].join('\n'),
+    )
+    expect(result.cacheControl).toBe('no-store')
+    // The next call of the page view: the same releases and cargo, their head part given
+    const context = decodeContext(result.context)!
+    expect(context.releases).toEqual({ nav: null, cart: 'c1', bundle: null })
+    expect(context.cargo).toEqual({ cart: { from: 'cart live' }, bundle: { from: 'bundle live' } })
+    expect(context.apps).toEqual(['nav', 'cart', 'bundle'])
+    const next = await service.renderIslands({ islands: islands('cart', 'nav'), context: result.context })
+    expect(next.head).toBe('')
+    expect(next.islands.map((island) => island.html)).toEqual([
+      '<p>cart c1 n0 {"from":"cart live"} #i0</p>',
+      '<nav>n1 <p>cart c1 from nav {"from":"cart live"} #i1</p></nav>',
+    ])
+    expect(runs).toEqual(['cart live'])
+  })
+
+  it('gives an imported app that is also an app of the call its own head part, once', async () => {
+    const { service, runs } = setup()
+    const result = await service.renderIslands({ islands: islands('nav', 'cart') })
+    expect(runs).toEqual(['cart live'])
+    expect(result.head.match(/data-app="cart"/g)).toHaveLength(1)
+    expect(result.head.match(/data-mariner-css="cart"/g)).toHaveLength(1)
+    expect(result.islands.map((island) => island.error)).toEqual([undefined, undefined])
+  })
+
+  it('follows what an imported app imports, and keeps a page that already has a cargo script from a second one', async () => {
+    const { service, imports } = setup()
+    const result = await service.renderIslands({ islands: islands('stack'), embedded: ['bundle'] })
+    expect(result.islands[0]!.html).toBe('<p>stack s1 n0 null #i0</p>')
+    expect(imports).toEqual(['cart/server-c1.mjs', 'nav/server-n1.mjs', 'stack/server-s1.mjs'])
+    expect(result.head).toContain('data-app="cart"')
+    expect(result.head).not.toContain('data-app="bundle"')
+    expect(decodeContext(result.context)!.apps).toEqual(['stack', 'nav', 'cart', 'bundle'])
+  })
+
+  it('falls back, naming why, when an imported app cannot load: no server module, not in the dir, a failed import', async () => {
+    const { service } = setup()
+    const result = await service.renderIslands({ islands: islands('hub', 'lost', 'shop') })
+    expect(result.islands.map(({ html, error, attributes }) => ({ html, error, attributes }))).toEqual([
+      {
+        html: undefined,
+        error:
+          'hub imports navigator:plain, which the server cannot load for this page view: plain has no server module: build it with ssr: true',
+        attributes: { src: '/hub/navigator.js' },
+      },
+      {
+        html: undefined,
+        error:
+          'lost imports navigator:nowhere, which the server cannot load for this page view: nowhere is not in the dist dir',
+        attributes: { src: '/lost/navigator.js' },
+      },
+      { html: '<p>shop v2 n2 {"from":"shop live"} #i2</p>', error: undefined, attributes: expect.any(Object) },
+    ])
+    const failing = setup({
+      modules: { 'nav/server-n1.mjs': navModule, 'cart/server-c1.mjs': () => Promise.reject(new Error('boom')) },
+    })
+    const broken = await failing.service.renderIslands({ islands: islands('nav') })
+    expect(broken.islands[0]!.error).toBe(
+      'nav imports navigator:cart, which the server cannot load for this page view: boom',
+    )
+  })
+
+  it("takes the imported app's release by the request's choice: a canary's side, its own module", async () => {
+    const canaryDist: Record<string, string | null> = {
+      ...dist,
+      'nav/mariner-manifest.json': JSON.stringify(
+        manifest('nav', { cargo: 'build', ssr: { server: 'server-n1.mjs', css: [], imports: ['shop'] } }),
+      ),
+    }
+    const shopV1 = serverModule('shop', 'v1')
+    const shopV2 = serverModule('shop', 'v2')
+    const { service } = serviceOf({
+      dist: canaryDist,
+      canary: { shop: { release: 'v1', share: 50 } },
+      modules: {
+        'nav/server-n1.mjs': {
+          navigator: {
+            render: async () => ({
+              html: lookup('shop') === shopV1 ? 'shop v1' : lookup('shop') === shopV2 ? 'shop v2' : '?',
+            }),
+          },
+        },
+        'shop/server-v1.mjs': shopV1,
+        'shop/server-v2.mjs': shopV2,
+      },
+    })
+    const side = async (which: 'canary' | 'live') =>
+      service.renderIslands({
+        islands: islands('nav'),
+        request: { headers: { cookie: `${SEED_COOKIE}=${seedFor('shop', which)}` } },
+      })
+    const onCanary = await side('canary')
+    expect(onCanary.islands[0]!.html).toBe('shop v1')
+    expect(onCanary.head).toContain('/shop/style-v1.css')
+    expect(decodeContext(onCanary.context)!.releases.shop).toBe('v1')
+    expect(onCanary.cacheControl).toBe('no-store')
+    expect((await side('live')).islands[0]!.html).toBe('shop v2')
+  })
+
+  it("links the imported app's stylesheets in a streamed call's start part", async () => {
+    const { service } = setup()
+    const parts: RenderStreamPart[] = []
+    for await (const part of service.renderIslandsStream({ islands: islands('nav') })) parts.push(part)
+    expect(parts[0]).toEqual({
+      type: 'start',
+      head: [modulePreload('/nav/navigator.js'), cssLink('cart', '/cart/style-c1.css')].join('\n'),
+    })
+    const app = parts[1]
+    if (app?.type !== 'app') throw new Error('no app part')
+    expect(app.head).not.toContain('stylesheet')
+    expect(app.head).toContain('data-app="cart"')
+  })
+
+  it('warms the imported modules before the modules importing them', async () => {
+    const { service, imports } = setup()
+    await service.warm()
+    expect(imports.indexOf('cart/server-c1.mjs')).toBeLessThan(imports.indexOf('nav/server-n1.mjs'))
+    expect(imports.indexOf('nav/server-n1.mjs')).toBeLessThan(imports.indexOf('stack/server-s1.mjs'))
+  })
+})
+
+describe("a page's key for the proxy's cache of whole pages (server rendering, experimental)", () => {
+  // tile: two releases (t1 live), its renders kept for 60 s by accept-language and the region cookie, importing part
+  // (p1, no policy of its own: it renders inside tile's islands); side: no records, kept 20 s; shop: no policy
+  const tileSsr = {
+    ssr: {
+      server: 'server-t1.mjs',
+      css: [],
+      imports: ['part'],
+      cache: { maxAge: 60, vary: { headers: ['accept-language'], cookies: ['region'] } },
+    },
+  }
+  const KEY_DIST: Record<string, string | null> = {
+    ...DIST,
+    'tile/navigator.js': 'export const navigator = "tile"\n',
+    'tile/mariner-manifest.json': JSON.stringify(manifest('tile', { ...tileSsr, release: { id: 't1', at: AT2 } })),
+    'tile/server-t1.mjs': 'server t1',
+    'tile/server-t0.mjs': 'server t0',
+    '_releases/tile/t1/release.json': record('tile', 't1', AT2, { entry: 'navigator-tttt1111.js', ...tileSsr }, false),
+    '_releases/tile/t0/release.json': record(
+      'tile',
+      't0',
+      AT1,
+      { entry: 'navigator-tttt0000.js', ...tileSsr, ssr: { ...tileSsr.ssr, server: 'server-t0.mjs' } },
+      false,
+    ),
+    'part/navigator.js': 'export const navigator = "part"\n',
+    'part/mariner-manifest.json': JSON.stringify(
+      manifest('part', { ...ssr('server-p1.mjs'), release: { id: 'p1', at: AT1 } }),
+    ),
+    'part/server-p1.mjs': 'server p1',
+    '_releases/part/p1/release.json': record(
+      'part',
+      'p1',
+      AT1,
+      { entry: 'navigator-pppp1111.js', ...ssr('server-p1.mjs') },
+      false,
+    ),
+    '_releases/part/p0/release.json': record(
+      'part',
+      'p0',
+      AT1,
+      { entry: 'navigator-pppp0000.js', ...ssr('server-p1.mjs') },
+      false,
+    ),
+    'side/navigator.js': 'export const navigator = "side"\n',
+    'side/mariner-manifest.json': JSON.stringify(
+      manifest('side', { ssr: { server: 'server-s1.mjs', css: [], cache: { maxAge: 20 } } }),
+    ),
+    'side/server-s1.mjs': 'server s1',
+  }
+  const request = (headers: Record<string, string> = {}) => ({
+    url: 'https://shop.test/page?x=1',
+    headers: { 'accept-language': 'de', cookie: 'region=eu; session=a', ...headers },
+  })
+
+  it('names each app’s release and server module, the request parts its vary names, the apps it imports', async () => {
+    const { service } = serviceOf({ dist: KEY_DIST })
+    const keyed = await service.pageKey(['tile', 'side', 'tile'], request())
+    expect(keyed).toMatchObject({ maxAge: 20, releases: { tile: 't1', side: null } })
+    expect(Object.keys(keyed!.releases)).toEqual(['tile', 'side'])
+    expect(JSON.parse(keyed!.key)).toEqual([
+      expect.any(Number),
+      ['tile', 't1', 'server-t1.mjs', ['de'], ['eu']],
+      ['side', null, 'server-s1.mjs', [], []],
+      ['part', 'p1', 'server-p1.mjs'],
+    ])
+    // Another session cookie, the same page; another language or region, another
+    expect((await service.pageKey(['tile', 'side'], request({ cookie: 'region=eu; session=b' })))!.key).toBe(keyed!.key)
+    expect((await service.pageKey(['tile', 'side'], request({ 'accept-language': 'fr' })))!.key).not.toBe(keyed!.key)
+    expect((await service.pageKey(['tile', 'side'], request({ cookie: 'region=us' })))!.key).not.toBe(keyed!.key)
+  })
+
+  it('none for an app without a policy or not in the dir, an override that chose, a canary on', async () => {
+    const { service } = serviceOf({ dist: KEY_DIST })
+    expect(await service.pageKey(['tile', 'shop'], request())).toBeUndefined()
+    expect(await service.pageKey(['tile', 'nowhere'], request())).toBeUndefined()
+    expect(await service.pageKey([], request())).toBeUndefined()
+    // Overrides off: the header chooses nothing, the live release renders
+    expect(await service.pageKey(['tile'], request({ 'mariner-release': 'tile@t0' }))).toMatchObject({
+      releases: { tile: 't1' },
+    })
+    const overrides = serviceOf({ dist: KEY_DIST, overrides: true }).service
+    expect(await overrides.pageKey(['tile'], request({ 'mariner-release': 'tile@t0' }))).toBeUndefined()
+    expect(await overrides.pageKey(['tile'], request())).toMatchObject({ releases: { tile: 't1' } })
+    const canary = serviceOf({ dist: KEY_DIST, canary: { tile: { release: 't0', share: 50 } } }).service
+    expect(await canary.pageKey(['tile'], request())).toBeUndefined()
+    // A canary of an app the page's apps import; one at the live release is none
+    const imported = serviceOf({ dist: KEY_DIST, canary: { part: { release: 'p0', share: 50 } } }).service
+    expect(await imported.pageKey(['tile'], request())).toBeUndefined()
+    const none = serviceOf({ dist: KEY_DIST, canary: { part: { release: 'p1', share: 50 } } }).service
+    expect(await none.pageKey(['tile'], request())).toMatchObject({ releases: { tile: 't1' } })
   })
 })

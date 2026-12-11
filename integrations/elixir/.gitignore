@@ -1,0 +1,11 @@
+# Mix and Hex (MIX_HOME and HEX_HOME kept here in development)
+/_build/
+/deps/
+/.mix/
+/.hex/
+/cover/
+/doc/
+/.elixir_ls/
+erl_crash.dump
+*.ez
+mariner_fe-*.tar

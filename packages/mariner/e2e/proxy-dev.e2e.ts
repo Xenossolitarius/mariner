@@ -141,6 +141,8 @@ test("what is not a page passes through; Mariner's own paths stay its own", asyn
   expect((await request.get(`${SITE}/nowhere`)).status()).toBe(404)
   const map = await request.get(`${SITE}${ROOT}/importmap.js`)
   expect(map.ok()).toBe(true)
-  expect(await map.text()).toContain('var apps = ["dev-vue","dev-plain"]')
+  // The apps in any order: `sail dev` lists them as it finds them (an unsorted walk of the workspace)
+  const apps = /var apps = (\[[^\]]*\])/.exec(await map.text())?.[1]
+  expect(apps && (JSON.parse(apps) as string[]).toSorted()).toEqual(['dev-plain', 'dev-vue'])
   expect((await request.get(`${SITE}${ROOT}/dev-plain/navigator.js`)).ok()).toBe(true)
 })

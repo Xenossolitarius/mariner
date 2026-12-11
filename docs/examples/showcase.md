@@ -121,6 +121,16 @@ pnpm showcase:preview  # docs/.vitepress/dist served as GitHub Pages does: http:
 
 [`scripts/build-showcase.mjs`](https://github.com/Xenossolitarius/mariner/blob/main/scripts/build-showcase.mjs) builds the fleet with `sail build --rootBase mariner/showcase --overrides --overlay --release v1`, then promo again from its `.env.v2` (`--mode v2 --release v2 --no-promote`), and copies the build and the host page into the site, the page once per route the shop links to: GitHub Pages has no fallback to one page, so the docs' `404.html` sends any other path under the showcase (a placed order, reloaded) back to it. Without a docs build, `node scripts/build-showcase.mjs --site <dir>` writes the showcase into another dir and `node scripts/showcase-preview.mjs --site <dir>` serves it.
 
+Harbor rendered on the server (experimental), with Mariner in front of its page:
+
+```bash
+pnpm --filter mariner-fe build
+pnpm client:harbor:ssr         # builds the fleet, then http://localhost:8083/catalog
+pnpm client:harbor:ssr --dev   # the same over the apps' sources (sail dev --proxy, Vite's HMR on the page)
+```
+
+A small site on port 8084 serves Harbor's page with every island marked `ssr` and never renders an app itself. [`sail serve --proxy`](../guide/proxy) in front of it renders each page's islands on the way through: every app's HTML is in the first answer, with its stylesheet and state in the head, and each island hydrates it. The Under the hood panel says `hydrated` for those islands. `--mode in-order` or `--mode any-order` streams the pages.
+
 ## What a Static Host Cannot Show
 
 The showcase is files on GitHub Pages: no Mariner server answers its requests. Build cargo, releases, `?mariner=` overrides (with `sail build --overrides`), and [`sail rollback`/`sail promote`](../guide/releases#rollback-and-promote) (they rewrite the files) work on any static host. What Mariner decides per request needs a server:
@@ -128,4 +138,5 @@ The showcase is files on GitHub Pages: no Mariner server answers its requests. B
 - **Cargo per request.** The catalog's cargo is built into its code. Data that must be fresh on every page load is `runtime` cargo (a `cargo-data.js` module the server answers per request) or `inline` (the data on the first line of `navigator.js`). A static host has no `cargo-data.js`, and serves inline data as `null`. → [Cargo modes](../guide/cargo#cargo-modes), [static hosting](../guide/cargo#static-hosting)
 - **Canaries.** `sail promote promo v2 --canary 10` gives v2 to 10% of users; `sail serve` keeps each user on one side with a `mariner_seed` cookie, which a static host never sets. → [Canary](../guide/releases#canary)
 - **Signed overrides.** Here `?mariner=promo@v2` takes any release the import map lists, which suits a demo. Where that is too open, `sail serve --overrides` with `SAIL_OVERRIDE_SECRET` takes only values signed by `sail releases sign`, and only a server can check a signature. The `Mariner-Release` header and the override endpoint's cookie need a server too. → [Signed overrides](../guide/releases#signed-overrides)
+- **Server rendering.** The showcase is built client-only: every island starts in the browser, and no server module is published with the site. Rendering on the server needs a server: [`sail serve --proxy`](../guide/proxy) in front of the page, or a backend calling the [render service](../guide/server-rendering). `pnpm client:harbor:ssr` runs Harbor that way (above).
 - **The server.** [`sail serve`](../guide/serve-mode) answers a dist dir with its cache headers and the choices above (and, with `--preview`, the [preview pages](../guide/preview)); [`mariner-fe/server`](../api/server) is the same handler for your own server (Node, Bun, Deno) or at the edge, in front of a static host; the [Nitro module](../guide/nitro) (experimental) deploys it on any Nitro preset, with route rules. [What works where](../guide/releases#what-works-where) compares them.

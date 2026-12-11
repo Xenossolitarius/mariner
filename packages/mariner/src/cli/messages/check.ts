@@ -17,7 +17,9 @@ export const TYPE_PROBLEM = (problem: TypeProblem) => {
     ? `${consumer} and ${provider} declare the Lighthouse ${problem.lighthouse === 'MarinerState' ? 'beacon' : 'event'} "${problem.name}" (${problem.lighthouse}) with types not assignable to each other`
     : problem.props
       ? `${consumer} mounts navigator:${problem.provider}'s navigator with props ${provider} does not take`
-      : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
+      : problem.methods
+        ? `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose methods in ${provider} take other parameters than it was built against (methods compared strictly)`
+        : `${consumer} imports ${problem.name} from navigator:${problem.provider}, whose type in ${provider} is not the one it was built against`
   return `${what}:\n${elaboration(problem.message)
     .map((line) => `  ${line}`)
     .join('\n')}`

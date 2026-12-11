@@ -1,6 +1,6 @@
 # Lighthouse: Shared State and Events
 
-**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads the same state, changes it through the same actions and hears the same events, whatever its framework (Vue, React, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 4.5 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
+**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads the same state, changes it through the same actions and hears the same events, whatever its framework (Vue, React, Preact, Svelte, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 4.5 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
 
 A piece of shared state is a **beacon**: one value under a key, defined by the app that owns it, with its actions.
 
@@ -52,7 +52,7 @@ Microfrontends on one page often need a little state in common: the cart, the si
 | ------------- | ----------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Who writes it | The host page (or the app that mounts another)  | A beacon's owners and the host page; every app through the beacon's actions | The store's app and those importing it                                                  |
 | Who reads it  | The mounted app                                 | Every app and the host page                                                 | Apps importing the store                                                                |
-| Frameworks    | Any                                             | Any: Vue, React, plain JavaScript, the page                                 | The store's (Pinia: Vue apps on one shared Vue)                                         |
+| Frameworks    | Any                                             | Any: Vue, React, Preact, Svelte, Solid, Lit, plain JavaScript, the page     | The store's (Pinia: Vue apps on one shared Vue)                                         |
 | Coupling      | The page knows the app's props                  | A key, its type and its actions' names: no app imports another              | An import of the store app (`navigator:shared`): a deploy of it can break its importers |
 | Reactivity    | `update(props)`                                 | Shallow signals: replace values                                             | The framework's (deep, with Pinia)                                                      |
 | Good for      | Configuring an instance: a title, an id, a mode | State and events every app may need: cart, user, locale, "item added"       | Rich state of a group of same-framework apps                                            |
@@ -289,6 +289,57 @@ export function CartSummary() {
 
 `useLighthouse(key, select?)` returns the beacon's value, or what `select` picks of it: the component renders again only when that changes (`Object.is`), so keep `select` stable (a module-level function) or cheap. Write through the beacon's actions in event handlers (`lighthouse(key).clear()`). React hears of a change one microtask after the write (once per microtask, however many writes), which keeps a write during another component's render legal; in tests, `await` (or `act`) after a write before reading the DOM. `react` is a peer.
 
+## In Preact: `mariner-fe/lighthouse/preact`
+
+The same hooks for Preact 11, from `mariner-fe/lighthouse/preact`: `useLighthouse(key, select?)` returns the value (or the selection) and renders again only when it changes, `useLighthouseEvent(name, listener)` keeps the latest listener. They subscribe in a layout effect (Preact runs `useEffect` only after the next frame), so a write right after the render is heard. Attributed to the app `createPreactNavigator` names. `preact` is a peer. See the [Preact guide](./preact#lighthouse-and-helm).
+
+## In Svelte: `mariner-fe/lighthouse/svelte`
+
+The same functions for Svelte 5, from `mariner-fe/lighthouse/svelte`, called while the component initialises (its `<script>`): `useLighthouse(key, select?)` returns an object whose `current` is the value (or the selection), which Svelte tracks wherever it is read (markup, `$derived`, `$effect`): what reads it updates when it changes (`Object.is`), and the subscription lasts while something reads it. `useLighthouseEvent(name, listener)` listens from the component's mount to its destruction. Attributed to the app `createSvelteNavigator` names. `svelte` is a peer. See the [Svelte guide](./svelte#lighthouse-and-helm).
+
+```svelte
+<script lang="ts">
+  import { lighthouse } from 'mariner-fe/lighthouse'
+  import { useLighthouse } from 'mariner-fe/lighthouse/svelte'
+
+  const count = useLighthouse('cart', (items) => items.length)
+</script>
+
+<button onclick={() => lighthouse('cart').clear()}>{count.current} in the cart</button>
+```
+
+## In Solid: `mariner-fe/lighthouse/solid`
+
+The same functions for Solid 2, from `mariner-fe/lighthouse/solid`, called while the component runs: `useLighthouse(key, select?)` returns an accessor of the value (or the selection), which what reads it (JSX, a memo, an effect) follows when it changes (`Object.is`); `useLighthouseEvent(name, listener)` listens while the component is on the page. Both start once the component settled. Attributed to the app `createSolidNavigator` names. `solid-js` is a peer. See the [Solid guide](./solid#lighthouse-and-helm).
+
+```tsx
+import { lighthouse } from 'mariner-fe/lighthouse'
+import { useLighthouse } from 'mariner-fe/lighthouse/solid'
+
+export const CartButton = () => {
+  const count = useLighthouse('cart', (items) => items.length)
+  return <button onClick={() => lighthouse('cart').clear()}>{count()} in the cart</button>
+}
+```
+
+## In Lit: `mariner-fe/lighthouse/lit`
+
+The same functions for Lit 3, from `mariner-fe/lighthouse/lit`, as reactive controllers of the element, made as it is made: `useLighthouse(this, key, select?)` returns an object whose `value` the element reads in `render`, updating when it changes (`Object.is`); `useLighthouseEvent(this, name, listener)` listens while the element is on the page. Both start with the element's first update. Attributed to the app `createLitNavigator` names, found from any element inside it. They import nothing of Lit's. See the [Lit guide](./lit#lighthouse-and-helm).
+
+```ts
+import { html, LitElement } from 'lit'
+import { lighthouse } from 'mariner-fe/lighthouse'
+import { useLighthouse } from 'mariner-fe/lighthouse/lit'
+
+export class CartButton extends LitElement {
+  #count = useLighthouse(this, 'cart', (items) => items.length)
+
+  render() {
+    return html`<button @click=${() => lighthouse('cart').clear()}>${this.#count.value} in the cart</button>`
+  }
+}
+```
+
 ## In Plain JavaScript
 
 The core works anywhere: subscribe in `mount`, stop in `unmount`.
@@ -359,10 +410,10 @@ export const cart = defineBeacon('cart', {
 
 The first definition on the page wins: its `initial`, its actions, `persist` and `sync`. Another app's definition joins it only when both list the same owners and the app is one of them; anything else is refused (a `mariner:error` with `info: 'owner'`, the first definition kept): an app defining a beacon it does not own, owner lists that differ, two definitions without `owner`. Definitions whose actions differ are allowed, but development warns: an action runs the code of the definition that won, so a call the other one lacks would do nothing. [`sail check`](#sail-check) catches all of these before a deploy.
 
-Who "the app" is comes from the build: each app's own `import … from 'mariner-fe/lighthouse'` is bound to the app's name ([below](#how-it-loads)). The Vue and React bindings take it from the adapter that mounted the component, which names the app by its `name` option, else the `<mariner-island>` it mounts in, else `navigator`:
+Who "the app" is comes from the build: each app's own `import … from 'mariner-fe/lighthouse'` is bound to the app's name ([below](#how-it-loads)). The Vue, React, Preact, Svelte, Solid and Lit bindings take it from the adapter that mounted the component, which names the app by its `name` option, else the `<mariner-island>` it mounts in, else `navigator`:
 
 ::: tip Give the adapter the app's name
-The bindings attribute a component's calls to the app the adapter names: its `name` option, else the island it mounts in. An app mounted with `navigator.mount()` outside an island and without `name` is the page to them (unattributed): its writes are allowed, also to a beacon its app owns, but the overlay and the errors cannot say which app made them. Pass the name to keep them attributed: `createVueNavigator(App, { name: 'app1' })`, `createReactNavigator(App, { name: 'app3' })`. See [The App's Name](./navigators#the-app-s-name).
+The bindings attribute a component's calls to the app the adapter names: its `name` option, else the island it mounts in. An app mounted with `navigator.mount()` outside an island and without `name` is the page to them (unattributed): its writes are allowed, also to a beacon its app owns, but the overlay and the errors cannot say which app made them. Pass the name to keep them attributed: `createVueNavigator(App, { name: 'app1' })`, `createReactNavigator(App, { name: 'app3' })`, `createPreactNavigator(App, { name: 'glow' })`, `createSvelteNavigator(App, { name: 'lantern' })`, `createSolidNavigator(App, { name: 'beam' })`, `createLitNavigator(App, { name: 'lamp' })`. See [The App's Name](./navigators#the-app-s-name).
 :::
 
 ## Persistence and Sync
@@ -424,7 +475,7 @@ The mode is the core's build, not the app's: Mariner builds the shared core for 
 
 - **One core per page.** Lighthouse's core is shared without being listed in `shared`: an app whose code imports `mariner-fe/lighthouse` loads it from `/{rootBase}/_shared/mariner-fe@{major}/lighthouse.js`, built once for the dir like any [shared dependency](./shared-dependencies#lighthouse) (pinned in a linked build, a pointer and a map entry with `--import-map`, recorded in the manifest's `shared` as `mariner-fe@3`). An app that never imports it loads nothing: the adapters never import it.
 - **One runtime per page, whatever loaded it.** The first copy of the core that runs installs its runtime on `globalThis[Symbol.for('mariner.lighthouse')]`; every later copy (an app bundled elsewhere, a host page's own bundle, a micro-app of an older mariner-fe) finds it and delegates to it, so the page has one store and one reactive graph. A copy that does not speak the installed runtime's protocol warns once and keeps a store of its own. The runtime is installed on first use, not on import.
-- **Each app attributed.** In each app's code, `mariner-fe/lighthouse` is a small facade bound to the app's name (`forApp('app1')`), so what it does carries its name: ownership, action calls, errors, the overlay. A shared fleet's apps each get their own. A beacon an app imports from its own module (`import { cart } from './cart'`) is its handle: its calls are the app's. The Vue and React bindings take the name from the adapter, and the host page is unattributed. `forApp(app)` (an export) gives the API attributed to any app: for tests and tools.
+- **Each app attributed.** In each app's code, `mariner-fe/lighthouse` is a small facade bound to the app's name (`forApp('app1')`), so what it does carries its name: ownership, action calls, errors, the overlay. A shared fleet's apps each get their own. A beacon an app imports from its own module (`import { cart } from './cart'`) is its handle: its calls are the app's. The Vue, React, Preact and Svelte bindings take the name from the adapter, and the host page is unattributed. `forApp(app)` (an export) gives the API attributed to any app: for tests and tools.
 
 ## The Overlay
 
@@ -495,7 +546,7 @@ With [server rendering](./server-rendering#lighthouse-on-the-server) (experiment
 - **Persisted beacons are `undefined` on the server.** A beacon with `persist` is the visitor's own state, which the server never has: during a render `get()`, `peek()` and `useLighthouse` give `undefined`, not `initial`; a write is ignored (a development warning), and the value never goes to the page. Render something that does not need it (a placeholder, a default): the island hydrates with `undefined`, as the server rendered it, then shows the visitor's stored value. `sync` does nothing on the server either
 - **Islands render against a snapshot**: an island sees its own writes, never another island's. Write state that other islands read in the app's cargo, not while rendering
 - **The page starts from the server's state**: each app's written beacons are in the page's head, and the browser's Lighthouse begins with them (logged as `server` writes), so a definition keeps them instead of its `initial`. A stored `persist` value still wins when the beacon is defined
-- **Islands hydrate with what their render read**: `useLighthouse` (Vue and React) gives a hydrating island the value its app's server render read (`serverValue(app, key)`: `{ value }`, else `undefined`), so another app's beacon and a persisted one match the server's HTML; the island shows the page's value right after. A component that mounts (no server HTML) gets the page's value at once
+- **Islands hydrate with what their render read**: `useLighthouse` (Vue, React, Preact, Svelte, Solid and Lit) gives a hydrating island the value its app's server render read (`serverValue(app, key)`: `{ value }`, else `undefined`), so another app's beacon and a persisted one match the server's HTML; the island shows the page's value right after. A component that mounts (no server HTML) gets the page's value at once
 - **A streamed result's state arrives late** (a [streamed page](./islands#streamed-results-stream)): the island runtime hands each result's state script to the page's Lighthouse as it arrives (its runtime's `restore`), so an island hydrates with its server values even when other apps started Lighthouse before. A beacon defined already takes the server's value, as a write
 - **Effects and events are browser work**: a module-scope `effect` runs once in the server process, outside every page view, and an `emit` during a render reaches only that render's listeners
 

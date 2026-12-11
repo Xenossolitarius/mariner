@@ -1,5 +1,5 @@
 import type { ESTree } from 'rolldown/utils'
-import { HELM_HISTORIES, HELM_SPECIFIER } from '../../helm/exports'
+import { HELM_BINDINGS, HELM_HISTORIES, HELM_SPECIFIER } from '../../helm/exports'
 import { ELSEWHERE, ELSEWHERE_PATH } from '../../helm/normalize'
 import type { Parser } from '../link/specifiers'
 import type { HelmLinkTarget } from './types'
@@ -97,6 +97,8 @@ type Role =
   | 'forApp'
   | 'Link'
   | 'useNavigate'
+  | 'hostRoute'
+  | 'hostLink'
 
 const [VUE_HISTORY, REACT_HISTORY] = HELM_HISTORIES
 const REACT_ROUTER: Record<string, Role> = {
@@ -106,6 +108,12 @@ const REACT_ROUTER: Record<string, Role> = {
   unstable_HistoryRouter: 'HistoryRouter',
 }
 const BINDINGS: Record<string, Role> = { HelmLink: 'Link', useHelmNavigate: 'useNavigate', useHelm: 'useRoute' }
+/** Lit's bindings: controllers and a link's attributes, their host first (`helmLink(this, 'orders:order', { params })`) */
+const HOST_BINDINGS: Record<string, Role> = {
+  helmLink: 'hostLink',
+  useHelmNavigate: 'useNavigate',
+  useHelm: 'hostRoute',
+}
 
 /** The roles of what a module imports, by its source */
 const ROLES: Record<string, Record<string, Role>> = {
@@ -125,8 +133,9 @@ const ROLES: Record<string, Record<string, Role>> = {
     navigate: 'navigate',
     forApp: 'forApp',
   },
-  [`${HELM_SPECIFIER}/vue`]: BINDINGS,
-  [`${HELM_SPECIFIER}/react`]: BINDINGS,
+  ...Object.fromEntries(
+    HELM_BINDINGS.map((binding) => [binding, binding === `${HELM_SPECIFIER}/lit` ? HOST_BINDINGS : BINDINGS]),
+  ),
 }
 
 /** The methods of `forApp(app)` that read like the plain functions */
@@ -252,6 +261,10 @@ const roleOf = (node: unknown, scope: Scope): Role | undefined => {
   const property = target.property as Node
   const member = target.computed ? null : ((property.name as string | undefined) ?? null)
   if (member === null || !isNode(object)) return undefined
+  // `this.#go(…)`: a class field holding one (a Lit element's `#go = useHelmNavigate(this)`)
+  if (object.type === 'ThisExpression') {
+    return scope.roles.get(`this.${property.type === 'PrivateIdentifier' ? '#' : ''}${member}`)
+  }
   if (object.type === 'Identifier' || object.type === 'JSXIdentifier') {
     const roles = scope.namespaces.get(object.name as string)
     return roles && Object.hasOwn(roles, member) ? roles[member] : undefined
@@ -459,6 +472,15 @@ export const readModuleRoutes = (
   // `const go = useHelmNavigate()`: `go(…)` is a navigate; `const order = helm('orders:order')`: a route handle
   const handles = new Map<string, Node>()
   walk(program, (node) => {
+    // A class field (`#go = useHelmNavigate(this)`): `this.#go(…)` is a navigate
+    if (node.type === 'PropertyDefinition' && !node.computed) {
+      const key = node.key as Node
+      const value = unwrap(node.value)
+      if (isNode(value) && value.type === 'CallExpression' && roleOf(value.callee, scope) === 'useNavigate') {
+        scope.roles.set(`this.${key.type === 'PrivateIdentifier' ? '#' : ''}${key.name as string}`, 'navigate')
+      }
+      return
+    }
     if (node.type !== 'VariableDeclarator') return
     const id = node.id as Node
     const init = unwrap(node.init)
@@ -583,10 +605,18 @@ export const readModuleRoutes = (
         else result.dynamicLinks++
         return
       }
-      case 'useRoute': {
-        // `useHelm('orders:order')`; `useHelm(routes)` is the app's own table, no link
-        const to = deref(valueOf(args[0], scope))
+      case 'useRoute':
+      case 'hostRoute': {
+        // `useHelm('orders:order')` (Lit's `useHelm(this, 'orders:order')`); `useHelm(routes)` is the app's own
+        // table, no link
+        const to = deref(valueOf(args[role === 'hostRoute' ? 1 : 0], scope))
         if (typeof to === 'string') referenced.push(to)
+        return
+      }
+      case 'hostLink': {
+        // `helmLink(this, 'orders:order', { params })` (options the build cannot read: params it cannot tell)
+        const options = args[2] === undefined ? new Map<string, unknown>() : optionsOf(args[2], scope)
+        link(args[1], options ? options.get('params') : { type: 'Identifier', name: '' })
         return
       }
       case 'href':

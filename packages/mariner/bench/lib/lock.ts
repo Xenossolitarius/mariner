@@ -60,6 +60,9 @@ const release = () => {
   if (holder() === process.pid) fs.rmSync(LOCK_DIR, { recursive: true, force: true })
 }
 
+/** Whether another live process holds the lock (a test that would wait for a whole bench run skips instead) */
+export const benchLockHeld = () => fs.existsSync(LOCK_DIR) && holder() !== process.pid && !stale()
+
 /**
  * Takes the bench's lock, waiting while another live process holds it (one line said once); removed when this process
  * exits (SIGINT and SIGTERM handlers that call `process.exit` included)

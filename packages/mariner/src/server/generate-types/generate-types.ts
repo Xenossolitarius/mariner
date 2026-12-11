@@ -5,7 +5,7 @@ import { type InputOptions, type Plugin, rolldown } from 'rolldown'
 import { dts } from 'rolldown-plugin-dts'
 import { FILES } from '../../constants'
 import { type MarinerProject, loadMarinerConfigFile } from '../../setup'
-import { declarationSources, isVueFile } from '../dev/sources'
+import { declarationSources, isSvelteFile, isVueFile } from '../dev/sources'
 import type { GenerateTypesOptions, ServerOptions } from '../options'
 import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
 import { generateMarinerTypeFile, routeCount } from './combine'
@@ -100,7 +100,8 @@ export const bundleDeclarations = async (
  * One app's declarations, bundled into `{typesDir}/{app}/index.d.ts` (default `.mariner/` in the working
  * directory). A navigator whose declarations can come from `.vue` files gets the tool `chooseEmitter` picks
  * from the app's install (`vue-declarations.ts`): its Vue-aware declaration emit, run into a temp dir and
- * bundled from there, or the compiler-sfc sidecars; any other, rolldown-plugin-dts with the app's TypeScript.
+ * bundled from there, or the compiler-sfc sidecars; one from `.svelte` files the svelte/compiler sidecars
+ * (`svelte-declarations.ts`); any other, rolldown-plugin-dts with the app's TypeScript.
  * `emit` gets the tool (and the note of a fallback)
  */
 export const generateTypes = async (
@@ -125,6 +126,19 @@ export const generateTypes = async (
       project,
       entry,
       vueFiles,
+      outDir,
+      emit,
+      bundle: (input, cwd, dir, plugins) => bundleDeclarations(input, cwd, dir, plugins, augmentations),
+    })
+  }
+  const svelteFiles = sources.filter(isSvelteFile)
+  if (svelteFiles.length > 0) {
+    // A chunk of its own too: only a navigator whose declarations can come from .svelte files loads it
+    const { svelteDeclarations } = await import('./svelte-declarations')
+    return svelteDeclarations({
+      project,
+      entry,
+      svelteFiles,
       outDir,
       emit,
       bundle: (input, cwd, dir, plugins) => bundleDeclarations(input, cwd, dir, plugins, augmentations),

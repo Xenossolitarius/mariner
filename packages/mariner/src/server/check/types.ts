@@ -49,6 +49,12 @@ export type TypeProblem = {
   name: string
   /** A `navigator`'s props: the props the consumer was built to pass are not the ones it takes now */
   props?: true
+  /**
+   * Only when methods are compared strictly: a method's parameters (TypeScript checks a method's parameters both ways,
+   * so a narrower one passes the plain assignment); the name's type with every method as a function property, to a
+   * depth of `STRICT_DEPTH`
+   */
+  methods?: true
   /** A Lighthouse beacon (`MarinerState`) or event (`MarinerEvents`) both declare, `name` its key */
   lighthouse?: LighthouseInterface
   /** TypeScript's message */
@@ -149,8 +155,21 @@ export const planTypeChecks = (versions: AppVersion[]) => {
 type Statement = {
   pair: number
   name: string
-  kind: 'against' | 'now' | 'value' | 'props'
+  kind: 'against' | 'now' | 'value' | 'props' | 'methods'
 }
+
+/**
+ * How deep `__MarinerStrict` turns methods into function properties (the name's type, its members, theirs, …): deep
+ * enough for a store's or a component's methods, shallow enough for a framework's types
+ */
+export const STRICT_DEPTH = 3
+
+/**
+ * A type with its methods as function properties (each parameter then compared one way only, `strictFunctionTypes`):
+ * a callable's last signature (an overload's others, and a generic's type parameters, are lost: their parameters as
+ * their constraints), its members, theirs, to `STRICT_DEPTH`; a construct signature left out
+ */
+const STRICT_TYPE = `type __MarinerStrict<T, D extends unknown[] = []> = D['length'] extends ${STRICT_DEPTH} ? T : T extends (...args: infer P) => infer R ? ((...args: { [K in keyof P]: __MarinerStrict<P[K], [...D, 0]> }) => __MarinerStrict<R, [...D, 0]>) & { [K in keyof T]: __MarinerStrict<T[K], [...D, 0]> } : T extends object ? { [K in keyof T]: __MarinerStrict<T[K], [...D, 0]> } : T`
 
 /** The temp project: its files (relative to its dir) and what each line of each `check.ts` states */
 export type TypeCheckProject = {
@@ -226,6 +245,16 @@ export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
           { text: `declare const v${id}: ${member(now, name)}` },
           { text: `export const c${id}: ${member(against, name)} = v${id}`, statement: statement('value') },
         )
+        // A navigator's methods take the props, which the props check compares one way already
+        if (name !== 'navigator') {
+          body.push(
+            { text: `declare const s${id}: __MarinerStrict<${member(now, name)}>` },
+            {
+              text: `export const t${id}: __MarinerStrict<${member(against, name)}> = s${id}`,
+              statement: statement('methods'),
+            },
+          )
+        }
         if (name === 'navigator') {
           body.push(
             { text: `declare const p${id}: __MarinerProps<${member(against, name)}>` },
@@ -241,6 +270,7 @@ export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
       '// mariner-fe: sail check --types, each name a provider version exports assigned to what the consumer was built against',
       ...imports,
       'type __MarinerProps<N> = N extends { mount(target: any, props?: infer P): any } ? P : never',
+      STRICT_TYPE,
     ]
     const file = `${dir}/${CHECK_FILE}`
     body.forEach((line, index) => {
@@ -318,9 +348,15 @@ export const mapDiagnostics = (pairs: TypePair[], project: TypeCheckProject, dia
       name: statement.name,
     })
   }
+  // A name whose plain assignment failed: its strict one says the same again
+  const failedValues = new Set<string>()
+  for (const { statement } of located) {
+    if (statement.kind === 'value') failedValues.add(`${statement.pair}:${statement.name}`)
+  }
   for (const { diagnostic, statement } of located) {
-    if (statement.kind !== 'value' && statement.kind !== 'props') continue
+    if (statement.kind !== 'value' && statement.kind !== 'props' && statement.kind !== 'methods') continue
     if (failedProbes.has(`${statement.pair}:${statement.name}`)) continue
+    if (statement.kind === 'methods' && failedValues.has(`${statement.pair}:${statement.name}`)) continue
     const pair = pairs[statement.pair]
     problems.push({
       consumer: pair.consumer.app,
@@ -331,6 +367,7 @@ export const mapDiagnostics = (pairs: TypePair[], project: TypeCheckProject, dia
       providerOrigin: pair.provider.origin,
       name: statement.name,
       ...(statement.kind === 'props' && { props: true as const }),
+      ...(statement.kind === 'methods' && { methods: true as const }),
       message: readable(diagnostic.message, pair.provider.app),
     })
   }

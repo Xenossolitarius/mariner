@@ -167,6 +167,46 @@ final class StreamedModeTest extends TestCase
         $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
     }
 
+    /**
+     * The page's own headers and cookies go out with the stream, its header bag given to the streamed response (Symfony
+     * 8.1 deprecates setting it after: Laravel 13's)
+     */
+    public function testThePagesHeadersAndCookiesGoWithTheStreamWithoutADeprecation(): void
+    {
+        $this->fakeStream(self::ndjson(
+            self::appLine('catalog', 'catalog-1'),
+            self::appLine('cart', 'mariner-1'),
+            self::endLine(),
+        ));
+        Route::get('/shop', fn () => response(self::fixture('shop'))
+            ->header('X-Page', 'shop')
+            ->cookie('session', 'abc'))->middleware('mariner:stream');
+
+        $deprecations = [];
+        set_error_handler(function (int $level, string $message) use (&$deprecations): bool {
+            $deprecations[] = $message;
+
+            return true;
+        }, E_USER_DEPRECATED);
+        try {
+            $response = $this->get('/shop');
+        } finally {
+            restore_error_handler();
+        }
+        $response->streamedContent();
+
+        $this->assertSame([], array_values(array_filter(
+            $deprecations,
+            fn (string $message): bool => str_contains($message, 'http-foundation'),
+        )));
+        $this->assertSame('shop', $response->headers->get('X-Page'));
+        $this->assertSame(['session', 'mariner_seed'], array_map(
+            fn ($cookie): string => $cookie->getName(),
+            $response->headers->getCookies(),
+        ));
+        $this->assertSame('no', $response->headers->get('X-Accel-Buffering'));
+    }
+
     public function testCookiesTheServiceReturnsOtherThanTheSeedAreLogged(): void
     {
         Log::spy();
@@ -398,6 +438,54 @@ final class StreamedModeTest extends TestCase
             str_contains($message, 'cart mount in the browser') && str_contains($message, 'answered 500'));
         Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool =>
             str_contains($message, 'could not render') && str_contains($message, 'catalog: it threw'));
+    }
+
+    /**
+     * In order, an island's HTML in parts (React's Suspense parts): the call says `inOrder`, the island and its marker
+     * first, then each rest line's HTML after it, what follows once its last came; a rest that failed is logged
+     */
+    public function testInOrderAnIslandsHtmlInPartsFollowsIt(): void
+    {
+        Log::spy();
+        $catalog = self::appLine('catalog', 'catalog-1');
+        $catalog['islands'][0]['rest'] = true;
+        $rest = fn (string $html, bool $last = false, ?string $error = null): array => array_filter([
+            'type' => 'rest',
+            'app' => 'catalog',
+            'id' => 'catalog-1',
+            'html' => $html,
+            'last' => $last ?: null,
+            'error' => $error,
+        ], fn (mixed $value): bool => $value !== null);
+        $this->fakeStream(self::ndjson(
+            self::startLine(''),
+            $catalog,
+            $rest('<div hidden id="S:0">boots</div>'),
+            self::appLine('cart', 'mariner-1'),
+            $rest('<script>$RC("B:0","S:0")</script>'),
+            $rest('', true, 'a late part failed'),
+            self::endLine(),
+        ));
+        Route::get('/shop', fn () => self::fixture('shop'))->middleware('mariner:in-order');
+        Route::get('/any', fn () => self::fixture('shop'))->middleware('mariner:stream');
+
+        $content = $this->get('/shop')->streamedContent();
+
+        $this->assertTrue(self::body(Http::recorded()->first()[0])['inOrder']);
+        $island = '<mariner-island name="catalog" id="catalog-1" ssr props=\'{"category":"boots"}\' '
+            . 'src="/mfe/catalog/navigator.js"><p>catalog</p></mariner-island><mariner-swap hidden></mariner-swap>'
+            . '<div hidden id="S:0">boots</div><script>$RC("B:0","S:0")</script>';
+        $this->assertStringContainsString($island, $content);
+        // What follows the island after its pieces: the cart's island later in the page
+        $this->assertGreaterThan(strpos($content, $island), strpos($content, '<mariner-island ssr name="cart"'));
+        $this->assertStringEndsWith("</body>\n</html>", $content);
+        Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool =>
+            str_contains($message, 'catalog: a late part failed'));
+
+        // In any order, the call asks for no parts
+        Http::fake([self::URL => self::ndjsonResponse(self::ndjson(self::endLine()))]);
+        $this->get('/any')->streamedContent();
+        $this->assertArrayNotHasKey('inOrder', self::body(Http::recorded()->last()[0]));
     }
 
     /** In order with no result at all: the page as it was, each island without `ssr` and with its marker */

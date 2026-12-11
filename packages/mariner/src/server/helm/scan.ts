@@ -80,10 +80,12 @@ const vueTemplate = (sfc: string) => {
   return start && end > start.index ? sfc.slice(start.index + start[0].length, end) : ''
 }
 
-/** A source file's code as the reader takes it (a Vue component: its script blocks) */
-/** A source file's script, as the parser reads it: a Vue component's script blocks, else the file in its language */
+/**
+ * A source file's script, as the parser reads it: a Vue or Svelte component's script blocks (Svelte's `<script>` and
+ * `<script module>` alike), else the file in its language
+ */
 export const moduleCode = (file: string, text: string) =>
-  file.endsWith('.vue') ? vueScript(text) : { code: text, language: languageOf(file) }
+  file.endsWith('.vue') || file.endsWith('.svelte') ? vueScript(text) : { code: text, language: languageOf(file) }
 
 const read = (file: string) => {
   try {

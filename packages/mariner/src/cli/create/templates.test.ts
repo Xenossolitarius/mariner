@@ -42,6 +42,30 @@ describe('appFiles', () => {
     ],
     ['react', 'js', ['package.json', 'mariner.config.js', 'navigator.js', 'src/App.jsx']],
     [
+      'preact',
+      'ts',
+      ['package.json', 'mariner.config.ts', 'navigator.ts', 'src/App.tsx', 'tsconfig.json', 'src/vite-env.d.ts'],
+    ],
+    ['preact', 'js', ['package.json', 'mariner.config.js', 'navigator.js', 'src/App.jsx']],
+    [
+      'svelte',
+      'ts',
+      ['package.json', 'mariner.config.ts', 'navigator.ts', 'src/App.svelte', 'tsconfig.json', 'src/vite-env.d.ts'],
+    ],
+    ['svelte', 'js', ['package.json', 'mariner.config.js', 'navigator.js', 'src/App.svelte']],
+    [
+      'solid',
+      'ts',
+      ['package.json', 'mariner.config.ts', 'navigator.ts', 'src/App.tsx', 'tsconfig.json', 'src/vite-env.d.ts'],
+    ],
+    ['solid', 'js', ['package.json', 'mariner.config.js', 'navigator.js', 'src/App.jsx']],
+    [
+      'lit',
+      'ts',
+      ['package.json', 'mariner.config.ts', 'navigator.ts', 'src/App.ts', 'tsconfig.json', 'src/vite-env.d.ts'],
+    ],
+    ['lit', 'js', ['package.json', 'mariner.config.js', 'navigator.js', 'src/App.js']],
+    [
       'vanilla',
       'ts',
       ['package.json', 'mariner.config.ts', 'navigator.ts', 'src/app.ts', 'tsconfig.json', 'src/vite-env.d.ts'],
@@ -69,6 +93,17 @@ describe('appFiles', () => {
       ].join('\n'),
     )
     expect(files({ framework: 'react', language: 'js' })['mariner.config.js']).toContain('plugins: [react()],')
+    const preact = files({ framework: 'preact', shared: ['preact'] })['mariner.config.ts']
+    expect(preact).toContain("import preact from '@preact/preset-vite'")
+    expect(preact).toContain("  plugins: [preact()],\n  shared: ['preact'],")
+    // vite-plugin-svelte has a named export only
+    const svelte = files({ framework: 'svelte' })['mariner.config.ts']
+    expect(svelte).toContain("import { svelte } from '@sveltejs/vite-plugin-svelte'")
+    expect(svelte).toContain('  plugins: [svelte()],')
+    // Solid's plugin: hydratable components only with ssr (below)
+    const solid = files({ framework: 'solid' })['mariner.config.ts']
+    expect(solid).toContain("import solid from '@solidjs/vite-plugin'")
+    expect(solid).toContain('  plugins: [solid()],')
     const vanilla = files({ framework: 'vanilla' })['mariner.config.ts']
     expect(vanilla).toContain('export default defineMarinerConfig({')
     expect(vanilla).not.toContain('plugins')
@@ -97,6 +132,105 @@ describe('appFiles', () => {
       "export function App({ title = 'my-app' }) {",
     )
 
+    // Preact's: React's component with its hooks module and the class attribute
+    const preact = files({ framework: 'preact' })
+    expect(preact['navigator.ts']).toContain("import { createPreactNavigator } from 'mariner-fe/navigator/preact'")
+    expect(preact['navigator.ts']).toContain('export const navigator = createPreactNavigator(App)')
+    expect(preact['src/App.tsx']).toBe(
+      files({ framework: 'react' })
+        ['src/App.tsx'].replace("from 'react'", "from 'preact/hooks'")
+        .replace('className=', 'class='),
+    )
+    expect(preact['src/App.tsx']).toContain('<section class="my-app">')
+    expect(files({ framework: 'preact', language: 'js' })['navigator.js']).toContain(
+      'export const navigator = createPreactNavigator(App)',
+    )
+
+    // Svelte's: App.svelte's props, inferred ($props(): sail generate reads them with svelte/compiler)
+    const svelte = files({ framework: 'svelte' })
+    expect(svelte['navigator.ts']).toContain("import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'")
+    expect(svelte['navigator.ts']).toContain("import App from './src/App.svelte'")
+    expect(svelte['navigator.ts']).toContain('export const navigator = createSvelteNavigator(App)')
+    expect(svelte['src/App.svelte']).toBe(
+      [
+        '<script lang="ts">',
+        "  let { title = 'my-app' }: { title?: string } = $props()",
+        '',
+        '  let count = $state(0)',
+        '</script>',
+        '',
+        '<section class="my-app">',
+        '  <h1>{title}</h1>',
+        '  <button type="button" onclick={() => count++}>count is {count}</button>',
+        '</section>',
+        '',
+      ].join('\n'),
+    )
+    expect(svelte['src/vite-env.d.ts']).toBe(
+      '/// <reference types="vite/client" />\n/// <reference types="svelte" />\n',
+    )
+    expect(files({ framework: 'svelte', language: 'js' })['src/App.svelte']).toContain(
+      "<script>\n  let { title = 'my-app' } = $props()",
+    )
+    expect(JSON.parse(svelte['package.json'])).toMatchObject({
+      scripts: { typecheck: 'tsc --noEmit' },
+      dependencies: { svelte: expect.any(String) },
+      devDependencies: { '@sveltejs/vite-plugin-svelte': expect.any(String), 'mariner-fe': expect.any(String) },
+    })
+
+    // Solid's: its props read where they are shown (update() reaches them), its JSX typed by @solidjs/web
+    const solid = files({ framework: 'solid' })
+    expect(solid['navigator.ts']).toContain("import { createSolidNavigator } from 'mariner-fe/navigator/solid'")
+    expect(solid['navigator.ts']).toContain('export const navigator = createSolidNavigator(App)')
+    expect(solid['src/App.tsx']).toBe(
+      [
+        "import { createSignal } from 'solid-js'",
+        '',
+        'export function App(props: { title?: string }) {',
+        '  const [count, setCount] = createSignal(0)',
+        '',
+        '  return (',
+        '    <section class="my-app">',
+        "      <h1>{props.title ?? 'my-app'}</h1>",
+        '      <button type="button" onClick={() => setCount(count() + 1)}>',
+        '        count is {count()}',
+        '      </button>',
+        '    </section>',
+        '  )',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    expect(files({ framework: 'solid', language: 'js' })['src/App.jsx']).toContain('export function App(props) {')
+    expect(JSON.parse(solid['tsconfig.json']).compilerOptions).toMatchObject({
+      jsx: 'preserve',
+      jsxImportSource: '@solidjs/web',
+    })
+    expect(JSON.parse(solid['package.json'])).toMatchObject({
+      scripts: { typecheck: 'tsc --noEmit' },
+      dependencies: { 'solid-js': expect.any(String), '@solidjs/web': expect.any(String) },
+      devDependencies: { '@solidjs/vite-plugin': expect.any(String), 'mariner-fe': expect.any(String) },
+    })
+
+    // Lit's: its adapter first (Lit's hydration support), a LitElement class the adapter defines, no plugin
+    const lit = files({ framework: 'lit' })
+    expect(lit['navigator.ts']).toContain("import { createLitNavigator } from 'mariner-fe/navigator/lit'")
+    expect(lit['navigator.ts'].indexOf("from 'mariner-fe/navigator/lit'")).toBeLessThan(
+      lit['navigator.ts'].indexOf("from './src/App'"),
+    )
+    expect(lit['navigator.ts']).toContain('export const navigator = createLitNavigator(App)')
+    expect(lit['src/App.ts']).toContain('export class App extends LitElement {')
+    expect(lit['src/App.ts']).toContain('  declare title: string\n  declare private count: number')
+    expect(lit['src/App.ts']).not.toContain('customElements.define(')
+    expect(lit['mariner.config.ts']).not.toContain('plugins')
+    expect(files({ framework: 'lit', language: 'js' })['src/App.js']).not.toContain('declare')
+    expect(JSON.parse(lit['package.json'])).toMatchObject({
+      scripts: { typecheck: 'tsc --noEmit' },
+      dependencies: { lit: expect.any(String), '@lit-labs/ssr-client': expect.any(String) },
+      devDependencies: { 'mariner-fe': expect.any(String) },
+    })
+    expect(JSON.parse(lit['package.json']).dependencies).not.toHaveProperty('@lit-labs/ssr')
+
     const vanilla = files({ framework: 'vanilla' })
     expect(vanilla['navigator.ts']).toContain("import { defineNavigator, resolveTarget } from 'mariner-fe/navigator'")
     expect(vanilla['navigator.ts']).toContain('export const navigator = defineNavigator<Props>({')
@@ -121,8 +255,17 @@ describe('appFiles', () => {
     expect(files({ framework: 'vanilla', language: 'js', cargo: true })['src/app.js']).toContain(
       'const cargo = useCargo()',
     )
+    expect(files({ framework: 'preact', cargo: true })['src/App.tsx']).toContain('{cargo && (')
+    const svelte = files({ framework: 'svelte', cargo: true })['src/App.svelte']
+    expect(svelte).toContain("  import { useCargo } from 'mariner-fe/navigator'")
+    expect(svelte).toContain('  const cargo = useCargo<{ greeting: string; time: string } | null>()')
+    expect(svelte).toContain('  {#if cargo}\n    <p>{cargo.greeting} at {cargo.time}</p>\n  {/if}')
+    expect(files({ framework: 'solid', cargo: true })['src/App.tsx']).toContain('{cargo && (')
+    expect(files({ framework: 'lit', cargo: true })['src/App.ts']).toContain(
+      '      ${cargo ? html`<p>${cargo.greeting} at ${cargo.time}</p>` : nothing}',
+    )
     // No cargo: no useCargo
-    for (const framework of ['vue', 'react', 'vanilla'] as const) {
+    for (const framework of ['vue', 'react', 'preact', 'svelte', 'solid', 'lit', 'vanilla'] as const) {
       expect(Object.values(files({ framework })).join('\n')).not.toContain('useCargo')
     }
   })
@@ -156,8 +299,28 @@ describe('appFiles', () => {
     )
     expect(react.indexOf('useCargo<')).toBeGreaterThan(react.indexOf('export function App'))
     expect(files({ framework: 'react', ssr: true })['src/App.tsx']).toBe(files({ framework: 'react' })['src/App.tsx'])
+    // Preact's the same way
+    const preact = files({ framework: 'preact', ssr: true, cargo: true })
+    expect(preact['src/App.tsx'].indexOf('useCargo<')).toBeGreaterThan(
+      preact['src/App.tsx'].indexOf('export function App'),
+    )
+    expect(preact['mariner.config.ts']).toContain('  ssr: true,\n  plugins: [preact()],')
+    // Svelte's instance script runs per render, as Vue's setup: the same component
+    const svelte = files({ framework: 'svelte', ssr: true, cargo: true })
+    expect(svelte['src/App.svelte']).toBe(files({ framework: 'svelte', cargo: true })['src/App.svelte'])
+    expect(svelte['mariner.config.ts']).toContain('  ssr: true,\n  plugins: [svelte()],')
+    // Solid's as React's, its plugin compiling hydratable components and the server's
+    const solid = files({ framework: 'solid', ssr: true, cargo: true })
+    expect(solid['src/App.tsx'].indexOf('useCargo<')).toBeGreaterThan(
+      solid['src/App.tsx'].indexOf('export function App'),
+    )
+    expect(solid['mariner.config.ts']).toContain('  ssr: true,\n  plugins: [solid({ ssr: true })],')
+    // Lit's reads it as it renders, and has its server renderer
+    const lit = files({ framework: 'lit', ssr: true, cargo: true })
+    expect(lit['src/App.ts'].indexOf('useCargo<')).toBeGreaterThan(lit['src/App.ts'].indexOf('  render() {'))
+    expect(JSON.parse(lit['package.json']).dependencies).toHaveProperty('@lit-labs/ssr')
     // Nothing touches window or document while it renders
-    for (const framework of ['vue', 'react'] as const) {
+    for (const framework of ['vue', 'react', 'preact', 'svelte', 'solid', 'lit'] as const) {
       const code = Object.values(files({ framework, ssr: true, cargo: true })).join('\n')
       expect(code, framework).not.toMatch(/\b(?:window|document)\b/)
     }
@@ -234,6 +397,11 @@ describe('appFiles', () => {
     ])
     expect(files()['tsconfig.json']).toContain('"lib": ["ES2020", "DOM", "DOM.Iterable"],')
     expect(json(files({ framework: 'react' })['tsconfig.json']).compilerOptions.jsx).toBe('react-jsx')
+    expect(json(files({ framework: 'react' })['tsconfig.json']).compilerOptions.jsxImportSource).toBeUndefined()
+    expect(json(files({ framework: 'preact' })['tsconfig.json']).compilerOptions).toMatchObject({
+      jsx: 'react-jsx',
+      jsxImportSource: 'preact',
+    })
   })
 })
 
@@ -261,6 +429,7 @@ describe('package.json', () => {
     expect(json(files({ golar: false })['package.json']).scripts).toEqual({ typecheck: 'vue-tsc --noEmit' })
     expect(Object.keys(files({ golar: false }))).not.toContain('golar.config.ts')
     expect(json(files({ framework: 'react' })['package.json']).scripts).toEqual({ typecheck: 'tsc --noEmit' })
+    expect(json(files({ framework: 'preact' })['package.json']).scripts).toEqual({ typecheck: 'tsc --noEmit' })
     expect(json(files({ framework: 'vanilla', language: 'js' })['package.json'])).not.toHaveProperty('scripts')
     expect(json(files({ framework: 'vanilla', language: 'js' })['package.json'])).not.toHaveProperty('dependencies')
   })
@@ -279,6 +448,15 @@ describe('appPackages', () => {
       dependencies: ['react', 'react-dom'],
       devDependencies: ['@types/react', '@types/react-dom', '@vitejs/plugin-react', 'mariner-fe', 'typescript', 'vite'],
     })
+    // Preact's preset and its Babel peer; its server renderer only for an app rendered on the server
+    expect(appPackages({ framework: 'preact', language: 'ts', golar: true })).toEqual({
+      dependencies: ['preact'],
+      devDependencies: ['@babel/core', '@preact/preset-vite', 'mariner-fe', 'typescript', 'vite'],
+    })
+    expect(appPackages({ framework: 'preact', language: 'js', golar: true, ssr: true }).dependencies).toEqual([
+      'preact',
+      'preact-render-to-string',
+    ])
     expect(appPackages({ framework: 'vanilla', language: 'js', golar: true })).toEqual({
       dependencies: [],
       devDependencies: ['mariner-fe', 'vite'],

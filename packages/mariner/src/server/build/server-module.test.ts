@@ -9,8 +9,10 @@ import type { BuildServerOptions } from '../options'
 import {
   buildServerModule,
   SERVER_CONDITIONS,
-  SERVER_NAVIGATOR_IMPORT,
+  SERVER_NAVIGATOR_EXPORT_ALL,
   serverModulePlugin,
+  serverModuleSource,
+  VITE_SSR_EXPORTS,
   type ServerModuleOptions,
 } from './server-module'
 
@@ -137,14 +139,77 @@ describe('serverModulePlugin', () => {
     ])
   })
 
-  it('fails the build on an import of another app, naming the file, the import and what to do', async () => {
-    const { run } = resolver()
+  it('resolves another app to a module looking its module up at render time, and the app itself to its navigator', async () => {
+    const plugin = serverModulePlugin(project)
+    const hook = plugin.resolveId as unknown as ResolveHook
+    const context = { resolve: vi.fn(), error: vi.fn() } as unknown as Context
 
-    await expect(run('navigator:cart', '/ws/shop/src/header.ts?vue&type=script')).rejects.toThrow(
-      SERVER_NAVIGATOR_IMPORT('shop', 'navigator:cart', 'src/header.ts'),
+    expect(await hook.handler.call(context, 'navigator:cart', '/ws/shop/src/header.ts')).toBe(
+      '\0mariner-server:navigator:cart',
     )
-    expect(SERVER_NAVIGATOR_IMPORT('shop', 'navigator:cart', 'src/header.ts')).toMatch(
-      /^shop: src\/header\.ts imports "navigator:cart", and an app built with ssr: true cannot import another app yet .* Build shop without ssr: true, or drop the import$/,
+    expect(await hook.handler.call(context, 'navigator:shop', '/ws/shop/src/header.ts')).toBe('/ws/shop/navigator.ts')
+    await hook.handler.call(context, 'navigator:account', '/ws/shop/navigator.ts')
+    expect(plugin.api).toEqual({ imports: ['account', 'cart'], bundles: [] })
+  })
+
+  it("in a shared fleet, bundles the fleet's apps it imports, each app's own code with its own facades", async () => {
+    const cart = { mariner: 'cart', root: '/ws/cart', navigator: 'src/navigator.ts' } as MarinerProject
+    const plugin = serverModulePlugin(project, { fleet: [project, cart] })
+    const hook = plugin.resolveId as unknown as ResolveHook
+    const resolve = vi.fn(async (source: string, importer?: string) => ({ id: `${source} from ${importer}` }))
+    const context = { resolve, error: vi.fn() } as unknown as Context
+
+    expect(await hook.handler.call(context, 'navigator:cart', '/ws/shop/navigator.ts')).toBe(
+      '/ws/cart/src/navigator.ts',
+    )
+    expect(await hook.handler.call(context, 'navigator:account', '/ws/cart/src/a.ts')).toBe(
+      '\0mariner-server:navigator:account',
+    )
+    expect(plugin.api).toEqual({ imports: ['account'], bundles: ['cart'] })
+    expect(await hook.handler.call(context, 'mariner-fe/lighthouse', '/ws/cart/src/a.ts')).toBe(
+      lighthouseFacadeId('cart'),
+    )
+    expect(await hook.handler.call(context, 'pinia', '/ws/cart/src/a.ts')).toBe('\0mariner-server:page-view:pinia:cart')
+    // The page-view module of the cart resolves the package from the cart's root
+    await hook.handler.call(context, 'pinia', '\0mariner-server:page-view:pinia:cart')
+    expect(resolve).toHaveBeenLastCalledWith('pinia', '/ws/cart/__mariner_server__.js', { skipSelf: true })
+    const load = plugin.load as unknown as LoadHook
+    expect(await load.handler(lighthouseFacadeId('cart'))).toContain('forApp("cart")')
+  })
+
+  it("loads another app as CommonJS in a build (read at each use) and as the runner's exports in sail dev", async () => {
+    const plugin = serverModulePlugin(project)
+    const load = plugin.load as unknown as { handler: (id: string) => Promise<{ code: string } | string> }
+    const built = (await load.handler('\0mariner-server:navigator:cart')) as { code: string; moduleType: string }
+    expect(built.moduleType).toBe('js')
+    expect(built.code).toContain('module.exports = ns')
+    ;(plugin.configResolved as (config: { command: string }) => void)({ command: 'serve' })
+    const dev = (await load.handler('\0mariner-server:navigator:cart')) as string
+    expect(dev).toContain(`Object.setPrototypeOf(${VITE_SSR_EXPORTS}, lookup)`)
+    expect(VITE_SSR_EXPORTS).toBe((await import('vite/module-runner')).ssrModuleExportsKey)
+  })
+
+  it('fails the build on export * from another app, naming the file, the import and what to do', () => {
+    const plugin = serverModulePlugin(project)
+    const transform = plugin.transform as unknown as {
+      filter: { code: RegExp }
+      handler: (this: Context, code: string, id: string) => unknown
+    }
+    const context: Context = {
+      resolve: vi.fn(),
+      error: (error) => {
+        throw error
+      },
+    }
+    const code = "import { a } from 'navigator:cart'\nexport * from 'navigator:cart'\n"
+    expect(transform.filter.code.test(code)).toBe(true)
+    expect(() => transform.handler.call(context, code, '/ws/shop/src/header.ts?vue')).toThrow(
+      SERVER_NAVIGATOR_EXPORT_ALL('shop', 'navigator:cart', 'src/header.ts'),
+    )
+    // A namespace re-export is one name
+    expect(transform.handler.call(context, "export * as cart from 'navigator:cart'\n", '/ws/shop/a.ts')).toBeNull()
+    expect(SERVER_NAVIGATOR_EXPORT_ALL('shop', 'navigator:cart', 'src/header.ts')).toMatch(
+      /^shop: src\/header\.ts has export \* from "navigator:cart", .* Re-export the names one by one/,
     )
   })
 
@@ -162,7 +227,9 @@ describe('serverModulePlugin', () => {
 
     expect(await load.handler(lighthouseFacadeId('shop'))).toContain('forApp("shop")')
     expect(await load.handler(helmFacadeId('shop'))).toContain('"shop"')
-    expect(await load.handler(lighthouseFacadeId('other'))).toBeNull()
+    // Any app's facade it made (a shared fleet's apps have their own)
+    expect(await load.handler(lighthouseFacadeId('other'))).toContain('forApp("other")')
+    expect(await load.handler('\0other-plugin:module')).toBeNull()
     // sail dev's SSR environment: no source
     expect(await load.handler(lighthouseFacadeId('shop'))).not.toContain('import.meta.url')
   })
@@ -171,7 +238,7 @@ describe('serverModulePlugin', () => {
     const plugin = serverModulePlugin(project, { source: true })
     const load = plugin.load as unknown as LoadHook
     expect(await load.handler(lighthouseFacadeId('shop'))).toContain('forApp("shop", { source: import.meta.url })')
-    const transform = plugin.transform as unknown as {
+    const transform = serverModuleSource(project).transform as unknown as {
       filter: { id: RegExp }
       handler: (code: string, id: string) => { code: string; map: null }
     }
@@ -181,7 +248,6 @@ describe('serverModulePlugin', () => {
       code: 'export const navigator = {}\nexport const __mariner_source__ = import.meta.url\n',
       map: null,
     })
-    expect(serverModulePlugin(project).transform).toBeUndefined()
   })
 })
 
@@ -219,9 +285,9 @@ describe('buildServerModule', () => {
   })
 
   it("builds the navigator entry as one self-contained module for a web worker target, in the app's dir", async () => {
-    const file = await buildServerModule(module())
+    const built = await buildServerModule(module())
 
-    expect(file).toBe('server-AbC123_x.mjs')
+    expect(built).toEqual({ file: 'server-AbC123_x.mjs', imports: [], bundles: [] })
     const config = vi.mocked(build).mock.calls[0][0]!
     expect(config).toMatchObject({
       configFile: false,
@@ -261,7 +327,13 @@ describe('buildServerModule', () => {
       false,
     ])
     const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
-    expect(names).toEqual(['app-plugin', 'mariner-helm-modules', 'mariner-server-module', 'mariner-resolve-cargo'])
+    expect(names).toEqual([
+      'app-plugin',
+      'mariner-helm-modules',
+      'mariner-server-module',
+      'mariner-server-module-source',
+      'mariner-resolve-cargo',
+    ])
   })
 
   it("makes a JS asset's URL the render global's origin, else --public-url, then its path under the dist dir", async () => {
@@ -299,6 +371,7 @@ describe('buildServerModule', () => {
       'mariner-resolve-fleet-public-assets',
       'mariner-helm-modules',
       'mariner-server-module',
+      'mariner-server-module-source',
       'mariner-resolve-cargo',
     ])
     expect(config).not.toHaveProperty('define')

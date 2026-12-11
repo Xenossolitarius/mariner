@@ -1,7 +1,8 @@
-import { Link, useLoaderData } from 'react-router'
+import { useEffect, useSyncExternalStore } from 'react'
+import { Link, useLoaderData, useParams, useRevalidator } from 'react-router'
 import { HelmLink } from 'mariner-fe/helm/react'
 import { useLighthouse } from 'mariner-fe/lighthouse/react'
-import { allOrders, euros, type loadOrder } from './data'
+import { allOrders, euros, everyonesOrders, type loadOrder, placedHere } from './data'
 import { countOf } from './harbor-cart'
 
 /** An order's status as a pill, coloured by where the order is */
@@ -11,9 +12,13 @@ export const Status = ({ status, testId }: { status: string; testId?: string }) 
   </span>
 )
 
+/** The tab's orders change only as this tab places one, and the list is not on screen then */
+const noChanges = () => () => {}
+
 export function OrderList() {
-  // The orders placed in this tab (sessionStorage) and the two every visitor has
-  const orders = allOrders()
+  // The orders placed in this tab (sessionStorage) and the two every visitor has. A server cannot see the tab's: it
+  // lists the two, the list hydrates with them (no mismatch), then React reads the tab's (the store's own snapshot)
+  const orders = useSyncExternalStore(noChanges, allOrders, everyonesOrders)
   // How many items the cart holds (the catalog's beacon; orders only reads it here)
   const count = useLighthouse('harbor:cart', countOf)
   return (
@@ -41,6 +46,12 @@ export function OrderList() {
 export function OrderPage() {
   // What React Router's loader gave, before the page rendered
   const order = useLoaderData<typeof loadOrder>()
+  const { id } = useParams()
+  const { revalidate } = useRevalidator()
+  // An order this tab placed, rendered on the server (which cannot see the tab's orders): its loader runs again here
+  useEffect(() => {
+    if (!order && id && placedHere(id)) void revalidate()
+  }, [order, id, revalidate])
   if (!order)
     return (
       <section className="orders" data-testid="order">

@@ -30,12 +30,16 @@ export const ENV = {
   renderTimeout: 'SAIL_RENDER_TIMEOUT',
   /** `sail serve --render-cache`: the render cache's size in each process (`off`: none) */
   renderCache: 'SAIL_RENDER_CACHE',
+  /** `sail serve --render-threads`: how many worker threads render in each process */
+  renderThreads: 'SAIL_RENDER_THREADS',
   /** `sail serve --proxy`, `sail dev --proxy`: the site's origin Mariner stands in front of */
   proxy: 'SAIL_PROXY',
   /** `--proxy-mode`: `buffered`, `in-order` or `any-order` */
   proxyMode: 'SAIL_PROXY_MODE',
   /** `--proxy-base`: the pages' Helm base */
   proxyBase: 'SAIL_PROXY_BASE',
+  /** `sail serve --proxy-cache`: the proxy's cache of whole pages in each process (`off`: none) */
+  proxyCache: 'SAIL_PROXY_CACHE',
   /** `sail serve --workers`: how many processes serve the port (`auto`: one per core) */
   workers: 'SAIL_WORKERS',
   /** `sail serve --warm`: what the server imports before `/_mariner/ready` says ready (`none`, `modules`, `render`) */
@@ -236,7 +240,8 @@ export const distOption = (command: Command) =>
 
 /**
  * `sail serve --render` (server rendering, experimental; no env var for the flag, as the other on/off flags) with
- * `--render-origin <url>`, `--render-timeout <ms>` and `--render-cache <size>` (the render service's, which the proxy
+ * `--render-origin <url>`, `--render-timeout <ms>`, `--render-cache <size>` and `--render-threads <n>` (the render
+ * service's, which the proxy
  * and the preview pages use too). `SAIL_RENDER_SECRET` (a value) is read from the environment only: a flag would show
  * in the process list
  */
@@ -266,6 +271,14 @@ export const renderOptions = (command: Command) =>
       )
         .env(ENV.renderCache)
         .argParser(parseCacheSize),
+    )
+    .addOption(
+      new Option(
+        '--render-threads <n>',
+        "Render in n worker threads in each process (the render service's: --render, --proxy, --preview): a render that never ends is stopped at its timeout, its thread replaced; a call's apps render on several threads at once",
+      )
+        .env(ENV.renderThreads)
+        .argParser(parseThreads),
     )
 
 /**
@@ -341,6 +354,20 @@ export const proxyOptions = (command: Command) =>
         .env(ENV.proxyBase)
         .argParser(parsePageBase),
     )
+
+/**
+ * `sail serve --proxy-cache <size>` (and `SAIL_PROXY_CACHE`): the proxy's cache of whole pages in each process, a size
+ * or off (`sail dev --proxy` keeps none)
+ */
+export const proxyCacheOption = (command: Command) =>
+  command.addOption(
+    new Option(
+      '--proxy-cache <size>',
+      'With --proxy: its cache of whole pages the site lets shared caches keep (public or s-maxage) and whose apps keep their renders (ssr: { cache }), in each process: a size (default 64m) or off',
+    )
+      .env(ENV.proxyCache)
+      .argParser(parseCacheSize),
+  )
 
 /**
  * `--json` (sail build): stdout is the JSON report, everything else goes to stderr. No `SAIL_JSON`: it

@@ -242,6 +242,18 @@ describe("resolveShared: Helm's core, shared without listing it", () => {
     }
   })
 
+  it("dev: under a root base, the pre-bundled deps (whose code names it) go to a dir of the root base's own", () => {
+    type DevConfig = { cacheDir?: string }
+    const configOf = (target: Plugin, config: object) =>
+      (target.config as (config: object, env: { command: string }) => DevConfig)(config, { command: 'serve' })
+    expect(configOf(plugin(), { root: app1.root }).cacheDir).toBeUndefined()
+    expect(configOf(plugin({ rootBase: 'mariner/showcase' }), { root: app1.root }).cacheDir).toBe(
+      path.join(app1.root, 'node_modules', '.vite', 'mariner-mariner-showcase'),
+    )
+    // The app's own cacheDir wins
+    expect(configOf(plugin({ rootBase: 'harbor' }), { root: app1.root, cacheDir: '.cache' }).cacheDir).toBeUndefined()
+  })
+
   it('dev: a pre-bundled binding or history imports the core root-relative, the full URL once served', () => {
     const shared = plugin()
     type DevConfig = { optimizeDeps: { exclude: string[]; rolldownOptions: { plugins: Plugin[] } } }

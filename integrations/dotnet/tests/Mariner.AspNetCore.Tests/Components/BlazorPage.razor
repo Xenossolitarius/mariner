@@ -1,0 +1,11 @@
+@page "/blazor"
+
+<h1>Blazor</h1>
+<MarinerCargo App="cart" Data="cargo" />
+<MarinerIsland Name="cart" Props="props" Id="cart-1" class="wide"><p>Loading…</p></MarinerIsland>
+<MarinerIsland Name="note" Ssr="false">Note</MarinerIsland>
+
+@code {
+  private readonly object props = new { title = "Fish & <Chips> é" };
+  private readonly object cargo = new { tip = "</script>" };
+}

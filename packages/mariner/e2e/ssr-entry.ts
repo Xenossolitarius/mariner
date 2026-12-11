@@ -2,9 +2,17 @@
  * E2E helper for ssr.e2e.ts and ssr-dev.e2e.ts (server rendering, experimental): a workspace of its own (in the system's
  * temp dir) with seven apps built with `ssr: true`: `vue-shop` (Vue, runtime cargo counting its runs, an image, scoped
  * CSS, a counter), `react-app` (React, inline cargo counting its runs, Suspense, useId, CSS, a counter; it renders
- * `browser` where the server renders `server` on a page whose query names `mismatch`), `plain-ssr` (no framework: its
+ * `browser` where the server renders `server` on a page whose query names `mismatch`; its props' `later` a Suspense
+ * part that many ms slow on the server), `plain-ssr` (no framework: its
  * own `render` with `escapeHtml` and `hydrate`, runtime cargo counting its runs, CSS, a counter, a `delay` prop holding
- * its render), `vue-broken` (Vue,
+ * its render), `preact-ssr` (Preact: runtime cargo counting its runs, useId, CSS, a counter, a beacon of its own read
+ * with the Preact binding; `preact-lamp`, client-only, its second Preact app in `sail dev`), `svelte-ssr` (Svelte:
+ * runtime cargo counting its runs, `$props.id()`, scoped CSS, a counter, a beacon of its own read with the Svelte
+ * binding; `svelte-lantern`, client-only, its second Svelte app in `sail dev`), `solid-ssr` (Solid 2: runtime cargo
+ * counting its runs, `createUniqueId()`, CSS, a counter, a beacon of its own read with the Solid binding; `solid-lamp`,
+ * client-only, its second Solid app in `sail dev`), `lit-ssr` (Lit: runtime cargo counting its runs, its styles in its
+ * shadow root, a counter, a beacon of its own read with the Lit binding; `lit-lamp`, client-only, its second Lit app in
+ * `sail dev`), `vue-broken` (Vue,
  * throws on the server), `canary-app` (React, runtime cargo: built as release v1, then v2 with another text, code and cargo, a 50%
  * canary), `page-ssr` and `build-ssr` (no framework, the cargo's `user` in a paragraph, its browser reading marked: cargo
  * mode page with a sample `cargo.js` counting its runs, which builds leave out; build cargo), and three routed apps (Helm on the server, step 5): `vue-routes` (Vue, vue-router on `createHelmHistory()` at
@@ -27,6 +35,10 @@
  * - `/client`: the same apps as client-only islands (no links, no embedded cargo);
  * - `/mismatch`: react-app rendered with other props than its island's;
  * - `/plain`: two islands of plain-ssr (one title to escape);
+ * - `/preact`: two islands of preact-ssr;
+ * - `/svelte`: two islands of svelte-ssr;
+ * - `/solid`: two islands of solid-ssr;
+ * - `/lit`: two islands of lit-ssr;
  * - `/cargo`: page-ssr, vue-shop and build-ssr in one call that gives each its cargo (`CALL_CARGO`): page-ssr's and
  *   vue-shop's taken in place of a run, build-ssr's refused (it mounts in the browser with its own);
  * - `/mixed`: rendered and client-only islands on one page, as Laravel's middleware sends them (only the rendered ones
@@ -53,14 +65,18 @@
  *   its marker parsed), swapped in (with its first element's color, the node marked) or none by the end, and whether
  *   Lighthouse ran when it arrived; `script#stream-timing` when the start line and each app's line came (ms after the
  *   call began);
- * - `/runs`: JSON, how many times vue-shop's, react-app's, plain-ssr's and page-ssr's cargo and react-routes' and plain-routes'
- *   loaders ran in this process (the renderer's runs and sail serve's alike).
+ * - `/page-endpoint` (`?broken` adds vue-broken between): vue-shop and react-app as a backend's template writes them,
+ *   the page posted whole to the page endpoint on 4901 (its secret) and sent as its answer says, as the per-language
+ *   packages' middleware does (`script#page-answer`: the answer without its HTML);
+ * - `/runs`: JSON, how many times vue-shop's, react-app's, plain-ssr's, page-ssr's, preact-ssr's, svelte-ssr's, solid-ssr's and lit-ssr's cargo and
+ *   react-routes' and plain-routes' loaders ran in this process (the renderer's runs and sail serve's alike).
  *
  * Each page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` (`window.events`) and, before
  * the island runtime runs, the first node of each island (`window.serverNodes`); `script#render-calls` holds each
- * call's result without the HTML. `sail dev` (the built CLI) runs vue-shop, react-app, vue-broken and the routed apps from the
- * workspace on port 4903, for its preview pages and its render endpoint. SIGTERM (playwright.config.ts) stops the
- * servers and removes the workspace.
+ * call's result without the HTML. `sail dev` (the built CLI) runs vue-shop, react-app, vue-broken, the routed apps,
+ * the two Preact apps, the two Svelte apps, the two Solid apps and the two Lit apps from the workspace on port 4903, for its preview pages and its render
+ * endpoint. SIGTERM
+ * (playwright.config.ts) stops the servers and removes the workspace.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -68,10 +84,11 @@ import http from 'node:http'
 import path from 'node:path'
 import type { RenderedApp, RenderedIsland, RenderIslandsResult, RenderRequestInfo } from '../src/server/render/call'
 import { inOrderMarkup } from '../src/server/render/page'
+import type { PageAnswer } from '../src/server/proxy/page-endpoint'
 import { createMarinerRenderer } from '../src/server/render/renderer'
 import { newSeed, SEED_COOKIE, SEED_MAX_AGE } from '../src/server/releases/choice'
 import { createServeServer } from '../src/server/serve'
-import { SSR_E2E } from './ssr-workspace'
+import { RENDER_SECRET, SSR_E2E } from './ssr-workspace'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
 const pkgDir = path.join(monorepoRoot, 'packages/mariner')
@@ -99,6 +116,16 @@ for (const name of ['vue', 'react', 'react-dom', 'vue-router', 'react-router'])
   link(name, path.join(pkgDir, 'node_modules', name))
 link('@vitejs/plugin-vue', path.join(monorepoRoot, 'playground/app1/node_modules/@vitejs/plugin-vue'))
 link('@vitejs/plugin-react', path.join(monorepoRoot, 'playground/app3/node_modules/@vitejs/plugin-react'))
+// Preact's app (preact-ssr): the package's own installs (devDependencies)
+for (const name of ['preact', 'preact-render-to-string', '@preact/preset-vite', '@babel/core'])
+  link(name, path.join(pkgDir, 'node_modules', name))
+// Svelte's apps (svelte-ssr, svelte-lantern): the package's own installs too
+for (const name of ['svelte', '@sveltejs/vite-plugin-svelte']) link(name, path.join(pkgDir, 'node_modules', name))
+// Solid's apps (solid-ssr, solid-lamp): the package's own installs too
+for (const name of ['solid-js', '@solidjs/web', '@solidjs/vite-plugin'])
+  link(name, path.join(pkgDir, 'node_modules', name))
+// Lit's apps (lit-ssr, lit-lamp): the package's own installs too (no Vite plugin)
+for (const name of ['lit', '@lit-labs/ssr', '@lit-labs/ssr-client']) link(name, path.join(pkgDir, 'node_modules', name))
 
 write(
   'vue-shop/mariner.config.js',
@@ -168,12 +195,19 @@ import { useCargo } from 'mariner-fe/navigator'
 import './style.css'
 
 const later = new Promise<string>((resolve) => setTimeout(() => resolve('resolved later'), 10))
-const Later = () => <span className="later">{use(later)}</span>
+const Later = ({ value }: { value: Promise<string> }) => <span className="later">{use(value)}</span>
 
-const App = (props: { title?: string }) => {
+/** A part as slow as the props say (later: ms; its HTML in parts on a page written in order); the browser's at once */
+const slowPart = (ms: number): Promise<string> =>
+  typeof window === 'undefined'
+    ? new Promise((resolve) => setTimeout(() => resolve('resolved later'), ms))
+    : Object.assign(Promise.resolve('resolved later'), { status: 'fulfilled', value: 'resolved later' })
+
+const App = (props: { title?: string; later?: number }) => {
   const id = useId()
   const cargo = useCargo<{ greeting: string } | null>()
   const [count, setCount] = useState(0)
+  const [part] = useState(() => (props.later === undefined ? later : slowPart(props.later)))
   // A mismatch on purpose: the server has no location, a page whose query names mismatch renders 'browser'
   const where = typeof location !== 'undefined' && location.search.includes('mismatch') ? 'browser' : 'server'
   return (
@@ -181,7 +215,7 @@ const App = (props: { title?: string }) => {
       <i className="where">{where}</i>
       <label htmlFor={id}>{props.title} {cargo?.greeting ?? 'no cargo'}</label>
       <input id={id} />
-      <Suspense fallback={<span>loading</span>}><Later /></Suspense>
+      <Suspense fallback={<span>loading</span>}><Later value={part} /></Suspense>
       <button type="button" onClick={() => setCount(count + 1)}>clicked {count}</button>
     </div>
   )
@@ -261,6 +295,395 @@ write('plain-ssr/plain.css', '.plain-ssr { color: rgb(7, 8, 9); }\n')
 write(
   'plain-ssr/cargo.js',
   `export const cargo = () => ({ note: 'plain <cargo> & co', run: (globalThis.__plainSsrRuns = (globalThis.__plainSsrRuns ?? 0) + 1) })
+`,
+)
+
+// Preact: runtime cargo counting its runs, useId, a CSS file, a counter, and a beacon of its own read with the Preact
+// binding (the render reads its initial value; the button sets it): hydrated where the server rendered it
+write(
+  'preact-ssr/mariner.config.js',
+  `import preact from '@preact/preset-vite'
+export default { mariner: 'preact-ssr', ssr: true, cargo: { mode: 'runtime' }, plugins: [preact()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'preact-ssr/tsconfig.json',
+  JSON.stringify({
+    compilerOptions: {
+      jsx: 'react-jsx',
+      jsxImportSource: 'preact',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      strict: true,
+    },
+  }),
+)
+write(
+  'preact-ssr/navigator.ts',
+  `import { createPreactNavigator } from 'mariner-fe/navigator/preact'
+import { App } from './App'
+export const navigator = createPreactNavigator(App, { name: 'preact-ssr' })
+`,
+)
+write(
+  'preact-ssr/glow.ts',
+  `import { defineBeacon } from 'mariner-fe/lighthouse'
+export const glow = defineBeacon('e2e:glow', { initial: 'dim', owner: 'preact-ssr' })
+`,
+)
+write(
+  'preact-ssr/App.tsx',
+  `import { useId, useState } from 'preact/hooks'
+import { useCargo } from 'mariner-fe/navigator'
+import { useLighthouse } from 'mariner-fe/lighthouse/preact'
+import { glow } from './glow'
+import './preact.css'
+
+export function App(props: { title?: string }) {
+  const id = useId()
+  const cargo = useCargo<{ greeting: string; run: number } | null>()
+  const [count, setCount] = useState(0)
+  const light = useLighthouse('e2e:glow') as string
+  return (
+    <section class="preact-ssr">
+      <label for={id}>{props.title}</label>
+      <input id={id} />
+      <p class="cargo">{cargo ? \`\${cargo.greeting} run \${cargo.run}\` : 'no cargo'}</p>
+      <p class="glow">{light}</p>
+      <button type="button" class="count" onClick={() => setCount(count + 1)}>count {count}</button>
+      <button type="button" class="light" onClick={() => glow.set('bright')}>light</button>
+    </section>
+  )
+}
+`,
+)
+write('preact-ssr/preact.css', '.preact-ssr { color: rgb(10, 11, 12); }\n')
+write(
+  'preact-ssr/cargo.ts',
+  `const runs = globalThis as { __preactSsrRuns?: number }
+export const cargo = () => ({ greeting: 'preact cargo', run: (runs.__preactSsrRuns = (runs.__preactSsrRuns ?? 0) + 1) })
+`,
+)
+
+// A second Preact app, client-only (no ssr, no cargo), with its own Preact: in sail dev, two Vite servers' prefresh on
+// one preview page (each app's hot updates on a global of its own)
+write(
+  'preact-lamp/mariner.config.js',
+  `import preact from '@preact/preset-vite'
+export default { mariner: 'preact-lamp', plugins: [preact()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'preact-lamp/tsconfig.json',
+  JSON.stringify({
+    compilerOptions: {
+      jsx: 'react-jsx',
+      jsxImportSource: 'preact',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      strict: true,
+    },
+  }),
+)
+write(
+  'preact-lamp/navigator.ts',
+  `import { createPreactNavigator } from 'mariner-fe/navigator/preact'
+import { Lamp } from './Lamp'
+export const navigator = createPreactNavigator(Lamp, { name: 'preact-lamp' })
+`,
+)
+write(
+  'preact-lamp/Lamp.tsx',
+  `import { useState } from 'preact/hooks'
+
+export function Lamp() {
+  const [count, setCount] = useState(0)
+  return (
+    <section class="preact-lamp">
+      <button type="button" class="count" onClick={() => setCount(count + 1)}>count {count}</button>
+    </section>
+  )
+}
+`,
+)
+
+// Svelte: runtime cargo counting its runs, `$props.id()`, scoped CSS (the CSS file), a counter, and a beacon of its own
+// read with the Svelte binding (the render reads its initial value; the button sets it): hydrated where the server
+// rendered it
+write(
+  'svelte-ssr/mariner.config.js',
+  `import { svelte } from '@sveltejs/vite-plugin-svelte'
+export default { mariner: 'svelte-ssr', ssr: true, cargo: { mode: 'runtime' }, plugins: [svelte()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'svelte-ssr/navigator.ts',
+  `import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'
+import App from './App.svelte'
+export const navigator = createSvelteNavigator(App, { name: 'svelte-ssr' })
+`,
+)
+write(
+  'svelte-ssr/spark.ts',
+  `import { defineBeacon } from 'mariner-fe/lighthouse'
+export const spark = defineBeacon('e2e:spark', { initial: 'dim', owner: 'svelte-ssr' })
+`,
+)
+write(
+  'svelte-ssr/App.svelte',
+  `<script lang="ts">
+  import { useCargo } from 'mariner-fe/navigator'
+  import { useLighthouse } from 'mariner-fe/lighthouse/svelte'
+  import { spark } from './spark'
+
+  let { title = 'Svelte' }: { title?: string } = $props()
+  const id = $props.id()
+  const cargo = useCargo<{ greeting: string; run: number } | null>()
+  const light = useLighthouse<string>('e2e:spark')
+  let count = $state(0)
+</script>
+
+<section class="svelte-ssr">
+  <label for={id}>{title}</label>
+  <input {id} />
+  <p class="cargo">{cargo ? \`\${cargo.greeting} run \${cargo.run}\` : 'no cargo'}</p>
+  <p class="spark">{light.current}</p>
+  <button type="button" class="count" onclick={() => count++}>count {count}</button>
+  <button type="button" class="light" onclick={() => spark.set('bright')}>light</button>
+</section>
+
+<style>
+  section {
+    color: rgb(13, 14, 15);
+  }
+</style>
+`,
+)
+write(
+  'svelte-ssr/cargo.ts',
+  `const runs = globalThis as { __svelteSsrRuns?: number }
+export const cargo = () => ({ greeting: 'svelte cargo', run: (runs.__svelteSsrRuns = (runs.__svelteSsrRuns ?? 0) + 1) })
+`,
+)
+
+// A second Svelte app, client-only (no ssr, no cargo), with its own Svelte: in sail dev, two Vite servers' hot updates
+// on one preview page
+write(
+  'svelte-lantern/mariner.config.js',
+  `import { svelte } from '@sveltejs/vite-plugin-svelte'
+export default { mariner: 'svelte-lantern', plugins: [svelte()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'svelte-lantern/navigator.ts',
+  `import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'
+import Lantern from './Lantern.svelte'
+export const navigator = createSvelteNavigator(Lantern, { name: 'svelte-lantern' })
+`,
+)
+write(
+  'svelte-lantern/Lantern.svelte',
+  `<script lang="ts">
+  let count = $state(0)
+</script>
+
+<section class="svelte-lantern">
+  <button type="button" class="count" onclick={() => count++}>count {count}</button>
+</section>
+`,
+)
+
+// Solid 2: runtime cargo counting its runs, `createUniqueId()`, CSS (the CSS file), a counter, and a beacon of its own
+// read with the Solid binding (the render reads its initial value; the button sets it): hydrated where the server
+// rendered it. Its plugin with `ssr: true`: hydratable components, and the server's
+const SOLID_TSCONFIG = JSON.stringify({
+  compilerOptions: {
+    jsx: 'preserve',
+    jsxImportSource: '@solidjs/web',
+    module: 'ESNext',
+    moduleResolution: 'Bundler',
+    strict: true,
+  },
+})
+write(
+  'solid-ssr/mariner.config.js',
+  `import solid from '@solidjs/vite-plugin'
+export default { mariner: 'solid-ssr', ssr: true, cargo: { mode: 'runtime' }, plugins: [solid({ ssr: true })], cacheDir: 'node_modules/.vite' }
+`,
+)
+write('solid-ssr/tsconfig.json', SOLID_TSCONFIG)
+write(
+  'solid-ssr/navigator.ts',
+  `import { createSolidNavigator } from 'mariner-fe/navigator/solid'
+import { App } from './App'
+export const navigator = createSolidNavigator(App, { name: 'solid-ssr' })
+`,
+)
+write(
+  'solid-ssr/flame.ts',
+  `import { defineBeacon } from 'mariner-fe/lighthouse'
+export const flame = defineBeacon('e2e:flame', { initial: 'low', owner: 'solid-ssr' })
+`,
+)
+write(
+  'solid-ssr/App.tsx',
+  `import { createSignal, createUniqueId } from 'solid-js'
+import { useCargo } from 'mariner-fe/navigator'
+import { useLighthouse } from 'mariner-fe/lighthouse/solid'
+import { flame } from './flame'
+import './solid.css'
+
+export function App(props: { title?: string }) {
+  const id = createUniqueId()
+  const cargo = useCargo<{ greeting: string; run: number } | null>()
+  const level = useLighthouse<string>('e2e:flame')
+  const [count, setCount] = createSignal(0)
+  return (
+    <section class="solid-ssr">
+      <label for={id}>{props.title ?? 'Solid'}</label>
+      <input id={id} />
+      <p class="cargo">{cargo ? \`\${cargo.greeting} run \${cargo.run}\` : 'no cargo'}</p>
+      <p class="flame">{level()}</p>
+      <button type="button" class="count" onClick={() => setCount(count() + 1)}>count {count()}</button>
+      <button type="button" class="light" onClick={() => flame.set('high')}>light</button>
+    </section>
+  )
+}
+`,
+)
+write('solid-ssr/solid.css', '.solid-ssr { color: rgb(16, 17, 18); }\n')
+write(
+  'solid-ssr/cargo.ts',
+  `const runs = globalThis as { __solidSsrRuns?: number }
+export const cargo = () => ({ greeting: 'solid cargo', run: (runs.__solidSsrRuns = (runs.__solidSsrRuns ?? 0) + 1) })
+`,
+)
+
+// A second Solid app, client-only (no ssr, no cargo), with its own Solid: in sail dev, two Vite servers' hot updates on
+// one preview page, and two copies of Solid handling their own clicks
+write(
+  'solid-lamp/mariner.config.js',
+  `import solid from '@solidjs/vite-plugin'
+export default { mariner: 'solid-lamp', plugins: [solid()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write('solid-lamp/tsconfig.json', SOLID_TSCONFIG)
+write(
+  'solid-lamp/navigator.ts',
+  `import { createSolidNavigator } from 'mariner-fe/navigator/solid'
+import { Lamp } from './Lamp'
+export const navigator = createSolidNavigator(Lamp, { name: 'solid-lamp' })
+`,
+)
+write(
+  'solid-lamp/Lamp.tsx',
+  `import { createSignal } from 'solid-js'
+
+export function Lamp() {
+  const [count, setCount] = createSignal(0)
+  return (
+    <section class="solid-lamp">
+      <button type="button" class="count" onClick={() => setCount(count() + 1)}>count {count()}</button>
+    </section>
+  )
+}
+`,
+)
+
+// Lit: runtime cargo counting its runs, its styles (`static styles`: in its shadow root, on the server a `<style>` in
+// the declarative shadow root), a counter, and a beacon of its own read with the Lit binding (the render reads its
+// initial value; the button sets it): hydrated where the server rendered it. No plugin: Lit is plain TypeScript
+write(
+  'lit-ssr/mariner.config.js',
+  "export default { mariner: 'lit-ssr', ssr: true, cargo: { mode: 'runtime' }, cacheDir: 'node_modules/.vite' }\n",
+)
+write(
+  'lit-ssr/navigator.ts',
+  `// Lit's adapter before the app's elements: it installs Lit's hydration support, which must come before Lit
+import { createLitNavigator } from 'mariner-fe/navigator/lit'
+import { App } from './App'
+export const navigator = createLitNavigator(App, { name: 'lit-ssr' })
+`,
+)
+write(
+  'lit-ssr/flare.ts',
+  `import { defineBeacon } from 'mariner-fe/lighthouse'
+export const flare = defineBeacon('e2e:flare', { initial: 'low', owner: 'lit-ssr' })
+`,
+)
+write(
+  'lit-ssr/App.ts',
+  `import { css, html, LitElement } from 'lit'
+import { useCargo } from 'mariner-fe/navigator'
+import { useLighthouse } from 'mariner-fe/lighthouse/lit'
+import { flare } from './flare'
+
+export class App extends LitElement {
+  static properties = { title: {}, count: { state: true } }
+  static styles = css\`
+    section {
+      color: rgb(19, 20, 21);
+    }
+  \`
+  declare title: string
+  declare private count: number
+  private level = useLighthouse<string>(this, 'e2e:flare')
+
+  constructor() {
+    super()
+    this.title = 'Lit'
+    this.count = 0
+  }
+
+  render() {
+    const cargo = useCargo<{ greeting: string; run: number } | null>()
+    return html\`<section class="lit-ssr">
+      <h2>\${this.title}</h2>
+      <p class="cargo">\${cargo ? \`\${cargo.greeting} run \${cargo.run}\` : 'no cargo'}</p>
+      <p class="flare">\${this.level.value}</p>
+      <button type="button" class="count" @click=\${() => (this.count += 1)}>count \${this.count}</button>
+      <button type="button" class="light" @click=\${() => flare.set('high')}>light</button>
+    </section>\`
+  }
+}
+`,
+)
+write(
+  'lit-ssr/cargo.ts',
+  `const runs = globalThis as { __litSsrRuns?: number }
+export const cargo = () => ({ greeting: 'lit cargo', run: (runs.__litSsrRuns = (runs.__litSsrRuns ?? 0) + 1) })
+`,
+)
+
+// A second Lit app, client-only (no ssr, no cargo), with its own Lit: in sail dev, two Vite servers' copies of Lit on
+// one preview page, each element defined by its own
+write('lit-lamp/mariner.config.js', "export default { mariner: 'lit-lamp', cacheDir: 'node_modules/.vite' }\n")
+write(
+  'lit-lamp/navigator.ts',
+  `import { createLitNavigator } from 'mariner-fe/navigator/lit'
+import { Lamp } from './Lamp'
+export const navigator = createLitNavigator(Lamp, { name: 'lit-lamp' })
+`,
+)
+write(
+  'lit-lamp/Lamp.ts',
+  `import { html, LitElement } from 'lit'
+
+export class Lamp extends LitElement {
+  static properties = { count: { state: true } }
+  declare private count: number
+
+  constructor() {
+    super()
+    this.count = 0
+  }
+
+  render() {
+    return html\`<section class="lit-lamp">
+      <button type="button" class="count" @click=\${() => (this.count += 1)}>count \${this.count}</button>
+    </section>\`
+  }
+}
 `,
 )
 
@@ -686,6 +1109,37 @@ export const navigator = createReactNavigator(App, { name: 'kept-react' })
 )
 write('kept-react/cargo.js', "export const cargo = () => ({ note: 'kept cargo' })\n")
 
+// Its renders kept (ssr: { cache }) and no cargo: a page of it the site lets shared caches keep is kept whole by the
+// proxy (proxy.e2e.ts, /kept). No framework: its HTML a string, hydrate wiring its button
+write(
+  'kept-plain/mariner.config.js',
+  "export default { mariner: 'kept-plain', ssr: { cache: { maxAge: 300 } }, cacheDir: 'node_modules/.vite' }\n",
+)
+write(
+  'kept-plain/navigator.js',
+  `import { defineNavigator, escapeHtml, resolveTarget } from 'mariner-fe/navigator'
+
+const attach = (element) => {
+  const button = element.querySelector('button')
+  let count = 0
+  button.addEventListener('click', () => (button.textContent = 'kept ' + ++count))
+  return { update: () => {}, unmount: () => element.replaceChildren() }
+}
+
+export const navigator = defineNavigator({
+  mount(target, props = {}) {
+    const element = resolveTarget(target)
+    element.innerHTML = '<p class="kept-plain">' + escapeHtml(props.title ?? 'kept') + '</p><button type="button">kept 0</button>'
+    return attach(element)
+  },
+  render: async (props = {}) => ({
+    html: '<p class="kept-plain">' + escapeHtml(props.title ?? 'kept') + '</p><button type="button">kept 0</button>',
+  }),
+  hydrate: (target) => attach(resolveTarget(target)),
+})
+`,
+)
+
 // Islands inside an app (client-only): three ssr apps, each rendering a counter and an island of client-app (no ssr
 // build) through Mariner's helper for its framework, its label from the holder's props. The server sends the island
 // with its fallback; in the browser client-app mounts in it, the holder hydrates around it
@@ -1049,9 +1503,6 @@ type StreamOptions = {
 /** How long a streamed page waits for the start line before it ends its `<head>` (a later one goes where the stream is) */
 const START_WAIT = 1000
 
-/** The secret the render endpoint on 4901 takes (`SAIL_RENDER_SECRET`) */
-const RENDER_SECRET = 'e2e-render-secret'
-
 /**
  * The render endpoint's streamed answer to a call (`Accept: application/x-ndjson`), as a backend reads it: each line
  * as it comes off the socket
@@ -1210,6 +1661,26 @@ const PLAIN_ISLANDS: PageIsland[] = [
   { id: 'plain-1', app: 'plain-ssr', props: { title: 'One <b> & "x"' } },
   { id: 'plain-2', app: 'plain-ssr', props: { title: 'Two' } },
 ]
+/** preact-ssr's page: two islands, each its own ids */
+const PREACT_ISLANDS: PageIsland[] = [
+  { id: 'preact-1', app: 'preact-ssr', props: { title: 'One' } },
+  { id: 'preact-2', app: 'preact-ssr', props: { title: 'Two' } },
+]
+/** svelte-ssr's page: two islands, each its own ids */
+const SVELTE_ISLANDS: PageIsland[] = [
+  { id: 'svelte-1', app: 'svelte-ssr', props: { title: 'One' } },
+  { id: 'svelte-2', app: 'svelte-ssr', props: { title: 'Two' } },
+]
+/** solid-ssr's page: two islands, each its own ids */
+const SOLID_ISLANDS: PageIsland[] = [
+  { id: 'solid-1', app: 'solid-ssr', props: { title: 'One' } },
+  { id: 'solid-2', app: 'solid-ssr', props: { title: 'Two' } },
+]
+/** lit-ssr's page: two islands */
+const LIT_ISLANDS: PageIsland[] = [
+  { id: 'lit-1', app: 'lit-ssr', props: { title: 'One' } },
+  { id: 'lit-2', app: 'lit-ssr', props: { title: 'Two' } },
+]
 /** The cargo page's islands and the cargo its call gives: each app's (build-ssr's refused) */
 const CARGO_ISLANDS: PageIsland[] = [
   { id: 'page', app: 'page-ssr', props: {} },
@@ -1256,6 +1727,39 @@ const runs = globalThis as {
   __plainRoutesRuns?: number
   __plainSsrRuns?: number
   __pageSsrRuns?: number
+  __preactSsrRuns?: number
+  __svelteSsrRuns?: number
+  __solidSsrRuns?: number
+  __litSsrRuns?: number
+}
+
+/**
+ * A page as a backend's template writes it (each island with `ssr`, its props as JSON in the attribute, a fallback;
+ * vue-broken between with `broken`), posted whole to the page endpoint on 4901 (`sail serve --render`, its secret) as
+ * the per-language packages' middleware posts it: the page's `Cache-Control` (`private, max-age=60`) in `headers`; the
+ * answer's HTML sent, its `cache-control` set, its cookies after the page's own (`session`). `script#page-answer`: the
+ * answer without its HTML
+ */
+const pageEndpointPage = async (request: RenderRequestInfo, broken: boolean) => {
+  const body = (broken ? BROKEN_ISLANDS : ISLANDS)
+    .map(
+      (island) =>
+        `<mariner-island ssr id="${island.id}" name="${island.app}" props='${attribute(island.props)}'><p class="fallback">loading ${island.app}</p></mariner-island>`,
+    )
+    .join('')
+  const answer = await fetch(`${BASE}/_mariner/page`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RENDER_SECRET}` },
+    body: JSON.stringify({ html: page('', body), request, headers: { 'cache-control': 'private, max-age=60' } }),
+  })
+  if (answer.status !== 200) throw new Error(`the page endpoint answered ${answer.status}: ${await answer.text()}`)
+  const { html, ...rest } = (await answer.json()) as PageAnswer
+  const end = html.lastIndexOf('</body>')
+  return {
+    html: `${html.slice(0, end)}<script type="application/json" id="page-answer">${scriptJson(rest)}</script>${html.slice(end)}`,
+    cacheControl: rest.headers['cache-control'] ?? 'private, max-age=60',
+    cookies: ['session=page; Path=/', ...rest.cookies],
+  }
 }
 
 const pagesServer = http.createServer((request, response) => {
@@ -1298,6 +1802,14 @@ const pagesServer = http.createServer((request, response) => {
         return perApp ? appCallsPage(ISLANDS, forwarded) : servicePage([ISLANDS], forwarded)
       case '/plain':
         return perApp ? appCallsPage(PLAIN_ISLANDS, forwarded) : servicePage([PLAIN_ISLANDS], forwarded)
+      case '/preact':
+        return servicePage([PREACT_ISLANDS], forwarded)
+      case '/svelte':
+        return servicePage([SVELTE_ISLANDS], forwarded)
+      case '/solid':
+        return servicePage([SOLID_ISLANDS], forwarded)
+      case '/lit':
+        return servicePage([LIT_ISLANDS], forwarded)
       case '/cargo':
         return servicePage([CARGO_ISLANDS], forwarded, undefined, CALL_CARGO)
       case '/nested':
@@ -1328,6 +1840,8 @@ const pagesServer = http.createServer((request, response) => {
           ],
           forwarded,
         )
+      case '/page-endpoint':
+        return pageEndpointPage(forwarded, url.searchParams.has('broken'))
       case '/client':
         return {
           html: page(
@@ -1354,6 +1868,10 @@ const pagesServer = http.createServer((request, response) => {
         'plain-routes': runs.__plainRoutesRuns ?? 0,
         'plain-ssr': runs.__plainSsrRuns ?? 0,
         'page-ssr': runs.__pageSsrRuns ?? 0,
+        'preact-ssr': runs.__preactSsrRuns ?? 0,
+        'svelte-ssr': runs.__svelteSsrRuns ?? 0,
+        'solid-ssr': runs.__solidSsrRuns ?? 0,
+        'lit-ssr': runs.__litSsrRuns ?? 0,
       }),
     )
     return
@@ -1383,7 +1901,9 @@ await new Promise<void>((resolve) => pagesServer.listen(pages, 'localhost', reso
 
 // sail dev on the workspace (the built CLI): its preview pages render the ssr apps on the server. canary-app stays out
 // (its sources are its v2 now; the preview pages show every running app)
-const devApps = 'vue-shop,react-app,vue-broken,vue-routes,react-routes,plain-routes'
+const devApps =
+  'vue-shop,react-app,vue-broken,vue-routes,react-routes,plain-routes,preact-ssr,preact-lamp,svelte-ssr,svelte-lantern,' +
+  'solid-ssr,solid-lamp,lit-ssr,lit-lamp'
 const devServer = spawn(process.execPath, [cli, 'dev', '-n', devApps, '--port', String(dev), '--rootBase', rootBase], {
   cwd: workspace,
   env: { ...process.env, CI: '1', NO_COLOR: '1', NODE_ENV: undefined, SAIL_SSR: undefined },

@@ -9,7 +9,9 @@
  *    tests' and the gate's). `--rootBase mariner/showcase`: every URL Mariner writes (shared packages, navigators,
  *    `importmap.js`, the island runtime, releases, the overlay) is under `/mariner/showcase/`. `--overrides`: the map
  *    applies `?mariner=` in the browser (a static host has no server to); `--overlay`: Alt+Shift+M. Every app is
- *    release `v1`, then promo again from `.env.v2` as `v2`, not promoted: v1 stays live, v2 is `?mariner=promo@v2` away
+ *    release `v1`, then promo again from `.env.v2` as `v2`, not promoted: v1 stays live, v2 is `?mariner=promo@v2` away.
+ *    Client-only (`HARBOR_CLIENT_ONLY=1`, which the apps' `ssr` reads): a static host has no server to render on, so no
+ *    server module is built or published (checked); `pnpm client:harbor:ssr` shows Harbor rendered on the server
  * 2. The site, in `docs/.vitepress/dist/showcase/` (copied after VitePress built: it never sees it): the build (without
  *    Vite's `.vite/` manifests), the host page with its one setting swapped (`src` of `#harbor-mariner` and its
  *    `data-base`) and its Under the hood panel, and the page again for every route the shop links to
@@ -69,7 +71,13 @@ const fail = (message) => {
 
 const sail = (...args) => {
   console.log(`$ sail ${args.join(' ')}   (in playground/)`)
-  const run = spawnSync(process.execPath, [cli, ...args], { cwd: playground, stdio: 'inherit' })
+  // Client-only: the apps' configs turn `ssr` off with HARBOR_CLIENT_ONLY (a static host has no server to render on,
+  // and no server module is published with the site; `pnpm client:harbor:ssr` renders Harbor on the server)
+  const run = spawnSync(process.execPath, [cli, ...args], {
+    cwd: playground,
+    stdio: 'inherit',
+    env: { ...process.env, HARBOR_CLIENT_ONLY: '1' },
+  })
   if (run.status !== 0) fail(`sail ${args[0]} failed (exit ${run.status ?? run.signal})`)
 }
 
@@ -173,6 +181,9 @@ const releases = readJson(path.join(buildDir, '_releases/mariner-releases.json')
 for (const app of fleet.apps) if (releases[app]?.current !== 'v1') fail(`${app}'s live release is not v1`)
 if (!releases[PROMO.app].releases.some((release) => release.id === PROMO.release))
   fail(`${PROMO.app} has no release ${PROMO.release}`)
+// Client-only: no app built for the server, no server module in the site
+for (const app of fleet.apps)
+  if (readJson(path.join(buildDir, app, 'mariner-manifest.json')).ssr) fail(`${app} was built for the server too`)
 
 /** Every file under a dir, relative to it, with `/` */
 const filesOf = (dir) =>
@@ -191,6 +202,8 @@ for (const file of filesOf(buildDir).filter((name) => /\.m?js$/.test(name) && !n
     if (!url.startsWith(`${BASE}/`)) outside.add(`${file}: ${url}`)
 }
 if (outside.size) fail(`URLs outside ${BASE}/:\n  ${[...outside].join('\n  ')}`)
+const serverModules = filesOf(buildDir).filter((name) => /(^|\/)server-[\w-]+\.mjs(\.map)?$/.test(name))
+if (serverModules.length) fail(`server modules in the site:\n  ${serverModules.join('\n  ')}`)
 
 // ── 2. The site ────────────────────────────────────────────────────────────────────────────────────────────────────
 

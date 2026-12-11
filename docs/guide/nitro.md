@@ -57,8 +57,8 @@ The module's options are `sail serve`'s, under the same names as the handler's (
 | `origin`         | (none)                                                  | none                                        | The dist dir on a static host, read at run time ([below](#an-origin-instead-of-the-files)): `https://static.example.com/cdn/`                                                                                                         |
 | `originHeaders`  | (none)                                                  | none                                        | Headers for every request to the origin, written into the build. A secret: `SAIL_ORIGIN_AUTHORIZATION` in the server's environment, sent as `Authorization`                                                                           |
 | `releaseTtl`     | (1 s)                                                   | `1000` with `origin`                        | With `origin`: how long the release history and the origin's files that may change are used before they are read again, in ms                                                                                                         |
-| `render`         | `--render`                                              | `false`                                     | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render`: `true` or `{ origin, timeout, secret }`. The secret left out is `SAIL_RENDER_SECRET`, read at run time                                               |
-| `proxy`          | `--proxy`                                               | none                                        | [Mariner in front of the page](#mariner-in-front-of-the-page): the site's origin, or `{ origin, mode, base, timeout, maxBody }`. Needs a `rootBase`                                                                                   |
+| `render`         | `--render`                                              | `false`                                     | The [render endpoint](#the-render-endpoint), `POST /{rootBase}/_mariner/render`, and the page endpoint, `/_mariner/page`: `true` or `{ origin, timeout, secret }`. The secret left out is `SAIL_RENDER_SECRET`, read at run time      |
+| `proxy`          | `--proxy`                                               | none                                        | [Mariner in front of the page](#mariner-in-front-of-the-page): the site's origin, or `{ origin, mode, base, timeout, maxBody, cache }`. Needs a `rootBase`                                                                            |
 | `serverModules`  | (every one in the dir)                                  | `'all'`                                     | With `render` or `proxy`: which [server modules](#the-server-modules-in-the-build) go into the server build, `'all'` (every kept release's) or `'live'` (the live and canary releases')                                               |
 | `renderCache`    | `--render-cache`                                        | 64 MiB; 8 MiB on serverless and edge        | With `render` or `proxy`: the cache of the apps' kept renders, per instance ([`ssr: { cache }`](./server-rendering#caching-per-microfrontend)): `{ maxSize }` in bytes, or `false` for none                                           |
 | `warm`           | `--warm`                                                | `'modules'` where the server listens itself | What the server imports as it starts, before `/{rootBase}/_mariner/ready` says ready: `'none'`, `'modules'` or `'render'` ([Health and Readiness](#health-and-readiness)). Serverless and edge presets: none, with a warning when set |
@@ -115,6 +115,8 @@ mariner({ dist: './dist', rootBase: 'cdn', render: true })
 
 `POST /{rootBase}/_mariner/render` answers a backend's call (JSON, or NDJSON streamed with `Accept: application/x-ndjson`) as [`sail serve --render`](./server-rendering#the-render-service-over-http) does, with the same checks and answers. Set `SAIL_RENDER_SECRET` in the server's environment: the backend sends it as `Authorization: Bearer …`. Without one the endpoint answers anyone, and the server warns once. A `secret` in the options is written into the server build: prefer the environment. Mariner's CORS middleware leaves the endpoint alone (a backend calls it, not a browser).
 
+With `render`, [the page endpoint](./server-rendering#a-whole-page-the-page-endpoint) is answered too: `POST /{rootBase}/_mariner/page`, a backend's page posted whole and rendered as the proxy renders a buffered page, with the same secret (the server build then holds the proxy's part too, loaded on the first call).
+
 `origin` is the URL the islands' `src` start with (the module's own origin when they load from it: leave it out for root-relative URLs); `timeout` is the render's, 3000 ms by default.
 
 ### Mariner in Front of the Page
@@ -125,7 +127,7 @@ mariner({ dist: './dist', rootBase: 'cdn', proxy: 'https://backend.internal' })
 
 With `proxy` the module mounts its handler on every path: Nitro's own routes first, Mariner's URLs under `/{rootBase}/`, and every other path the site's. The site's HTML pages come back with their `ssr` islands rendered, buffered, in order or in any order as its `Mariner-Stream` header says, at the base its `Mariner-Base` header gives; anything else (JSON, redirects, errors, files, other methods) passes through untouched. What the proxy sends and keeps is [Mariner in Front of the Site](./proxy)'s, the same code. The Laravel package's proxy mode (`MARINER_PROXY=true`) writes its pages for it.
 
-The options are `sail serve --proxy`'s: `{ origin, mode: 'buffered' | 'in-order' | 'any-order', base, timeout, maxBody }` (not `fetch`: the proxy uses the runtime's own). The site's origin is a server the Nitro server reaches; the client's address goes to it as `X-Forwarded-For` where Nitro's runtime knows it (Node presets).
+The options are `sail serve --proxy`'s: `{ origin, mode: 'buffered' | 'in-order' | 'any-order', base, timeout, maxBody, cache }` (not `fetch`: the proxy uses the runtime's own). The site's origin is a server the Nitro server reaches; the client's address goes to it as `X-Forwarded-For` where Nitro's runtime knows it (Node presets).
 
 **Route rules over the site's paths.** They apply as Nitro applies them (redirects, headers, proxies of their own), with two to avoid, which the module warns about when it builds:
 
@@ -148,6 +150,8 @@ With [`origin`](#an-origin-instead-of-the-files), the files come from the static
 ### Kept Renders
 
 An app built with [`ssr: { cache }`](./server-rendering#caching-per-microfrontend) has its islands' renders kept for their inputs in each instance's memory: 64 MiB on the presets whose server listens itself (`node`, `node-cluster`: each worker its own, `bun`, `deno-server`), 8 MiB on the serverless and edge presets, whose instances are many, small and short-lived (a Worker's isolate has 128 MB in all). `renderCache: { maxSize }` sets it, `renderCache: false` turns it off. No instance shares its renders with another: a shared store is planned.
+
+With `proxy`, the [whole pages](./proxy#whole-pages-kept) the site lets shared caches keep, whose apps all keep their renders, are kept too, in each instance: 64 MiB on the presets whose server listens itself, 8 MiB elsewhere (`EDGE_RENDER_CACHE_SIZE`). `proxy: { origin, cache: { maxSize } }` sets it, `cache: false` turns it off. A Nitro cache rule over the site's paths stores what Mariner sends (`no-cache` at least for a rendered page: nothing); this cache is Mariner's own, keyed by the apps' releases.
 
 ### On Workers
 
@@ -270,5 +274,5 @@ routeRules: {
 - As in `sail serve`, no `cargo.mjs` is ever served, an app's or a release's (`404`; nor the `cargo.js` of a dir an earlier mariner-fe built): it is server code, which the handler runs and a browser never gets. Still keep secrets in the server's environment rather than the cargo's source: the dist dir is a deploy artifact.
 - Nitro's dev server (`nitro dev`) is not tested: build the server (`sail dev` is the development server for the apps).
 - Server rendering is experimental. Without `render` or `proxy` the server build holds no server module: the render endpoint is a `404`, and the preview pages render the islands of `ssr` apps in the browser (with either, they render them on the server, as `sail serve --preview` does).
-- The proxy caches no rendered page or microfrontend: every page view renders its islands again.
+- The proxy keeps whole pages and microfrontends' renders per instance only ([Kept Renders](#kept-renders)): no store shared between instances.
 - The server modules are the build's: a new release of an `ssr` app needs a new server build, with `origin` too (only `sail rollback`, `sail promote` and canaries among the bundled releases take effect without one).

@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { embeddedCargoSelector, embeddedFirstCargoModule, serverAssetUrl, serverCargoModule } from './code'
+import {
+  devNavigatorModule,
+  embeddedCargoSelector,
+  embeddedFirstCargoModule,
+  serverAssetUrl,
+  serverCargoModule,
+} from './code'
+import { provideNavigator, runRender } from './scope'
 
 const KEY = Symbol.for('mariner.render')
 const host = globalThis as unknown as Record<symbol, unknown>
@@ -61,5 +68,28 @@ describe("the code of an ssr app's builds", () => {
     expect(withPublicUrl()).toBe('https://cdn.example/cdn/app1/logo-abc.png')
     host[KEY] = { protocol: 1, origin: 'https://mariner.example' }
     expect(withPublicUrl()).toBe('https://mariner.example/cdn/app1/logo-abc.png')
+  })
+
+  it("gives sail dev's module runner another app as the page view's module: its exports look it up at each use", async () => {
+    // As Vite's module runner runs a module: its exports object (no prototype), sealed once it ran
+    const exports = Object.create(null) as Record<string, unknown>
+    const run = (
+      await evaluate(
+        `export default (__vite_ssr_exports__) => {\n${devNavigatorModule('cart', '__vite_ssr_exports__')}\n}\n`,
+      )
+    ).default as (exports: Record<string, unknown>) => void
+    run(exports)
+    Object.seal(exports)
+    // Before any module of the app: the runner's check of the importer's names passes, a use says why it cannot
+    expect('label' in exports).toBe(true)
+    expect(() => exports.label).toThrow(/navigator:cart is not loaded here/)
+    expect(exports.then).toBeUndefined()
+    const cart = { default: 'cart default', label: 'cart v1' }
+    expect(await runRender({ navigators: { cart } }, () => [exports.label, exports.default])).toEqual([
+      'cart v1',
+      'cart default',
+    ])
+    provideNavigator('cart', { label: 'cart v2' })
+    expect(['label' in exports, 'other' in exports, exports.label]).toEqual([true, false, 'cart v2'])
   })
 })

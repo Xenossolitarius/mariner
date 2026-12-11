@@ -344,6 +344,69 @@ describe('scanAppRoutes: defineRoutes and links', () => {
     })
   })
 
+  it("Preact's and Svelte's bindings: a Preact component's HelmLink and useHelm, a Svelte component's script", async () => {
+    const result = await scan('bound-links', {
+      'navigator.ts':
+        "import App from './App.svelte'\nimport { Nav } from './Nav'\nexport const navigator = [App, Nav]",
+      'Nav.tsx': `
+        import { HelmLink, useHelm, useHelmNavigate } from 'mariner-fe/helm/preact'
+        export const Nav = () => {
+          const go = useHelmNavigate()
+          const order = useHelm('orders:order')
+          return <HelmLink to="help:topic" params={{ topic: 'care' }} onClick={() => go('app5:page')}>Care</HelmLink>
+        }
+      `,
+      'App.svelte': `<script lang="ts">
+  import { HelmLink, useHelm, useHelmNavigate } from 'mariner-fe/helm/svelte'
+  const item = useHelm('catalog:item')
+  const go = useHelmNavigate()
+</script>
+
+<button onclick={() => go('orders:list')}>Orders</button>
+<HelmLink to="shop:cart">Cart</HelmLink>
+`,
+    })
+    // A Svelte template's HelmLink tags are not read (its script's calls are)
+    expect(result.helm?.links).toEqual({
+      targets: [
+        { to: 'app5:page', params: [] },
+        { to: 'catalog:item', params: null },
+        { to: 'help:topic', params: ['topic'] },
+        { to: 'orders:order', params: null },
+      ],
+    })
+  })
+
+  it("Lit's bindings: the host first (useHelm(this, key), helmLink(this, to, { params }), a field's navigate)", async () => {
+    const result = await scan('lit-links', {
+      'navigator.ts': "import { Shop } from './Shop'\nexport const navigator = Shop",
+      'Shop.ts': `
+        import { html, LitElement } from 'lit'
+        import { helmLink, useHelm, useHelmNavigate } from 'mariner-fe/helm/lit'
+        export class Shop extends LitElement {
+          #order = useHelm(this, 'orders:order')
+          #go = useHelmNavigate(this)
+          render() {
+            const care = helmLink(this, 'help:topic', { params: { topic: 'care' } })
+            const cart = helmLink(this, 'shop:cart')
+            const unknown = helmLink(this, 'shop:item', options)
+            return html\`<a href=\${care.href} @click=\${() => this.#go('app5:page')}>Care</a>\${cart.href}\${unknown.href}\`
+          }
+        }
+      `,
+    })
+    expect(result.helm?.links).toEqual({
+      targets: [
+        { to: 'app5:page', params: [] },
+        { to: 'help:topic', params: ['topic'] },
+        { to: 'orders:order', params: null },
+        { to: 'shop:cart', params: [] },
+        // Options the build cannot read: the name checked, not the params
+        { to: 'shop:item', params: null },
+      ],
+    })
+  })
+
   it("a Vue component's links: its script's calls and its template's HelmLink tags", async () => {
     const result = await scan('vue-links', {
       'navigator.ts': "import App from './App.vue'\nexport const navigator = App",

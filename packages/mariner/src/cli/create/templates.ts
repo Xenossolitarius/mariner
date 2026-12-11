@@ -2,8 +2,10 @@ import type { Framework, Language } from './answers'
 
 /*
  * The files of a new app, per framework and language: TypeScript strings bundled into the CLI (nothing is
- * read from disk). They follow the playground apps (app1: Vue, app3: React, js-test: plain JavaScript)
- * and the repository's style (oxfmt: single quotes, no semicolons), trimmed to what an app needs.
+ * read from disk). They follow the playground apps (app1: Vue, app3: React, js-test: plain JavaScript; Preact's as
+ * React's, with its preset and hooks; Svelte's as Vue's, with runes; Solid's as React's, with signals and its props
+ * read where they are shown; Lit's a LitElement class with reactive properties) and the repository's style (oxfmt: single
+ * quotes, no semicolons), trimmed to what an app needs.
  */
 
 export type AppPlan = {
@@ -25,16 +27,35 @@ export type AppPlan = {
 
 export type TemplateFile = { path: string; content: string }
 
-/** The packages an app of this kind declares; `extra` (shared packages and their peers) are dependencies too */
+/**
+ * The packages an app of this kind declares; `extra` (shared packages and their peers) are dependencies too. A
+ * Preact app rendered on the server has its server renderer (`preact-render-to-string`: Vue's and React's come with
+ * them); its preset runs Babel, a peer of it
+ */
 export const appPackages = (
-  plan: Pick<AppPlan, 'framework' | 'language' | 'golar'>,
+  plan: Pick<AppPlan, 'framework' | 'language' | 'golar'> & { ssr?: boolean },
   extra: string[] = [],
 ): { dependencies: string[]; devDependencies: string[] } => {
   const ts = plan.language === 'ts'
-  const runtime = { vue: ['vue'], react: ['react', 'react-dom'], vanilla: [] }[plan.framework]
+  const runtime = {
+    vue: ['vue'],
+    react: ['react', 'react-dom'],
+    preact: ['preact', ...(plan.ssr ? ['preact-render-to-string'] : [])],
+    svelte: ['svelte'],
+    // Solid 2: its compiled JSX imports @solidjs/web (and its JSX types are there)
+    solid: ['solid-js', '@solidjs/web'],
+    // Lit's hydration support (the adapter imports it), and its server renderer for an app rendered on the server
+    lit: ['lit', '@lit-labs/ssr-client', ...(plan.ssr ? ['@lit-labs/ssr'] : [])],
+    vanilla: [],
+  }[plan.framework]
   const tooling = {
     vue: ['@vitejs/plugin-vue', ...(ts ? (plan.golar ? ['golar', '@golar/vue'] : ['vue-tsc']) : [])],
     react: ['@vitejs/plugin-react', ...(ts ? ['@types/react', '@types/react-dom'] : [])],
+    preact: ['@preact/preset-vite', '@babel/core'],
+    svelte: ['@sveltejs/vite-plugin-svelte'],
+    solid: ['@solidjs/vite-plugin'],
+    // No plugin: Lit is plain JavaScript
+    lit: [],
     vanilla: [],
   }[plan.framework]
   const devDependencies = ['mariner-fe', 'vite', ...tooling, ...(ts ? ['typescript'] : [])]
@@ -73,11 +94,18 @@ const packageJson = (plan: AppPlan, extra: string[]) => {
 const list = (values: string[]) => `[${values.map((value) => `'${value}'`).join(', ')}]`
 
 const marinerConfig = (plan: AppPlan) => {
-  const plugin = { vue: ['vue', '@vitejs/plugin-vue'], react: ['react', '@vitejs/plugin-react'], vanilla: null }[
-    plan.framework
-  ]
+  const plugin = {
+    vue: ['vue', '@vitejs/plugin-vue'],
+    react: ['react', '@vitejs/plugin-react'],
+    preact: ['preact', '@preact/preset-vite'],
+    svelte: ['svelte', '@sveltejs/vite-plugin-svelte'],
+    solid: ['solid', '@solidjs/vite-plugin'],
+    lit: null,
+    vanilla: null,
+  }[plan.framework]
   return [
-    ...(plugin ? [`import ${plugin[0]} from '${plugin[1]}'`] : []),
+    // vite-plugin-svelte has no default export
+    ...(plugin ? [`import ${plan.framework === 'svelte' ? `{ ${plugin[0]} }` : plugin[0]} from '${plugin[1]}'`] : []),
     `import { defineMarinerConfig } from 'mariner-fe'`,
     '',
     "// defineMarinerConfig() keeps the navigator's exports in a build: a plain object would build an empty module",
@@ -90,7 +118,8 @@ const marinerConfig = (plan: AppPlan) => {
           '  ssr: true,',
         ]
       : []),
-    ...(plugin ? [`  plugins: [${plugin[0]}()],`] : []),
+    // Solid's plugin compiles hydratable components (and the server's) only with `ssr: true`
+    ...(plugin ? [`  plugins: [${plugin[0]}(${plan.framework === 'solid' && plan.ssr ? '{ ssr: true }' : ''})],`] : []),
     ...(plan.shared.length > 0 ? [`  shared: ${list(plan.shared)},`] : []),
     '})',
     '',
@@ -162,21 +191,161 @@ const vueComponent = (plan: AppPlan) => {
   ].join('\n')
 }
 
-const reactNavigator = (plan: AppPlan) =>
+const svelteNavigator = (plan: AppPlan) =>
   [
-    "import { createReactNavigator } from 'mariner-fe/navigator/react'",
+    "import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'",
+    "import App from './src/App.svelte'",
+    '',
+    ...mountHint(plan),
+    ...(plan.language === 'ts'
+      ? ["// The props are App.svelte's (its $props()): { title?: string }, in other apps' types too (sail generate)"]
+      : []),
+    'export const navigator = createSvelteNavigator(App)',
+    '',
+  ].join('\n')
+
+const svelteComponent = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  return [
+    `<script${ts ? ' lang="ts"' : ''}>`,
+    ...(plan.cargo ? ["  import { useCargo } from 'mariner-fe/navigator'", ''] : []),
+    // The navigator's props: update() gives new ones, and the count stays
+    `  let { title = '${plan.name}' }${ts ? ': { title?: string }' : ''} = $props()`,
+    '',
+    ...(plan.cargo ? [...cargoUse(plan).map((line) => `  ${line}`), ''] : []),
+    '  let count = $state(0)',
+    '</script>',
+    '',
+    `<section class="${plan.name}">`,
+    '  <h1>{title}</h1>',
+    ...(plan.cargo ? ['  {#if cargo}', '    <p>{cargo.greeting} at {cargo.time}</p>', '  {/if}'] : []),
+    '  <button type="button" onclick={() => count++}>count is {count}</button>',
+    '</section>',
+    '',
+  ].join('\n')
+}
+
+const solidNavigator = (plan: AppPlan) =>
+  [
+    "import { createSolidNavigator } from 'mariner-fe/navigator/solid'",
     "import { App } from './src/App'",
     '',
     ...mountHint(plan),
     ...(plan.language === 'ts' ? ["// The props are App's: { title?: string }"] : []),
-    'export const navigator = createReactNavigator(App)',
+    'export const navigator = createSolidNavigator(App)',
     '',
   ].join('\n')
 
-const reactComponent = (plan: AppPlan) =>
+/** Solid's component: its props read where they are shown (`props.title`), so update() reaches them */
+const solidComponent = (plan: AppPlan) =>
   [
     ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
-    "import { useState } from 'react'",
+    "import { createSignal } from 'solid-js'",
+    '',
+    ...(plan.cargo && !plan.ssr ? [...cargoUse(plan), ''] : []),
+    `export function App(props${plan.language === 'ts' ? ': { title?: string }' : ''}) {`,
+    // Server rendering: read while it renders, as its server module runs the module's own code once, not per page view
+    ...(plan.cargo && plan.ssr ? [...cargoUse(plan).map((line) => `  ${line}`), ''] : []),
+    '  const [count, setCount] = createSignal(0)',
+    '',
+    '  return (',
+    `    <section class="${plan.name}">`,
+    `      <h1>{props.title ?? '${plan.name}'}</h1>`,
+    ...(plan.cargo
+      ? ['      {cargo && (', '        <p>', '          {cargo.greeting} at {cargo.time}', '        </p>', '      )}']
+      : []),
+    '      <button type="button" onClick={() => setCount(count() + 1)}>',
+    '        count is {count()}',
+    '      </button>',
+    '    </section>',
+    '  )',
+    '}',
+    '',
+  ].join('\n')
+
+const litNavigator = (plan: AppPlan) =>
+  [
+    "// Lit's adapter before the app's elements: it installs Lit's hydration support, which must come before Lit",
+    "import { createLitNavigator } from 'mariner-fe/navigator/lit'",
+    "import { App } from './src/App'",
+    '',
+    ...mountHint(plan),
+    ...(plan.language === 'ts' ? ["// The props are App's public properties: { title?: string }"] : []),
+    'export const navigator = createLitNavigator(App)',
+    '',
+  ].join('\n')
+
+/**
+ * Lit's component: a LitElement class with reactive properties (`static properties`; in TypeScript `declare`d fields,
+ * as a class field would hide Lit's accessors), its styles in its shadow DOM. Not defined here: the adapter defines it
+ * under a tag of its own (`mariner-{app}`)
+ */
+const litComponent = (plan: AppPlan) => {
+  const ts = plan.language === 'ts'
+  const cargo = plan.cargo
+    ? [
+        '    // The data cargo returns (null when it fails): read as it renders, on the server too',
+        `    const cargo = useCargo${ts ? CARGO_TYPE : ''}()`,
+      ]
+    : []
+  return [
+    `import { css, html, LitElement${plan.cargo ? ', nothing' : ''} } from 'lit'`,
+    ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
+    '',
+    "// Defined by createLitNavigator under a tag of Mariner's (mariner-…): no customElements.define here",
+    'export class App extends LitElement {',
+    '  static properties = { title: {}, count: { state: true } }',
+    "  // In its shadow DOM: the page's CSS and the app's CSS files do not reach it",
+    '  static styles = css`',
+    '    button {',
+    '      font: inherit;',
+    '    }',
+    '  `',
+    ...(ts ? ['  declare title: string', '  declare private count: number'] : []),
+    '',
+    '  constructor() {',
+    '    super()',
+    `    this.title = '${plan.name}'`,
+    '    this.count = 0',
+    '  }',
+    '',
+    '  render() {',
+    ...cargo,
+    '    return html`<section class="' + plan.name + '">',
+    '      <h1>${this.title}</h1>',
+    ...(plan.cargo ? ['      ${cargo ? html`<p>${cargo.greeting} at ${cargo.time}</p>` : nothing}'] : []),
+    '      <button type="button" @click=${() => (this.count += 1)}>count is ${this.count}</button>',
+    '    </section>`',
+    '  }',
+    '}',
+    '',
+  ].join('\n')
+}
+
+/** React's and Preact's: their adapter and its module */
+const JSX_ADAPTERS = {
+  react: ['createReactNavigator', 'mariner-fe/navigator/react'],
+  preact: ['createPreactNavigator', 'mariner-fe/navigator/preact'],
+} as const
+
+const jsxNavigator = (plan: AppPlan, framework: keyof typeof JSX_ADAPTERS) => {
+  const [adapter, module] = JSX_ADAPTERS[framework]
+  return [
+    `import { ${adapter} } from '${module}'`,
+    "import { App } from './src/App'",
+    '',
+    ...mountHint(plan),
+    ...(plan.language === 'ts' ? ["// The props are App's: { title?: string }"] : []),
+    `export const navigator = ${adapter}(App)`,
+    '',
+  ].join('\n')
+}
+
+/** React's and Preact's component: the same JSX, Preact's hooks from `preact/hooks` and its `class` attribute */
+const jsxComponent = (plan: AppPlan, framework: keyof typeof JSX_ADAPTERS) =>
+  [
+    ...(plan.cargo ? ["import { useCargo } from 'mariner-fe/navigator'"] : []),
+    `import { useState } from '${framework === 'preact' ? 'preact/hooks' : 'react'}'`,
     '',
     ...(plan.cargo && !plan.ssr ? [...cargoUse(plan), ''] : []),
     `export function App({ title = '${plan.name}' }${plan.language === 'ts' ? ': { title?: string }' : ''}) {`,
@@ -185,7 +354,7 @@ const reactComponent = (plan: AppPlan) =>
     '  const [count, setCount] = useState(0)',
     '',
     '  return (',
-    `    <section className="${plan.name}">`,
+    `    <section ${framework === 'preact' ? 'class' : 'className'}="${plan.name}">`,
     '      <h1>{title}</h1>',
     ...(plan.cargo
       ? ['      {cargo && (', '        <p>', '          {cargo.greeting} at {cargo.time}', '        </p>', '      )}']
@@ -381,7 +550,10 @@ const tsconfig = (plan: AppPlan) =>
         resolveJsonModule: true,
         isolatedModules: true,
         noEmit: true,
-        jsx: plan.framework === 'react' ? 'react-jsx' : 'preserve',
+        jsx: plan.framework === 'react' || plan.framework === 'preact' ? 'react-jsx' : 'preserve',
+        ...(plan.framework === 'preact' && { jsxImportSource: 'preact' }),
+        // Solid's JSX: compiled by its plugin, typed by @solidjs/web
+        ...(plan.framework === 'solid' && { jsxImportSource: '@solidjs/web' }),
         strict: true,
         noUnusedLocals: true,
         noUnusedParameters: true,
@@ -417,9 +589,22 @@ export const appFiles = (plan: AppPlan, extra: string[] = []): TemplateFile[] =>
       files.push({ path: `navigator.${ext}`, content: vueNavigator(plan) })
       files.push({ path: 'src/App.vue', content: vueComponent(plan) })
       break
+    case 'svelte':
+      files.push({ path: `navigator.${ext}`, content: svelteNavigator(plan) })
+      files.push({ path: 'src/App.svelte', content: svelteComponent(plan) })
+      break
+    case 'solid':
+      files.push({ path: `navigator.${ext}`, content: solidNavigator(plan) })
+      files.push({ path: `src/App.${ts ? 'tsx' : 'jsx'}`, content: solidComponent(plan) })
+      break
+    case 'lit':
+      files.push({ path: `navigator.${ext}`, content: litNavigator(plan) })
+      files.push({ path: `src/App.${ext}`, content: litComponent(plan) })
+      break
     case 'react':
-      files.push({ path: `navigator.${ext}`, content: reactNavigator(plan) })
-      files.push({ path: `src/App.${ts ? 'tsx' : 'jsx'}`, content: reactComponent(plan) })
+    case 'preact':
+      files.push({ path: `navigator.${ext}`, content: jsxNavigator(plan, plan.framework) })
+      files.push({ path: `src/App.${ts ? 'tsx' : 'jsx'}`, content: jsxComponent(plan, plan.framework) })
       break
     case 'vanilla':
       if (plan.ssr) {
@@ -435,7 +620,11 @@ export const appFiles = (plan: AppPlan, extra: string[] = []): TemplateFile[] =>
   if (plan.cargo) files.push({ path: `cargo.${ext}`, content: cargoFile() })
   if (ts) {
     files.push({ path: 'tsconfig.json', content: tsconfig(plan) })
-    files.push({ path: 'src/vite-env.d.ts', content: '/// <reference types="vite/client" />\n' })
+    files.push({
+      path: 'src/vite-env.d.ts',
+      // Svelte's: its `*.svelte` module declaration, for TypeScript alone (type generation reads the props)
+      content: `/// <reference types="vite/client" />\n${plan.framework === 'svelte' ? '/// <reference types="svelte" />\n' : ''}`,
+    })
     if (plan.framework === 'vue' && plan.golar) files.push({ path: 'golar.config.ts', content: golarConfig() })
   }
   return files

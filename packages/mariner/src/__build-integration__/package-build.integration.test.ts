@@ -276,8 +276,9 @@ describe('package build — bundle sizes', () => {
     // with the ids of its facade and history modules (~45 KB; ~38 KB before Helm's ~7 KB: the plugin's hooks,
     // which every build needs to see an app import Helm, and the shared cores generalized), and server rendering's
     // hooks (~51 KB with them: the `ssr` check, the manifest's `ssr`, the cargo's server branches; the server build,
-    // the CSS file plugin, the render code and the shared fleet build are chunks loaded only when an app needs them)
-    expect(buildWorker).toBeLessThan(53 * 1024)
+    // the CSS file plugin, the render code and the shared fleet build are chunks loaded only when an app needs them),
+    // and the check for Solid's plugin (~0.4 KB: 53 KiB until then, ~54,240 bytes then; its wrapper is a chunk)
+    expect(buildWorker).toBeLessThan(54 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
     // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
     // module whose code names mariner-fe/lighthouse; so are Helm's reader (the app's routes and links:
@@ -294,6 +295,8 @@ describe('package build — bundle sizes', () => {
     expect(worker).not.toContain('const serverCargoModule')
     // The render cache's policy (`ssr: { cache }`): its checks loaded only for an app that says `ssr: { … }`
     expect(worker).not.toContain('ssr.cache.vary')
+    // The wrapper of Solid's plugin (its moduleParsed sees no external import): loaded only for an app with Solid's
+    expect(worker).not.toContain('const modulesOnly')
     expect([...new Set(relativeImports('server/build/worker.mjs').dynamic)].sort()).toEqual([
       expect.stringMatching(/code\.mjs$/),
       expect.stringMatching(/css-file\.mjs$/),
@@ -301,15 +304,18 @@ describe('package build — bundle sizes', () => {
       expect.stringMatching(/module-usage\.mjs$/),
       expect.stringMatching(/scan\.mjs$/),
       expect.stringMatching(/server-module\.mjs$/),
+      expect.stringMatching(/solid-lazy-chunks\.mjs$/),
       expect.stringMatching(/ssr-cache\.mjs$/),
       expect.stringMatching(/top-level\.mjs$/),
     ])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
-    // only for a navigator that reaches .vue files
+    // only for a navigator that reaches .vue files; the Svelte sidecars' (svelte/compiler) too, for .svelte files
     const types = fileContent('server/generate-types/worker.mjs')
     expect(types).not.toContain('golar')
+    expect(types).not.toContain('svelte/compiler')
     expect(relativeImports('server/generate-types/worker.mjs').dynamic).toEqual([
       expect.stringMatching(/vue-declarations\.mjs$/),
+      expect.stringMatching(/svelte-declarations\.mjs$/),
     ])
   })
 })
@@ -332,15 +338,66 @@ describe('package build — library exports', () => {
     expect(code).not.toContain('createReactNavigator')
   })
 
-  it('navigator/vue.mjs and navigator/react.mjs export their adapter, and so do their server entries', () => {
+  it('navigator/vue.mjs, navigator/react.mjs, navigator/preact.mjs, navigator/svelte.mjs, navigator/solid.mjs and navigator/lit.mjs export their adapter, and so do their server entries', () => {
     expect(fileContent('navigator/vue.mjs')).toContain('createVueNavigator')
     expect(fileContent('navigator/react.mjs')).toContain('createReactNavigator')
+    expect(fileContent('navigator/preact.mjs')).toContain('createPreactNavigator')
     expect(fileContent('navigator/vue-server.mjs')).toMatch(/export\s*\{[^}]*createVueNavigator/)
     expect(fileContent('navigator/react-server.mjs')).toMatch(/export\s*\{[^}]*createReactNavigator/)
+    expect(fileContent('navigator/preact-server.mjs')).toMatch(/export\s*\{[^}]*createPreactNavigator/)
+    // Svelte's: the adapter and `MarinerIsland`, nothing else (the server entry's helpers are a chunk's)
+    for (const entry of ['navigator/svelte.mjs', 'navigator/svelte-server.mjs']) {
+      expect(
+        fileContent(entry)
+          .match(/^export\s*\{([^}]*)\}/m)?.[1]
+          .trim(),
+        entry,
+      ).toBe('MarinerIsland, createSvelteNavigator')
+    }
+    // Solid's the same way (the browser entry re-exports the chunk its server entry extends)
+    for (const entry of ['navigator/solid.mjs', 'navigator/solid-server.mjs']) {
+      expect(
+        fileContent(entry)
+          .match(/^export\s*\{([^}]*)\}/m)?.[1]
+          .trim(),
+        entry,
+      ).toBe('MarinerIsland, createSolidNavigator')
+    }
+    // Lit's the same way
+    for (const entry of ['navigator/lit.mjs', 'navigator/lit-server.mjs']) {
+      expect(
+        fileContent(entry)
+          .match(/^export\s*\{([^}]*)\}/m)?.[1]
+          .trim(),
+        entry,
+      ).toBe('MarinerIsland, createLitNavigator')
+    }
     // An island inside an app: the same component in the browser's entry and the server's
-    for (const entry of ['vue', 'vue-server', 'react', 'react-server']) {
+    for (const entry of ['vue', 'vue-server', 'react', 'react-server', 'preact', 'preact-server']) {
       expect(fileContent(`navigator/${entry}.mjs`), entry).toMatch(/export\s*\{[^}]*\bMarinerIsland\b/)
     }
+  })
+
+  it("Svelte's components ship as Svelte source, which the app's Svelte compiles, each with its declarations", () => {
+    for (const file of ['navigator/svelte/MarinerRoot', 'navigator/svelte/MarinerIsland', 'helm/svelte/HelmLink']) {
+      const source = fileContent(`${file}.svelte`)
+      // Plain JavaScript: an app compiles them with no TypeScript preprocessor
+      expect(source, file).toMatch(/^<script>$/m)
+      expect(source, file).not.toContain('lang="ts"')
+      expect(fileContent(`${file}.svelte.d.ts`), file).toMatch(/^import type \{ Component\b[^}]*\} from 'svelte'$/m)
+      // Their imports: Svelte, and mariner-fe by its exports (never a dist path: the app resolves them)
+      for (const [, specifier] of source.matchAll(/^\s*import\s[^;]*?from\s*'([^']+)'/gm)) {
+        expect(['svelte', 'mariner-fe/navigator', 'mariner-fe/helm'], `${file}: ${specifier}`).toContain(specifier)
+      }
+    }
+    // The entries import them by the package's name (resolved through its exports by the app's bundler and Svelte)
+    expect(packageImports('navigator/svelte.mjs')).toEqual(
+      expect.arrayContaining([
+        'mariner-fe/navigator/svelte/MarinerRoot.svelte',
+        'mariner-fe/navigator/svelte/MarinerIsland.svelte',
+      ]),
+    )
+    expect(packageImports('helm/svelte.mjs')).toContain('mariner-fe/helm/svelte/HelmLink.svelte')
   })
 
   it('island/index.mjs defines <mariner-island> when imported', () => {
@@ -383,6 +440,30 @@ describe('package build — externals', () => {
     expect(graphImports('navigator/vue.mjs')).toEqual(['vue'])
     // (react from the adapter and from `_chunks/library/react-app.mjs`, the context it shares with Lighthouse)
     expect(graphImports('navigator/react.mjs')).toEqual(['react', 'react-dom/client'])
+    // (preact/hooks for `MarinerIsland`'s state; preact from the adapter and `_chunks/library/preact-app.mjs`)
+    expect(graphImports('navigator/preact.mjs')).toEqual(['preact', 'preact/hooks'])
+    // (its root and `MarinerIsland` are Svelte source the app compiles: `.svelte` files of the package)
+    expect(graphImports('navigator/svelte.mjs')).toEqual([
+      'mariner-fe/navigator/svelte/MarinerIsland.svelte',
+      'mariner-fe/navigator/svelte/MarinerRoot.svelte',
+      'svelte',
+    ])
+    // (`@solidjs/web`: Solid 2's DOM renderer, `render` and `hydrate`)
+    expect(graphImports('navigator/solid.mjs')).toEqual(['@solidjs/web', 'solid-js'])
+    // (`@lit-labs/ssr-client`: Lit's `hydrate`, and its hydration support for LitElement)
+    expect(graphImports('navigator/lit.mjs')).toEqual([
+      '@lit-labs/ssr-client',
+      '@lit-labs/ssr-client/lit-element-hydrate-support.js',
+      'lit',
+      'lit/directive.js',
+      'lit/static-html.js',
+    ])
+    // The hydration support patches LitElement as Lit evaluates it: the adapter's first import, kept although it
+    // imports nothing (`build.config.ts`: obuild takes externals as free of side effects)
+    expect(packageImports('_chunks/library/lit.mjs')[0]).toBe('@lit-labs/ssr-client/lit-element-hydrate-support.js')
+    expect(fileContent('_chunks/library/lit.mjs')).toMatch(
+      /^import "@lit-labs\/ssr-client\/lit-element-hydrate-support\.js";$/m,
+    )
     // Not bundled: the adapters are a few kilobytes with the chunks they load (their error handling, measures and
     // hydrate included; ~6.7 KB and ~6.9 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
     // the tree it renders, which its server entry renders too. Raised from 5.5 and 6.5 KiB (5,616 and 5,702 bytes)
@@ -392,23 +473,76 @@ describe('package build — externals', () => {
     const graphSize = (entry: string) => staticGraph(entry).reduce((sum, file) => sum + fileSize(file), 0)
     expect(graphSize('navigator/vue.mjs')).toBeLessThan(6.75 * 1024)
     expect(graphSize('navigator/react.mjs')).toBeLessThan(7 * 1024)
+    // Preact's (~7.6 KB): React's parts, and the hydration mismatches Preact tells through its `options` hook
+    expect(graphSize('navigator/preact.mjs')).toBeLessThan(7.75 * 1024)
+    // Svelte's (~6.1 KB with its chunks, and ~2.9 KB of Svelte source the app compiles: the root (an error boundary)
+    // and `MarinerIsland`)
+    expect(graphSize('navigator/svelte.mjs')).toBeLessThan(6.25 * 1024)
+    expect(
+      fileSize('navigator/svelte/MarinerRoot.svelte') + fileSize('navigator/svelte/MarinerIsland.svelte'),
+    ).toBeLessThan(3.25 * 1024)
+    // Solid's (~8.7 KB with its chunks): its hydration's checks (the server's nodes claimed once it ended, Solid's
+    // hydration state made ready for a late island, a mismatch rendered again) and `MarinerIsland`
+    expect(graphSize('navigator/solid.mjs')).toBeLessThan(9 * 1024)
+    // Lit's (~11.4 KB with its chunks): the root element it defines per component and tag, its hydration's checks
+    // (the server's parts adopted, a structural mismatch rendered again, the server's HTML put back) and
+    // `MarinerIsland`, a directive
+    expect(graphSize('navigator/lit.mjs')).toBeLessThan(12 * 1024)
   })
 
   it('the server entries add only their framework’s server renderer, external, to the adapter they extend', () => {
     const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('navigator/vue-server.mjs')).toEqual(['vue', 'vue/server-renderer'])
     expect(graphImports('navigator/react-server.mjs')).toEqual(['react', 'react-dom/client', 'react-dom/server'])
+    expect(graphImports('navigator/preact-server.mjs')).toEqual(['preact', 'preact-render-to-string', 'preact/hooks'])
+    expect(graphImports('navigator/svelte-server.mjs')).toEqual([
+      'mariner-fe/navigator/svelte/MarinerIsland.svelte',
+      'mariner-fe/navigator/svelte/MarinerRoot.svelte',
+      'svelte',
+      'svelte/server',
+    ])
+    // Solid's renderer is `@solidjs/web` itself: a server build resolves it to Solid's server build
+    expect(graphImports('navigator/solid-server.mjs')).toEqual(['@solidjs/web', 'solid-js'])
+    expect(fileContent('navigator/solid-server.mjs')).toMatch(/import \{ renderToStream \} from "@solidjs\/web"/)
+    // Lit's: `@lit-labs/ssr` (a server build maps Lit's packages to their `node/` builds)
+    expect(packageImports('navigator/lit-server.mjs')).toEqual(['@lit-labs/ssr', '@lit-labs/ssr/lib/render-result.js'])
+    expect(graphImports('navigator/lit-server.mjs')).toEqual(
+      [...graphImports('navigator/lit.mjs'), '@lit-labs/ssr', '@lit-labs/ssr/lib/render-result.js'].sort(),
+    )
     expect(packageImports('navigator/vue-server.mjs')).toContain('vue/server-renderer')
     expect(packageImports('navigator/react-server.mjs')).toContain('react-dom/server')
+    expect(packageImports('navigator/preact-server.mjs')).toEqual(['preact-render-to-string'])
+    expect(packageImports('navigator/svelte-server.mjs')).toEqual([
+      'svelte/server',
+      'mariner-fe/navigator/svelte/MarinerRoot.svelte',
+    ])
     // The browser's adapter (mount and hydrate) and `MarinerIsland`, not a copy of them
     expect(staticGraph('navigator/vue-server.mjs')).toContain('navigator/vue.mjs')
     expect(staticGraph('navigator/react-server.mjs')).toEqual(
       expect.arrayContaining(staticGraph('navigator/react.mjs').filter((file) => file !== 'navigator/react.mjs')),
     )
-    // Vue's holds the router and the pinia per page view (`pageViewRouter`, `pageViewPinia`: ~3.6 KB)
+    expect(staticGraph('navigator/preact-server.mjs')).toEqual(
+      expect.arrayContaining(staticGraph('navigator/preact.mjs').filter((file) => file !== 'navigator/preact.mjs')),
+    )
+    expect(staticGraph('navigator/svelte-server.mjs')).toContain('navigator/svelte.mjs')
+    expect(staticGraph('navigator/solid-server.mjs')).toEqual(
+      expect.arrayContaining(staticGraph('navigator/solid.mjs').filter((file) => file !== 'navigator/solid.mjs')),
+    )
+    expect(staticGraph('navigator/lit-server.mjs')).toEqual(
+      expect.arrayContaining(staticGraph('navigator/lit.mjs').filter((file) => file !== 'navigator/lit.mjs')),
+    )
+    // Vue's holds the router and the pinia per page view (`pageViewRouter`, `pageViewPinia`: ~3.6 KB); React's its
+    // HTML in parts on a page written in order (the shell, then each flush: ~1.4 KB, 2 KiB until then); Preact's
+    // its render alone (~1.2 KB), and Svelte's (~1.5 KB: its render, given up on the call's abort)
     for (const [entry, limit] of [
       ['navigator/vue-server.mjs', 6 * 1024],
-      ['navigator/react-server.mjs', 2 * 1024],
+      ['navigator/react-server.mjs', 3 * 1024],
+      ['navigator/preact-server.mjs', 1.5 * 1024],
+      ['navigator/svelte-server.mjs', 1.75 * 1024],
+      // Solid's (~1.3 KB: its render, `renderToStream` awaited with the island's id and the call's signal)
+      ['navigator/solid-server.mjs', 1.5 * 1024],
+      // Lit's (~1.3 KB: its render, `@lit-labs/ssr`'s result collected, given up on the call's abort)
+      ['navigator/lit-server.mjs', 1.5 * 1024],
     ] as const) {
       expect(fileSize(entry), entry).toBeLessThan(limit)
       expect(fileContent(entry), entry).not.toContain('createRoot(')
@@ -416,18 +550,37 @@ describe('package build — externals', () => {
   })
 
   it('no browser module reaches a server renderer: the adapters, the navigator entry, the island, Lighthouse, Helm', () => {
-    const renderers = ['vue/server-renderer', 'react-dom/server']
+    const renderers = [
+      'vue/server-renderer',
+      'react-dom/server',
+      'preact-render-to-string',
+      'svelte/server',
+      '@lit-labs/ssr',
+      '@lit-labs/ssr/lib/render-result.js',
+    ]
     for (const entry of [
       'navigator/index.mjs',
       'navigator/vue.mjs',
       'navigator/react.mjs',
+      'navigator/preact.mjs',
+      'navigator/svelte.mjs',
+      'navigator/solid.mjs',
+      'navigator/lit.mjs',
       'island/index.mjs',
       'lighthouse/index.mjs',
       'lighthouse/vue.mjs',
       'lighthouse/react.mjs',
+      'lighthouse/preact.mjs',
+      'lighthouse/svelte.mjs',
+      'lighthouse/solid.mjs',
+      'lighthouse/lit.mjs',
       'helm/index.mjs',
       'helm/vue.mjs',
       'helm/react.mjs',
+      'helm/preact.mjs',
+      'helm/svelte.mjs',
+      'helm/solid.mjs',
+      'helm/lit.mjs',
       'helm/vue-router.mjs',
       'helm/react-router.mjs',
     ]) {
@@ -435,12 +588,26 @@ describe('package build — externals', () => {
       for (const renderer of renderers) expect(graph.flatMap(packageImports), entry).not.toContain(renderer)
       expect(graph, entry).not.toContain('navigator/vue-server.mjs')
       expect(graph, entry).not.toContain('navigator/react-server.mjs')
+      expect(graph, entry).not.toContain('navigator/preact-server.mjs')
+      expect(graph, entry).not.toContain('navigator/svelte-server.mjs')
+      expect(graph, entry).not.toContain('navigator/solid-server.mjs')
+      expect(graph, entry).not.toContain('navigator/lit-server.mjs')
       expect(graph, entry).not.toContain('helm/react-router-server.mjs')
       for (const file of graph) {
-        expect(fileContent(file), `${entry}: ${file}`).not.toMatch(/renderToString|renderToReadableStream/)
+        expect(fileContent(file), `${entry}: ${file}`).not.toMatch(
+          /renderToString|renderToReadableStream|renderToStream/,
+        )
       }
     }
     expect(fileContent('island/mariner-island.js')).not.toMatch(/renderToString|renderToReadableStream|server-renderer/)
+    // Svelte's source components: never its server renderer
+    for (const file of [
+      'navigator/svelte/MarinerRoot.svelte',
+      'navigator/svelte/MarinerIsland.svelte',
+      'helm/svelte/HelmLink.svelte',
+    ]) {
+      expect(fileContent(file), file).not.toContain('svelte/server')
+    }
   })
 
   it('the island runtime is self-contained: no import of any file or package, so it is served as one file', () => {
@@ -539,12 +706,47 @@ describe('package build — externals', () => {
     const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('lighthouse/vue.mjs')).toEqual(['mariner-fe/lighthouse', 'vue'])
     expect(graphImports('lighthouse/react.mjs')).toEqual(['mariner-fe/lighthouse', 'react'])
+    expect(graphImports('lighthouse/preact.mjs')).toEqual(['mariner-fe/lighthouse', 'preact', 'preact/hooks'])
+    // (svelte/reactivity's `createSubscriber`: a subscription while something reads the value)
+    expect(graphImports('lighthouse/svelte.mjs')).toEqual(['mariner-fe/lighthouse', 'svelte', 'svelte/reactivity'])
+    expect(graphImports('lighthouse/solid.mjs')).toEqual(['mariner-fe/lighthouse', 'solid-js'])
+    // (Lit's controllers need nothing of Lit's at run time: the host is the element)
+    expect(graphImports('lighthouse/lit.mjs')).toEqual(['mariner-fe/lighthouse'])
     expect(relativeImports('lighthouse/vue.mjs')).toEqual({ static: [], dynamic: [] })
     // The context createReactNavigator provides the app with: one chunk, both entries import it
     expect(relativeImports('lighthouse/react.mjs')).toEqual({ static: ['_chunks/library/react-app.mjs'], dynamic: [] })
     expect(staticGraph('navigator/react.mjs')).toContain('_chunks/library/react-app.mjs')
     expect(fileContent('_chunks/library/react-app.mjs')).toMatch(/createContext\(null\)/)
-    for (const entry of ['lighthouse/vue.mjs', 'lighthouse/react.mjs']) {
+    // Preact's: the mount (its app, whether it hydrates) createPreactNavigator provides, in one chunk the same way
+    expect(relativeImports('lighthouse/preact.mjs')).toEqual({
+      static: ['_chunks/library/preact-app.mjs'],
+      dynamic: [],
+    })
+    expect(staticGraph('navigator/preact.mjs')).toContain('_chunks/library/preact-app.mjs')
+    expect(packageImports('_chunks/library/preact-app.mjs')).toEqual(['preact'])
+    // Svelte's: the mount createSvelteNavigator puts in every mount's context, one chunk the same way
+    expect(relativeImports('lighthouse/svelte.mjs')).toEqual({
+      static: ['_chunks/library/svelte-app.mjs'],
+      dynamic: [],
+    })
+    expect(staticGraph('navigator/svelte.mjs')).toContain('_chunks/library/svelte-app.mjs')
+    expect(packageImports('_chunks/library/svelte-app.mjs')).toEqual(['svelte'])
+    // Solid's: the mount createSolidNavigator provides (its context), one chunk the same way
+    expect(relativeImports('lighthouse/solid.mjs')).toEqual({ static: ['_chunks/library/solid-app.mjs'], dynamic: [] })
+    expect(staticGraph('navigator/solid.mjs')).toContain('_chunks/library/solid-app.mjs')
+    expect(packageImports('_chunks/library/solid-app.mjs')).toEqual(['solid-js'])
+    // Lit's: the mount createLitNavigator gives its root element (its app, whether it hydrates), one chunk the same way
+    expect(relativeImports('lighthouse/lit.mjs')).toEqual({ static: ['_chunks/library/lit-app.mjs'], dynamic: [] })
+    expect(staticGraph('navigator/lit.mjs')).toContain('_chunks/library/lit-app.mjs')
+    expect(packageImports('_chunks/library/lit-app.mjs')).toEqual([])
+    for (const entry of [
+      'lighthouse/vue.mjs',
+      'lighthouse/react.mjs',
+      'lighthouse/preact.mjs',
+      'lighthouse/svelte.mjs',
+      'lighthouse/solid.mjs',
+      'lighthouse/lit.mjs',
+    ]) {
       expect(fileSize(entry), entry).toBeLessThan(3 * 1024)
       // The core is never bundled into a binding
       expect(fileContent(entry), entry).not.toContain('checkDirty')
@@ -552,7 +754,15 @@ describe('package build — externals', () => {
   })
 
   it('the adapters and the navigator entry never load Lighthouse: an app that does not use it does not get it', () => {
-    for (const entry of ['navigator/index.mjs', 'navigator/vue.mjs', 'navigator/react.mjs']) {
+    for (const entry of [
+      'navigator/index.mjs',
+      'navigator/vue.mjs',
+      'navigator/react.mjs',
+      'navigator/preact.mjs',
+      'navigator/svelte.mjs',
+      'navigator/solid.mjs',
+      'navigator/lit.mjs',
+    ]) {
       const graph = fullGraph(entry)
       expect(graph.flatMap(packageImports), entry).not.toContain('mariner-fe/lighthouse')
       expect(graph, entry).not.toContain('lighthouse/index.mjs')
@@ -626,12 +836,39 @@ describe('package build — externals', () => {
     const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('helm/vue.mjs')).toEqual(['mariner-fe/helm', 'vue'])
     expect(graphImports('helm/react.mjs')).toEqual(['mariner-fe/helm', 'react'])
+    expect(graphImports('helm/preact.mjs')).toEqual(['mariner-fe/helm', 'preact', 'preact/hooks'])
+    // (`HelmLink` is Svelte source the app compiles)
+    expect(graphImports('helm/svelte.mjs')).toEqual([
+      'mariner-fe/helm',
+      'mariner-fe/helm/svelte/HelmLink.svelte',
+      'svelte',
+      'svelte/reactivity',
+    ])
     expect(relativeImports('helm/vue.mjs')).toEqual({ static: [], dynamic: [] })
     // The context createReactNavigator provides the app with (the chunk Lighthouse's binding shares)
     expect(relativeImports('helm/react.mjs')).toEqual({ static: ['_chunks/library/react-app.mjs'], dynamic: [] })
+    expect(relativeImports('helm/preact.mjs')).toEqual({ static: ['_chunks/library/preact-app.mjs'], dynamic: [] })
+    expect(relativeImports('helm/svelte.mjs')).toEqual({ static: ['_chunks/library/svelte-app.mjs'], dynamic: [] })
+    // (`@solidjs/web`'s `dynamic`: `HelmLink`'s anchor, plain TypeScript)
+    expect(graphImports('helm/solid.mjs')).toEqual(['@solidjs/web', 'mariner-fe/helm', 'solid-js'])
+    expect(relativeImports('helm/solid.mjs')).toEqual({ static: ['_chunks/library/solid-app.mjs'], dynamic: [] })
+    // (Lit's controllers and `helmLink`'s directive-free attributes: nothing of Lit's at run time)
+    expect(graphImports('helm/lit.mjs')).toEqual(['mariner-fe/helm'])
+    expect(relativeImports('helm/lit.mjs')).toEqual({ static: ['_chunks/library/lit-app.mjs'], dynamic: [] })
     expect(fileContent('helm/vue.mjs')).toContain('Symbol.for("mariner.app")')
-    for (const entry of ['helm/vue.mjs', 'helm/react.mjs']) {
-      expect(fileSize(entry), entry).toBeLessThan(3 * 1024)
+    // Preact's ~3.3 KB: the subscription React's useSyncExternalStore does for the React binding (preact/hooks has none)
+    for (const [entry, limit] of [
+      ['helm/vue.mjs', 3 * 1024],
+      ['helm/react.mjs', 3 * 1024],
+      ['helm/preact.mjs', 3.5 * 1024],
+      ['helm/svelte.mjs', 2.5 * 1024],
+      // Solid's ~2.9 KB: `HelmLink` in plain TypeScript (Svelte's is source the app compiles)
+      ['helm/solid.mjs', 3.25 * 1024],
+      // Lit's ~3.6 KB: its controllers (`useHelm`, the leave guard) and `helmLink`, which navigates as its app (a click
+      // inside a shadow root is the page's to Helm's core)
+      ['helm/lit.mjs', 4 * 1024],
+    ] as const) {
+      expect(fileSize(entry), entry).toBeLessThan(limit)
       // The core is never bundled into a binding
       expect(fileContent(entry), entry).not.toContain('startViewTransition')
       expect(fileContent(entry), entry).not.toContain('mariner-fe/lighthouse')
@@ -738,12 +975,24 @@ describe('package build — externals', () => {
       'helm/index.mjs',
       'helm/vue.mjs',
       'helm/react.mjs',
+      'helm/preact.mjs',
+      'helm/svelte.mjs',
+      'helm/solid.mjs',
+      'helm/lit.mjs',
       'navigator/index.mjs',
       'navigator/vue.mjs',
       'navigator/react.mjs',
+      'navigator/preact.mjs',
+      'navigator/svelte.mjs',
+      'navigator/solid.mjs',
+      'navigator/lit.mjs',
       'lighthouse/index.mjs',
       'lighthouse/vue.mjs',
       'lighthouse/react.mjs',
+      'lighthouse/preact.mjs',
+      'lighthouse/svelte.mjs',
+      'lighthouse/solid.mjs',
+      'lighthouse/lit.mjs',
       'island/index.mjs',
     ]) {
       const graph = fullGraph(entry)
@@ -759,9 +1008,17 @@ describe('package build — externals', () => {
       'navigator/index.mjs',
       'navigator/vue.mjs',
       'navigator/react.mjs',
+      'navigator/preact.mjs',
+      'navigator/svelte.mjs',
+      'navigator/solid.mjs',
+      'navigator/lit.mjs',
       'lighthouse/index.mjs',
       'lighthouse/vue.mjs',
       'lighthouse/react.mjs',
+      'lighthouse/preact.mjs',
+      'lighthouse/svelte.mjs',
+      'lighthouse/solid.mjs',
+      'lighthouse/lit.mjs',
       'island/index.mjs',
     ]) {
       const graph = fullGraph(entry)
@@ -932,12 +1189,16 @@ describe('package build — externals', () => {
 
 describe('package build — CLI runs from dist', () => {
   it('has no "#" subpath imports left (mariner-fe defines no imports map to resolve them)', () => {
+    // The Nuxt module's template: code it writes into Nuxt's build dir, importing Nuxt's composables from its alias
+    const nuxtTemplate = `"import { useAsyncData, useHead, useRequestEvent } from '#imports'"`
+    expect(fileContent('nuxt/index.mjs')).toContain(nuxtTemplate)
     const offenders: string[] = []
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name)
+        const code = () => fs.readFileSync(full, 'utf-8').replace(nuxtTemplate, '')
         if (entry.isDirectory()) walk(full)
-        else if (entry.name.endsWith('.mjs') && /(?:from|import)\s*\(?\s*["']#/.test(fs.readFileSync(full, 'utf-8')))
+        else if (entry.name.endsWith('.mjs') && /(?:from|import)\s*\(?\s*["']#/.test(code()))
           offenders.push(path.relative(distDir, full))
       }
     }
@@ -1086,7 +1347,7 @@ describe('package build — sail create and sail doctor', () => {
       const missing = sail(['create', 'widget'], workspace)
       expect(missing.status).toBe(1)
       expect(missing.stderr).toContain('Pick a framework')
-      expect(missing.stderr).toContain('--framework vue|react|vanilla')
+      expect(missing.stderr).toContain('--framework vue|react|preact|svelte|solid|lit|vanilla')
       expect(fs.readdirSync(workspace)).toEqual([])
 
       const { status, stdout, stderr } = sail(
@@ -1379,8 +1640,9 @@ describe('package build — the serve handler and the Nitro module', () => {
       `    📄 mariner-fe/server at startup: ${formatKB(graph.reduce((sum, file) => sum + fileSize(file), 0))}`,
     )
     expect(graph.flatMap(packageImports).filter((name) => name.startsWith('node:'))).toEqual([])
-    // node-files, preview-fetch and the proxy's client on Node (node-fetch, over undici): dynamic imports
-    const lazy = relativeImports('server/index.mjs').dynamic
+    // node-files, preview-fetch and the proxy's client on Node (node-fetch, over undici): dynamic imports (of the entry,
+    // or of a chunk it loads: `createMarinerHandler` is a chunk `mariner-fe/express` shares)
+    const lazy = graph.flatMap((file) => relativeImports(file).dynamic)
     expect(lazy.some((file) => fileContent(file).includes('node:fs'))).toBe(true)
     expect(lazy.some((file) => packageImports(file).includes('undici'))).toBe(true)
     expect(graph.flatMap(packageImports)).not.toContain('undici')
@@ -1450,6 +1712,123 @@ describe('package build — the serve handler and the Nitro module', () => {
       expect(fileContent('server/index.d.mts'), name).toContain(name)
     }
     expect(fileContent('nitro/index.d.mts')).toContain('MarinerNitroOptions')
+  })
+
+  it('exports the Express middleware (experimental): Express never imported, the streamed pages loaded on demand', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(pkg.exports['./express']).toEqual({
+      types: './dist/express/index.d.mts',
+      import: './dist/express/index.mjs',
+    })
+    expect(pkg.peerDependenciesMeta.express).toEqual({ optional: true })
+    for (const name of [
+      'mariner',
+      'islandTag',
+      'cargoScript',
+      'MarinerExpressOptions',
+      'MarinerLocals',
+      'IslandTagOptions',
+    ]) {
+      expect(fileContent('express/index.d.mts'), name).toContain(name)
+    }
+    const graph = staticGraph('express/index.mjs')
+    for (const file of graph) expect(packageImports(file), file).not.toContain('express')
+    // The proxy's streamed pages and the node adapter are lazy: a buffered page needs neither
+    const lazy = ['_chunks/library/proxy.mjs', '_chunks/library/node-adapter.mjs']
+    for (const file of lazy) expect(fileContent(file)).toBeTruthy()
+    expect(graph.filter((file) => lazy.includes(file))).toEqual([])
+    expect(fullGraph('express/index.mjs')).toEqual(expect.arrayContaining(lazy))
+  })
+
+  it('exports the Next.js entries (experimental): the components server only, the Pages Router’s React only, the proxy’s without a renderer', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    for (const entry of ['pages', 'proxy']) {
+      expect(pkg.exports[`./next/${entry}`]).toEqual({
+        types: `./dist/next/${entry}.d.mts`,
+        import: `./dist/next/${entry}.mjs`,
+      })
+    }
+    // Next's edge runtime resolves `edge-light`: the same API over HTTP only
+    expect(pkg.exports['./next']).toEqual({
+      types: './dist/next/index.d.mts',
+      'edge-light': './dist/next/edge.mjs',
+      import: './dist/next/index.mjs',
+    })
+    expect(Object.keys(pkg.exports['./next'])).toEqual(['types', 'edge-light', 'import'])
+    expect(fullGraph('next/edge.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+    expect(
+      fullGraph('next/edge.mjs')
+        .flatMap(packageImports)
+        .filter((name) => name.startsWith('node:') || name === 'lru-cache'),
+    ).toEqual([])
+    expect(pkg.peerDependenciesMeta.next).toEqual({ optional: true })
+    for (const name of ['createMariner', 'MarinerNextOptions', 'MarinerIslandProps', 'MarinerPageData', 'IslandView']) {
+      expect(fileContent('next/index.d.mts'), name).toContain(name)
+    }
+    expect(fileContent('next/pages.d.mts')).toContain('MarinerIsland')
+    expect(fileContent('next/proxy.d.mts')).toContain('marinerProxy')
+    const packagesOf = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    // Next leaves the package to Node: its own modules by their files (no exports map in next). Over HTTP it loads no
+    // renderer and no `node:` module (an edge route can take it); the renderer in process (`dist`) is a dynamic import
+    expect(packagesOf('next/index.mjs')).toEqual(expect.arrayContaining(['next/headers.js', 'react', 'cookie-es']))
+    expect(packagesOf('next/index.mjs').filter((name) => name.startsWith('node:') || name === 'lru-cache')).toEqual([])
+    expect(staticGraph('next/index.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+    expect(fullGraph('next/index.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(true)
+    // In the browser's bundle of a Pages Router page: React and nothing else, no scanner, no renderer
+    expect(packagesOf('next/pages.mjs')).toEqual(['react'])
+    expect(
+      staticGraph('next/pages.mjs')
+        .map((file) => fileContent(file).length)
+        .reduce((a, b) => a + b),
+    ).toBeLessThan(5 * 1024)
+    // The proxy is built apart from the pages: no React, no renderer
+    expect(packagesOf('next/proxy.mjs')).toEqual([
+      '@noble/hashes/hmac.js',
+      '@noble/hashes/sha2.js',
+      'cookie-es',
+      'next/server.js',
+    ])
+    expect(fullGraph('next/proxy.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+  })
+
+  it('exports the Nuxt module (experimental): the module and the server never take Vue, the component only Vue', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
+    expect(pkg.exports['./nuxt']).toEqual({ types: './dist/nuxt/index.d.mts', import: './dist/nuxt/index.mjs' })
+    expect(pkg.peerDependenciesMeta.nuxt).toEqual({ optional: true })
+    for (const name of ['MarinerNuxtOptions', 'MarinerIslandComponent', 'MarinerIslandProps', 'NuxtServerOptions']) {
+      expect(fileContent('nuxt/index.d.mts'), name).toContain(name)
+    }
+    for (const name of ['createNuxtServer', 'marinerNitroPlugin', 'marinerServeHandler']) {
+      expect(fileContent('nuxt/server.d.mts'), name).toContain(name)
+    }
+    // An edge preset (Nitro's Cloudflare presets resolve `workerd`, Vercel's and Netlify's edge `edge-light`) gets the
+    // same plugin over HTTP only: no renderer, no `node:` module, and no `typeof window` (Nitro's Workers build replaces
+    // that text, in strings too)
+    expect(pkg.exports['./nuxt/server']).toEqual({
+      types: './dist/nuxt/server.d.mts',
+      workerd: './dist/nuxt/server-edge.mjs',
+      'edge-light': './dist/nuxt/server-edge.mjs',
+      import: './dist/nuxt/server.mjs',
+    })
+    const edge = fullGraph('nuxt/server-edge.mjs')
+    expect(edge.some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+    expect(edge.some((file) => fileContent(file).includes('typeof window'))).toBe(false)
+    expect(edge.flatMap(packageImports).filter((name) => name.startsWith('node:') || name === 'lru-cache')).toEqual([])
+    const packagesOf = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    // The module runs as Nuxt builds: it imports nothing of Nuxt, Nitro, h3 or Vue
+    expect(packagesOf('nuxt/index.mjs').filter((name) => !name.startsWith('node:'))).toEqual([])
+    // The server, in Nitro's build (left to Node): no Vue; over HTTP no renderer and no `node:` module, the renderer in
+    // process (`dist`) a dynamic import
+    expect(packagesOf('nuxt/server.mjs')).toEqual(expect.arrayContaining(['cookie-es']))
+    expect(packagesOf('nuxt/server.mjs').filter((name) => name.startsWith('node:') || name === 'lru-cache')).toEqual([])
+    expect(staticGraph('nuxt/server.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+    expect(fullGraph('nuxt/server.mjs').some((file) => fileContent(file).includes('createRenderService'))).toBe(true)
+    expect(packagesOf('nuxt/server.mjs').filter((name) => /^(vue|nuxt|h3|nitropack)\b/.test(name))).toEqual([])
+    // The component, in the app's bundle (browser and server): Vue and nothing else, a few KB
+    expect(packagesOf('nuxt/runtime/component.mjs')).toEqual(['vue'])
+    const component = staticGraph('nuxt/runtime/component.mjs')
+    expect(component.some((file) => fileContent(file).includes('createRenderService'))).toBe(false)
+    expect(component.map((file) => fileContent(file).length).reduce((a, b) => a + b)).toBeLessThan(6 * 1024)
   })
 
   it('runs a dist dir through the built handler', async () => {
@@ -1609,6 +1988,13 @@ describe('package build — package.json consistency', () => {
       if (key === './package.json') continue
       const entry = value as Record<string, string>
       for (const [condition, filePath] of Object.entries(entry)) {
+        // A pattern (`./navigator/svelte/*.svelte`, Svelte's components): its dir holds files it matches
+        if (filePath.includes('*')) {
+          const [dir, suffix] = [path.dirname(filePath), path.basename(filePath).replace('*', '')]
+          const matched = fs.readdirSync(path.join(pkgDir, dir)).filter((file) => file.endsWith(suffix))
+          expect(matched, `exports["${key}"].${condition} → ${filePath} should match files`).not.toEqual([])
+          continue
+        }
         const fullPath = path.join(pkgDir, filePath)
         expect(fs.existsSync(fullPath), `exports["${key}"].${condition} → ${filePath} should exist`).toBe(true)
       }
@@ -1624,13 +2010,31 @@ describe('package build — package.json consistency', () => {
         './navigator/vue/server',
         './navigator/react',
         './navigator/react/server',
+        './navigator/preact',
+        './navigator/preact/server',
+        './navigator/svelte',
+        './navigator/svelte/server',
+        './navigator/svelte/*.svelte',
+        './navigator/solid',
+        './navigator/solid/server',
+        './navigator/lit',
+        './navigator/lit/server',
         './island',
         './lighthouse',
         './lighthouse/vue',
         './lighthouse/react',
+        './lighthouse/preact',
+        './lighthouse/svelte',
+        './lighthouse/solid',
+        './lighthouse/lit',
         './helm',
         './helm/vue',
         './helm/react',
+        './helm/preact',
+        './helm/svelte',
+        './helm/svelte/*.svelte',
+        './helm/solid',
+        './helm/lit',
         './helm/vue-router',
         './helm/react-router',
         './helm/react-router/server',
@@ -1652,7 +2056,21 @@ describe('package build — package.json consistency', () => {
 
   it('the frameworks are optional peers: an app installs only its own', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
-    for (const name of ['vue', 'react', 'react-dom', 'vue-router', 'react-router']) {
+    for (const name of [
+      'vue',
+      'react',
+      'react-dom',
+      'preact',
+      'preact-render-to-string',
+      'svelte',
+      'solid-js',
+      '@solidjs/web',
+      'lit',
+      '@lit-labs/ssr-client',
+      '@lit-labs/ssr',
+      'vue-router',
+      'react-router',
+    ]) {
       expect(pkg.peerDependencies[name], name).toBeDefined()
       expect(pkg.peerDependenciesMeta[name], name).toEqual({ optional: true })
     }

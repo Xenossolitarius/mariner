@@ -229,6 +229,15 @@ describe('routeOptions', () => {
       false,
     )
     expect(routeOptions({ renderCache: false }, { rootDir: root, node: true }).renderCache).toBeUndefined()
+    // The proxy's page cache: the handler's default on a server, a smaller one in an isolate, or the option's
+    expect(routeOptions({ proxy: 'http://site' }, { rootDir: root, node: true }).proxy).toBe('http://site')
+    expect(routeOptions({ proxy: 'http://site' }, { rootDir: root, node: false }).proxy).toEqual({
+      origin: 'http://site',
+      cache: { maxSize: 8 * 1024 * 1024 },
+    })
+    expect(
+      routeOptions({ proxy: { origin: 'http://site', cache: false } }, { rootDir: root, node: false }).proxy,
+    ).toEqual({ origin: 'http://site', cache: false })
     expect(
       routeOptions(
         {
@@ -492,10 +501,12 @@ describe('mariner (the module)', () => {
     expect(options.virtual['#mariner/server-modules']()).toContain('"shop/server-Ssr00000.mjs": () => import(')
     const handler = options.virtual['#mariner/handler']()
     expect(handler).toContain('import { serverModules } from "#mariner/server-modules"')
-    expect(handler).toMatch(/files, cargo, serverModules, loadRender: \(\) => import\(".*nitro[\\/]render\.mjs"\) \}\)/)
-    expect(handler).not.toContain('loadProxy')
+    // The proxy's part too: the page endpoint is the proxy's buffered page over a posted one
+    expect(handler).toMatch(
+      /files, cargo, serverModules, loadRender: \(\) => import\(".*nitro[\\/]render\.mjs"\), loadProxy: \(\) => import\(".*nitro[\\/]proxy\.mjs"\) \}\)/,
+    )
     expect(options.virtual['#mariner/middleware']()).toContain(
-      'createMarinerMiddleware({"cors":true,"plainPaths":["/_mariner/render","/_mariner/health","/_mariner/ready"]})',
+      'createMarinerMiddleware({"cors":true,"plainPaths":["/_mariner/render","/_mariner/page","/_mariner/health","/_mariner/ready"]})',
     )
     // Without render or proxy: no server modules, no render part
     const plain = setup(mariner({ dist: 'dist/rendered' }))

@@ -4,7 +4,7 @@ import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
 import { cargoConfigProblem } from '../../config/cargo'
 import { serverRendered, ssrCachePolicy, ssrConfigProblem } from '../../config/ssr-cache'
-import { CARGO_INLINE_LINE, FILES, RESERVED_APP_NAMES } from '../../constants'
+import { CARGO_INLINE_LINE, FILES, NAVIGATOR_MODULE_PREFIX, RESERVED_APP_NAMES } from '../../constants'
 // The small defaults module, not dev.ts or https.ts: the doctor's chunk must not take the dev server along
 import { certificateValidity, reusableCertificate } from '../../server/dev/certificate'
 import { CERTIFICATE_PATH, getHmrPortBase } from '../../server/dev/defaults'
@@ -711,10 +711,46 @@ export const cargoCheck = (context: DoctorContext): DoctorCheck => {
   )
 }
 
+/** Preact's server renderer: `mariner-fe/navigator/preact/server` imports it */
+const PREACT_RENDERER = 'preact-render-to-string'
+
+/** The first Svelte with `$props.id()` and `render()`'s `idPrefix`: what `mariner-fe/navigator/svelte/server` needs */
+const SVELTE_SSR = '5.20.0'
+
+/** Solid 2: what `mariner-fe/navigator/solid` is for (`solid-js`, its renderer in `@solidjs/web`) */
+const SOLID_SSR = '2.0.0'
+const SOLID_RENDERER = '@solidjs/web'
+
+/** Lit's server renderer (`@lit-labs/ssr`, experimental): `mariner-fe/navigator/lit/server` imports it */
+const LIT_RENDERER = '@lit-labs/ssr'
+
+/** The names of an app's Vite plugins (its config's `plugins`, nested arrays flattened; promises left out) */
+const pluginNames = (plugins: unknown): string[] =>
+  Array.isArray(plugins)
+    ? plugins.flatMap(pluginNames)
+    : plugins && typeof plugins === 'object' && typeof (plugins as { name?: unknown }).name === 'string'
+      ? [(plugins as { name: string }).name]
+      : []
+
 /**
- * Server rendering (experimental): an app whose `ssr` is no boolean, an app with `ssr: true` whose source imports
- * another app (`navigator:*`, which its server build refuses) (✖); an app of the dist dir built before its config said
- * `ssr: true`, so without a server module (▲). Skipped when no app has `ssr: true`
+ * Whether an app's Solid plugin was made without `ssr: true`: `@solidjs/vite-plugin` then compiles components without
+ * hydration keys (`solid` is its main plugin, `solid:client-build-first` one only `ssr: true` adds)
+ */
+const solidWithoutSsr = (config: MarinerUserConfig | undefined) => {
+  const names = pluginNames(config?.plugins)
+  return names.includes('solid') && !names.includes('solid:client-build-first')
+}
+
+/**
+ * Server rendering (experimental): an app whose `ssr` is no boolean, an app with `ssr: true` whose source imports an app
+ * without `ssr: true` outside its shared fleet (its renders load that app's server module) or has `export *` from one
+ * (its server build refuses it), a Preact app with `ssr: true` without `preact-render-to-string` installed (its server
+ * entry's renderer, an optional peer: the server build cannot resolve it), a Svelte app with `ssr: true` on a Svelte
+ * older than 5.20 (no `idPrefix`: hydration would find other ids), a Solid app with `ssr: true` on a Solid before 2, or
+ * without `@solidjs/web`, a Lit app with `ssr: true` without `@lit-labs/ssr` (✖); a Solid app whose plugin is made
+ * without `ssr: true` (its components hydrate nothing), an app importing one this workspace does not have, an app of
+ * the dist dir built before its config said `ssr: true` (so without a server module) or with another cache policy (▲). The apps each one
+ * imports: what its renders load, what its server module bundles. Skipped when no app has `ssr: true`
  */
 export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
   const dir = relative(context, context.distRoot)
@@ -726,11 +762,71 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
     if (problem) configProblems.push(M.SSR_CONFIG_PROBLEM(app.folder, app.configFile, problem))
     else if (serverRendered(app.config?.ssr)) rendered.push(app)
   }
+  // A framework whose server renderer is a package of its own, which the app installs (an optional peer of mariner-fe)
+  const unrendered = rendered.filter(
+    (app) => findInstalledPackage('preact', app.root) && !findInstalledPackage(PREACT_RENDERER, app.root),
+  )
+  // Solid: Solid 2 (the adapter's), its renderer installed, its plugin compiling hydratable components
+  const solidApps = rendered.flatMap((app) => {
+    const solid = findInstalledPackage('solid-js', app.root)
+    return solid ? [{ app, version: solid.version }] : []
+  })
+  const oldSolid = solidApps.filter(({ version }) => !satisfies(version, `>=${SOLID_SSR}`, { includePrerelease: true }))
+  const unrenderedSolid = solidApps
+    .filter((one) => !oldSolid.includes(one))
+    .map(({ app }) => app)
+    .filter((app) => !findInstalledPackage(SOLID_RENDERER, app.root))
+  const solidPlugins = solidApps
+    .filter(({ app }) => solidWithoutSsr(app.config))
+    .map(({ app }) => M.SSR_SOLID_PLUGIN(app.name, app.folder))
+  // Lit: its server renderer, a package of its own (an optional peer of mariner-fe)
+  const unrenderedLit = rendered.filter(
+    (app) => findInstalledPackage('lit', app.root) && !findInstalledPackage(LIT_RENDERER, app.root),
+  )
+  const oldSvelte = rendered.flatMap((app) => {
+    const svelte = findInstalledPackage('svelte', app.root)
+    return svelte && !satisfies(svelte.version, `>=${SVELTE_SSR}`, { includePrerelease: true })
+      ? [{ app, version: svelte.version }]
+      : []
+  })
+  const rendererProblems = [
+    ...unrendered.map((app) => M.SSR_RENDERER_MISSING(app.name, app.folder, 'Preact', PREACT_RENDERER)),
+    ...oldSvelte.map(({ app, version }) => M.SSR_SVELTE_OLD(app.name, app.folder, version, SVELTE_SSR)),
+    ...oldSolid.map(({ app, version }) => M.SSR_SOLID_OLD(app.name, app.folder, version)),
+    ...unrenderedSolid.map((app) => M.SSR_RENDERER_MISSING(app.name, app.folder, 'Solid', SOLID_RENDERER)),
+    ...unrenderedLit.map((app) => M.SSR_RENDERER_MISSING(app.name, app.folder, 'Lit', LIT_RENDERER)),
+  ]
+  // Each app's imports of other apps: one of its shared fleet is bundled into its server module, another's server
+  // module loaded with it at render time (its ssr: true needed); `export *` from one the server build refuses
+  const byName = new Map(context.apps.map((app) => [app.name, app]))
+  const sharedFleetOf = (name: string) =>
+    Object.entries(context.fleets ?? {}).find(([, fleet]) => fleet.mode === 'shared' && fleet.apps.includes(name))?.[0]
+  const notSsr = new Set<string>()
+  let exportAll = false
+  const importNotes: string[] = []
+  const elsewhere: string[] = []
   for (const app of rendered) {
     if (!app.navigator) continue
+    const loaded = new Set<string>()
+    const bundled = new Set<string>()
+    const missing = new Set<string>()
+    const fleet = sharedFleetOf(app.name)
     for (const found of await navigatorImports(app.root, path.join(app.root, app.navigator))) {
-      importProblems.push(M.SSR_NAVIGATOR_IMPORT(app.name, `${app.folder}/${found.file}`, found.source))
+      const other = found.source.slice(NAVIGATOR_MODULE_PREFIX.length)
+      if (other === app.name) continue
+      const file = `${app.folder}/${found.file}`
+      if (found.exportAll) {
+        importProblems.push(M.SSR_IMPORT_EXPORT_ALL(app.name, file, other))
+        exportAll = true
+      } else if (fleet && sharedFleetOf(other) === fleet) bundled.add(other)
+      else if (!byName.has(other)) missing.add(other)
+      else if (!serverRendered(byName.get(other)!.config?.ssr)) {
+        importProblems.push(M.SSR_IMPORT_NOT_SSR(app.name, file, other))
+        notSsr.add(other)
+      } else loaded.add(other)
     }
+    if (loaded.size > 0 || bundled.size > 0) importNotes.push(M.SSR_IMPORTS(app.name, [...loaded], [...bundled]))
+    if (missing.size > 0) elsewhere.push(M.SSR_IMPORT_ELSEWHERE(app.name, [...missing]))
   }
 
   const manifests = rendered.length > 0 && fs.existsSync(context.distRoot) ? readAppManifests(context.distRoot) : []
@@ -752,19 +848,71 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
   ]
 
   // A failure still names the apps built before their ssr: true, and each fix says what it is for
-  if (configProblems.length > 0 || importProblems.length > 0) {
-    const details = [...configProblems, ...importProblems, ...outdated]
+  if (configProblems.length > 0 || rendererProblems.length > 0 || importProblems.length > 0) {
+    const details = [...configProblems, ...rendererProblems, ...importProblems, ...solidPlugins, ...outdated]
     const fixes = [
       ...(configProblems.length > 0 ? [M.SSR_CONFIG_FIX] : []),
-      ...(importProblems.length > 0 ? [M.SSR_IMPORT_FIX] : []),
+      ...(unrendered.length > 0
+        ? [
+            M.SSR_RENDERER_FIX(
+              PREACT_RENDERER,
+              unrendered.map((app) => app.folder),
+              addCommand(packageManager(context.cwd), PREACT_RENDERER),
+            ),
+          ]
+        : []),
+      ...(oldSvelte.length > 0
+        ? [
+            M.SSR_SVELTE_FIX(
+              oldSvelte.map(({ app }) => app.folder),
+              addCommand(packageManager(context.cwd), `svelte@^${SVELTE_SSR}`),
+            ),
+          ]
+        : []),
+      ...(oldSolid.length > 0
+        ? [
+            M.SSR_SOLID_FIX(
+              oldSolid.map(({ app }) => app.folder),
+              addCommand(packageManager(context.cwd), `solid-js@^${SOLID_SSR} ${SOLID_RENDERER}@^${SOLID_SSR}`),
+            ),
+          ]
+        : []),
+      ...(unrenderedSolid.length > 0
+        ? [
+            M.SSR_RENDERER_FIX(
+              SOLID_RENDERER,
+              unrenderedSolid.map((app) => app.folder),
+              addCommand(packageManager(context.cwd), SOLID_RENDERER),
+            ),
+          ]
+        : []),
+      ...(unrenderedLit.length > 0
+        ? [
+            M.SSR_RENDERER_FIX(
+              LIT_RENDERER,
+              unrenderedLit.map((app) => app.folder),
+              addCommand(packageManager(context.cwd), LIT_RENDERER),
+            ),
+          ]
+        : []),
+      ...(notSsr.size > 0 ? [M.SSR_IMPORT_FIX([...notSsr])] : []),
+      ...(exportAll ? [M.SSR_EXPORT_ALL_FIX] : []),
+      // After the others: it starts with code, which the capital letter would change
+      ...(solidPlugins.length > 0 ? [M.SSR_SOLID_PLUGIN_FIX] : []),
       ...(rebuild.length > 0 ? [M.SSR_UNBUILT_FIX(rebuild)] : []),
     ]
     const fix = fixes.join('; ')
     return check('ssr', 'build', 'fail', M.SSR_PROBLEMS, details, fix.charAt(0).toUpperCase() + fix.slice(1))
   }
   if (rendered.length === 0) return check('ssr', 'build', 'skip', M.SSR_NONE)
-  if (outdated.length > 0) {
-    return check('ssr', 'build', 'warn', outdated[0]!, outdated.slice(1), M.SSR_UNBUILT_FIX(rebuild))
+  const warnings = [...solidPlugins, ...outdated, ...elsewhere]
+  if (warnings.length > 0) {
+    const fixes = [
+      ...(solidPlugins.length > 0 ? [M.SSR_SOLID_PLUGIN_FIX] : []),
+      ...(rebuild.length > 0 ? [M.SSR_UNBUILT_FIX(rebuild)] : []),
+    ]
+    const fix = fixes.length > 0 ? fixes.join('; ') : undefined
+    return check('ssr', 'build', 'warn', warnings[0]!, [...warnings.slice(1), ...importNotes], fix)
   }
   const cached = rendered.flatMap((app) => {
     const policy = policies.get(app.name)
@@ -779,7 +927,7 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
       dir,
       built.length,
     ),
-    cached,
+    [...cached, ...importNotes],
   )
 }
 

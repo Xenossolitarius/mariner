@@ -10,6 +10,7 @@ import { loadMarinerConfigFile } from '../../setup'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import { normalizePublicUrl } from '../import-map/import-map'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
+import { mayHoldSolid } from '../plugins/solid-plugin'
 import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
 import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-navigators'
@@ -22,7 +23,12 @@ import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, servedBase } from '../utils/paths'
-import { navigatorOutput } from './navigator-output'
+import { navigatorOutput, type ServerModuleOutput } from './navigator-output'
+
+/** The apps whose cargo a server render of the fleet takes from the page view: the `ssr` apps and what they bundle */
+export const renderedApps = (serverModules: Record<string, ServerModuleOutput>) => [
+  ...new Set(Object.entries(serverModules).flatMap(([app, module]) => [app, ...(module.bundles ?? [])])),
+]
 
 export type FleetBuildHooks = {
   /** Vite's logger for the build: `sail build` reports its lines by app */
@@ -82,7 +88,7 @@ export const buildFleet = async (
   // Each `ssr` app's server module, a build of its own as an isolated app's, first (an app it fails fails the fleet
   // before its live files change); the cargo runs are the fleet build's too. The fleet's assets are in chunks/
   const runs = new Map<string, CargoResult>()
-  const serverModules: Record<string, string> = {}
+  const serverModules: Record<string, ServerModuleOutput> = {}
   for (const project of rendered) {
     // Loaded only for a fleet with an `ssr` app
     const { buildServerModule } = await import('./server-module')
@@ -90,6 +96,7 @@ export const buildFleet = async (
       options,
       project,
       cargo: cargo[project.mariner!],
+      fleetCargo: cargo,
       runs,
       fleet: group.projects,
       customLogger: hooks.customLogger,
@@ -101,6 +108,11 @@ export const buildFleet = async (
     rendered.length > 0
       ? (await import('../plugins/css-file')).cssFiles(Object.keys(serverModules), (app) => `${app}/`)
       : undefined
+  // Solid's plugin made with `ssr: true` would emit the apps' external dynamic imports as chunks: wrapped
+  const merged = mergeFleetPlugins(configs)
+  const fleetPlugins = mayHoldSolid(merged)
+    ? merged.map((await import('../plugins/solid-lazy-chunks')).withoutExternalLazyChunks)
+    : merged
 
   await build({
     appType: 'custom',
@@ -112,7 +124,7 @@ export const buildFleet = async (
     root: findCommonRoot(group.projects.map((p) => p.root)),
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
-      ...mergeFleetPlugins(configs),
+      ...fleetPlugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       helm,
       shared,
@@ -125,7 +137,9 @@ export const buildFleet = async (
       resolveCargo({
         ...appsInBuild,
         onRun: hooks.onCargo,
-        ...(css && { rendered: Object.keys(serverModules), runs }),
+        // The `ssr` apps and the fleet's apps their server modules bundle: their cargo is the page view's, which the
+        // page embeds
+        ...(css && { rendered: renderedApps(serverModules), runs }),
       }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),

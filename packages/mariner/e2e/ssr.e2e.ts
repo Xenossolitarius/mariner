@@ -475,6 +475,317 @@ test.describe('server rendering — a plain JavaScript app (no framework)', () =
   })
 })
 
+test.describe('server rendering — a Preact app', () => {
+  test("hydrates Preact's HTML: its nodes kept, no mismatch, ids per island, its cargo and beacon, interactive", async ({
+    page,
+    request,
+  }) => {
+    const preactRuns = async () =>
+      ((await (await request.get(`${PAGES}/runs`)).json()) as { 'preact-ssr': number })['preact-ssr']
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error' || message.type() === 'warning') consoleErrors.push(message.text())
+    })
+    const before = await preactRuns()
+    await page.goto(`${PAGES}/preact`)
+    await mounted(page)
+
+    // Hydrated, no error and no mismatch (a mismatch would be a mariner:error with info 'mismatch')
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'preact-1', hydrated: true },
+        { island: 'preact-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    expect(consoleErrors).toEqual([])
+    const kept = () =>
+      page.evaluate(() => {
+        const marked = (window as unknown as { serverNodes: Record<string, Element> }).serverNodes
+        return Object.entries(marked).map(
+          ([id, node]) => node.isConnected && document.getElementById(id)!.firstElementChild === node,
+        )
+      })
+    expect(await kept()).toEqual([true, true])
+
+    // useId with each island's id, the same on the server and in the browser: each label names its own input
+    await expect(page.locator('#preact-1 input')).toHaveAttribute('id', 'P-preact-1-0')
+    await expect(page.locator('#preact-2 input')).toHaveAttribute('id', 'P-preact-2-0')
+    await expect(page.locator('#preact-1 label')).toHaveAttribute('for', 'P-preact-1-0')
+    // One cargo run for the page view, embedded, read by both islands: no cargo-data.js
+    expect(await preactRuns()).toBe(before + 1)
+    expect(await embeddedCargo(page, 'preact-ssr')).toEqual({ greeting: 'preact cargo', run: before + 1 })
+    await expect(page.locator('.preact-ssr .cargo')).toHaveText([
+      `preact cargo run ${before + 1}`,
+      `preact cargo run ${before + 1}`,
+    ])
+    expect(cargoData).toEqual([])
+    // Its release's module, pinned; its CSS file linked
+    expect(requested.filter((url) => /\/preact-ssr\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    await expect(page.locator('#preact-1')).toHaveAttribute(
+      'src',
+      `${BASE}/preact-ssr/${releaseEntry('preact-ssr', 'v1')}`,
+    )
+    await expect(page.locator('#preact-1 section')).toHaveCSS('color', 'rgb(10, 11, 12)')
+    expect(await injectedStyles(page)).toEqual([])
+
+    // Interactive, each island its own state; the beacon the render read, then the page's after a write
+    await expect(page.locator('.preact-ssr .glow')).toHaveText(['dim', 'dim'])
+    await page.locator('#preact-1 .count').click()
+    await page.locator('#preact-1 .count').click()
+    await expect(page.locator('#preact-1 .count')).toHaveText('count 2')
+    await expect(page.locator('#preact-2 .count')).toHaveText('count 0')
+    await page.locator('#preact-2 .light').click()
+    await expect(page.locator('.preact-ssr .glow')).toHaveText(['bright', 'bright'])
+    expect(await kept()).toEqual([true, true])
+    expect(await events(page)).toHaveLength(2)
+  })
+})
+
+test.describe('server rendering — a Svelte app', () => {
+  test("hydrates Svelte's HTML: its nodes kept, no mismatch, ids per island, its cargo and beacon, interactive", async ({
+    page,
+    request,
+  }) => {
+    const svelteRuns = async () =>
+      ((await (await request.get(`${PAGES}/runs`)).json()) as { 'svelte-ssr': number })['svelte-ssr']
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error' || message.type() === 'warning') consoleErrors.push(message.text())
+    })
+    const before = await svelteRuns()
+    await page.goto(`${PAGES}/svelte`)
+    await mounted(page)
+
+    // Hydrated, no error and no mismatch (a mismatch would be a mariner:error with info 'mismatch')
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'svelte-1', hydrated: true },
+        { island: 'svelte-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    expect(consoleErrors).toEqual([])
+    const kept = () =>
+      page.evaluate(() => {
+        const marked = (window as unknown as { serverNodes: Record<string, Element> }).serverNodes
+        return Object.entries(marked).map(
+          ([id, node]) => node.isConnected && document.getElementById(id)!.firstElementChild === node,
+        )
+      })
+    expect(await kept()).toEqual([true, true])
+
+    // $props.id() with each island's id, the same on the server and in the browser: each label names its own input
+    await expect(page.locator('#svelte-1 input')).toHaveAttribute('id', 'S-svelte-1-s1')
+    await expect(page.locator('#svelte-2 input')).toHaveAttribute('id', 'S-svelte-2-s1')
+    await expect(page.locator('#svelte-1 label')).toHaveAttribute('for', 'S-svelte-1-s1')
+    // One cargo run for the page view, embedded, read by both islands: no cargo-data.js
+    expect(await svelteRuns()).toBe(before + 1)
+    expect(await embeddedCargo(page, 'svelte-ssr')).toEqual({ greeting: 'svelte cargo', run: before + 1 })
+    await expect(page.locator('.svelte-ssr .cargo')).toHaveText([
+      `svelte cargo run ${before + 1}`,
+      `svelte cargo run ${before + 1}`,
+    ])
+    expect(cargoData).toEqual([])
+    // Its release's module, pinned; its scoped CSS in the CSS file, linked (the server's class the browser's)
+    expect(requested.filter((url) => /\/svelte-ssr\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    await expect(page.locator('#svelte-1')).toHaveAttribute(
+      'src',
+      `${BASE}/svelte-ssr/${releaseEntry('svelte-ssr', 'v1')}`,
+    )
+    await expect(page.locator('#svelte-1 section')).toHaveCSS('color', 'rgb(13, 14, 15)')
+    expect(await injectedStyles(page)).toEqual([])
+
+    // Interactive, each island its own state; the beacon the render read, then the page's after a write
+    await expect(page.locator('.svelte-ssr .spark')).toHaveText(['dim', 'dim'])
+    await page.locator('#svelte-1 .count').click()
+    await page.locator('#svelte-1 .count').click()
+    await expect(page.locator('#svelte-1 .count')).toHaveText('count 2')
+    await expect(page.locator('#svelte-2 .count')).toHaveText('count 0')
+    await page.locator('#svelte-2 .light').click()
+    await expect(page.locator('.svelte-ssr .spark')).toHaveText(['bright', 'bright'])
+    expect(await kept()).toEqual([true, true])
+    expect(await events(page)).toHaveLength(2)
+  })
+})
+
+test.describe('server rendering — a Solid app', () => {
+  test("hydrates Solid's HTML: its nodes kept, no mismatch, keys and ids per island, its cargo and beacon, interactive", async ({
+    page,
+    request,
+  }) => {
+    const solidRuns = async () =>
+      ((await (await request.get(`${PAGES}/runs`)).json()) as { 'solid-ssr': number })['solid-ssr']
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error' || message.type() === 'warning') consoleErrors.push(message.text())
+    })
+    const before = await solidRuns()
+    await page.goto(`${PAGES}/solid`)
+    await mounted(page)
+
+    // Hydrated, no error and no mismatch (a mismatch would be a mariner:error with info 'mismatch')
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'solid-1', hydrated: true },
+        { island: 'solid-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    expect(consoleErrors).toEqual([])
+    const kept = () =>
+      page.evaluate(() => {
+        const marked = (window as unknown as { serverNodes: Record<string, Element> }).serverNodes
+        return Object.entries(marked).map(
+          ([id, node]) => node.isConnected && document.getElementById(id)!.firstElementChild === node,
+        )
+      })
+    expect(await kept()).toEqual([true, true])
+
+    // Solid's hydration keys and createUniqueId() with each island's id (its renderId), the same on the server and in
+    // the browser: each label names its own input
+    for (const id of ['solid-1', 'solid-2']) {
+      await expect(page.locator(`#${id} section`)).toHaveAttribute('_hk', new RegExp(`^solid-${id}-\\d+$`))
+      const input = await page.locator(`#${id} input`).getAttribute('id')
+      expect(input).toMatch(new RegExp(`^solid-${id}-\\d+$`))
+      await expect(page.locator(`#${id} label`)).toHaveAttribute('for', input!)
+    }
+    // One cargo run for the page view, embedded, read by both islands: no cargo-data.js
+    expect(await solidRuns()).toBe(before + 1)
+    expect(await embeddedCargo(page, 'solid-ssr')).toEqual({ greeting: 'solid cargo', run: before + 1 })
+    await expect(page.locator('.solid-ssr .cargo')).toHaveText([
+      `solid cargo run ${before + 1}`,
+      `solid cargo run ${before + 1}`,
+    ])
+    expect(cargoData).toEqual([])
+    // Its release's module, pinned; its CSS in the CSS file, linked
+    expect(requested.filter((url) => /\/solid-ssr\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    await expect(page.locator('#solid-1')).toHaveAttribute(
+      'src',
+      `${BASE}/solid-ssr/${releaseEntry('solid-ssr', 'v1')}`,
+    )
+    await expect(page.locator('#solid-1 section')).toHaveCSS('color', 'rgb(16, 17, 18)')
+    expect(await injectedStyles(page)).toEqual([])
+
+    // Interactive, each island its own state; the beacon the render read, then the page's after a write
+    await expect(page.locator('.solid-ssr .flame')).toHaveText(['low', 'low'])
+    await page.locator('#solid-1 .count').click()
+    await page.locator('#solid-1 .count').click()
+    await expect(page.locator('#solid-1 .count')).toHaveText('count 2')
+    await expect(page.locator('#solid-2 .count')).toHaveText('count 0')
+    await page.locator('#solid-2 .light').click()
+    await expect(page.locator('.solid-ssr .flame')).toHaveText(['high', 'high'])
+    expect(await kept()).toEqual([true, true])
+    expect(await events(page)).toHaveLength(2)
+  })
+})
+
+test.describe('server rendering — a Lit app', () => {
+  test("hydrates Lit's HTML: its element and declarative shadow root kept, no mismatch, its cargo and beacon, interactive", async ({
+    page,
+    request,
+  }) => {
+    const litRuns = async () =>
+      ((await (await request.get(`${PAGES}/runs`)).json()) as { 'lit-ssr': number })['lit-ssr']
+    const cargoData = requestsEnding(page, '/cargo-data.js')
+    const requested = dirRequests(page)
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error' || message.type() === 'warning') consoleErrors.push(message.text())
+    })
+    // Each island's server shadow root and its section, before the island runtime runs (a declarative shadow root
+    // is attached as the parser meets it)
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        const view = window as unknown as { litNodes: Record<string, Node | null> }
+        view.litNodes = {}
+        for (const id of ['lit-1', 'lit-2'])
+          view.litNodes[id] =
+            document.querySelector(`#${id} mariner-lit-ssr`)?.shadowRoot?.querySelector('section') ?? null
+      })
+    })
+    const before = await litRuns()
+    await page.goto(`${PAGES}/lit`)
+    await mounted(page)
+
+    // Hydrated, no error and no mismatch (a structural mismatch would be a mariner:error with info 'mismatch')
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'lit-1', hydrated: true },
+        { island: 'lit-2', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    expect(consoleErrors).toEqual([])
+    // The element the server wrote (the app's tag, `mariner-lit-ssr`) and the nodes of its declarative shadow root:
+    // adopted, not rendered again
+    const kept = () =>
+      page.evaluate(() => {
+        const view = window as unknown as {
+          serverNodes: Record<string, Element>
+          litNodes: Record<string, Node | null>
+        }
+        return ['lit-1', 'lit-2'].map((id) => {
+          const element = view.serverNodes[id]!
+          return (
+            element.isConnected &&
+            element.localName === 'mariner-lit-ssr' &&
+            element.shadowRoot?.querySelector('section') === view.litNodes[id]
+          )
+        })
+      })
+    expect(await kept()).toEqual([true, true])
+    await expect(page.locator('.lit-ssr h2')).toHaveText(['One', 'Two'])
+
+    // One cargo run for the page view, embedded, read by both islands: no cargo-data.js
+    expect(await litRuns()).toBe(before + 1)
+    expect(await embeddedCargo(page, 'lit-ssr')).toEqual({ greeting: 'lit cargo', run: before + 1 })
+    await expect(page.locator('.lit-ssr .cargo')).toHaveText([
+      `lit cargo run ${before + 1}`,
+      `lit cargo run ${before + 1}`,
+    ])
+    expect(cargoData).toEqual([])
+    // Its release's module, pinned; its styles in its shadow roots (`static styles`), none in the page
+    expect(requested.filter((url) => /\/lit-ssr\/(navigator|cargo-data)\.js(\?|$)/.test(url))).toEqual([])
+    await expect(page.locator('#lit-1')).toHaveAttribute('src', `${BASE}/lit-ssr/${releaseEntry('lit-ssr', 'v1')}`)
+    await expect(page.locator('#lit-1 section')).toHaveCSS('color', 'rgb(19, 20, 21)')
+    expect(await injectedStyles(page)).toEqual([])
+
+    // Interactive, each island its own state; the beacon the render read, then the page's after a write
+    await expect(page.locator('.lit-ssr .flare')).toHaveText(['low', 'low'])
+    await page.locator('#lit-1 .count').click()
+    await page.locator('#lit-1 .count').click()
+    await expect(page.locator('#lit-1 .count')).toHaveText('count 2')
+    await expect(page.locator('#lit-2 .count')).toHaveText('count 0')
+    await page.locator('#lit-2 .light').click()
+    await expect(page.locator('.lit-ssr .flare')).toHaveText(['high', 'high'])
+    expect(await kept()).toEqual([true, true])
+    expect(await events(page)).toHaveLength(2)
+  })
+})
+
 test.describe('server rendering — the render cache (ssr: { cache })', () => {
   test('a kept render, replayed for the next page view: the same HTML and head, hydrated with no mismatch', async ({
     page,

@@ -1,0 +1,253 @@
+# The backend packages under integrations/ (server rendering, experimental): one job per language, each run when its
+# package, the shared fake page endpoint (integrations/fixtures/) or this file changed. Every package's tests start the
+# fake with Node; each package's integration test is skipped without MARINER_RENDER_URL. The Laravel package is not here.
+name: Integrations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/**'
+      - '.github/workflows/integrations.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/**'
+      - '.github/workflows/integrations.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: integrations-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.python == 'true' }}
+      java: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.java == 'true' }}
+      dotnet: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.dotnet == 'true' }}
+      ruby: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ruby == 'true' }}
+      go: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.go == 'true' }}
+      elixir: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.elixir == 'true' }}
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            shared: &shared
+              - 'integrations/fixtures/**'
+              - '.github/workflows/integrations.yml'
+            python:
+              - *shared
+              - 'integrations/python/**'
+            java:
+              - *shared
+              - 'integrations/java/**'
+            dotnet:
+              - *shared
+              - 'integrations/dotnet/**'
+            ruby:
+              - *shared
+              - 'integrations/ruby/**'
+            go:
+              - *shared
+              - 'integrations/go/**'
+            elixir:
+              - *shared
+              - 'integrations/elixir/**'
+            rust:
+              - *shared
+              - 'integrations/rust/**'
+
+  python:
+    name: Python
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/python
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - run: python -m pip install -e '.[test]'
+
+      - run: python -m pytest
+
+  java:
+    name: Java (Spring Boot)
+    needs: changes
+    if: needs.changes.outputs.java == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/java
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: integrations/java/pom.xml
+
+      - run: mvn -B -ntp test
+
+  dotnet:
+    name: .NET (ASP.NET Core)
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/dotnet
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - run: dotnet format whitespace --verify-no-changes Mariner.AspNetCore.slnx
+
+      - run: dotnet test Mariner.AspNetCore.slnx
+
+  ruby:
+    name: Ruby (Rails)
+    needs: changes
+    if: needs.changes.outputs.ruby == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/ruby
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+          working-directory: integrations/ruby
+
+      - run: bundle exec rake test
+
+  go:
+    name: Go
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/go
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: integrations/go/go.mod
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+
+      - run: go vet ./...
+
+      - run: go test -race ./...
+
+  elixir:
+    name: Elixir (Phoenix)
+    needs: changes
+    if: needs.changes.outputs.elixir == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/elixir
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            integrations/elixir/deps
+            integrations/elixir/_build
+          key: elixir-${{ runner.os }}-${{ hashFiles('integrations/elixir/mix.lock') }}
+
+      - run: mix deps.get
+
+      - run: mix format --check-formatted
+
+      - run: mix test --warnings-as-errors
+
+  rust:
+    name: Rust (Axum)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/rust
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations/rust
+
+      - run: cargo fmt --check
+
+      - run: cargo clippy --all-features --all-targets -- -D warnings
+
+      - run: cargo test --all-features

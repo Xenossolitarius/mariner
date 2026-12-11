@@ -11,7 +11,14 @@ export const LIGHTHOUSE_SUBPATH = 'lighthouse'
 export const LIGHTHOUSE_SPECIFIER = `${LIGHTHOUSE_PACKAGE}/${LIGHTHOUSE_SUBPATH}`
 
 /** The bindings' specifiers (each imports the core by its bare name) */
-export const LIGHTHOUSE_BINDINGS = [`${LIGHTHOUSE_SPECIFIER}/vue`, `${LIGHTHOUSE_SPECIFIER}/react`] as const
+export const LIGHTHOUSE_BINDINGS = [
+  `${LIGHTHOUSE_SPECIFIER}/vue`,
+  `${LIGHTHOUSE_SPECIFIER}/react`,
+  `${LIGHTHOUSE_SPECIFIER}/preact`,
+  `${LIGHTHOUSE_SPECIFIER}/svelte`,
+  `${LIGHTHOUSE_SPECIFIER}/solid`,
+  `${LIGHTHOUSE_SPECIFIER}/lit`,
+] as const
 
 /**
  * The core's run-time exports, sorted (`exports.test.ts` checks them against the module): an app's facade

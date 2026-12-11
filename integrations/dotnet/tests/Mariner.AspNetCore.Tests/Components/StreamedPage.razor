@@ -1,0 +1,21 @@
+@page "/blazor/streamed"
+@attribute [StreamRendering]
+
+@if (loaded)
+{
+  <MarinerIsland Name="cart" Props="new { count = 2 }">Loading…</MarinerIsland>
+}
+else
+{
+  <p>Waiting</p>
+}
+
+@code {
+  private bool loaded;
+
+  protected override async Task OnInitializedAsync()
+  {
+    await Task.Delay(100);
+    loaded = true;
+  }
+}

@@ -4,9 +4,10 @@ import { forApp } from '../../lighthouse/index'
 import type { CargoMode } from '../../config/cargo'
 import type { AnyProps, RenderContext } from '../../navigator/types'
 import type { RenderIslandsInput } from '../render/call'
-import { renderScope } from '../render/scope'
+import { type RenderGlobal, renderScope } from '../render/scope'
 import type { ResolveCargoApi } from '../plugins/resolve-cargo'
 import type { PreviewIsland } from '../preview/page'
+import { IMPORT_FAILED } from '../render/page'
 import {
   createDevRenderer,
   cssLinks,
@@ -520,6 +521,37 @@ describe('createDevRenderer: renderIslands (the render endpoint)', () => {
     const { renderer } = endpointRenderer()
     expect(() => renderer.renderIslandsStream({ islands: [{ app: 'app1' }] })).toThrow(TypeError)
   })
+
+  it('in order (inOrder): an island’s HTML in parts, each a rest part before the end; else whole', async () => {
+    const contexts: (RenderContext | undefined)[] = []
+    async function* pieces() {
+      yield '<div hidden>part</div>'
+      yield '<script>$RC()</script>'
+    }
+    const { renderer } = endpointRenderer(
+      vi.fn(async (_props: AnyProps, context?: RenderContext) => {
+        contexts.push(context)
+        return { html: '<p>shell</p>', ...(context?.stream && { rest: pieces() }) }
+      }),
+    )
+    const island = { app: 'app2', id: 'b' }
+    const parts: Record<string, unknown>[] = []
+    for await (const part of renderer.renderIslandsStream({ islands: [island], inOrder: true, nonce: 'n1' }))
+      parts.push(part)
+    expect(parts.map((part) => part.type)).toEqual(['start', 'app', 'rest', 'rest', 'rest', 'end'])
+    expect(parts[1]).toMatchObject({ islands: [{ id: 'b', html: '<p>shell</p>', rest: true }] })
+    expect(parts.slice(2, 5)).toEqual([
+      { type: 'rest', app: 'app2', id: 'b', html: '<div hidden>part</div>' },
+      { type: 'rest', app: 'app2', id: 'b', html: '<script>$RC()</script>' },
+      { type: 'rest', app: 'app2', id: 'b', html: '', last: true },
+    ])
+    expect(contexts[0]).toMatchObject({ stream: true, nonce: 'n1', id: 'b' })
+    // Without inOrder, and buffered: the context asks for no parts
+    for await (const part of renderer.renderIslandsStream({ islands: [island] })) expect(part.type).not.toBe('rest')
+    const whole = await renderer.renderIslands({ islands: [island], inOrder: true })
+    expect(whole.islands[0]).not.toHaveProperty('rest')
+    expect(contexts.slice(1).map((context) => context?.stream)).toEqual([undefined, undefined])
+  })
 })
 
 describe('createDevRenderer: Lighthouse (each app renders alone, its state in the head per app)', () => {
@@ -724,6 +756,221 @@ describe('createDevRenderer: apps whose renders a build keeps (ssr: { cache }, e
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('createDevRenderer: apps importing other apps (navigator:*, server rendering, experimental)', () => {
+  type Rendering = { navigator: { render: (props: AnyProps, context?: RenderContext) => Promise<{ html: string }> } }
+  /** Another app's module, as a server module's `navigator:{app}` reads it */
+  const lookup = (app: string) =>
+    (globalThis as unknown as Record<symbol, RenderGlobal>)[Symbol.for('mariner.render')]!.navigator!(app) as
+      | Rendering
+      | undefined
+  /** The page view's cargo of an app, as its server cargo module reads it */
+  const cargoOf = (app: string) => renderScope()?.cargo?.[app] as { count?: number } | null | undefined
+
+  /**
+   * nav (its own Vite server, its cargo) imports cart (its own Vite server, its cargo, a CSS module) and bundled (in
+   * nav's shared fleet: nav's Vite server, the fleet's cargo); `imports` what each app's code imports
+   */
+  const setup = (imports: Record<string, string[]>) => {
+    const loaded: string[] = []
+    const runs: string[] = []
+    const cargo = (data: Record<string, unknown>): ResolveCargoApi => ({
+      hasCargo: (app) => Object.hasOwn(data, app),
+      lastRun: () => undefined,
+      run: async (app) => {
+        runs.push(app)
+        return { data: data[app], ms: 1, at: 1 }
+      },
+    })
+    const modules: Record<string, Rendering> = {
+      nav: {
+        navigator: {
+          render: async (props) => {
+            const cart = await lookup('cart')!.navigator.render({ label: 'from nav' })
+            return { html: `<nav>${String(props.n)} ${cart.html} ${JSON.stringify(cargoOf('bundled'))}</nav>` }
+          },
+        },
+      },
+      cart: {
+        navigator: {
+          render: async (props) => ({ html: `<b>${String(props.label ?? props.n)} ${cargoOf('cart')?.count}</b>` }),
+        },
+      },
+      bundled: { navigator: { render: async () => ({ html: '<i>bundled</i>' }) } },
+      // Its own module reads cart's at module scope: loaded after cart's
+      stack: { navigator: { render: async () => ({ html: `<s>${lookup('nav') ? 'nav' : 'none'}</s>` }) } },
+    }
+    const vite = (base: string, apps: string[]) => ({
+      config: { base },
+      environments: {
+        ssr: {
+          runner: {
+            import: async (file: string) => {
+              const app = file.split('/')[1]!
+              loaded.push(app)
+              return modules[app]!
+            },
+          },
+          moduleGraph: {
+            getModulesByFile: (file: string) => {
+              const app = file.split('/')[1]!
+              return apps.includes(app) ? new Set([node(`/${app}.ts`, [node(`/${app}.css`)])]) : undefined
+            },
+          },
+        },
+      },
+    })
+    const fleet = vite('/root/_fleet/coast/', ['nav', 'bundled'])
+    const fleetCargo = cargo({ nav: { count: 1 }, bundled: { count: 3 } })
+    const targets: Record<string, DevRenderTarget> = {
+      nav: { vite: fleet, navigator: '/nav/navigator.ts', cargo: fleetCargo },
+      bundled: { vite: fleet, navigator: '/bundled/navigator.ts', cargo: fleetCargo },
+      cart: {
+        vite: vite('/root/cart/', ['cart']),
+        navigator: '/cart/navigator.ts',
+        cargo: cargo({ cart: { count: 2 } }),
+      },
+      stack: { vite: vite('/root/stack/', ['stack']), navigator: '/stack/navigator.ts' },
+      plain: { vite: vite('/root/plain/', ['plain']), navigator: '/plain/navigator.ts' },
+    }
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: (app) => app !== 'plain',
+      target: (app) => targets[app],
+      origin: 'http://localhost:3000',
+      root: '/root',
+      needs: async (app) => imports[app] ?? [],
+    })
+    return { renderer, loaded, runs }
+  }
+  const css = (app: string, file: string, at = file) =>
+    `<link rel="stylesheet" href="http://localhost:3000/root/${at}/${file}.css" data-mariner-css="${app}" data-mariner-dev>`
+  const cargoScript = (app: string, count: number) =>
+    `<script type="application/json" data-mariner="cargo" data-app="${app}">{"count":${count}}</script>`
+
+  it('renders an app with the modules and cargo of the apps it imports; their CSS and cargo in the head, in the context', async () => {
+    const { renderer, loaded, runs } = setup({ nav: ['cart', 'bundled'] })
+    const result = await renderer.renderIslands({ islands: [{ app: 'nav', props: { n: 1 } }] })
+    expect(result.islands[0]).toMatchObject({ html: '<nav>1 <b>from nav 2</b> {"count":3}</nav>' })
+    // cart's module loaded before nav's (nav's module-scope code may read it), bundled's never: nav's graph holds it
+    expect(loaded).toEqual(['cart', 'nav'])
+    expect(runs.sort()).toEqual(['bundled', 'cart', 'nav'])
+    // nav's part: its CSS, its cargo, then cart's CSS under nav's name (removed once nav mounts) and the cargo of cart
+    // and bundled (their code in the browser reads it)
+    expect(result.head.replaceAll(' nonce=""', '')).toBe(
+      [
+        css('nav', 'nav', '_fleet/coast'),
+        cargoScript('nav', 1),
+        css('nav', 'cart', 'cart'),
+        cargoScript('cart', 2),
+        cargoScript('bundled', 3),
+      ].join('\n'),
+    )
+    expect(tokenOf(result.context)).toEqual({
+      v: 1,
+      releases: {},
+      cargo: { nav: { count: 1 }, cart: { count: 2 }, bundled: { count: 3 } },
+      apps: ['nav', 'cart', 'bundled'],
+    })
+
+    // The page view's next call: cart's cargo carried, no head part for the apps the context lists
+    const next = await renderer.renderIslands({
+      islands: [
+        { app: 'nav', props: { n: 2 } },
+        { app: 'cart', props: { n: 3 } },
+      ],
+      context: result.context,
+    })
+    expect(next.islands.map((island) => island.html)).toEqual([
+      '<nav>2 <b>from nav 2</b> {"count":3}</nav>',
+      '<b>3 2</b>',
+    ])
+    expect(runs).toHaveLength(3)
+    expect(next.head).toBe('')
+  })
+
+  it('gives an app the call renders its own head part, and an app two apps import once, by the first', async () => {
+    const { renderer } = setup({ nav: ['cart'], stack: ['cart'] })
+    const both = await renderer.renderIslands({
+      islands: [
+        { app: 'cart', props: { n: 5 } },
+        { app: 'nav', props: { n: 1 } },
+      ],
+    })
+    expect(both.islands.map((island) => island.html)).toEqual([
+      '<b>5 2</b>',
+      '<nav>1 <b>from nav 2</b> undefined</nav>',
+    ])
+    expect(both.head.replaceAll(' nonce=""', '').split('\n')).toEqual([
+      css('cart', 'cart', 'cart'),
+      cargoScript('cart', 2),
+      css('nav', 'nav', '_fleet/coast'),
+      cargoScript('nav', 1),
+    ])
+    const twice = await renderer.renderIslands({ islands: [{ app: 'stack' }, { app: 'nav', props: { n: 1 } }] })
+    expect(twice.head.replaceAll(' nonce=""', '').split('\n')).toEqual([
+      css('stack', 'stack', 'stack'),
+      css('stack', 'cart', 'cart'),
+      cargoScript('cart', 2),
+      css('nav', 'nav', '_fleet/coast'),
+      cargoScript('nav', 1),
+    ])
+  })
+
+  it('loads the imported modules first, unless they import the app back', async () => {
+    const { renderer, loaded } = setup({ stack: ['nav'], nav: ['cart'] })
+    const result = await renderer.renderIslands({ islands: [{ app: 'stack' }] })
+    expect(result.islands[0]).toMatchObject({ html: '<s>nav</s>' })
+    expect(loaded).toEqual(['cart', 'nav', 'stack'])
+    const cycle = setup({ nav: ['cart'], cart: ['nav'] })
+    const both = await cycle.renderer.renderIslands({ islands: [{ app: 'nav', props: { n: 1 } }] })
+    expect(both.islands[0]).toMatchObject({ html: '<nav>1 <b>from nav 2</b> undefined</nav>' })
+    expect(cycle.loaded.sort()).toEqual(['cart', 'nav'])
+  })
+
+  it("leaves an app's islands to the browser when an app it needs cannot be loaded: not running, no ssr: true", async () => {
+    const { renderer } = setup({ nav: ['plain'], stack: ['nav', 'gone'] })
+    const result = await renderer.renderIslands({ islands: [{ app: 'nav' }, { app: 'stack' }] })
+    expect(result.islands.map(({ error, attributes, html }) => ({ error, attributes, html }))).toEqual([
+      {
+        error: IMPORT_FAILED('nav', 'plain', NOT_SSR('plain')),
+        attributes: { src: 'http://localhost:3000/root/nav/navigator.js' },
+        html: undefined,
+      },
+      {
+        error: IMPORT_FAILED('stack', 'gone', NOT_RUNNING('gone')),
+        attributes: { src: 'http://localhost:3000/root/stack/navigator.js' },
+        html: undefined,
+      },
+    ])
+  })
+
+  it("streams the imported apps' CSS in the start part, after the importing app's module", async () => {
+    const { renderer } = setup({ nav: ['cart'] })
+    const parts: { type: string; head?: string }[] = []
+    for await (const part of renderer.renderIslandsStream({ islands: [{ app: 'nav', id: 'a', props: { n: 1 } }] }))
+      parts.push(part)
+    expect(parts[0]!.head!.replaceAll(' nonce=""', '').split('\n')).toEqual([
+      css('nav', 'nav', '_fleet/coast'),
+      '<link rel="modulepreload" href="http://localhost:3000/root/nav/navigator.js">',
+      css('nav', 'cart', 'cart'),
+    ])
+    expect(parts[1]!.head!.split('\n')).toEqual([cargoScript('nav', 1), cargoScript('cart', 2)])
+  })
+
+  it("renders a preview page's island with the apps it imports, their CSS and cargo once", async () => {
+    const { renderer } = setup({ nav: ['cart', 'bundled'] })
+    const page = await renderer.render([{ id: 'nav-1', name: 'nav', props: { n: 1 } }], { nonce: '' })
+    expect(page.islands.get('nav-1')).toMatchObject({ html: '<nav>1 <b>from nav 2</b> {"count":3}</nav>' })
+    expect(page.head.trim().replaceAll(' nonce=""', '').split('\n')).toEqual([
+      css('nav', 'nav', '_fleet/coast'),
+      cargoScript('nav', 1),
+      css('nav', 'cart', 'cart'),
+      cargoScript('cart', 2),
+      cargoScript('bundled', 3),
+    ])
   })
 })
 

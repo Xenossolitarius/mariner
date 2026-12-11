@@ -1,10 +1,11 @@
+import { readFile, stat } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import { build, normalizePath, type Logger, type Plugin, type PluginOption, type Rolldown, type UserConfig } from 'vite'
 import { withoutSsrFlag } from '../../config/ssr'
 import type { CargoMode } from '../../config/cargo'
 import { MARINER_ENV_PREFIX, NAVIGATOR_MODULE_PREFIX } from '../../constants'
-import { SERVER_MODULE, SERVER_MODULE_SOURCE } from '../../constants/render'
+import { SERVER_MODULE, SERVER_MODULE_SOURCE, SERVER_NAVIGATOR_PREFIX } from '../../constants/render'
 import { HELM_SPECIFIER } from '../../helm/exports'
 import { LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import type { MarinerProject } from '../../setup'
@@ -29,6 +30,68 @@ import { prefixFilter } from '../utils/vite'
 const SERVER_ENTRIES: Record<string, string> = {
   'mariner-fe/navigator/vue': 'mariner-fe/navigator/vue/server',
   'mariner-fe/navigator/react': 'mariner-fe/navigator/react/server',
+  'mariner-fe/navigator/preact': 'mariner-fe/navigator/preact/server',
+  'mariner-fe/navigator/svelte': 'mariner-fe/navigator/svelte/server',
+  'mariner-fe/navigator/solid': 'mariner-fe/navigator/solid/server',
+  'mariner-fe/navigator/lit': 'mariner-fe/navigator/lit/server',
+}
+
+/** `svelte` and its subpaths: in a server module, Svelte's server modules */
+const SVELTE_MODULE = /^svelte(?:\/|$)/
+
+/** The exports of Svelte's installs, by the file of their `package.json` */
+const svelteExports = new Map<string, Promise<Record<string, unknown>>>()
+
+/**
+ * The file of Svelte's module `source` that a server takes (its exports' `default`: `svelte`'s `index-server.js`), from
+ * the install `importer` resolves. The server conditions (`browser` among them, a dependency's build without Node
+ * APIs) would give Svelte's browser modules, which a server render cannot run
+ */
+const svelteServerFile = async (
+  resolve: (id: string) => Promise<{ id: string } | null>,
+  source: string,
+): Promise<string | null> => {
+  const manifest = (await resolve('svelte/package.json'))?.id
+  if (!manifest) return null
+  let exports = svelteExports.get(manifest)
+  if (!exports) {
+    exports = readFile(manifest, 'utf8').then(
+      (text) => (JSON.parse(text) as { exports?: Record<string, unknown> }).exports ?? {},
+    )
+    svelteExports.set(manifest, exports)
+  }
+  const entry = (await exports)[source === 'svelte' ? '.' : `./${source.slice('svelte/'.length)}`]
+  const file = typeof entry === 'string' ? entry : (entry as { default?: unknown } | undefined)?.default
+  return typeof file === 'string' ? path.join(path.dirname(manifest), file) : null
+}
+
+/**
+ * Lit's packages with a build for servers (`node/`: `isServer` true, the DOM shim). Not `@lit-labs/ssr-client`, whose
+ * `node/` build differs only in importing `buffer` (a bare Node built-in, which a server module must not import) for
+ * the digest its browser build takes from `btoa`
+ */
+const LIT_MODULE = /^(?:lit-html|@lit\/reactive-element)(?:\/|$)/
+
+/**
+ * Lit's module `source` as a server takes it: the file the server conditions give (its browser build) mapped to the
+ * same file under the package's `node/`. A build only: `sail dev`'s SSR environment leaves Lit to Node, which takes
+ * those builds itself (a module of the runner and one of Node's would be two Lits)
+ */
+const litServerFile = async (
+  resolve: (id: string) => Promise<{ id: string } | null>,
+  source: string,
+): Promise<string | null> => {
+  const file = (await resolve(source))?.id
+  if (!file) return null
+  const name = source.startsWith('@') ? source.split('/', 2).join('/') : source.split('/', 1)[0]
+  const marker = `/node_modules/${name}/`
+  const at = normalizePath(file).lastIndexOf(marker)
+  if (at < 0) return file
+  const root = normalizePath(file).slice(0, at + marker.length)
+  const relative = normalizePath(file).slice(root.length)
+  if (relative.startsWith('node/')) return file
+  const server = `${root}node/${relative}`
+  return (await stat(server).catch(() => null))?.isFile() ? server : file
 }
 
 /**
@@ -74,15 +137,30 @@ const pageViewModule = (id: string) => {
   ].join('\n')
 }
 
-/** An `ssr` app whose code imports another app: its server module cannot (yet) */
-export const SERVER_NAVIGATOR_IMPORT = (app: string, source: string, file: string) =>
-  `${app}: ${file} imports "${source}", and an app built with ssr: true cannot import another app yet (its server module would need that app's server module of the release a page runs: the renderer's, a later step). Build ${app} without ssr: true, or drop the import`
+/**
+ * `export * from 'navigator:x'` in an `ssr` app: the other app's names are known only when a page view renders (its
+ * module of the release the page view runs), so a server module cannot re-export them all
+ */
+export const SERVER_NAVIGATOR_EXPORT_ALL = (app: string, source: string, file: string) =>
+  `${app}: ${file} has export * from "${source}", which a server module cannot have: the other app's module is the one of the release each page view runs, whose names a build does not know. Re-export the names one by one (export { a, b } from "${source}")`
+
+/** `export * from 'navigator:…'` (not `export * as name`), at a statement's start */
+const EXPORT_ALL_NAVIGATOR = /(?:^|[;\n}])\s*export\s*\*\s*from\s*(['"])(navigator:[^'"]+)\1/
+
+/**
+ * What a server module needs of other apps at render time (`buildServerModule`, the manifest's `ssr`): `imports`, the
+ * apps whose module of the page view's release it reads (`navigator:{app}` outside its shared fleet), and `bundles`,
+ * the apps of its shared fleet whose code it bundles (their cargo is the page view's)
+ */
+export type ServerModuleApps = { imports: string[]; bundles: string[] }
 
 export type ServerModuleOptions = {
   options: BuildServerOptions
   project: MarinerProject
   /** The app's cargo mode (its config's, else the build's) */
   cargo: CargoMode
+  /** In a shared fleet: every app's cargo mode (the code of the fleet's apps it imports is bundled, cargo too) */
+  fleetCargo?: Record<string, CargoMode>
   /** The runs of the app's cargo, shared with its browser build (which then has the same `build` data) */
   runs: Map<string, CargoResult>
   /**
@@ -104,66 +182,156 @@ export type ServerModuleOptions = {
  * `mariner-fe/lighthouse` and `mariner-fe/helm` its facades (bound to the app, as in the browser) over the core the
  * module bundles (never a `/_shared/` URL), `react-dom/client` a module whose functions throw (the browser's
  * renderer, never run there), the app's own `vue-router` and `pinia` modules whose `createRouter` and `createPinia` make
- * one per page view (`pageViewModule`), and an import of another app (`navigator:*`) a build error. `source` (the built server
- * module, not `sail dev`'s SSR environment): the facade names the module as the source of the app's definitions and
- * the entry exports its URL (`SERVER_MODULE_SOURCE`), so the render service keeps two releases' definitions apart
+ * one per page view (`pageViewModule`), and an import of another app (`navigator:{app}`): in its shared fleet
+ * (`fleet`) that app's navigator, bundled as the fleet's browser build bundles it (each fleet app's code with its own
+ * facades), else a module that looks the app's module up at each use (`SERVER_NAVIGATOR_PREFIX`: the module of the
+ * release the page view runs, which the renderer loads; `render/code.ts`), CommonJS in a build (a bundle reads a
+ * named import of it at each use) and ESM in `sail dev`'s SSR environment. `source` (the built server module, not
+ * `sail dev`'s SSR environment): the facade names the module as the source of the app's definitions and the entry
+ * exports its URL (`SERVER_MODULE_SOURCE`), so the render service keeps two releases' definitions apart. Its `api`:
+ * the apps the module reads at render time and those it bundles (`ServerModuleApps`)
  */
-export const serverModulePlugin = (project: MarinerProject, { source = false }: { source?: boolean } = {}): Plugin => {
+export const serverModulePlugin = (
+  project: MarinerProject,
+  { source = false, fleet }: { source?: boolean; fleet?: MarinerProject[] } = {},
+): Plugin & { api: ServerModuleApps } => {
   const app = project.mariner!
-  const root = normalizePath(project.root)
-  const entry = normalizePath(path.join(project.root, project.navigator ?? ''))
-  const own = (importer: string | undefined) =>
-    !!importer && importer.startsWith(`${root}/`) && !importer.includes('/node_modules/')
+  const apps = (fleet ?? [project]).map((one) => ({
+    name: one.mariner!,
+    root: normalizePath(one.root),
+    navigator: normalizePath(path.join(one.root, one.navigator ?? '')),
+  }))
+  // The longest root first: an app nested in another's folder is its own
+  apps.sort((a, b) => b.root.length - a.root.length)
+  /** The fleet app whose own code (not `node_modules`) the importer is, if any */
+  const ownerOf = (importer: string | undefined) =>
+    importer && !importer.includes('/node_modules/')
+      ? apps.find((one) => importer.startsWith(`${one.root}/`))?.name
+      : undefined
   const made = [LIGHTHOUSE_FACADE_PREFIX, HELM_FACADE_PREFIX, REACT_DOM_CLIENT_ID, PAGE_VIEW_PREFIX]
-  const facades = new Map([
-    [LIGHTHOUSE_SPECIFIER, lighthouseFacadeId(app)],
-    [HELM_SPECIFIER, helmFacadeId(app)],
-  ])
+  const facadeOf = (source: string, owner: string) =>
+    source === LIGHTHOUSE_SPECIFIER ? lighthouseFacadeId(owner) : source === HELM_SPECIFIER ? helmFacadeId(owner) : null
+  const rootOf = (name: string) => apps.find((one) => one.name === name)?.root ?? normalizePath(project.root)
+  const imports = new Set<string>()
+  const bundles = new Set<string>()
+  let serving = false
   return {
     name: 'mariner-server-module',
     enforce: 'pre',
+    api: {
+      get imports() {
+        return [...imports].sort()
+      },
+      get bundles() {
+        return [...bundles].sort()
+      },
+    },
+    configResolved(config) {
+      serving = config.command === 'serve'
+    },
+    buildStart() {
+      imports.clear()
+      bundles.clear()
+    },
     resolveId: {
       filter: {
-        id: /^(?:navigator:|mariner-fe\/(?:navigator\/(?:vue|react)|lighthouse|helm)$|react-dom(?:\/client)?$|vue-router$|pinia$)/,
+        id: /^(?:navigator:|mariner-fe\/(?:navigator\/(?:vue|react|preact|svelte|solid|lit)|lighthouse|helm)$|react-dom(?:\/client)?$|vue-router$|pinia$|svelte(?:\/|$)|lit-html(?:\/|$)|@lit\/reactive-element(?:\/|$))/,
       },
       handler(source, importer) {
         // What the modules made here import (a facade's core, the stub's react-dom): the app's install, bundled
         if (importer && made.some((prefix) => importer.startsWith(prefix))) {
           const resolved = SERVER_ENTRIES[source] ?? source
-          return this.resolve(resolved, path.join(project.root, '__mariner_server__.js'), { skipSelf: true })
+          const owner = importer.startsWith(PAGE_VIEW_PREFIX) ? importer.slice(importer.lastIndexOf(':') + 1) : app
+          return this.resolve(resolved, path.join(rootOf(owner), '__mariner_server__.js'), { skipSelf: true })
         }
         if (source === REACT_DOM_CLIENT) return REACT_DOM_CLIENT_ID
+        if (SVELTE_MODULE.test(source)) {
+          const from = importer ?? path.join(project.root, '__mariner_server__.js')
+          return svelteServerFile(async (id) => this.resolve(id, from, { skipSelf: true }), source)
+        }
+        if (LIT_MODULE.test(source)) {
+          if (serving) return null
+          return litServerFile(async (id) => this.resolve(id, importer, { skipSelf: true }), source)
+        }
         if (source.startsWith(NAVIGATOR_MODULE_PREFIX)) {
-          const file = importer ? path.relative(project.root, importer.split('?')[0]).split(path.sep).join('/') : app
-          this.error(Object.assign(new Error(SERVER_NAVIGATOR_IMPORT(app, source, file)), { stack: undefined }))
+          const other = source.slice(NAVIGATOR_MODULE_PREFIX.length)
+          const local = apps.find((one) => one.name === other)
+          if (local) {
+            if (other !== app) bundles.add(other)
+            return local.navigator
+          }
+          imports.add(other)
+          return `${SERVER_NAVIGATOR_PREFIX}${other}`
         }
         const server = SERVER_ENTRIES[source]
         if (server) return this.resolve(server, importer, { skipSelf: true })
-        if (PAGE_VIEW[source]) return own(importer) ? pageViewId(app, source) : null
-        return (own(importer) && facades.get(source)) || null
+        const owner = ownerOf(importer)
+        if (!owner) return null
+        if (PAGE_VIEW[source]) return pageViewId(owner, source)
+        return facadeOf(source, owner)
       },
     },
     load: {
-      filter: { id: prefixFilter(LIGHTHOUSE_FACADE_PREFIX, HELM_FACADE_PREFIX, REACT_DOM_CLIENT_ID, PAGE_VIEW_PREFIX) },
+      filter: {
+        id: prefixFilter(
+          LIGHTHOUSE_FACADE_PREFIX,
+          HELM_FACADE_PREFIX,
+          REACT_DOM_CLIENT_ID,
+          PAGE_VIEW_PREFIX,
+          SERVER_NAVIGATOR_PREFIX,
+        ),
+      },
       async handler(id) {
         if (id === REACT_DOM_CLIENT_ID) return reactDomClientStub
         if (id.startsWith(PAGE_VIEW_PREFIX)) return pageViewModule(id)
-        if (id === lighthouseFacadeId(app)) return lighthouseFacade(app, LIGHTHOUSE_SPECIFIER, { source })
-        if (id === helmFacadeId(app)) {
-          return (await import('../helm/facade-code')).helmFacade(app, HELM_SPECIFIER, { source })
+        if (id.startsWith(SERVER_NAVIGATOR_PREFIX)) {
+          const other = id.slice(SERVER_NAVIGATOR_PREFIX.length)
+          const code = await import('../render/code')
+          return serving
+            ? code.devNavigatorModule(other, VITE_SSR_EXPORTS)
+            : { code: code.serverNavigatorModule(other), moduleType: 'js' }
+        }
+        if (id.startsWith(LIGHTHOUSE_FACADE_PREFIX)) {
+          return lighthouseFacade(id.slice(LIGHTHOUSE_FACADE_PREFIX.length), LIGHTHOUSE_SPECIFIER, { source })
+        }
+        if (id.startsWith(HELM_FACADE_PREFIX)) {
+          const { helmFacade } = await import('../helm/facade-code')
+          return helmFacade(id.slice(HELM_FACADE_PREFIX.length), HELM_SPECIFIER, { source })
         }
         return null
       },
     },
-    ...(source && {
-      transform: {
-        filter: { id: new RegExp(`^${escapeRegExp(entry)}$`) },
-        handler: (code: string) => ({
-          code: `${code}\nexport const ${SERVER_MODULE_SOURCE} = import.meta.url\n`,
-          map: null,
-        }),
+    transform: {
+      filter: { code: /export\s*\*\s*from\s*['"]navigator:/ },
+      handler(code, id) {
+        const found = EXPORT_ALL_NAVIGATOR.exec(code)
+        if (!found) return null
+        const file = path.relative(project.root, id.split('?')[0]).split(path.sep).join('/')
+        this.error(
+          Object.assign(new Error(SERVER_NAVIGATOR_EXPORT_ALL(ownerOf(id) ?? app, found[2], file)), {
+            stack: undefined,
+          }),
+        )
       },
-    }),
+    },
+  }
+}
+
+/** The exports object of a module Vite's module runner evaluates (`vite/module-runner`'s `ssrModuleExportsKey`) */
+export const VITE_SSR_EXPORTS = '__vite_ssr_exports__'
+
+/** The plugin that adds the entry's source URL to a built server module (`SERVER_MODULE_SOURCE`) */
+export const serverModuleSource = (project: MarinerProject): Plugin => {
+  const entry = normalizePath(path.join(project.root, project.navigator ?? ''))
+  return {
+    name: 'mariner-server-module-source',
+    transform: {
+      filter: { id: new RegExp(`^${escapeRegExp(entry)}$`) },
+      handler: (code: string) => ({
+        code: `${code}\nexport const ${SERVER_MODULE_SOURCE} = import.meta.url\n`,
+        map: null,
+      }),
+    },
   }
 }
 
@@ -213,10 +381,14 @@ const browserOptions = async (
   return { vite, plugins: vite.plugins ?? [], root: project.root, build: appBuild }
 }
 
-export const buildServerModule = async (module: ServerModuleOptions): Promise<string> => {
+export const buildServerModule = async (module: ServerModuleOptions): Promise<BuiltServerModule> => {
   const { options, project } = module
   const app = project.mariner!
   const { vite, plugins, root, build: appBuild } = await browserOptions(module)
+  // In a shared fleet, the fleet's apps it imports are bundled (as in the fleet's browser build), with their facades,
+  // histories and cargo
+  const projects = module.fleet ?? [project]
+  const server = serverModulePlugin(project, { source: true, ...(module.fleet && { fleet: module.fleet }) })
   const entry = path.join(project.root, project.navigator!)
   const publicUrl = normalizePublicUrl(options.publicUrl)
   const rootPath = `${urlBase(options.rootBase)}/`
@@ -234,11 +406,12 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<st
     base: servedBase(options.rootBase, module.fleet ? undefined : app, publicUrl),
     plugins: [
       ...plugins,
-      helmModules([project]),
-      serverModulePlugin(project, { source: true }),
+      helmModules(projects),
+      server,
+      serverModuleSource(project),
       resolveCargo({
-        projects: [project],
-        cargo: { [app]: module.cargo },
+        projects,
+        cargo: module.fleet && module.fleetCargo ? module.fleetCargo : { [app]: module.cargo },
         rootBase: options.rootBase,
         server: true,
         runs: module.runs,
@@ -279,5 +452,8 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<st
     .flatMap((one) => one.output ?? [])
     .find((file): file is Rolldown.OutputChunk => file.type === 'chunk' && file.isEntry)
   if (!chunk) throw new Error(`${app}: the server build wrote no module`)
-  return path.posix.basename(chunk.fileName)
+  return { file: path.posix.basename(chunk.fileName), ...server.api }
 }
+
+/** A built server module: its file (relative to the app's dir) and the apps it needs at render time */
+export type BuiltServerModule = { file: string } & ServerModuleApps

@@ -48,6 +48,8 @@ import { startHTTPSServer } from './https'
 import { type DevApp, renderDevIndex } from './index-page'
 import { createDevLogger } from './logger'
 import { devOrigin } from './origin'
+import { litReloads } from './lit-reloads'
+import { scopedPrefresh } from './prefresh'
 import { resolveSource } from './sources'
 import { createTypesWatch, type TypesRun } from './types-watch'
 
@@ -165,6 +167,10 @@ export const createNavServer = async (
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),
       cargo,
       ...(render ? render.devRenderPlugins([project]) : []),
+      // Preact's hot updates with several apps on a page: this server's prefresh on a global of its own
+      scopedPrefresh(project.mariner!),
+      // Lit's apps: an edit loads the page again (Lit has no hot update)
+      litReloads(),
     ],
     optimizeDeps: { entries: [path.join(project.root, project.navigator!)] },
     server: {
@@ -222,6 +228,12 @@ export type HandlerOptions = {
    */
   render?: { path: string; fetch: FetchHandler }
   /**
+   * The page endpoint (server rendering, experimental): `POST /{rootBase}/_mariner/page`, a backend's page posted
+   * whole, its islands rendered as the proxy's buffered pages are (`proxy/page-endpoint.ts`; routed as the render
+   * endpoint)
+   */
+  page?: { path: string; fetch: FetchHandler }
+  /**
    * Mariner in front of the site (server rendering, experimental; `sail dev --proxy`): every request whose path is
    * outside `root` (`/{rootBase}`; an undecodable one too) goes to `fetch`, first, without Mariner's CORS: the site's
    */
@@ -236,8 +248,10 @@ const DEV_CHOICE = JSON.stringify({ version: 1, entries: {}, releases: {} })
 
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
-  const { sharedDev, index, island, overlay, devClient, choice, preview, render, proxy, onEvent, requestLog } = options
+  const { sharedDev, index, island, overlay, devClient, choice, preview, render, page, proxy, onEvent, requestLog } =
+    options
   const renderEndpoint = render && toNodeListener(render.fetch)
+  const pageEndpoint = page && toNodeListener(page.fetch)
   const proxyListener = proxy && toNodeListener(proxy.fetch)
   /** The site's path (`--proxy`): outside the root */
   const forSite = (url: string) => {
@@ -274,6 +288,12 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
     if (render && renderEndpoint && url.split('?')[0] === render.path) {
       answeredBy(SERVER_SOURCE)
       renderEndpoint(req, res)
+      return
+    }
+    // The page endpoint alike
+    if (page && pageEndpoint && url.split('?')[0] === page.path) {
+      answeredBy(SERVER_SOURCE)
+      pageEndpoint(req, res)
       return
     }
 
@@ -660,11 +680,27 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     root,
     beacons: () => devBeacons.pageBeacons(),
     routes: () => session.devRoutes.pageRoutes(),
+    // The apps an app's code imports (`navigator:{app}`), read from its source, again when a file it read changed
+    needs: async (app) => {
+      const project = current.projects.find((candidate) => candidate.mariner === app)
+      if (!project?.navigator) return []
+      const { importedApps } = await import('../build/server-imports')
+      return importedApps(project.root, path.join(project.root, project.navigator), app)
+    },
   })
   const renderEndpoint = createRenderEndpoint({
     render: (input) => renderer.renderIslands(input),
     stream: (input, signal) => renderer.renderIslandsStream(input, { signal }),
   })
+  // The page endpoint: a backend's page posted whole, rendered by the same renderer (the proxy's buffered page, no
+  // secret, the renderer's 5 s). Loaded on first use
+  let paging: Promise<FetchHandler> | undefined
+  const pageFetch: FetchHandler = async (request) =>
+    (
+      await (paging ??= import('../proxy/page-endpoint').then(({ createPageEndpoint }) =>
+        createPageEndpoint({ render: (input, callOptions) => renderer.renderIslands(input, callOptions) }),
+      ))
+    )(request)
   // Mariner in front of the site (`--proxy`): its pages rendered by the same renderer, no releases. Loaded on first use
   let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
   const proxyFetch: FetchHandler = async (request, context) =>
@@ -736,6 +772,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       overlay: { path: `${root}/${FILES.overlay}`, read: readOverlay },
       choice: { path: `${root}/${MARINER_DIR}/choice` },
       render: { path: `${root}/${MARINER_DIR}/render`, fetch: renderEndpoint },
+      page: { path: `${root}/${MARINER_DIR}/page`, fetch: pageFetch },
       ...(proxy && { proxy: { root, fetch: proxyFetch } }),
       devClient: {
         path: clientPath,

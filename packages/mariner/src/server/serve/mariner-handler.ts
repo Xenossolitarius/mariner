@@ -28,6 +28,7 @@ export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHan
     preview: () => import('./preview-fetch'),
     render: () => import('../render/handler-part'),
     proxy: () => import('../proxy/handler-part'),
+    renderPool: () => import('../render/pool-node'),
     // The proxy's client on Node: the site asked over `node:http` (fetch elsewhere)
     originFetch: async () => (onNode() ? (await import('./node-fetch')).nodeFetch : undefined),
   })

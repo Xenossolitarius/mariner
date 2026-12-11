@@ -1,24 +1,24 @@
 # Server Rendering
 
 ::: warning Experimental
-Server rendering is being built, one step at a time, and what is here may change in a minor release. Done: the navigator contract's `render` and `hydrate` (the Vue and React adapters', and [plain JavaScript](#plain-javascript-apps) navigators' own), `<mariner-island ssr>`, `ssr: true`, whose build writes a server module and a CSS file per app, server rendering in `sail dev`'s [preview pages](#in-the-dev-preview-pages), the render service in your server's process ([`createMarinerRenderer`](#rendering-a-page-in-your-server-createmarinerrenderer)) and over HTTP ([`sail serve --render`](#the-render-service-over-http), and [`sail dev`](#the-endpoint-in-sail-dev) while you develop), `sail serve --preview` rendering a build's previews, and apps with routes ([Helm](#helm-on-the-server), [vue-router and Pinia](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server)) with a [Lighthouse](#lighthouse-on-the-server) graph per app and page view, [one call per microfrontend](#one-call-per-microfrontend), [streamed pages](#streamed-pages), Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy): buffered, in order and in any order), and [caching per microfrontend](#caching-per-microfrontend) in each process. Not yet: helpers for the other backends (Laravel's is [Laravel](./laravel)), a store of kept renders shared between processes.
+Server rendering is being built, one step at a time, and what is here may change in a minor release. Done: the navigator contract's `render` and `hydrate` (the Vue, React, Preact, Svelte, Solid and Lit adapters', and [plain JavaScript](#plain-javascript-apps) navigators' own), `<mariner-island ssr>`, `ssr: true`, whose build writes a server module and a CSS file per app, server rendering in `sail dev`'s [preview pages](#in-the-dev-preview-pages), the render service in your server's process ([`createMarinerRenderer`](#rendering-a-page-in-your-server-createmarinerrenderer)) and over HTTP ([`sail serve --render`](#the-render-service-over-http), and [`sail dev`](#the-endpoint-in-sail-dev) while you develop), `sail serve --preview` rendering a build's previews, and apps with routes ([Helm](#helm-on-the-server), [vue-router and Pinia](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server)) with a [Lighthouse](#lighthouse-on-the-server) graph per app and page view, [one call per microfrontend](#one-call-per-microfrontend), [streamed pages](#streamed-pages), Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy): buffered, in order and in any order), and [caching per microfrontend](#caching-per-microfrontend) in each process. Not yet: helpers for the other backends (Laravel's is [Laravel](./laravel)), a store of kept renders shared between processes.
 :::
 
 A server-rendered app is on the page before its code loads: the page sends the app's HTML inside its island, the visitor sees it at once, and the island hydrates it in the browser (the framework adopts the nodes it finds instead of rendering them again). The host keeps the page: Mariner renders islands in it, never the whole document.
 
 ## The pieces
 
-| Piece                   | Where                                                                                                                                                                                                                       |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `render` and `hydrate`  | The navigator contract's optional members; the Vue and React adapters have both ([Navigators](./navigators#server-rendering-experimental)), a plain navigator writes its own ([below](#plain-javascript-apps))              |
-| `<mariner-island ssr>`  | Holds the app's server HTML and hydrates it ([Islands](./islands#server-rendered-html-ssr))                                                                                                                                 |
-| `ssr: true`             | In the app's `mariner.config`: `sail build` also writes its server module and its CSS file (below)                                                                                                                          |
-| `createMarinerRenderer` | From `mariner-fe/server`: renders a page view's islands, each app's release and cargo chosen once ([below](#rendering-a-page-in-your-server-createmarinerrenderer))                                                         |
-| `sail serve --render`   | The render service over HTTP, `POST /{rootBase}/_mariner/render`, for a backend in any language ([below](#the-render-service-over-http)); `sail dev` answers it too ([below](#the-endpoint-in-sail-dev))                    |
-| `sail serve --proxy`    | Mariner in front of the site: every other path goes to it, and its pages' `ssr` islands are rendered as they pass ([Mariner in Front of the Site](./proxy))                                                                 |
-| Streamed pages          | the endpoint's NDJSON (its start line: the early head), `streamedMarkup` and `<mariner-island stream>` (any order), `inOrderMarkup` (in order): each microfrontend's HTML as its render finishes ([below](#streamed-pages)) |
-| `runRender`             | From `mariner-fe/server`: runs a render with a page view's cargo (below)                                                                                                                                                    |
-| Preview pages           | `sail dev` and `sail serve --preview` render the islands of `ssr` apps on the server ([below](#in-the-dev-preview-pages))                                                                                                   |
+| Piece                   | Where                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `render` and `hydrate`  | The navigator contract's optional members; the Vue, React, Preact, Svelte, Solid and Lit adapters have both ([Navigators](./navigators#server-rendering-experimental)), a plain navigator writes its own ([below](#plain-javascript-apps)) |
+| `<mariner-island ssr>`  | Holds the app's server HTML and hydrates it ([Islands](./islands#server-rendered-html-ssr))                                                                                                                                                |
+| `ssr: true`             | In the app's `mariner.config`: `sail build` also writes its server module and its CSS file (below)                                                                                                                                         |
+| `createMarinerRenderer` | From `mariner-fe/server`: renders a page view's islands, each app's release and cargo chosen once ([below](#rendering-a-page-in-your-server-createmarinerrenderer))                                                                        |
+| `sail serve --render`   | The render service over HTTP, `POST /{rootBase}/_mariner/render`, for a backend in any language ([below](#the-render-service-over-http)); `sail dev` answers it too ([below](#the-endpoint-in-sail-dev))                                   |
+| `sail serve --proxy`    | Mariner in front of the site: every other path goes to it, and its pages' `ssr` islands are rendered as they pass ([Mariner in Front of the Site](./proxy))                                                                                |
+| Streamed pages          | the endpoint's NDJSON (its start line: the early head), `streamedMarkup` and `<mariner-island stream>` (any order), `inOrderMarkup` (in order): each microfrontend's HTML as its render finishes ([below](#streamed-pages))                |
+| `runRender`             | From `mariner-fe/server`: runs a render with a page view's cargo (below)                                                                                                                                                                   |
+| Preview pages           | `sail dev` and `sail serve --preview` render the islands of `ssr` apps on the server ([below](#in-the-dev-preview-pages))                                                                                                                  |
 
 ## `ssr: true` and the server build
 
@@ -36,7 +36,7 @@ export default defineMarinerConfig({
 
 `ssr` is a boolean, or `{ cache }` to let the render service keep the app's renders ([Caching per microfrontend](#caching-per-microfrontend)); Vite's own `ssr` options go in `environments.ssr`. With it, `sail build` builds the app twice, in the same task: its server module first, then its browser build as always. An app without it builds exactly as before.
 
-A new app starts this way with `sail create --ssr` (Vue, React and plain JavaScript; the guided `sail create` asks): its `mariner.config` says `ssr: true`, and its component renders the same on the server and in the browser (a plain app's navigator has its own `render` and `hydrate`, [below](#plain-javascript-apps)) ([`sail create`](../api/cli#sail-create)). `sail doctor` checks what the server build would refuse before you build (an `ssr` that is neither a boolean nor `{ cache }`, an import of another app) and a build made before `ssr: true` ([`sail doctor`](../api/cli#sail-doctor)).
+A new app starts this way with `sail create --ssr` (Vue, React, Preact, Svelte, Solid, Lit and plain JavaScript; the guided `sail create` asks): its `mariner.config` says `ssr: true`, and its component renders the same on the server and in the browser (a plain app's navigator has its own `render` and `hydrate`, [below](#plain-javascript-apps)) ([`sail create`](../api/cli#sail-create)). `sail doctor` checks what the server build would refuse before you build (an `ssr` that is neither a boolean nor `{ cache }`, an import of another app, a Preact app without `preact-render-to-string`, a Svelte app older than 5.20, a Solid app before Solid 2 or without `@solidjs/web`, a Lit app without `@lit-labs/ssr`; a warning for a Solid app whose plugin is made without `{ ssr: true }`) and a build made before `ssr: true` ([`sail doctor`](../api/cli#sail-doctor)).
 
 ```bash
 sail create catalog --framework vue --ssr --yes
@@ -51,14 +51,14 @@ The server module is `{app}/server-[hash].mjs` in the dist dir (and its sourcema
 }
 ```
 
-- **One self-contained ES module.** Vue or React, mariner-fe (Lighthouse and Helm behind the app's own facades, as in the browser) and every other dependency are bundled, dynamic imports inlined. The dist dir is what you deploy (a static host, the Nitro module's bundle, the edge) and has no `node_modules`, so the module imports nothing: only a `node:` built-in would stay an import
+- **One self-contained ES module.** Vue, React, Preact, Svelte, Solid or Lit, mariner-fe (Lighthouse and Helm behind the app's own facades, as in the browser) and every other dependency are bundled, dynamic imports inlined. The dist dir is what you deploy (a static host, the Nitro module's bundle, the edge) and has no `node_modules`, so the module imports nothing: only a `node:` built-in would stay an import
 - **`.mjs`**: an ES module by its name, so Node loads it as one whatever `package.json` is above the dist dir (none, or one without `"type": "module"`), with no warning
 - **Runs on Node 22+, Bun, Deno and Workers**: it is built for a web worker target, with your dependencies' edge or browser builds (`edge-light`, then `browser` conditions; React's `server.edge.js`). Mariner adds no Node API to it; your app's code may, at its own risk
-- **The same `navigator.ts`**: the server build resolves `mariner-fe/navigator/vue` and `/react` to their server entries (`/vue/server`, `/react/server`: the same `createVueNavigator` and `createReactNavigator` with `render`). `react-dom/client` is replaced by a stub whose functions throw: the browser's renderer, half of a React module, never runs on a server
+- **The same `navigator.ts`**: the server build resolves `mariner-fe/navigator/vue`, `/react`, `/preact`, `/svelte`, `/solid` and `/lit` to their server entries (`/vue/server`, `/react/server`, `/preact/server`, `/svelte/server`, `/solid/server`, `/lit/server`: the same `createVueNavigator`, `createReactNavigator`, `createPreactNavigator`, `createSvelteNavigator`, `createSolidNavigator` and `createLitNavigator` with `render`; Preact's renders with `preact-render-to-string`, which a Preact app installs; Svelte's with `svelte/server`, and `svelte` itself resolves to its server build, its components compiled for the server; Solid's with `renderToStream`, `solid-js` and `@solidjs/web` their server builds, the components compiled for the server by Solid's plugin made with `{ ssr: true }`; Lit's with `@lit-labs/ssr` (Lit Labs', experimental), which a Lit app installs, and `lit-html` and `@lit/reactive-element` take their `node/` builds). `react-dom/client` is replaced by a stub whose functions throw: the browser's renderer, half of a React module, never runs on a server
 - **`process.env` as in the browser build**: the server module is the app's code, built for both sides alike, so `process.env.X` in it is what the browser build makes of it (`undefined`; `process.env.NODE_ENV` the build's), never the server's environment, which would render HTML the browser cannot match (and Workers have no `process` without `nodejs_compat`). Read the server's environment in the app's [cargo](./cargo#environment-variables), which the page carries to the browser
-- **What the browser build has**: Vue's scoped style ids and React's `useId` are the browser build's, so hydration matches. An app in a [shared fleet](./fleets) gets its own server module, built from the fleet's root with the fleet's plugins, as the fleet's browser build is
+- **What the browser build has**: Vue's and Svelte's scoped style ids, React's and Preact's `useId`, Svelte's `$props.id()` and Solid's hydration keys are the browser build's, so hydration matches. An app in a [shared fleet](./fleets) gets its own server module, built from the fleet's root with the fleet's plugins, as the fleet's browser build is
 - **Assets**: the server build writes none. An asset's URL in the HTML must be the one the browser build computes (`new URL(file, import.meta.url)`, absolute), or the attribute differs: the module puts the file's path (`/{rootBase}/{app}/logo-[hash].svg`) after the origin the renderer sets with `setRenderOrigin` (the origin the browser loads the apps from), else the build's `--public-url`, else nothing (root-relative: a possible attribute mismatch). The origin is read when the module is first imported, so set it before
-- **Imports of other apps are not supported yet**: an `ssr` app whose code imports another app (`navigator:*`) fails its build, naming the file and the import. Its server module would need the other app's server module of the release the page runs, which the render service will choose
+- **Imports of other apps**: the server module holds none of another app's code. Each use of a `navigator:*` import reads that app's server module of the release the page view chose for it, which the render service loads with it ([An app importing another](#an-app-importing-another)); an app of its [shared fleet](./fleets) is bundled, as the fleet's browser build bundles it. The manifest's `ssr.imports` and `ssr.bundles` name them
 
 Releases keep the server module and the CSS file (they are in the manifest's `files`), `sail rollback` and `sail promote` put them back, `sail link --prune` deletes them with their release, and the link step leaves the server module as it is (it imports no shared package).
 
@@ -98,7 +98,38 @@ Apps without `ssr` get their cargo as before. The backend can also give an app's
 
 ### Islands inside an app are client-only
 
-An app may render an island of another app among its own elements ([Islands Inside an App](./islands#islands-inside-an-app): `MarinerIsland` for Vue and React, `islandHtml` for plain JavaScript). The server renders that island with its fallback and nothing else: the app inside is never rendered on the server, even when it is built with `ssr: true`, and a render call never names it. In the browser it starts as a client-only island while the app around it hydrates, and keeps running through the outer app's renders. It is how an `ssr` app shows another app, since its server build refuses `navigator:*` imports.
+An app may render an island of another app among its own elements ([Islands Inside an App](./islands#islands-inside-an-app): `MarinerIsland` for Vue, React, Preact, Svelte, Solid and Lit, `islandHtml` for plain JavaScript). The server renders that island with its fallback and nothing else: the app inside is never rendered on the server, even when it is built with `ssr: true`, and a render call never names it. In the browser it starts as a client-only island while the app around it hydrates, and keeps running through the outer app's renders. It is how an app shows another app's island; to call another app's exports while rendering, import them ([below](#an-app-importing-another)).
+
+## An app importing another
+
+An `ssr` app imports another app (`navigator:cart`) as it does in the browser: named, default, namespace and dynamic imports. Its server module holds none of that app's code: every use reads the other app's server module, of the release the page view chose for that app.
+
+```ts
+// cart/navigator.ts (ssr: true, runtime cargo)
+export const itemCount = () => useCargo()?.items.length ?? 0
+
+// header/src/Badge.vue (ssr: true)
+<script setup lang="ts">
+import { itemCount } from 'navigator:cart'
+</script>
+<template><span class="badge">{{ itemCount() }}</span></template>
+```
+
+The header's render calls cart's `itemCount`, which reads cart's cargo for the page view; in the browser the same import loads cart's `navigator.js`, which reads the cargo the page embedded.
+
+- **The imported app is part of the page view**, as if one of its islands were on the page: its release chosen once (the same canary side and override), its cargo run once when it is per request and embedded in the head (its code in the browser reads it), its stylesheet linked in the head (the importing app's HTML may hold its markup), and the `context` carries all three to the page view's next call. When the page has islands of both, the imported app's own part gives them, once
+- **It renders on the server too** (`ssr: true`): the render service loads its server module before the importing app's. An app without one leaves the importing app's islands to the browser (their `error`: `header imports navigator:cart, which the server cannot load for this page view: cart has no server module: build it with ssr: true`); [`sail doctor`](../api/cli#sail-doctor) says so before. An import of an app of the same [shared fleet](./fleets) is bundled instead, its cargo still the page view's
+- **Promoting the imported app** (`sail promote cart v2`, a canary, an override) changes what the importing app renders, with no new build of it
+- **At module scope**, outside every function, the code runs once per process, outside every page view: there it reads the other app's module the process loaded last (the render service loads the imported apps' modules first, unless they import the importing app back)
+- **In `sail dev`**, the imported app's navigator comes from its own Vite server (its SSR environment) and its cargo runs once per page view; its CSS links in the head are named after the importing app, so they go once that app mounts, as its own do
+
+Limits:
+
+- **Framework objects** come from the other app's own copy of its framework: a Vue component, a React element or a pinia it exports was made by the Vue or React its server module bundles, not the importing app's. Import data and functions; render another app's markup with its own `render`, or with an [island](#islands-inside-an-app-are-client-only)
+- **A dynamic import's `default`** is the module's namespace (Rolldown's interop: the server build makes the import a CommonJS module that reads the page view's module): `(await import('navigator:cart')).itemCount` works, `.default` is not cart's default export. A static import's `default` is
+- **`export * from 'navigator:cart'`** fails the server build, naming the file: re-export the names one by one (`export { itemCount } from 'navigator:cart'`)
+- **Lighthouse**: the importing app's render sees the imported app's beacons as it sees any other app's, at their noted `initial`, never written ([each microfrontend renders alone](#lighthouse-on-the-server))
+- **A static host** serves `navigator.js` live: the browser's import of `navigator:cart` loads the live release, while the render may have chosen another (a canary, an override). `sail serve`, the Nitro module and their import maps answer with the request's choice
 
 ## Plain JavaScript apps
 
@@ -182,14 +213,14 @@ The page carries what the renders did, one script per app in the head, after the
 - **`seen`**: what the islands read that the page may hold at another value: other apps' beacons (with the value they rendered) and persisted ones (`[key]`: `undefined`). `serverValue(app, key)` from `mariner-fe/lighthouse` returns it (`{ value }`, else `undefined`)
 - **The `context`** carries each app's state to the next call of the page view, whose script has only what changed. It comes back in the next call's body (2 MiB at most, and the token is about a third longer than its JSON), so keep beacons small: ids and choices, not catalogs
 
-**Hydration uses what the render read.** While an island hydrates, `useLighthouse` (Vue and React) gives it its app's values from that script (`serverValue`): another app's beacon at the value it rendered, a persisted one `undefined`, its own one nothing wrote at its `initial` (the page may have changed it by then). Right after, the island shows the page's value (Vue once the component mounted, React in the render that follows hydration): no mismatch, and the visitor's stored value appears at once. A component that mounts with no server HTML gets the page's value directly.
+**Hydration uses what the render read.** While an island hydrates, `useLighthouse` (Vue, React, Preact, Svelte, Solid and Lit) gives it its app's values from that script (`serverValue`): another app's beacon at the value it rendered, a persisted one `undefined`, its own one nothing wrote at its `initial` (the page may have changed it by then). Right after, the island shows the page's value (Vue and Svelte once the component mounted, Solid once it settled, React in the render that follows hydration): no mismatch, and the visitor's stored value appears at once. A component that mounts with no server HTML gets the page's value directly.
 
 ## Helm on the server
 
 [Helm](./helm)'s route is the page's URL, the same for every app; the loaders' data is each app's own.
 
 - **The route**: give the call the page's URL (`request.url`) and its Helm base (`base`, as the page sets `window.__MARINER__.helm.base`; `''` or none: no base). Each app's `useHelm(routes)`, `current()`, route handles and `href` see the path under the base. Without a URL, or outside the base, there is no route. `sail dev`'s preview pages give their own path and base, so `/_preview/help/topic/returns` renders that route
-- **Loaders**: before an app's islands render, the app's `defineRoutes` loaders whose route matches run (in parallel, with the call's signal; a failure is reported and the island renders without that data). Only the app's own: **another app's route handle gives its match, with `data` undefined on the server**, and `useHelm('other:route')` (Vue and React) hydrates with that match, then shows the data the page has. Define the table at module scope: a table defined while rendering runs no loader
+- **Loaders**: before an app's islands render, the app's `defineRoutes` loaders whose route matches run (in parallel, with the call's signal; a failure is reported and the island renders without that data). Only the app's own: **another app's route handle gives its match, with `data` undefined on the server**, and `useHelm('other:route')` (Vue, React, Preact and Svelte) hydrates with that match, then shows the data the page has. Define the table at module scope: a table defined while rendering runs no loader
 - **The browser gets the data** in the app's state script (`seen`, the key `mariner:helm:data`: the path, search, base and each route's data). While the page is at that path and search, the browser's Helm uses it and runs no loader again; a page without a base takes the server's (in development, `importmap.js` warns when the two differ). A loader's data JSON cannot keep is left out (a warning): the island renders without it and the browser runs the loader. The `context` carries the data: the page view's next call at the same URL runs no loader. A call where a loader ran answers `cacheControl: 'no-store'`
 - **Redirects**: a `navigate` to another URL while rendering leaves that island to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (the backend may redirect the page there). The same URL is no navigation
 - **No history on the server**: guards (`addGuard`, `useLeaveGuard`) and history state do nothing, `setHelmBase` warns in development. vue-router and React Router render there ([below](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server))
@@ -362,6 +393,34 @@ Each microfrontend renders as if it were alone on the page, so a page view's isl
 - **The strictest `cacheControl`**: `no-store` when any call says so. The cookies once by name
 - **The next call** sends every call's `context` as an array: `"context": ["eyJ2Ijox…", "eyJ2Ijox…"]`. The service merges them (their releases, cargo and state; the apps they list; the first seed) and returns one token for all
 
+### A whole page: the page endpoint
+
+A backend that has its page in hand once the template ran (a middleware) may post the whole page instead: `POST /{rootBase}/_mariner/page`, answered wherever the render endpoint is (`sail serve --render`, the handler's `render`, the Nitro module's `render`, `sail dev`), with the same secret. Mariner renders it exactly as [the proxy](./proxy) renders a buffered page: the islands written with `ssr` in one call, each answer in place, the head part before `</head>`, the page's cargo scripts taken as the call's cargo, its CSP nonce on what it adds. The backend writes only the island tags (and any cargo scripts) and sends what comes back.
+
+```bash
+curl -X POST http://mariner.internal:3000/cdn/_mariner/page \
+  -H "Authorization: Bearer $SAIL_RENDER_SECRET" -H 'Content-Type: application/json' \
+  -d '{
+    "html": "<!doctype html><html><head><title>Shop</title></head><body><mariner-island ssr name=\"catalog\" props=\"{}\">Loading…</mariner-island></body></html>",
+    "request": { "url": "https://www.example.com/shop", "headers": { "cookie": "mariner_seed=…" } },
+    "headers": { "cache-control": "private, max-age=60" }
+  }'
+```
+
+```json
+{
+  "html": "<!doctype html><html><head><title>Shop</title><link rel=\"stylesheet\" …></head><body><mariner-island ssr name=\"catalog\" props=\"{}\" src=\"…/navigator-Hk3xQ9aB.js\"><ul class=\"products\">…</ul></mariner-island></body></html>",
+  "headers": { "cache-control": "no-store, private" },
+  "cookies": [],
+  "islands": [{ "app": "catalog" }],
+  "rendered": true
+}
+```
+
+Send `html`, set `headers['cache-control']` as the page's `Cache-Control`, add `headers.vary`'s names to its `Vary`, append each of `cookies` as a `Set-Cookie`, and log the `islands` that have an `error` (they mount in the browser). When the call fails, send the page as it was without `ssr` on its islands. One call per page view, buffered: a streamed page is the render endpoint's (NDJSON, below) or the proxy's. The packages in `integrations/` (Go, Python, Ruby, Java, .NET, Elixir, Rust) do all of it in a middleware ([the page endpoint in the Server API](/api/server#the-page-endpoint), with its fields and status codes).
+
+A Node backend renders in its own process instead, with no call over HTTP: [`mariner-fe/express`](./express) is a middleware doing the same over `createMarinerRenderer` (and streams the page in order or in any order), and the page's code is the same as the proxy's. A Next.js app renders its islands in its Server Components: [`mariner-fe/next`](./next), `<MarinerIsland>` over `createMarinerRenderer`, streamed through Suspense. A Nuxt app renders them in its Vue components: [`mariner-fe/nuxt`](./nuxt), a module whose `<MarinerIsland>` renders through `useAsyncData` and writes its head part with `useHead`. Both render over HTTP too, with this endpoint in place of the renderer (`url`, `MARINER_RENDER_URL`): the same components, Next's edge runtime and Nuxt's edge presets included.
+
 ### Streamed pages
 
 A backend may send the page before its islands have rendered and add each microfrontend's HTML as its render finishes: the first byte waits for no island, and a slow or failed microfrontend delays nothing it does not have to (a buffered page waits for its slowest island, up to the render timeout). Two ways, from the same call:
@@ -417,6 +476,16 @@ At each island of the template, wait for its microfrontend's line, then write `i
 
 An island whose render failed or timed out gets its fallback and no `ssr`, and mounts at its marker; one the call never answered (the call failed) the same with no attributes. The island runtime is the same: it moves the head part into `<head>` and hands the state to `restore`, and the marker after an island begins it as soon as its HTML is complete, then leaves the page. The markers are `hidden`: in a grid or flex container of islands they take no cell, before the runtime runs, after it, or without JavaScript.
 
+##### React's HTML in parts
+
+On a page written in order, a React island needs no longer wait for its slowest Suspense boundary. Send the call with `inOrder: true`: a React app (`mariner-fe/navigator/react/server`) then renders with `renderToReadableStream` and answers its shell at once, each Suspense boundary still loading as its fallback. The island (with the shell) and its marker go out, so it hydrates; then each boundary's HTML follows as it resolves, as React streams it: a hidden `<div>` with the content and a `<script>` (with the call's `nonce`) that moves it into the island. What follows the island waits for its last part.
+
+- **Where:** pages in order only: [`sail serve --proxy`](./proxy#pages-streamed-in-order) and `sail dev --proxy` in order, the [Laravel package](./laravel#streamed-mode)'s in-order mode, and any backend that streams a call ([NDJSON](#one-call-streamed-ndjson)) and writes the `rest` lines. A buffered page, a page in any order and a call without `inOrder` get the whole HTML, Suspense resolved, as before
+- **What comes:** the app's island has `rest: true`, then `{ "type": "rest", "app", "id", "html" }` lines in order, and a last one with `"last": true` (and `error` when a part failed after the shell: what came stays, React's own client rendering finishes the boundary). The end line comes after the last
+- **The timeout** is the call's: a part still loading then is aborted, and React's script asks the browser to render that boundary itself
+- **Not for** an app that keeps its renders (`ssr: { cache }`): it renders whole, so its kept HTML is whole. Vue and plain navigators render whole too
+- **CSP:** React's scripts carry the nonce the call gives (the proxy takes it from the page's `Content-Security-Policy`); they are inline scripts in the HTML, which Trusted Types leaves alone
+
 The [Laravel](./laravel#streamed-mode) package's streamed mode does both orders, with the early head, from Blade (`mariner:stream` or `mariner:in-order`).
 
 #### One call, streamed: NDJSON
@@ -437,6 +506,7 @@ curl -N -X POST http://mariner.internal:3000/cdn/_mariner/render \
 ```
 
 - **The start line** is always first, its `head` possibly empty ([the early head](#the-early-head))
+- **With `inOrder: true`** (a page written in order), an island whose HTML comes in parts has `rest: true`, and its `rest` lines follow its app's line ([React's HTML in parts](#react-s-html-in-parts)); the end line comes after them
 - **An app line** (`application/x-ndjson; charset=utf-8`, `Cache-Control: no-store`, `X-Accel-Buffering: no` so a proxy passes each line on) is the app's `islands` and `head` (without the stylesheets: the start line has them), as a call for that app alone gives them, and `markup`, their `streamedMarkup`. Every app of the call has one, in the order they finish: an app that fails or that the dir does not have comes with its islands' `error` and no HTML, and the island keeps its fallback
 - **The timeout** ends the renders still running: their apps' lines come then, the islands without `ssr` or HTML, and the end line follows
 - **The end line** is the call's `context` (for a later call of the page view), `cacheControl` and `cookies`. The headers went with the first byte, so send the seed as the call's `seed` and the page `no-store, private` as above
@@ -449,9 +519,21 @@ In process, `renderIslandsStream(input, { signal? })` on `createMarinerRenderer`
 
 A call takes at most `--render-timeout` (3000 ms by default): the islands not rendered by then come back without `html` and keep their fallbacks, with `src` still pinned and the cargo still embedded, so they mount in the browser with the release and data the page view chose. An app that throws, one without `ssr`, or one the dir does not have fails its own island alone; the call answers `200` with the others. Give your HTTP client a timeout a little above the render timeout, and on any failure of the call itself (the server down, a `4xx`, a `5xx`) send the page with the fallbacks: every island still mounts in the browser, only later.
 
+The timeout stops the waiting, not the render: JavaScript cannot be interrupted, so a render that never ends (a loop that does not stop, a regular expression that backtracks for ever) holds its thread. In the process's own thread that is the whole server; with [render threads](#render-threads) it is one thread, which is stopped and replaced.
+
 ### Every core: `--workers`
 
 A render runs on the process's one JavaScript thread: while an app renders, that process answers nothing else, so one process renders as fast as one core allows, and a slow render holds up the requests behind it. `sail serve --render --workers <n>` (or `auto`, one per core) runs `n` processes on the port with `node:cluster`, each with its own render service, cargo and server module caches ([Workers](/api/cli#workers)). The calls of one page view may reach different workers: the `context` carries the release choice, the cargo and the state, so they render as one call would. In a server of your own, run `createMarinerRenderer` in each process of a `node:cluster` (or your framework's cluster mode); with Nitro, its `node-cluster` preset ([Presets](./nitro#presets)). The bench (`packages/mariner/bench/`, its README) measures how many pages per second each worker count renders within 100 ms.
+
+### Render threads
+
+Experimental. `sail serve --render-threads <n>` (`SAIL_RENDER_THREADS`; with `--render`, `--proxy` or `--preview`), `createMarinerRenderer({ threads })` and `createMarinerHandler({ renderThreads })` render in `n` [worker threads](https://nodejs.org/api/worker_threads.html) of the process, while its own thread answers everything else: files, cargo modules, the probes, the proxy's pages (whose renders go to the threads).
+
+- **A render that never ends is stopped.** A thread that has not answered a second after the call's timeout is terminated and another starts in its place (`[mariner] Render thread 1 did not answer in time: stopped and replaced`). The call's islands on it come back without HTML (`render timed out`: their fallbacks mount in the browser), and so do the other calls that thread was rendering (`the render thread was replaced`); the next calls go to the new thread. A thread that exits is replaced the same way. Threads that cannot start (three tries) leave the rendering to the process's thread, with a warning
+- **A call is split by app.** Apps that import nothing from each other (an app stays with the apps it imports, [`ssr.imports`](#an-app-importing-another)) go to threads apart and render in parallel; an app goes back to the thread it last rendered on (its modules imported there) unless that thread is busier than another. The answers are merged as one call's: the islands in order, the head parts in first-island order (byte for byte what one thread gives), one `context`, the strictest `Cache-Control`, the cookies once, and one canary seed drawn for a visitor without one, so every app of the page view is on the same side. Streamed calls too: the early head once every group gave its own, then each app's line as it finishes
+- **Each thread is a whole render service** over the dir on disk: its own release state, cargo and server module caches, and its part of the render cache (`--render-cache`'s size divided among the threads; `cacheStats()` sums them). `onCargoRun` and the preview panel's cargo runs come from every thread. `--warm` warms every thread
+- **What it costs**: a thread's memory (a V8 isolate, its own copy of each server module and cache: tens of MB), and the messages between threads. For the playground's `ssr` fleet (three small apps, about 115 µs of CPU per call in one thread), each call took about 45 µs of the process's own thread with threads (the renders moved off it), 20 to 65 µs longer, and more CPU in all (about 255 µs per call with one thread, 395 with three). Threads pay off when an app may hang, or when a page's apps are slow enough to gain from rendering in parallel; with `--workers`, each worker has its threads
+- **Where**: `sail serve`, `createMarinerRenderer` and `createMarinerHandler`, with the dir on disk (`dist`: each thread reads it and imports its modules itself; `files` and `origin` are refused with threads). Not the Nitro module (serverless and edge runtimes have no threads of their own) and not `sail dev`
 
 For a Laravel backend, the [Laravel](./laravel) package does all of this from Blade. Helpers for the other template engines come next; until then the endpoint is plain JSON over HTTP.
 
@@ -638,6 +720,8 @@ What differs from `sail serve --render`:
 
 The checks and answers are `sail serve --render`'s: `405` with `Allow: POST` for another method, `413` past 2 MiB, `400` for a body that is not JSON, more than 64 islands or input it cannot take, and no CORS headers.
 
+[The page endpoint](#a-whole-page-the-page-endpoint) is answered alike, at `POST /{rootBase}/_mariner/page`: a page posted whole, its islands rendered from the sources with the dev URLs and links above, no secret, at most 5 seconds.
+
 ## In the dev preview pages
 
 `sail dev` renders the islands of `ssr` apps on the server in its [preview pages](./preview): the page arrives with each island holding the app's HTML, the island hydrates it, and the panel lists what rendered differently. The quickest loop for finding hydration mismatches: save, reload, read the panel.
@@ -661,14 +745,14 @@ The [panel](./preview#server-rendering) shows each instance as server-rendered (
 
 ## What is left
 
-Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)); a store of kept renders shared between processes ([caching per microfrontend](#caching-per-microfrontend) keeps them in each process); a step deciding a streamed page's `Cache-Control` before it renders, so a streamed page may be cached; Laravel's streamed mode tested behind PHP-FPM and nginx and on Octane (it is tested on PHP's built-in server); React's HTML streamed into its island (`render` reads React's stream whole, Suspense resolved). Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order); left there: a cache of whole pages. See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
+Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)); a store of kept renders shared between processes ([caching per microfrontend](#caching-per-microfrontend) keeps them in each process); a step deciding a streamed page's `Cache-Control` before it renders, so a streamed page may be cached. React's HTML streams into its island on pages written in order ([React's HTML in parts](#react-s-html-in-parts)); other pages get it whole. Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order, buffered pages [kept whole](./proxy#whole-pages-kept) in each process). See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
 
 Limits today:
 
-- An `ssr` app cannot import another app (`navigator:*`); it can render an island of one, client-only ([above](#islands-inside-an-app-are-client-only)). And when another app imports an `ssr` app, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
+- An `ssr` app importing another gets that app's exports from the other app's own server module: framework objects come from its framework copy, a dynamic import's `default` is the namespace, `export *` from it is refused ([above](#an-app-importing-another)). And when another app imports an `ssr` app in the browser, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
 - Helm renders `defineRoutes` tables, vue-router and React Router on the server ([above](#helm-on-the-server)); TanStack Router does not, and React Router's `lazy` routes, error boundaries and actions do not render there ([React Router](#react-router-on-the-server)). A redirect while rendering does not redirect the page: the result names it (`redirect`) for the backend, and the island renders in the browser. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
 - A page that adds state scripts itself after the Lighthouse core started is not read (a [streamed result](#streamed-pages)'s are handed to it)
 - The render origin is per process: one renderer, one origin for the apps' assets
 - `createMarinerRenderer` reads a dist dir on disk (or `files` with loaders you give it); the [Nitro module](./nitro#server-rendering) bundles the server modules into its server build (with `render` or `proxy`): a new release of an `ssr` app needs a new server build
 - An `inline` app's cargo runs twice for a page you render yourself with `runRender` (once for the page, once more in `navigator.js`, whose value the browser then ignores) unless the island's `src` carries `?mariner_cargo=page`, as the render service's does
-- Vue reports hydration mismatches only in development builds; React reports each one it recovers from (`mariner:error` with `phase: 'hydrate'`, `info: 'mismatch'`)
+- Vue reports hydration mismatches only in development builds; React reports each one it recovers from (`mariner:error` with `phase: 'hydrate'`, `info: 'mismatch'`); Preact an element it has to create, Svelte HTML it throws away to render the app again, both correcting other text quietly (Svelte another `{#if}` branch too); Solid a server node it did not claim once its hydration ended, or a hydration that threw, the app rendered again in its place, and its renders write none of Solid's serialized data: what a component awaited on the server it computes again while hydrating; Lit a structure it cannot take (another template or tag, an update that throws while hydrating), the app rendered again in its place, while a value that differs it keeps as the server wrote it, without a word, until the element updates. Lit's server rendering is `@lit-labs/ssr`, a Lit Labs package, experimental in its own right; its DOM shim (a global `customElements` among others) is installed in the whole server process, so an element's tag is defined once per process ([the Lit guide](./lit#the-element-is-defined-once-per-page))

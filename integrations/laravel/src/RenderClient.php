@@ -252,12 +252,14 @@ final class RenderClient
      *
      * @param list<list<array{app: string, props?: stdClass, id?: string}>> $calls each island with an `id`
      * @param string|list<string>|null $context
-     * @param callable(int, array<string, mixed>): void $line each call's start line (`head`) and app lines (`app`,
-     *     `islands`, `head`, `markup`) as they arrive, with the call's index
+     * @param callable(int, array<string, mixed>): void $line each call's start line (`head`), app lines (`app`,
+     *     `islands`, `head`, `markup`) and, in order, rest lines as they arrive, with the call's index
      * @param (callable(int, array<string, mixed>|RenderFailed): void)|null $ended a call's end line, or its failure
      *     (it failed, its answer is no stream, it ended without its end line or ran past the timeout), once
      * @param (callable(): void)|null $tick after each turn of the loop
      * @param array<string, mixed> $cargo each app's cargo: each call sends its own islands' apps'
+     * @param bool $inOrder the page is written in order (`inOrder`): an island's HTML may come in parts, its rest
+     *     lines (`rest`: `app`, `id`, `html`, `last`, `error`) after its app's line
      *
      * @return list<array<string, mixed>|RenderFailed> each call's end line, or its failure, in the calls' order
      *
@@ -273,9 +275,10 @@ final class RenderClient
         ?callable $ended = null,
         ?callable $tick = null,
         array $cargo = [],
+        bool $inOrder = false,
     ): array {
         $bodies = array_map(fn (array $islands): array =>
-            $this->body($islands, $request, $context, $base, $seed, $cargo), $calls);
+            $this->body($islands, $request, $context, $base, $seed, $cargo, $inOrder), $calls);
         $handler = function_exists('curl_multi_exec')
             ? new CurlMultiHandler(['select_timeout' => self::POLL])
             : Utils::chooseHandler();
@@ -477,6 +480,15 @@ final class RenderClient
             ) {
                 return $data;
             }
+        } elseif ($type === 'rest') {
+            if (
+                is_string($data['app'] ?? null)
+                && is_string($data['id'] ?? null)
+                && is_string($data['html'] ?? null)
+                && (!isset($data['error']) || is_string($data['error']))
+            ) {
+                return $data;
+            }
         } elseif ($type === 'end') {
             $cookies = $data['cookies'] ?? [];
             if (is_array($cookies) && array_is_list($cookies) && array_filter($cookies, 'is_string') === $cookies) {
@@ -488,8 +500,8 @@ final class RenderClient
     }
 
     /**
-     * What a call sends: the islands, the page's request, and the context, base, seed, cargo (the islands' apps') and
-     * nonce when there are
+     * What a call sends: the islands, the page's request, and the context, base, seed, cargo (the islands' apps'),
+     * nonce and `inOrder` when there are
      *
      * @param list<array{app: string, props?: stdClass, id?: string}> $islands
      * @param string|list<string>|null $context
@@ -506,6 +518,7 @@ final class RenderClient
         ?string $base,
         ?string $seed,
         array $cargo = [],
+        bool $inOrder = false,
     ): array {
         $body = ['islands' => $islands, 'request' => $this->requestInfo($request)];
         if (is_array($context)) {
@@ -530,6 +543,10 @@ final class RenderClient
         $nonce = $this->nonce();
         if ($nonce !== null) {
             $body['nonce'] = $nonce;
+        }
+        if ($inOrder) {
+            // An island's HTML in parts (React's Suspense parts), each written after it as it comes
+            $body['inOrder'] = true;
         }
 
         return $body;

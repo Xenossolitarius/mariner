@@ -244,6 +244,16 @@ Error: app1 mounts navigator:card's navigator with props card does not take:
 2 types changed (2 pairs checked). Export the names again (with their types), or build and deploy the importing apps without them first; then run sail check again
 ```
 
+Methods are compared strictly too. TypeScript checks a method's parameters both ways (`strictFunctionTypes` covers function properties, not methods), so the plain assignment lets a method whose parameter narrowed through: `cart.add(item: { id: string })` built against, `add(item: { id: string; size: number })` now, and the importer's calls without `size` break. So each name is assigned a second time with its methods turned into function properties (its members' methods and theirs too, three levels deep; a class's instance methods through its `prototype`), whose parameters TypeScript compares one way: a narrower parameter fails, a wider one (`item: { id: string } | string`) passes. Such a problem says so (`methods: true` in `--json`):
+
+```text
+Error: app1 imports cart from navigator:shared, whose methods in shared take other parameters than it was built against (methods compared strictly):
+  Type '__MarinerStrict<…>' is not assignable to type '__MarinerStrict<…>'.
+  …
+```
+
+A name whose plain assignment already failed gets one problem, not two; `navigator` is compared through its props (below), not again.
+
 It writes the declarations into a temp dir, with a file per provider that assigns each name (`declare const now: (typeof Now)['formatPrice']` then `const c: (typeof Against)['formatPrice'] = now`), runs the workspace's own TypeScript on it once (`tsc -p … --pretty false`, no output: tsgo for TypeScript 7, about 0.1 s), and maps each error back to its pair and name. Packages the declarations import (`vue`, `pinia`) resolve from the provider's folder in the workspace (its nearest `node_modules`). A workspace without TypeScript fails with a message; an error TypeScript reports outside the statements asked (a declaration file that does not parse) fails the check, naming `sail build --types` again.
 
 What it cannot compare is a warning (`skipped` in `--json`), never a failure:
@@ -254,13 +264,13 @@ What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 
 `--json` adds `types` to the report:
 
-| Field        | Meaning                                                                                                                                             |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `typescript` | The version that compared them                                                                                                                      |
-| `checked`    | Importer and provider versions compared                                                                                                             |
-| `names`      | Names compared                                                                                                                                      |
-| `problems`   | `{ consumer, consumerVersion, consumerOrigin, provider, providerVersion, providerOrigin, name, props?, message }`: `message` is TypeScript's, whole |
-| `skipped`    | `{ app, version, origin, reason, provider?, name? }`, `reason` being `no-declarations`, `not-built-against` or `not-declared`                       |
+| Field        | Meaning                                                                                                                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `typescript` | The version that compared them                                                                                                                                                                                         |
+| `checked`    | Importer and provider versions compared                                                                                                                                                                                |
+| `names`      | Names compared                                                                                                                                                                                                         |
+| `problems`   | `{ consumer, consumerVersion, consumerOrigin, provider, providerVersion, providerOrigin, name, props?, methods?, message }`: `message` is TypeScript's, whole; `methods`: only the strict comparison of methods failed |
+| `skipped`    | `{ app, version, origin, reason, provider?, name? }`, `reason` being `no-declarations`, `not-built-against` or `not-declared`                                                                                          |
 
 With `--against` a URL, the declarations are fetched from `{url}/{app}/{file}` as the manifest names them (the release index gives each release's).
 
@@ -292,7 +302,8 @@ A warning, as `breaking-export`: the build succeeds.
 
 - Names only without `--types`: a name that is still exported with another type or meaning is caught only by `--types` (and only its type: not what it does)
 - `*` imports (a namespace, `export *`, `import()`) check no name; with `--types`, a namespace import compares every name the provider exports that its declarations had when the importer was built
-- With `--types`, a type in the declarations that comes from a third app (`navigator:*` inside a provider's declarations) is `any`: only the provider's own types are compared. Method parameters are compared bivariantly, as TypeScript does (`strictFunctionTypes` covers function properties, not methods), so a method whose parameter narrowed passes. Props are compared as declared, not as the importer passes them
+- With `--types`, a type in the declarations that comes from a third app (`navigator:*` inside a provider's declarations) is `any`: only the provider's own types are compared. Props are compared as declared, not as the importer passes them
+- What the strict comparison of methods cannot see, by how TypeScript infers a signature: an overloaded method's other signatures than its last (the plain assignment still compares them all, both ways); a generic method's type parameters (its parameters are compared as their constraints, `unknown` without one); a constructor's parameters (`new (…)`, compared both ways as a method's); methods deeper than three levels down (a framework's types, say, a component's); and `any` anywhere, which passes either way
 - "Built against" is the workspace at build time: an importer built in a checkout with another version of the provider's source records that version
 - Two releases only an override runs are never compared with each other, even with `--all-releases`; two deployed versions neither
 - With a URL, `--against` sees the deployed live apps only, unless the server answers its release index (`sail serve --release-index`); against a dist dir it sees the live versions, the canaries and (`--all-releases`) the releases

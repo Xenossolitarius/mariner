@@ -14,6 +14,7 @@ import type { ReleaseRecord } from '../releases/types'
 import { callCargo, type CargoCache, type CargoLoader, createCargoCache } from '../serve/cargo-cache'
 import { insideDist, type MarinerFileInfo, type MarinerFiles } from '../serve/files'
 import { liveCargoFile, releaseCargoFile, type ServeState, type ServedApp } from '../serve/state'
+import { stronglyConnected } from '../link/graph'
 import { urlBase } from '../utils/url'
 import {
   createRenderCache,
@@ -33,8 +34,10 @@ import {
   type PageViewContext,
   type RenderedApp,
   type RenderedIsland,
+  type RenderedRest,
   type RenderIslandsInput,
   type RenderIslandsResult,
+  type RenderRequestInfo,
   requestOf,
   sentCargo,
   varyCookies,
@@ -45,9 +48,11 @@ import {
   cssLink,
   describeError,
   embeddedCargo,
+  IMPORT_FAILED,
   lighthouseParts,
   modulePreload,
   NO_RENDER,
+  NO_SERVER_MODULE,
   REDIRECTED,
   RENDER_TIMED_OUT,
   renderOrigin,
@@ -69,8 +74,8 @@ import {
   routesRan,
   usesRoutes,
 } from './runtimes'
-import { renderIsland, type RenderScope, runRender, setRenderOrigin } from './scope'
-import { checkStreamInput, streamParts } from './stream'
+import { provideNavigator, renderIsland, type RenderScope, runRender, setRenderOrigin } from './scope'
+import { checkStreamInput, drainRest, streamParts } from './stream'
 
 // Server rendering (experimental): the render service, delivery 1 of ROADMAP F. A backend renders its page and asks
 // for its islands' HTML: one call per page view (or several, carrying `context`), answered with each island's HTML,
@@ -169,14 +174,16 @@ type AppChoice =
       ok: true
       record?: ReleaseRecord
       manifest: AppManifest
-      /** The server module's path and file info */
-      file: string
-      info: MarinerFileInfo
+      /** The server module's path and file info; else why it has none */
+      server: { file: string; info: MarinerFileInfo } | { problem: string }
       /** The release is the one an earlier call of the page view rendered */
       fromContext: boolean
       /** Its head part was given by an earlier call of the page view */
       given: boolean
     }
+
+/** An app's server module as its plan has it: its navigator, its source (`__mariner_source__`), or why not */
+type PlannedModule = { navigator: ServerNavigator; source?: string; exports: ServerModule } | { error: string }
 
 /** What the service decided for an app of the call */
 type AppPlan =
@@ -193,17 +200,46 @@ type AppPlan =
       /** Its head part was given by an earlier call of the page view */
       given: boolean
       /** The module's navigator (and its source, `__mariner_source__`), or why it could not be loaded */
-      module: { navigator: ServerNavigator; source?: string } | { error: string }
+      module: PlannedModule
       /** The server module's path */
       file: string
       ms: number
     }
 
 /**
+ * An app the page view needs for an app it renders (`AppSsr.imports`, `bundles`, and theirs): `import`, its module
+ * (the server module of the release the page view runs for it) and its cargo; `bundle`, its cargo (its code is in the
+ * importer's module). `via`: the app whose module imports it
+ */
+type Need = { app: string; kind: 'import' | 'bundle'; via: string }
+
+/** What a needed app gives the page view: its plan's cargo, its module when imported */
+type Needed = {
+  app: string
+  kind: Need['kind']
+  record?: ReleaseRecord
+  manifest: AppManifest
+  perRequest: boolean
+  cargo: unknown
+  given: boolean
+  exports?: ServerModule
+  file?: string
+}
+
+/**
  * One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took, and
  * whether it is a kept render replayed
  */
-type IslandRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number; cached?: true }
+type IslandRender = {
+  html?: string
+  head?: string
+  error?: string
+  redirect?: string
+  ms: number
+  cached?: true
+  /** A call in order: what follows its first part, as the render gives it */
+  rest?: AsyncIterable<string>
+}
 
 /**
  * An island's Lighthouse state as the cache keeps it: each value a copy JSON gives back (`undefined` kept), so what
@@ -245,6 +281,8 @@ type AppPart = {
   indexes: number[]
   islands: RenderedIsland[]
   head: string[]
+  /** The apps its module needs whose head part it gave (or an earlier call did): the context carries them */
+  gave: Needed[]
   state?: Record<string, unknown>
 }
 
@@ -267,7 +305,19 @@ export type RenderCallOptions = {
   context?: false
 }
 
-type CallOptions = RenderCallOptions & { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void }
+/** One app's part of a head: the app, its pieces joined (what the render pool merges in page order) */
+export type AppHead = [app: string, head: string]
+
+/**
+ * @internal A call's hooks: the start part's head (and each app's piece of it), each app's part as it finishes, each
+ * island's later HTML, and each app's head part apart once the call is done (`onHeads`: the render pool's thread)
+ */
+export type CallOptions = RenderCallOptions & {
+  onStart?: (head: string, apps: AppHead[]) => void
+  onApp?: (part: RenderedApp) => void
+  onRest?: (part: RenderedRest) => void
+  onHeads?: (heads: AppHead[]) => void
+}
 
 /** `renderIslandsStream`'s options: `signal` cancels the renders still running (the client went away) */
 export type RenderStreamOptions = RenderCallOptions
@@ -299,7 +349,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
   // failed import is tried again
   const modules = new LRUCache<string, Promise<ServerModule>>({ max: 64 })
   let originSet = false
-  const loadModule = (file: string, info: MarinerFileInfo) => {
+  const loadModule = (app: string, file: string, info: MarinerFileInfo) => {
     let loading = modules.get(file)
     if (loading) return loading
     // The asset URLs a server module builds when it is first evaluated are on the origin: set it before
@@ -308,6 +358,11 @@ export const createRenderService = (options: RenderServiceOptions) => {
       originSet = true
     }
     loading = options.serverModules(file, info)
+    // What another app's server module reads at module scope (outside a page view): the last module loaded
+    void loading.then(
+      (exports) => provideNavigator(app, exports),
+      () => {},
+    )
     const loaded = loading
     // Only this import: a later one of the same file stays
     loading.catch(() => {
@@ -340,23 +395,95 @@ export const createRenderService = (options: RenderServiceOptions) => {
   }
 
   let noted: ServeState | undefined
+  /** What the notes said last (their JSON), and a number that changes when they do: part of a page's key */
+  let notesText: string | undefined
+  let notesGeneration = 0
+  /** The beacons the dir's live apps define and their routes, as their import map notes them (again when it changed) */
+  const note = (current: ServeState) => {
+    if (current === noted) return
+    noted = current
+    const beacons = pageBeaconsOf(
+      [...current.apps].map(([app, served]) => ({ name: app, lighthouse: served.manifest?.lighthouse })),
+    )
+    const routes = pageRoutesOf([...current.apps].map(([app, served]) => ({ name: app, helm: served.manifest?.helm })))
+    noteBeacons(beacons)
+    noteRoutes(routes)
+    let text: string
+    try {
+      text = JSON.stringify([beacons, routes])
+    } catch {
+      text = String(Math.random())
+    }
+    if (text !== notesText) {
+      notesText = text
+      notesGeneration++
+    }
+  }
+
+  /**
+   * The key of a page whose `ssr` islands are of these apps, for the proxy's cache of whole pages, from the request
+   * alone (before the site answers): per app its release and server module and the request parts its `vary` names, the
+   * apps their modules need with theirs, and the beacons and routes noted; with the shortest `maxAge` and each island
+   * app's release (the renders must have rendered those). Undefined when such a page is not kept: an app not in the dir,
+   * without a server module or a cache policy (`ssr: { cache }`), an override chose, a canary is on
+   */
+  const pageKey = async (apps: readonly string[], request: RenderRequestInfo): Promise<PageKey | undefined> => {
+    const current = await options.state()
+    note(current)
+    const headers = headersOf(request)
+    const requested = requestChoice({
+      cookie: headers.get('cookie'),
+      header: headers.get(RELEASE_HEADER),
+      overrides,
+      accept,
+    })
+    const releases: Record<string, string | null> = Object.create(null)
+    const parts: unknown[] = [notesGeneration]
+    let maxAge = Infinity
+    const queue = [...new Set(apps)]
+    const islandApps = queue.length
+    const seen = new Set(queue)
+    for (let at = 0; at < queue.length; at++) {
+      const app = queue[at]!
+      const served = current.apps.get(app)
+      if (!served || canaryOn(served)) return undefined
+      const choice = requested.choose(app, served)
+      if (choice?.why === 'override') return undefined
+      const record = choice ? served.records.get(choice.id) : undefined
+      const manifest = record?.manifest ?? (served.records.size === 0 ? served.manifest : null)
+      const server = manifest?.ssr?.server
+      if (!manifest || !server) return undefined
+      const id = record?.id ?? null
+      if (at < islandApps) {
+        const policy = manifest.ssr?.cache
+        if (!policy) return undefined
+        maxAge = Math.min(maxAge, policy.maxAge)
+        releases[app] = id
+        const cookies = varyCookies(headers.get('cookie'), policy.vary?.cookies)
+        parts.push([
+          app,
+          id,
+          server,
+          (policy.vary?.headers ?? []).map((name) => headers.get(name) ?? null),
+          (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
+        ])
+      } else parts.push([app, id, server])
+      for (const other of [...(manifest.ssr?.imports ?? []), ...(manifest.ssr?.bundles ?? [])]) {
+        if (seen.has(other)) continue
+        seen.add(other)
+        queue.push(other)
+      }
+    }
+    if (islandApps === 0 || !Number.isFinite(maxAge)) return undefined
+    return { key: JSON.stringify(parts), maxAge, releases }
+  }
 
   const renderCall = async (given: RenderIslandsInput, call: CallOptions = {}): Promise<RenderIslandsResult> => {
     const input = checkRenderInput(given)
     const started = performance.now()
     const elapsed = () => Math.round(performance.now() - started)
     const current = await options.state()
-    // The beacons the dir's live apps define and their routes, as their import map notes them (again when the dir
-    // changed)
-    if (current !== noted) {
-      noted = current
-      noteBeacons(
-        pageBeaconsOf(
-          [...current.apps].map(([app, served]) => ({ name: app, lighthouse: served.manifest?.lighthouse })),
-        ),
-      )
-      noteRoutes(pageRoutesOf([...current.apps].map(([app, served]) => ({ name: app, helm: served.manifest?.helm }))))
-    }
+    note(current)
     const previous = decodeContexts(input.context)
     const headers = headersOf(input.request)
     const requested = requestChoice({
@@ -402,57 +529,165 @@ export const createRenderService = (options: RenderServiceOptions) => {
         }
         const manifest = record?.manifest ?? (served.records.size === 0 ? served.manifest : null)
         if (!manifest) return fail(`${app} has no live release to render`)
+        const given = fromContext && previous !== null && previous.apps.includes(app)
+        const chosen = { app, ok: true as const, ...(record && { record }), manifest, fromContext, given }
         const server = manifest.ssr?.server
-        if (!server) return fail(`${app} has no server module: build it with ssr: true`)
+        if (!server) return { ...chosen, server: { problem: NO_SERVER_MODULE(app) } }
         const file = insideDist(app, server)
         const info = file ? await options.files.stat(file) : null
-        if (!file || !info) return fail(`${app}'s server module ${server} is not in the dist dir`)
-        const given = fromContext && previous !== null && previous.apps.includes(app)
-        return { app, ok: true, ...(record && { record }), manifest, file, info, fromContext, given }
+        if (!file || !info)
+          return { ...chosen, server: { problem: `${app}'s server module ${server} is not in the dist dir` } }
+        return { ...chosen, server: { file, info } }
+      }
+      /** Each app's choice, once per call */
+      const choices = new Map<string, Promise<AppChoice>>()
+      const choiceOf = (app: string) => {
+        let chosen = choices.get(app)
+        if (!chosen) choices.set(app, (chosen = choose(app)))
+        return chosen
       }
 
-      /** An app's release, cargo and module for this page view */
+      /**
+       * The apps an app's server module needs, its own needs' too (an imported app's imports and bundles; a bundled
+       * app's code is in the module that imports it), each once (an import over a bundle), or the first that cannot be
+       * loaded: an unknown app, one without a live release, an imported one without a server module
+       */
+      const needsOf = async (app: string): Promise<{ needs: Need[] } | { error: string }> => {
+        const found = new Map<string, Need>()
+        const queue = [app]
+        for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+          const one = await choiceOf(at)
+          if (!one.ok) return { needs: [] }
+          for (const other of one.manifest.ssr?.imports ?? []) {
+            if (other === app || found.get(other)?.kind === 'import') continue
+            const chosen = await choiceOf(other)
+            if (!chosen.ok) return { error: IMPORT_FAILED(at, other, chosen.error) }
+            if ('problem' in chosen.server) return { error: IMPORT_FAILED(at, other, chosen.server.problem) }
+            found.set(other, { app: other, kind: 'import', via: at })
+            queue.push(other)
+          }
+          for (const other of one.manifest.ssr?.bundles ?? []) {
+            if (other === app || found.has(other)) continue
+            const chosen = await choiceOf(other)
+            if (!chosen.ok) return { error: IMPORT_FAILED(at, other, chosen.error) }
+            found.set(other, { app: other, kind: 'bundle', via: at })
+          }
+        }
+        return { needs: [...found.values()] }
+      }
+      const needs = new Map<string, ReturnType<typeof needsOf>>()
+      const needsFor = (app: string) => {
+        let found = needs.get(app)
+        if (!found) needs.set(app, (found = needsOf(app)))
+        return found
+      }
+
+      /**
+       * An app's cargo for the page view: the call's (an app the call names only as needed: when its mode takes it),
+       * else the value an earlier call embedded, else a run of the release's cargo (`page`: none, the page gives it or
+       * it is null); undefined for a call's cargo the app's code cannot read
+       */
+      const cargoPlans = new Map<string, Promise<{ perRequest: boolean; cargo: unknown } | undefined>>()
+      const cargoOf = (one: AppChoice & { ok: true }, island: boolean) => {
+        let planned = cargoPlans.get(one.app)
+        if (planned) return planned
+        const { app, record, manifest, fromContext } = one
+        const served = current.apps.get(app)!
+        const mode = manifest.cargo
+        const given = sentCargo(input, app)
+        const sent = given && (island || takesCallCargo(mode)) ? given : undefined
+        if (sent && !takesCallCargo(mode)) planned = Promise.resolve(undefined)
+        else {
+          const carried =
+            fromContext && previous && Object.hasOwn(previous.cargo, app) ? { value: previous.cargo[app] } : undefined
+          const value = sent ?? carried
+          const perRequest = mode === 'runtime' || mode === 'inline' || (mode === 'page' && value !== undefined)
+          // Another release than the live one runs its own cargo (none kept: `null`, as `sail serve` gives it)
+          const other = record && record.id !== served.live ? record : undefined
+          const cargo = !perRequest
+            ? Promise.resolve(null)
+            : value
+              ? Promise.resolve(value.value)
+              : !other
+                ? runCargo(app, liveCargoFile(current, app), true)
+                : other.cargo
+                  ? runCargo(app, releaseCargoFile(served, app, other.id), false)
+                  : Promise.resolve(null)
+          planned = cargo.then((data) => ({ perRequest, cargo: data }))
+        }
+        cargoPlans.set(app, planned)
+        return planned
+      }
+
+      /**
+       * Whether `from`'s server module needs `to`'s, through the modules it imports: then `to`'s module never waits
+       * for `from`'s (a cycle loads in no order)
+       */
+      const reaches = async (from: string, to: string, seen = new Set<string>()): Promise<boolean> => {
+        if (from === to) return true
+        if (seen.has(from)) return false
+        seen.add(from)
+        const one = await choiceOf(from)
+        if (!one.ok) return false
+        for (const other of one.manifest.ssr?.imports ?? []) if (await reaches(other, to, seen)) return true
+        return false
+      }
+      /**
+       * An app's server module, once per call (the service imports each file once): the modules it imports first,
+       * so its code at module scope reads them (`provideNavigator`), unless they import it back
+       */
+      const modulePlans = new Map<string, Promise<ServerModule>>()
+      const moduleOf = (one: AppChoice & { ok: true; server: { file: string; info: MarinerFileInfo } }) => {
+        let planned = modulePlans.get(one.app)
+        if (planned) return planned
+        planned = (async () => {
+          const before = await Promise.all(
+            (one.manifest.ssr?.imports ?? []).map(async (other) =>
+              other !== one.app && !(await reaches(other, one.app)) ? other : undefined,
+            ),
+          )
+          await Promise.allSettled(
+            before.map(async (other) => {
+              if (other === undefined) return
+              const chosen = await choiceOf(other)
+              if (chosen.ok && 'file' in chosen.server) await moduleOf({ ...chosen, server: chosen.server })
+            }),
+          )
+          return await loadModule(one.app, one.server.file, one.server.info)
+        })()
+        modulePlans.set(one.app, planned)
+        return planned
+      }
+
+      /** An app the call renders: its release, cargo and module for this page view */
       const plan = async (chosen: Promise<AppChoice>): Promise<AppPlan> => {
         const one = await chosen
         if (!one.ok) return one
-        const { app, record, manifest, file, info, fromContext, given } = one
-        const served = current.apps.get(app)!
+        const { app, record, manifest, server, given } = one
         const fail = (error: string): AppPlan => ({ app, ok: false, error, ms: elapsed() })
-        const mode = manifest.cargo
-        const sent = sentCargo(input, app)
+        if ('problem' in server) return fail(server.problem)
+        const { file } = server
+        const cargo = cargoOf(one, true)
         // A call's cargo the app's code cannot read (`build`, no cargo): its islands fall back with their `src`, so
         // the browser mounts them with the app's own data. No cargo run, no import
-        if (sent && !takesCallCargo(mode)) {
-          const module = { error: CARGO_NOT_TAKEN(app, mode) }
+        if (sentCargo(input, app) && !takesCallCargo(manifest.cargo)) {
+          const module = { error: CARGO_NOT_TAKEN(app, manifest.cargo) }
           const refused = { manifest, perRequest: false, cargo: null, given, module, file, ms: elapsed() }
           return { app, ok: true, ...(record && { record }), ...refused }
         }
-        // The page view's cargo: the call's, else the value an earlier call embedded, else a run of the release's
-        // cargo (`page`: none, the page gives it or it is null)
-        const carried =
-          fromContext && previous && Object.hasOwn(previous.cargo, app) ? { value: previous.cargo[app] } : undefined
-        const value = sent ?? carried
-        const perRequest = mode === 'runtime' || mode === 'inline' || (mode === 'page' && value !== undefined)
-        // Another release than the live one runs its own cargo (none kept: `null`, as `sail serve` gives it)
-        const other = record && record.id !== served.live ? record : undefined
-        const cargo = !perRequest
-          ? Promise.resolve(null)
-          : value
-            ? Promise.resolve(value.value)
-            : !other
-              ? runCargo(app, liveCargoFile(current, app), true)
-              : other.cargo
-                ? runCargo(app, releaseCargoFile(served, app, other.id), false)
-                : Promise.resolve(null)
-        const module = loadModule(file, info).then(
-          (loaded): { navigator: ServerNavigator; source?: string } | { error: string } => {
+        const module = moduleOf({ ...one, server }).then(
+          (loaded): PlannedModule => {
             if (typeof loaded?.navigator?.render !== 'function') return { error: NO_RENDER(app) }
             const source = loaded[SERVER_MODULE_SOURCE]
-            return { navigator: loaded.navigator as ServerNavigator, ...(typeof source === 'string' && { source }) }
+            return {
+              navigator: loaded.navigator as ServerNavigator,
+              exports: loaded,
+              ...(typeof source === 'string' && { source }),
+            }
           },
           (error: unknown) => ({ error: describeError(error) }),
         )
-        let data: unknown
+        let data: Awaited<typeof cargo>
         let loaded: Awaited<typeof module>
         try {
           ;[data, loaded] = await within(signal, Promise.all([cargo, module]))
@@ -465,13 +700,54 @@ export const createRenderService = (options: RenderServiceOptions) => {
           ok: true,
           ...(record && { record }),
           manifest,
-          perRequest,
-          cargo: data,
+          perRequest: data?.perRequest ?? false,
+          cargo: data?.cargo ?? null,
           given,
           module: loaded,
           file,
           ms: elapsed(),
         }
+      }
+
+      /**
+       * What the apps an app's server module needs give its page view: each one's cargo, and the module of each it
+       * imports; or why one cannot (the app's islands then fall back)
+       */
+      const neededFor = async (app: string): Promise<{ needed: Needed[] } | { error: string }> => {
+        const found = await needsFor(app)
+        if ('error' in found) return found
+        const results = await Promise.all(
+          found.needs.map(async (need): Promise<Needed | { error: string }> => {
+            const one = await choiceOf(need.app)
+            if (!one.ok) return { error: IMPORT_FAILED(need.via, need.app, one.error) }
+            let exports: ServerModule | undefined
+            let file: string | undefined
+            const cargo = cargoOf(one, false)
+            if (need.kind === 'import') {
+              if ('problem' in one.server) return { error: IMPORT_FAILED(need.via, need.app, one.server.problem) }
+              try {
+                exports = await moduleOf({ ...one, server: one.server })
+              } catch (error) {
+                return { error: IMPORT_FAILED(need.via, need.app, describeError(error)) }
+              }
+              file = one.server.file
+            }
+            const value = await cargo
+            return {
+              app: need.app,
+              kind: need.kind,
+              ...(one.record && { record: one.record }),
+              manifest: one.manifest,
+              perRequest: value?.perRequest ?? false,
+              cargo: value?.cargo ?? null,
+              given: one.given,
+              ...(exports && { exports }),
+              ...(file && { file }),
+            }
+          }),
+        )
+        const failed = results.find((one): one is { error: string } => 'error' in one)
+        return failed ?? { needed: results as Needed[] }
       }
 
       // Each app's islands, by their position in the call (an app's islands keep their order)
@@ -484,14 +760,40 @@ export const createRenderService = (options: RenderServiceOptions) => {
       }
       const apps = [...positions.keys()]
       const nonce = input.nonce ?? ''
+      // A streamed call for a page written in order: an island's HTML may come in parts (`RenderStreamRest`)
+      const inParts = call.onApp !== undefined && input.inOrder === true
+      /** In order: the islands' rests being given; the call ends once they did */
+      const rests: Promise<void>[] = []
       // The apps whose cargo script the page has: their head part leaves it out
       const embedded = input.embedded
       // Every app's plan at once, started outside the page view's scope: a server module's first evaluation (its
       // module-scope code) never runs inside a page view
-      const choices = new Map<string, Promise<AppChoice>>()
-      for (const app of apps) choices.set(app, choose(app))
       const plans = new Map<string, Promise<AppPlan>>()
-      for (const app of apps) plans.set(app, plan(choices.get(app)!))
+      for (const app of apps) plans.set(app, plan(choiceOf(app)))
+      // What each app needs of other apps (their releases, cargo and modules), started with them
+      const neededPlans = new Map<string, Promise<{ needed: Needed[] } | { error: string }>>()
+      for (const app of apps) {
+        const failed = (error: unknown) => ({ error: describeError(error) })
+        neededPlans.set(app, within(signal, neededFor(app)).catch(failed))
+      }
+      /**
+       * Which app of the call gives each needed app's head part (its stylesheets when imported, its cargo): the first
+       * in island order that needs it, unless it is an app of the call itself (its own part gives them)
+       */
+      const owners = Promise.all(apps.map(async (app) => [app, await needsFor(app)] as const)).then((all) => {
+        const owner = new Map<string, { by: string; kind: Need['kind'] }>()
+        for (const [app, found] of all) {
+          if ('error' in found) continue
+          for (const need of found.needs) {
+            if (positions.has(need.app)) continue
+            const before = owner.get(need.app)
+            if (!before) owner.set(need.app, { by: app, kind: need.kind })
+            // Its stylesheets once an app imports it (a bundled app's CSS is in the CSS file of the module bundling it)
+            else if (need.kind === 'import') before.kind = 'import'
+          }
+        }
+        return owner
+      })
 
       /** The module an app's islands load: its release's entry, pinned (an inline app's without another cargo run) */
       const srcOf = (app: string, manifest: AppManifest) => {
@@ -513,15 +815,24 @@ export const createRenderService = (options: RenderServiceOptions) => {
       // its islands' module, in first-island order, for the apps that can render and that no earlier call gave
       const { onStart } = call
       if (onStart) {
-        void Promise.all(choices.values()).then(
-          (chosen) => {
+        void Promise.all([Promise.all(apps.map(choiceOf)), owners]).then(
+          async ([chosen, owner]) => {
             const early: string[] = []
+            const byApp: AppHead[] = []
             for (const one of chosen) {
-              if (!one.ok || one.given) continue
-              for (const link of stylesheets(one.app, one.manifest)) early.push(link)
-              early.push(modulePreload(srcOf(one.app, one.manifest), nonce))
+              if (!one.ok || one.given || 'problem' in one.server) continue
+              const mine = stylesheets(one.app, one.manifest)
+              mine.push(modulePreload(srcOf(one.app, one.manifest), nonce))
+              // The stylesheets of the apps its module imports, which its HTML holds
+              for (const [other, { by, kind }] of owner) {
+                if (by !== one.app || kind !== 'import') continue
+                const needed = await choiceOf(other)
+                if (needed.ok && !needed.given) mine.push(...stylesheets(other, needed.manifest))
+              }
+              early.push(...mine)
+              byApp.push([one.app, mine.join('\n')])
             }
-            onStart(early.join('\n'))
+            onStart(early.join('\n'), byApp)
           },
           () => {},
         )
@@ -534,6 +845,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
         cargo: { ...previous?.cargo },
         ...(previous?.state && { state: previous.state }),
         sources: {},
+        navigators: {},
         ...(input.request?.url && { url: input.request.url }),
         ...(input.base !== undefined && { base: input.base }),
       }
@@ -558,11 +870,14 @@ export const createRenderService = (options: RenderServiceOptions) => {
        * search, base and Helm data, its cargo, its Lighthouse snapshot and the beacons noted, the Pinia state the
        * context carried, and the request parts its `vary` names. Undefined when one of them is not JSON: not kept
        */
-      const partOf = (app: string, file: string, policy: SsrCachePolicy, routed: boolean) => {
+      const partOf = (app: string, file: string, policy: SsrCachePolicy, routed: boolean, needed: Needed[]) => {
         const inputs = islandInputs(scope, app)
         if (!inputs || jsonLoss(inputs.snapshot) !== undefined) return undefined
         const cargo = scope.cargo?.[app] ?? null
         if (jsonLoss(cargo) !== undefined) return undefined
+        // The apps its module needs: each one's module (its release) and cargo
+        const others = needed.map((need) => [need.app, need.file ?? null, need.perRequest ? need.cargo : null])
+        if (others.some(([, , value]) => jsonLoss(value) !== undefined)) return undefined
         let page: URL | undefined
         try {
           page = input.request?.url ? new URL(input.request.url) : undefined
@@ -589,6 +904,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
               pinia,
               varied,
               (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
+              others,
             ]),
           )
         } catch {
@@ -604,16 +920,29 @@ export const createRenderService = (options: RenderServiceOptions) => {
       const renderApp = async (app: string): Promise<AppPart> => {
         const one = await plans.get(app)!
         const indexes = positions.get(app)!
-        const failed = !one.ok ? one.error : 'error' in one.module ? one.module.error : undefined
+        // The apps its module needs: their cargo and modules in the page view's scope, before its islands render
+        const needs = one.ok ? await neededPlans.get(app)! : { needed: [] }
+        const needed = 'needed' in needs ? needs.needed : []
+        const failed = !one.ok
+          ? one.error
+          : 'error' in one.module
+            ? one.module.error
+            : 'error' in needs
+              ? needs.error
+              : undefined
         if (one.ok && one.perRequest) scope.cargo![app] = one.cargo
         if (one.ok && 'source' in one.module && one.module.source) scope.sources![app] = one.module.source
+        for (const need of needed) {
+          if (need.perRequest) scope.cargo![need.app] = need.cargo
+          if (need.exports) scope.navigators![need.app] = need.exports
+        }
         if (failed === undefined) await prepareRoutes({ apps: [app], signal, ...(request && { request }) })
         // Its release keeps its renders (`ssr: { cache }`): they see only the request parts its key holds, and with
         // the cache on, each island's render is looked up by its inputs
         const policy = failed === undefined && one.ok && input.cache !== false ? one.manifest.ssr?.cache : undefined
         const routed = one.ok && one.manifest.helm !== undefined
         const appRequest = policy ? narrowedRequest(input.request?.url, headers, policy.vary, routed) : request
-        const part = policy && cache && one.ok ? partOf(app, one.file, policy, routed) : undefined
+        const part = policy && cache && one.ok ? partOf(app, one.file, policy, routed, needed) : undefined
         const renders = await Promise.all(
           indexes.map(async (index): Promise<IslandRender> => {
             if (failed !== undefined || !one.ok || 'error' in one.module) return { error: failed, ms: one.ms }
@@ -643,6 +972,9 @@ export const createRenderService = (options: RenderServiceOptions) => {
                 signal,
                 ...(island.id !== undefined && { id: island.id }),
                 ...(appRequest && { request: appRequest }),
+                // A page written in order takes the HTML in parts (React's Suspense parts as they resolve); a kept
+                // render is whole
+                ...(inParts && !policy && { stream: true, ...(nonce && { nonce }) }),
               }
               // In a snapshot of its app's Lighthouse: never another island's writes, nor another app's state. A
               // redirect (its app's preparation, a navigation while it rendered) leaves the island to the browser
@@ -664,9 +996,17 @@ export const createRenderService = (options: RenderServiceOptions) => {
                   return { result, redirect, left }
                 }),
               )
+              const rest = result?.rest
+              if (rest && (redirect || !context.stream || typeof result.html !== 'string')) {
+                // Not asked for (or no use): stopped
+                void Promise.resolve(rest[Symbol.asyncIterator]().return?.()).catch(() => {})
+              }
               if (redirect) return { error: REDIRECTED(redirect), redirect, ms: since(begin) }
               if (typeof result?.html !== 'string') throw new Error(`${island.app}'s render gave no html`)
               const head = typeof result.head === 'string' ? result.head : undefined
+              if (rest && context.stream) {
+                return { html: result.html, ...(head !== undefined && { head }), ms: since(begin), rest }
+              }
               if (left && left.pinias) {
                 const lighthouse =
                   left.lighthouse && !emptyState(left.lighthouse) ? keptState(left.lighthouse) : undefined
@@ -698,6 +1038,20 @@ export const createRenderService = (options: RenderServiceOptions) => {
           if (!onStart) head.push(...stylesheets(one.app, one.manifest))
           if (one.perRequest && !embedded?.includes(one.app)) head.push(embeddedCargo(one.app, one.cargo, nonce))
         }
+        // The apps its module needs that no other part gives: the stylesheets of those it imports (its HTML holds
+        // theirs) and their cargo, which their code in the browser reads as the server's did
+        const gave: Needed[] = []
+        if (needed.length > 0) {
+          const owner = await owners
+          for (const need of needed) {
+            const by = owner.get(need.app)
+            if (by?.by !== app) continue
+            gave.push(need)
+            if (need.given) continue
+            if (!onStart && by.kind === 'import') head.push(...stylesheets(need.app, need.manifest))
+            if (need.perRequest && !embedded?.includes(need.app)) head.push(embeddedCargo(need.app, need.cargo, nonce))
+          }
+        }
         const lighthouse = lighthouseParts(pageState(scope, [app]), [app], nonce)
         head.push(...lighthouse.head)
         for (const render of renders) if (render.head) head.push(render.head)
@@ -719,21 +1073,36 @@ export const createRenderService = (options: RenderServiceOptions) => {
             ...(render.error !== undefined && { error: render.error }),
             ...(render.redirect !== undefined && { redirect: render.redirect }),
             ...(render.cached && { cached: true as const }),
+            ...(render.rest && island.id !== undefined && { rest: true as const }),
           }
         })
         // Streamed: the app's part as soon as it is done, whatever the others are doing
         call.onApp?.({ app, islands, head: head.join('\n') })
+        // In order: each island's rest after it, piece by piece (the call ends once every rest did)
+        for (let i = 0; i < indexes.length; i++) {
+          const { rest } = renders[i]!
+          const id = input.islands[indexes[i]!]!.id
+          if (!rest || id === undefined) continue
+          rests.push(
+            drainRest(rest, signal, (html) => call.onRest?.({ app, id, html })).then((error) =>
+              call.onRest?.({ app, id, html: '', last: true, ...(error !== undefined && { error }) }),
+            ),
+          )
+        }
         return {
           app,
           plan: one,
           indexes,
           islands,
           head,
+          gave,
           ...(lighthouse.state[app] && { state: lighthouse.state[app] }),
         }
       }
 
       const parts = await runRender(scope, () => Promise.all(apps.map(renderApp)))
+      // In order: the islands' rests, within the call's timeout
+      if (rests.length > 0) await Promise.all(rests)
 
       // The call's answer: each island in its place, the apps' head parts in the page's app order (one call per
       // microfrontend, joined in that order, gives the same head), the page view's context
@@ -750,6 +1119,13 @@ export const createRenderService = (options: RenderServiceOptions) => {
         releases[one.app] = one.record?.id ?? null
         contextApps.add(one.app)
         if (one.perRequest) cargo[one.app] = one.cargo
+        // The apps its module needed: the next call of the page view takes the same release and cargo, and gives
+        // their head part no more
+        for (const need of part.gave) {
+          releases[need.app] = need.record?.id ?? null
+          contextApps.add(need.app)
+          if (need.perRequest) cargo[need.app] = need.cargo
+        }
       }
       // The state: each app of the call's, and what the context carried of the apps it has not
       const others: string[] = []
@@ -771,6 +1147,11 @@ export const createRenderService = (options: RenderServiceOptions) => {
       }
       const drew = requested.drewSeed()
       const perRequest = Object.keys(cargo).length > 0
+      if (call.onHeads) {
+        const heads: AppHead[] = []
+        for (const part of parts) if (part.head.length > 0) heads.push([part.app, part.head.join('\n')])
+        call.onHeads(heads)
+      }
       return {
         islands,
         head: parts.flatMap((part) => part.head).join('\n'),
@@ -823,30 +1204,52 @@ export const createRenderService = (options: RenderServiceOptions) => {
     const failures: ServiceWarm['failures'] = []
     const warmApps: string[] = []
     let imported = 0
-    await Promise.all(
-      [...current.apps].map(async ([app, served]) => {
-        // The live release's manifest (a dir without records: the live manifest) and the canary's
-        const live = served.records.size === 0 ? served.manifest : served.records.get(served.live ?? '')?.manifest
-        const canary = canaryOn(served) ? served.records.get(served.canary!.release)?.manifest : undefined
-        const servers = new Set([live, canary].flatMap((manifest) => manifest?.ssr?.server ?? []))
-        if (servers.size === 0) return
-        let ok = false
-        for (const server of servers) {
-          try {
-            const file = insideDist(app, server)
-            const info = file ? await options.files.stat(file) : null
-            if (!file || !info) throw new Error(`${server} is not in the dist dir`)
-            const loaded = await loadModule(file, info)
-            if (typeof loaded?.navigator?.render !== 'function') throw new Error(NO_RENDER(app))
-            imported++
-            ok = true
-          } catch (error) {
-            failures.push({ app, what: 'module', error: describeError(error) })
-          }
-        }
-        if (ok) warmApps.push(app)
-      }),
-    )
+    // Each app's live release's manifest (a dir without records: the live manifest) and its canary's
+    const warmed = new Map<string, AppManifest[]>()
+    for (const [app, served] of current.apps) {
+      const live = served.records.size === 0 ? served.manifest : served.records.get(served.live ?? '')?.manifest
+      const canary = canaryOn(served) ? served.records.get(served.canary!.release)?.manifest : undefined
+      const manifests = [live, canary].filter((manifest): manifest is AppManifest => !!manifest?.ssr?.server)
+      if (manifests.length > 0) warmed.set(app, manifests)
+    }
+    // The modules another app's imports first (its code at module scope may read them): in the order of the apps'
+    // imports, each group of apps importing each other at once
+    const importsOf = (app: string) =>
+      new Set(
+        warmed
+          .get(app)!
+          .flatMap((manifest) => manifest.ssr?.imports ?? [])
+          .filter((other) => warmed.has(other)),
+      )
+    const loads = new Map<string, Promise<unknown>>()
+    for (const group of stronglyConnected(warmed.keys(), importsOf)) {
+      const before = [...new Set(group.flatMap((app) => [...importsOf(app)]))].filter((app) => !group.includes(app))
+      const ready = Promise.allSettled(before.flatMap((app) => loads.get(app) ?? []))
+      for (const app of group) {
+        const servers = new Set(warmed.get(app)!.map((manifest) => manifest.ssr!.server))
+        loads.set(
+          app,
+          ready.then(async () => {
+            let ok = false
+            for (const server of servers) {
+              try {
+                const file = insideDist(app, server)
+                const info = file ? await options.files.stat(file) : null
+                if (!file || !info) throw new Error(`${server} is not in the dist dir`)
+                const loaded = await loadModule(app, file, info)
+                if (typeof loaded?.navigator?.render !== 'function') throw new Error(NO_RENDER(app))
+                imported++
+                ok = true
+              } catch (error) {
+                failures.push({ app, what: 'module', error: describeError(error) })
+              }
+            }
+            if (ok) warmApps.push(app)
+          }),
+        )
+      }
+    }
+    await Promise.all(loads.values())
     let rendered = 0
     if (render && warmApps.length > 0) {
       warmApps.sort()
@@ -870,6 +1273,9 @@ export const createRenderService = (options: RenderServiceOptions) => {
     renderIslands,
     renderIslandsStream,
     warm,
+    pageKey,
+    /** @internal One call with every hook (the render pool's threads and its main thread) */
+    pooledCall: renderCall,
     /** The render cache's counts (undefined: no cache) */
     cacheStats: (): RenderCacheStats | undefined => cache?.stats(),
     /** Forgets the server modules it imported and the renders it kept (a new call imports and renders them again) */
@@ -879,6 +1285,13 @@ export const createRenderService = (options: RenderServiceOptions) => {
     },
   }
 }
+
+/**
+ * A page's key for the proxy's cache of whole pages (`pageKey`): its apps' part of it (JSON text), how long it may be
+ * kept (the shortest `maxAge` of its apps, in seconds), and the release each island app's renders must have rendered
+ * (null: the dir has no records)
+ */
+export type PageKey = { key: string; maxAge: number; releases: Record<string, string | null> }
 
 /** How long warming's render of each `ssr` app may take, in ms (a first render compiles the app's code) */
 export const WARM_RENDER_TIMEOUT = 30_000

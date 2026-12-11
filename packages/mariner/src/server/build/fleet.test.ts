@@ -21,7 +21,9 @@ vi.mock('../plugins/resolve-virtual-navigators', () => ({
   resolveVirtualNavigatorsFleet: vi.fn(() => ({ name: 'fleet-nav' })),
 }))
 vi.mock('../plugins/build-asset-urls', () => ({ buildAssetUrls: vi.fn(() => ({ name: 'asset-urls' })) }))
-vi.mock('./server-module', () => ({ buildServerModule: vi.fn(async ({ project }) => `server-${project.mariner}.js`) }))
+vi.mock('./server-module', () => ({
+  buildServerModule: vi.fn(async ({ project }) => ({ file: `server-${project.mariner}.js`, imports: [], bundles: [] })),
+}))
 
 import { build } from 'vite'
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
@@ -98,7 +100,7 @@ describe('buildFleet', () => {
     const order: string[] = []
     vi.mocked(buildServerModule).mockImplementationOnce(async () => {
       order.push('server')
-      return 'server-1.mjs'
+      return { file: 'server-1.mjs', imports: [], bundles: [] }
     })
     vi.mocked(build).mockImplementationOnce(async () => {
       order.push('fleet')
@@ -113,6 +115,7 @@ describe('buildFleet', () => {
     expect(vi.mocked(buildServerModule).mock.calls[0][0]).toMatchObject({
       project: makeProject('app1'),
       cargo: 'runtime',
+      fleetCargo: { app1: 'runtime', app2: 'build' },
       fleet: [makeProject('app1'), makeProject('app2')],
       onWarning,
     })

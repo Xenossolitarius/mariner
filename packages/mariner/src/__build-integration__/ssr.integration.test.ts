@@ -20,7 +20,10 @@ import type { ReleaseRecord } from '../server/releases/types'
 // mode page and no cargo.ts: the render call gives its cargo), plain-app (no `ssr`), lh-app (`ssr`, React, a Lighthouse beacon it bumps while rendering), routes-app (`ssr`, React, a Helm
 // `defineRoutes` table with a loader, `useHelm`), vr-app (`ssr`, Vue, a router on Helm's history and a pinia at module
 // scope, a guard redirecting, a store its islands add to), rr-app (`ssr`, React, `createHelmRouter` at module scope
-// with a loader, a redirect and a link), nav-app (`ssr`, importing another app: its build fails), and the shared fleet duo (fleet-ssr with `ssr`, an image and scoped CSS; fleet-plain without).
+// with a loader, a redirect and a link), nav-app (`ssr`, importing nav-cart: named, namespace and dynamic imports, one read at
+// module scope), nav-cart (`ssr`, no framework, runtime cargo, a CSS file, its label the build's mode), star-app (`ssr`,
+// `export *` from nav-cart: its build fails), and the shared fleet duo (fleet-ssr with `ssr`, an image and scoped CSS;
+// fleet-plain without).
 // Each server module is imported in a Node process of its own and rendered under the cargo of a page view
 // (`runRender`); lh-app's, routes-app's, vr-app's and rr-app's through the built renderer (`createMarinerRenderer`), page views at once. Then the render service (step 4): the built CLI's `sail
 // serve --render --preview` over builds of their own (`--rootBase rs`: react-app with a canary), on a free port,
@@ -32,7 +35,18 @@ const cli = path.join(pkgDir, 'bin/index.mjs')
 const ROOT_BASE = 'cdn'
 const ORIGIN = 'https://mariner.example'
 const SSR_APPS = ['vue-shop', 'vue-build', 'react-app', 'plain-ssr']
-const ISOLATED = [...SSR_APPS, 'page-ssr', 'plain-app', 'lh-app', 'routes-app', 'vr-app', 'rr-app', 'cache-ssr']
+const ISOLATED = [
+  ...SSR_APPS,
+  'page-ssr',
+  'plain-app',
+  'lh-app',
+  'routes-app',
+  'vr-app',
+  'rr-app',
+  'cache-ssr',
+  'nav-cart',
+  'nav-app',
+]
 
 let workspace: string
 let report: BuildReport
@@ -610,10 +624,57 @@ process.stdout.write(JSON.stringify(views))
 `,
   )
 
+  // An app importing another: nav-cart's server module, of the release the page view chose, loaded with nav-app's
+  write('nav-cart/mariner.config.js', "export default { mariner: 'nav-cart', ssr: true, cargo: { mode: 'runtime' } }\n")
+  write(
+    'nav-cart/navigator.js',
+    `import { defineNavigator, escapeHtml, useCargo } from 'mariner-fe/navigator'
+import './cart.css'
+export const label = () => 'cart ' + import.meta.env.MODE
+export const navigator = defineNavigator({
+  mount(target) { target.textContent = label(); return { update() {}, unmount() {} } },
+  render: async (props = {}) => ({
+    html: \`<b class="nav-cart">\${escapeHtml(label())} \${useCargo()?.count} \${escapeHtml(props.n)}</b>\`,
+  }),
+})
+`,
+  )
+  write('nav-cart/cart.css', '.nav-cart { color: rgb(7, 7, 7); }\n')
+  write('nav-cart/cargo.js', 'export const cargo = () => ({ count: 3 })\n')
   write('nav-app/mariner.config.js', "export default { mariner: 'nav-app', ssr: true }\n")
   write(
-    'nav-app/navigator.ts',
-    "import { navigator as plain } from 'navigator:plain-app'\nexport const navigator = plain\n",
+    'nav-app/navigator.js',
+    `import { defineNavigator, escapeHtml } from 'mariner-fe/navigator'
+import { navigator as cart, label } from 'navigator:nav-cart'
+import * as all from 'navigator:nav-cart'
+// At module scope: the module the process loaded (no page view yet), loaded before this one
+const first = label()
+export const navigator = defineNavigator({
+  mount(target) { target.textContent = 'nav'; return { update() {}, unmount() {} } },
+  render: async (props = {}) => {
+    const inner = await cart.render({ n: props.n })
+    const lazy = await import('navigator:nav-cart')
+    return {
+      html: \`<nav>\${escapeHtml(first)} | \${escapeHtml(all.label())} | \${escapeHtml(lazy.label())} \${typeof lazy.default.navigator} | \${inner.html}</nav>\`,
+    }
+  },
+})
+`,
+  )
+  write(
+    'nav.mjs',
+    `const [server, dist] = process.argv.slice(2)
+const { createMarinerRenderer } = await import(server)
+const renderer = createMarinerRenderer({ dist, rootBase: '${ROOT_BASE}', origin: '${ORIGIN}' })
+const result = await renderer.renderIslands({ islands: [{ app: 'nav-app', props: { n: 1 }, id: 'n1' }] })
+await renderer.close()
+process.stdout.write(JSON.stringify(result))
+`,
+  )
+  write('star-app/mariner.config.js', "export default { mariner: 'star-app', ssr: true }\n")
+  write(
+    'star-app/navigator.js',
+    "export * from 'navigator:nav-cart'\nexport const navigator = { mount() { return { update() {}, unmount() {} } } }\n",
   )
 
   write(
@@ -727,15 +788,79 @@ describe('the server build', () => {
     }
   })
 
-  it('fails an ssr app that imports another app, naming the import, before writing anything', () => {
-    const result = sail(['build', '-n', 'nav-app', '--rootBase', ROOT_BASE, '--json'])
+  it('fails an ssr app with export * from another app, naming it, before writing anything', () => {
+    const result = sail(['build', '-n', 'star-app', '--rootBase', ROOT_BASE, '--json'])
     expect(result.status).toBe(1)
     const failed = (JSON.parse(result.stdout) as BuildReport).apps[0]
-    expect(failed).toMatchObject({ name: 'nav-app', status: 'failed' })
+    expect(failed).toMatchObject({ name: 'star-app', status: 'failed' })
     expect(failed.error).toContain(
-      'nav-app: navigator.ts imports "navigator:plain-app", and an app built with ssr: true cannot import another app yet',
+      'star-app: navigator.js has export * from "navigator:nav-cart", which a server module cannot have',
     )
-    expect(exists('nav-app/navigator.js')).toBe(false)
+    expect(exists('star-app/navigator.js')).toBe(false)
+  })
+})
+
+describe('an app importing another (navigator:*)', () => {
+  const renderNav = () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(workspace, 'nav.mjs'),
+        pathToFileURL(path.join(pkgDir, 'dist/server/index.mjs')).href,
+        path.join(workspace, 'dist'),
+      ],
+      { cwd: workspace, encoding: 'utf-8', timeout: 60_000, env: ENV },
+    )
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+    return JSON.parse(result.stdout) as RenderIslandsResult
+  }
+
+  it("records the app it imports in its manifest's ssr; the server module reads it through the render global", () => {
+    expect(manifestOf('nav-app').ssr).toMatchObject({ imports: ['nav-cart'] })
+    expect(manifestOf('nav-app').ssr).not.toHaveProperty('bundles')
+    expect(manifestOf('nav-cart').ssr).not.toHaveProperty('imports')
+    const code = fs.readFileSync(serverFile('nav-app'), 'utf-8')
+    // nav-cart's code is not in nav-app's module: no import, its label read through the page view
+    expect(code).not.toContain('import.meta.env')
+    expect(code).not.toContain('cart production')
+    expect(code.match(/\bfrom\s*["'`][^"'`]+["'`]|\bimport\s*\(\s*["'`]/g)).toBeNull()
+  })
+
+  it("renders with the imported app's module and cargo: its stylesheet and cargo in the head, both in the context", () => {
+    const result = renderNav()
+    expect(result.islands[0]).toMatchObject({
+      html: '<nav>cart production | cart production | cart production object | <b class="nav-cart">cart production 3 1</b></nav>',
+      attributes: { src: expect.stringContaining(`/${ROOT_BASE}/nav-app/navigator-`), ssr: '' },
+    })
+    const css = manifestOf('nav-cart').ssr!.css![0]
+    expect(result.head).toContain(
+      `<link rel="stylesheet" href="${ORIGIN}/${ROOT_BASE}/nav-cart/${css}" data-mariner-css="nav-cart">`,
+    )
+    expect(result.head).toContain(
+      '<script type="application/json" data-mariner="cargo" data-app="nav-cart">{"count":3}</script>',
+    )
+    const context = JSON.parse(Buffer.from(result.context, 'base64url').toString()) as Record<string, unknown>
+    expect(context).toMatchObject({
+      releases: { 'nav-app': 'v1', 'nav-cart': 'v1' },
+      cargo: { 'nav-cart': { count: 3 } },
+      apps: ['nav-app', 'nav-cart'],
+    })
+  })
+
+  it("follows the imported app's release: promoting nav-cart changes nav-app's HTML without building nav-app", () => {
+    build(['-n', 'nav-cart', '--rootBase', ROOT_BASE, '--release', 'v2', '--mode', 'v2', '--no-promote'])
+    expect(renderNav().islands[0]!.html).toContain('<b class="nav-cart">cart production 3 1</b>')
+    const promoted = sail(['promote', 'nav-cart', 'v2', '--rootBase', ROOT_BASE])
+    expect(promoted.status, `${promoted.stdout}\n${promoted.stderr}`).toBe(0)
+    const result = renderNav()
+    expect(result.islands[0]!.html).toBe(
+      '<nav>cart v2 | cart v2 | cart v2 object | <b class="nav-cart">cart v2 3 1</b></nav>',
+    )
+    expect(result.islands[0]!.release).toBe('v1')
+    const context = JSON.parse(Buffer.from(result.context, 'base64url').toString()) as Record<string, unknown>
+    expect(context).toMatchObject({ releases: { 'nav-app': 'v1', 'nav-cart': 'v2' } })
+    const back = sail(['rollback', 'nav-cart', 'v1', '--rootBase', ROOT_BASE])
+    expect(back.status, `${back.stdout}\n${back.stderr}`).toBe(0)
   })
 })
 

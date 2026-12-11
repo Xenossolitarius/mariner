@@ -143,7 +143,7 @@ For a `200` HTML page with `ssr` islands, the middleware returns a `StreamedResp
 3. **The page up to `</head>`**, flushed, then the [early head](#the-early-head) there: each app's stylesheet and module.
 4. **The islands:**
    - **In any order:** the page up to its last `</body>`, each `ssr` island as a `stream` island that shows its fallback. Then each app's result as it arrives: its `markup`, written and flushed. The island runtime moves the app's cargo and state into `<head>`, puts the HTML in and hydrates it ([Streamed Results](./islands#streamed-results-stream)).
-   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap hidden>` after it, which begins it at once and then leaves the page (`hidden`: no place in the page's layout, a grid of islands included). A result that came before its turn waits for it. No `stream` attribute.
+   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap hidden>` after it, which begins it at once and then leaves the page (`hidden`: no place in the page's layout, a grid of islands included). A result that came before its turn waits for it. No `stream` attribute. The calls say `inOrder`, so a React island's HTML comes in parts: its shell first (it hydrates), then each Suspense part written after its marker as it resolves, and what follows the island once its last part came ([React's HTML in parts](./server-rendering#react-s-html-in-parts)).
 5. **The rest of the page:** `</body></html>`.
 
 An island streamed in order, as the browser gets it:
@@ -185,13 +185,15 @@ The service needs only the releases to give it, so it comes in milliseconds. The
 
 - **`zlib.output_compression` off**, as above.
 - **`output_buffering`** may stay on. The middleware flushes PHP's buffer after each part, as `response()->eventStream()` does. A buffer the app opens itself holds the page back until it closes. Under PHPUnit it doesn't flush, so `streamedContent()` reads the whole page.
-- **nginx:** `fastcgi_buffering` and `proxy_buffering` give way to the response's `X-Accel-Buffering: no`, unless `fastcgi_ignore_headers` or `proxy_ignore_headers` lists it.
+- **nginx:** `fastcgi_buffering` and `proxy_buffering` give way to the response's `X-Accel-Buffering: no`, unless `fastcgi_ignore_headers` or `proxy_ignore_headers` lists it. Its `gzip` may stay on: it compresses a streamed page part by part, each part flushed as it comes.
+- **Octane with FrankenPHP:** streams as it is. Octane's Caddyfile compresses responses (`encode zstd br gzip`), but a streamed page goes out uncompressed: its first part is flushed before Caddy's 512-byte minimum, so Caddy leaves it as it is. Pages Laravel sends whole are still compressed.
 - **Other proxies, CDNs and compression in front of PHP** must pass chunks through. Check with `curl --no-buffer`: the page should print before the islands' results.
 
 **Verified and not:**
 
 - **Verified, in the package's tests:** PHP's built-in server (`php -S`) with `output_buffering=4096`, where each flushed part reaches the client on its own. Against a stand-in endpoint whose apps finish at 200, 400 and 600 ms: in any order, the top of the page at 0 ms, the early head and the rest of the page at 4 to 17 ms, the results at 211, 411 and 614 ms with one call (206, 406 and 605 ms with one call per app). In order, with the islands fast (200 ms), slow (600 ms) and mid (400 ms) in that order: the page up to the first island at 5 ms, fast at 205 ms, slow and mid together at 606 ms. An early head 300 ms late with a 100 ms wait: the page went on at 105 ms, the stylesheets at 305 ms.
-- **Not verified:** PHP-FPM behind nginx, and Laravel Octane (Swoole, RoadRunner, FrankenPHP). Check your stack with `curl --no-buffer` before relying on it.
+- **Verified as production serves pages:** nginx (gzip on) in front of PHP-FPM, and Laravel Octane with FrankenPHP through Octane's own command and Caddyfile. Both orders, with and without `Accept-Encoding: gzip`, against the same stand-in endpoint. In any order, the page came at 5 to 20 ms and the results at about 210, 410 and 610 ms. In order, fast came at about 210 ms, then slow and mid together at about 610 ms. Under Octane's long-lived workers, each new visitor got a seed of its own and a returning one got none. Mariner's repository runs these checks in CI (`laravel-stack.integration.test.ts`, over its bench's PHP stack).
+- **Not verified:** Octane with Swoole or RoadRunner, Apache, and the proxies and CDNs in front of your server. Check them with `curl --no-buffer` before relying on them.
 
 ## The Blade directive
 

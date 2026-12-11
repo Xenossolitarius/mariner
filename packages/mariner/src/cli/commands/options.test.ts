@@ -20,6 +20,7 @@ import {
   parseWorkers,
   portOption,
   publicUrlOption,
+  proxyCacheOption,
   proxyOptions,
   renderOptions,
   SECRET_ENV,
@@ -224,6 +225,15 @@ describe('sail serve --render (server rendering, experimental)', () => {
     expect(await parseRender(['--render-cache', 'off'])).toMatchObject({ renderCache: false })
   })
 
+  it('--render-threads takes a whole number from 1, or SAIL_RENDER_THREADS', async () => {
+    expect(await parseRender(['--render-threads', '2'])).toEqual({ renderThreads: 2 })
+    await expect(parseRender(['--render-threads', '0'])).rejects.toThrow()
+    await expect(parseRender(['--render-threads', '1.5'])).rejects.toThrow()
+    process.env.SAIL_RENDER_THREADS = '3'
+    expect(await parseRender([])).toEqual({ renderThreads: 3 })
+    expect(ENV.renderThreads).toBe('SAIL_RENDER_THREADS')
+  })
+
   it('keeps the secrets apart: read by the commands, never an option default', () => {
     expect(ENV.renderSecret).toBe('SAIL_RENDER_SECRET')
     expect(SECRET_ENV).toEqual(['SAIL_OVERRIDE_SECRET', 'SAIL_RENDER_SECRET'])
@@ -267,6 +277,24 @@ describe('sail serve --proxy (server rendering, experimental)', () => {
     })
     process.env.SAIL_PROXY_MODE = 'streamed'
     await expect(parseProxy([])).rejects.toThrow()
+  })
+
+  it('--proxy-cache (sail serve only) takes a size or off, or SAIL_PROXY_CACHE', async () => {
+    const parseCache = async (argv: string[]) => {
+      const command = new Command('serve')
+        .action(() => {})
+        .exitOverride()
+        .configureOutput({ writeErr: () => {} })
+      proxyCacheOption(command)
+      await command.parseAsync(argv, { from: 'user' })
+      return command.opts()
+    }
+    expect(await parseCache([])).toEqual({})
+    expect(await parseCache(['--proxy-cache', '32m'])).toEqual({ proxyCache: 32 * 1024 * 1024 })
+    expect(await parseCache(['--proxy-cache', 'off'])).toEqual({ proxyCache: false })
+    await expect(parseCache(['--proxy-cache', '12'])).rejects.toThrow()
+    process.env.SAIL_PROXY_CACHE = '1g'
+    expect(await parseCache([])).toEqual({ proxyCache: 1024 * 1024 * 1024 })
   })
 })
 

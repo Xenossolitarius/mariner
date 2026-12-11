@@ -9,15 +9,16 @@ import { serverModulePlugin } from '../build/server-module'
  * The plugins of the Vite dev server of `ssr` apps (an isolated app's, or a shared fleet's): in its SSR environment
  * only, each app's server module resolution (`serverModulePlugin`: the adapters' server entries, the app's facades of
  * Lighthouse and Helm, vue-router's and Pinia's page-view modules, `react-dom/client`'s stub, an import of another app
- * an error). mariner-fe, vue-router and Pinia are not externalized there, so their imports reach that resolution; every
- * other dependency is Node's own (Vite's default), React's
- * `react-dom/client` of the adapters included, which the server never calls
+ * the page view's module of it, from that app's own Vite server; in a shared fleet (`fleet`: its apps) one for the
+ * fleet, an import of a fleet app its file, in the graph as a fleet's server build bundles it). mariner-fe, vue-router
+ * and Pinia are not externalized there, so their imports reach that resolution; every other dependency is Node's own
+ * (Vite's default), React's `react-dom/client` of the adapters included, which the server never calls
  */
-export const devRenderPlugins = (projects: MarinerProject[]): Plugin[] => [
-  ...projects.map((project): Plugin => ({
-    ...serverModulePlugin(project),
-    applyToEnvironment: (env) => env.name === 'ssr',
-  })),
+export const devRenderPlugins = (projects: MarinerProject[], fleet?: MarinerProject[]): Plugin[] => [
+  ...(fleet
+    ? [serverModulePlugin(projects[0]!, { fleet })]
+    : projects.map((project) => serverModulePlugin(project))
+  ).map((plugin): Plugin => ({ ...plugin, applyToEnvironment: (env) => env.name === 'ssr' })),
   {
     name: 'mariner-dev-render',
     // vue-router and Pinia too: an app's own imports of them are its page-view modules (`serverModulePlugin`), which

@@ -60,3 +60,11 @@ export const STYLE_FILE = 'style'
  * service tells a page view which module renders each app by it (`RenderScope.sources`)
  */
 export const SERVER_MODULE_SOURCE = '__mariner_source__'
+
+/**
+ * Server rendering (experimental): the module an `ssr` app's server module (and `sail dev`'s SSR environment) gives
+ * its import of another app (`navigator:{app}`, outside its shared fleet): `\0mariner-server:navigator:{app}`, which
+ * looks the other app's module up at each use (`render/code.ts` `serverNavigatorModule`), so it is the module of the
+ * release the page view runs for that app
+ */
+export const SERVER_NAVIGATOR_PREFIX = '\0mariner-server:navigator:'

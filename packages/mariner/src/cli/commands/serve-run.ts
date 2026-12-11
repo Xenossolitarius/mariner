@@ -57,12 +57,17 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   ]
   if (!options.render && renderOnly.length > 0) ui.warn(OPTIONS_UNUSED(renderOnly, 'the render endpoint', '--render'))
   // The render service's: the endpoint's, the proxy's and the preview pages'
-  if (options.renderCache !== undefined && !options.render && !options.proxy && !options.preview) {
-    ui.warn(OPTIONS_UNUSED(['--render-cache'], 'the render service', '--render, --proxy <origin> or --preview'))
+  const serviceOnly = [
+    ...(options.renderCache !== undefined ? ['--render-cache'] : []),
+    ...(options.renderThreads !== undefined ? ['--render-threads'] : []),
+  ]
+  if (serviceOnly.length > 0 && !options.render && !options.proxy && !options.preview) {
+    ui.warn(OPTIONS_UNUSED(serviceOnly, 'the render service', '--render, --proxy <origin> or --preview'))
   }
   const proxyOnly = [
     ...(options.proxyMode !== undefined ? ['--proxy-mode'] : []),
     ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
+    ...(options.proxyCache !== undefined ? ['--proxy-cache'] : []),
   ]
   if (!options.proxy && proxyOnly.length > 0) ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
 
@@ -88,6 +93,9 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
         origin: options.proxy,
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
+        ...(options.proxyCache !== undefined && {
+          cache: options.proxyCache === false ? false : { maxSize: options.proxyCache },
+        }),
         ...(options.renderTimeout !== undefined && { timeout: options.renderTimeout }),
       },
     }),
@@ -95,6 +103,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     ...(options.renderCache !== undefined && {
       renderCache: options.renderCache === false ? false : { maxSize: options.renderCache },
     }),
+    ...(options.renderThreads !== undefined && { renderThreads: options.renderThreads }),
   }
   const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs

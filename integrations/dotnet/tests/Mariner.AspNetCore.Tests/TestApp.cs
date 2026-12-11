@@ -1,0 +1,89 @@
+using Mariner.AspNetCore.Tests.Components;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Mariner.AspNetCore.Tests;
+
+/// <summary>
+/// An ASP.NET Core app on a random port with the middleware: a Razor page (<c>/razor</c>), Blazor pages
+/// (<c>/blazor</c>, <c>/blazor/streamed</c>, <c>/blazor/interactive</c>), minimal API answers and a static file.
+/// </summary>
+public sealed class TestApp : IAsyncDisposable
+{
+  public const string Island = "<mariner-island ssr name=\"cart\"></mariner-island>";
+
+  private readonly WebApplication _app;
+  private readonly string _root;
+
+  public HttpClient Http { get; }
+
+  public Warnings Warnings { get; }
+
+  private TestApp(WebApplication app, string root, Warnings warnings)
+  {
+    _app = app;
+    _root = root;
+    Warnings = warnings;
+    Http = new HttpClient(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false })
+    {
+      BaseAddress = new Uri(app.Urls.First()),
+    };
+  }
+
+  /// <summary>The Mariner warnings the app logged</summary>
+  public IEnumerable<string> MarinerWarnings => Warnings.Lines.Where(line => line.StartsWith("Mariner:", StringComparison.Ordinal));
+
+  public static async Task<TestApp> StartAsync(Action<MarinerOptions> configure)
+  {
+    var root = Directory.CreateTempSubdirectory("mariner-dotnet-").FullName;
+    var page = $"<!doctype html><html><head></head><body>{Island}</body></html>";
+    await File.WriteAllTextAsync(Path.Combine(root, "static-page.html"), page);
+    var warnings = new Warnings();
+    var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+    {
+      ApplicationName = typeof(TestApp).Assembly.GetName().Name,
+      ContentRootPath = AppContext.BaseDirectory,
+      WebRootPath = root,
+      EnvironmentName = "Testing",
+    });
+    builder.WebHost.UseUrls("http://127.0.0.1:0");
+    builder.Logging.ClearProviders();
+    builder.Logging.AddProvider(warnings);
+    builder.Services.AddRazorPages();
+    builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+    builder.Services.AddMariner(configure);
+
+    var app = builder.Build();
+    app.UseMariner();
+    app.UseStaticFiles();
+    app.UseAntiforgery();
+    app.MapRazorPages();
+    app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+    app.MapGet("/minimal", () => Results.Content(page, "text/html"));
+    app.MapGet("/streamed", async (HttpContext context) =>
+    {
+      context.Response.ContentType = "text/html; charset=utf-8";
+      context.Features.GetRequiredFeature<IHttpResponseBodyFeature>().DisableBuffering();
+      await context.Response.WriteAsync("<!doctype html><html><head></head><body>");
+      await context.Response.Body.FlushAsync();
+      await context.Response.WriteAsync(Island + "</body></html>");
+    });
+    app.MapGet("/data", () => Results.Json(new { html = Island }));
+    app.MapGet("/missing", () => Results.Content(Island, "text/html", statusCode: 404));
+    app.MapGet("/file", () => Results.File(Path.Combine(root, "static-page.html"), "text/html"));
+    await app.StartAsync();
+    return new TestApp(app, root, warnings);
+  }
+
+  public async ValueTask DisposeAsync()
+  {
+    Http.Dispose();
+    await _app.StopAsync();
+    await _app.DisposeAsync();
+    Directory.Delete(_root, recursive: true);
+  }
+}

@@ -13,6 +13,7 @@ type MarinerHandler = {
   warmed: Promise<WarmReport> // warming finished (never rejects; failures are in the report)
   stopping: () => void // a graceful stop began: /_mariner/ready answers 503 stopping from now on
   renderCacheStats: () => RenderCacheStats | undefined // the render cache's counts (experimental); none before a render, or off
+  pageCacheStats: () => PageCacheStats | undefined // the proxy's page cache's counts (experimental); none before the proxy answered, or off
 }
 ```
 
@@ -49,6 +50,7 @@ type MarinerHandlerOptions = {
   proxy?: string | MarinerProxyOptions
   warm?: WarmLevel // 'none' | 'modules' | 'render'
   renderCache?: false | { maxSize?: number }
+  renderThreads?: number
 }
 ```
 
@@ -70,6 +72,7 @@ type MarinerHandlerOptions = {
 | `serverModules`  | (`import()` of the file)  | with `dist`, `import()` | `ServerModuleLoader`: how an `ssr` app's server module is imported, with `files` or `origin` (never read from the origin: its `info` there is a fixed one). `render` and `proxy` need it (with `dist` it is Node's `import()` of the file)                                                                           |
 | `proxy`          | `--proxy`                 | none                    | Mariner in front of the site ([below](#the-proxy), experimental): its origin, or `MarinerProxyOptions`. Needs a `rootBase`                                                                                                                                                                                           |
 | `renderCache`    | `--render-cache`          | 64 MiB                  | The render service's cache of the apps' kept renders, in this process ([caching per microfrontend](/guide/server-rendering#caching-per-microfrontend), experimental): `{ maxSize }` in bytes (from 1024), or `false` for none (renders still see the narrowed request). Only apps built with `ssr: { cache }` use it |
+| `renderThreads`  | `--render-threads`        | none                    | The render service in this many worker threads ([render threads](/guide/server-rendering#render-threads), experimental): a render past the timeout is stopped with its thread, which is replaced. Needs `dist` (each thread reads the dir from disk)                                                                 |
 | `warm`           | `--warm`                  | `'modules'`             | What the handler imports as soon as it is made, before `/{rootBase}/_mariner/ready` says ready ([below](#health-and-readiness), experimental): `'none'`, `'modules'` (every live and canary release's `cargo.mjs` and server module) or `'render'` (then each `ssr` app rendered once with empty props)              |
 
 ### Health and readiness
@@ -261,7 +264,8 @@ What a renderer of [`ssr` apps](../guide/server-rendering) uses with their serve
 | `prepareRoutes({ apps, signal?, request? })` | Inside `runRender`, before the islands render: Helm's route at the scope's `url` under its `base`, and each app's `defineRoutes` loaders that match (each app on its own). `renderRedirect(app?)`, inside `renderIsland`: where the island's render navigated, else undefined. The renderers call both                                                                                                                                                                                                                                                                                                                                                 |
 | `renderScope()`                              | The scope of the render running now (an island's inside `renderIsland`), else `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `setRenderOrigin(origin)`                    | The origin the browser loads the apps from (`https://cdn.example.com`, no path): the server modules put their asset URLs on it. Set it before importing them (a module reads it once). `undefined` clears it                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `RenderScope`, `PageIsland`, `RenderGlobal`  | Types: the scope, an island of it, and `globalThis[Symbol.for('mariner.render')]` (`{ protocol: 1, scope?, run?, origin? }`), which the server modules read without importing anything                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `provideNavigator(app, module)`              | Another app's server module as a server module's `navigator:{app}` imports read it outside every page view (code at module scope): the last one given wins. Inside a page view they read the scope's `navigators[app]`. The render service calls it for each server module it loads ([An app importing another](../guide/server-rendering#an-app-importing-another))                                                                                                                                                                                                                                                                                   |
+| `RenderScope`, `PageIsland`, `RenderGlobal`  | Types: the scope, an island of it, and `globalThis[Symbol.for('mariner.render')]` (`{ protocol: 1, scope?, run?, origin?, navigator? }`; `navigator(app)`: the module a `navigator:{app}` import reads, the scope's else the last provided), which the server modules read without importing anything                                                                                                                                                                                                                                                                                                                                                  |
 
 ```ts
 type RenderScope = {
@@ -269,6 +273,7 @@ type RenderScope = {
   state?: Record<string, Record<string, unknown>> // app → its own beacons as an earlier call of the page view left them
   sources?: Record<string, string> // app → the URL of the server module rendering it (its __mariner_source__ export)
   pinias?: Record<string, PagePinia[]> // filled while rendering: app → the pinias its islands rendered with
+  navigators?: Record<string, object> // app → the server module its navigator:{app} imports read in this page view
 }
 type PagePinia = { index: number; state: () => unknown } // the island's index, its stores' state
 ```
@@ -292,26 +297,27 @@ type MarinerRenderer = {
     input: RenderIslandsInput,
     options?: { signal?: AbortSignal },
   ) => AsyncIterableIterator<RenderStreamPart>
-  close: () => void // forgets the server modules it imported, and the kept renders
+  close: () => void // forgets the server modules it imported, and the kept renders; with threads, stops them
   cacheStats: () => RenderCacheStats | undefined // { hits, misses, entries, size, maxSize }; undefined with cache: false
 }
 ```
 
-| Option           | What it does                                                                                                                                                                                                                                                           |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dist`           | Where `sail build` wrote (default `dist`): it reads `{dist}/{rootBase}` through `node:fs` and imports each `cargo.mjs` and server module with `import()`, Node's modules loaded on first use                                                                           |
-| `files`          | Or the dir as `MarinerFiles`, with `serverModules` (required) and `cargo` (without it, `runtime` and `inline` cargo is `null`)                                                                                                                                         |
-| `serverModules`  | `ServerModuleLoader`: `(file, info) => Promise<ServerModule>`, how a server module (`{app}/server-[hash].mjs`) is imported                                                                                                                                             |
-| `cargo`          | `CargoLoader`, as `createMarinerHandler`'s                                                                                                                                                                                                                             |
-| `rootBase`       | The URL path the dir is served under (`sail build --rootBase`)                                                                                                                                                                                                         |
-| `origin`         | The origin the browser loads the dir from (`https://cdn.example.com`, no path): the islands' `src` and the head's URLs are on it, and it is the server modules' [render origin](#server-rendering-experimental), set before the first import. None: root-relative URLs |
-| `overrides`      | The forwarded `mariner-release` header and `mariner_release` cookie pick releases (off by default)                                                                                                                                                                     |
-| `overrideSecret` | With overrides on, only values signed with it                                                                                                                                                                                                                          |
-| `canary`         | Canaries by app, over the dir's `canary.json`                                                                                                                                                                                                                          |
-| `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000)                                                                                                                                                                                   |
-| `timeout`        | How long a call may take (ms, default `RENDER_SERVICE_TIMEOUT`, 3000): the islands not rendered by then keep their fallbacks                                                                                                                                           |
-| `onCargoRun`     | `(app, { data, ms, at, error? }) => void`, each cargo run (none for an app the call or the context gives its cargo)                                                                                                                                                    |
-| `cache`          | The cache of the apps' kept renders ([caching per microfrontend](../guide/server-rendering#caching-per-microfrontend)): `{ maxSize }` in bytes (default `RENDER_CACHE_SIZE`, 64 MiB; from 1024), or `false` for none. Only apps built with `ssr: { cache }` use it     |
+| Option           | What it does                                                                                                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `dist`           | Where `sail build` wrote (default `dist`): it reads `{dist}/{rootBase}` through `node:fs` and imports each `cargo.mjs` and server module with `import()`, Node's modules loaded on first use                                                                                         |
+| `files`          | Or the dir as `MarinerFiles`, with `serverModules` (required) and `cargo` (without it, `runtime` and `inline` cargo is `null`)                                                                                                                                                       |
+| `serverModules`  | `ServerModuleLoader`: `(file, info) => Promise<ServerModule>`, how a server module (`{app}/server-[hash].mjs`) is imported                                                                                                                                                           |
+| `cargo`          | `CargoLoader`, as `createMarinerHandler`'s                                                                                                                                                                                                                                           |
+| `rootBase`       | The URL path the dir is served under (`sail build --rootBase`)                                                                                                                                                                                                                       |
+| `origin`         | The origin the browser loads the dir from (`https://cdn.example.com`, no path): the islands' `src` and the head's URLs are on it, and it is the server modules' [render origin](#server-rendering-experimental), set before the first import. None: root-relative URLs               |
+| `overrides`      | The forwarded `mariner-release` header and `mariner_release` cookie pick releases (off by default)                                                                                                                                                                                   |
+| `overrideSecret` | With overrides on, only values signed with it                                                                                                                                                                                                                                        |
+| `canary`         | Canaries by app, over the dir's `canary.json`                                                                                                                                                                                                                                        |
+| `releaseTtl`     | How long what it read of the dir is used before it reads it again (ms, default 1000)                                                                                                                                                                                                 |
+| `timeout`        | How long a call may take (ms, default `RENDER_SERVICE_TIMEOUT`, 3000): the islands not rendered by then keep their fallbacks                                                                                                                                                         |
+| `onCargoRun`     | `(app, { data, ms, at, error? }) => void`, each cargo run (none for an app the call or the context gives its cargo)                                                                                                                                                                  |
+| `cache`          | The cache of the apps' kept renders ([caching per microfrontend](../guide/server-rendering#caching-per-microfrontend)): `{ maxSize }` in bytes (default `RENDER_CACHE_SIZE`, 64 MiB; from 1024), or `false` for none. Only apps built with `ssr: { cache }` use it                   |
+| `threads`        | Render in this many worker threads ([render threads](../guide/server-rendering#render-threads), experimental; needs `dist`): a render that outlives the timeout is stopped with its thread, which is replaced. The cache's `maxSize` is shared among them. None: this thread renders |
 
 ```ts
 type RenderIslandsInput = {
@@ -327,6 +333,7 @@ type RenderIslandsInput = {
   cargo?: Record<string, unknown> // app → its cargo for the page view, from the backend (JSON only): in place of a run
   embedded?: string[] // the apps whose cargo script the page has already: their head part leaves it out
   cache?: boolean // false: no kept render looked up or kept, and the renders see the whole request
+  inOrder?: boolean // a streamed call for a page written in order: an island's HTML may come in parts (RenderStreamRest)
 }
 
 type RenderCallOptions = {
@@ -353,6 +360,7 @@ type RenderedIsland = {
   error?: string
   redirect?: string // its render navigated to this URL: no html, the island renders in the browser
   cached?: true // a kept render, replayed (ssr: { cache }): its ms the replay's
+  rest?: true // a streamed call with inOrder: its HTML's later parts follow as RenderStreamRest parts
 }
 
 type RenderCacheStats = { hits: number; misses: number; entries: number; size: number; maxSize: number }
@@ -367,9 +375,11 @@ An app built with `ssr: { cache }` ([Caching per microfrontend](../guide/server-
 ### renderIslandsStream
 
 ```ts
-type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamEnd
+type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamRest | RenderStreamEnd
 type RenderStreamStart = { type: 'start'; head: string } // first, before any render: each app's stylesheet and modulepreload
 type RenderStreamApp = { type: 'app'; app: string; islands: RenderedIsland[]; head: string; markup: string }
+type RenderStreamRest = { type: 'rest' } & RenderedRest // with inOrder: a part of an island's HTML, after its app's part
+type RenderedRest = { app: string; id: string; html: string; last?: true; error?: string }
 type RenderStreamEnd = { type: 'end'; context: string; cacheControl: string; cookies: string[] }
 
 for await (const part of renderer.renderIslandsStream(input, { signal: request.signal })) {
@@ -379,6 +389,8 @@ for await (const part of renderer.renderIslandsStream(input, { signal: request.s
 ```
 
 The same call as `renderIslands`, its parts as they finish (experimental): first a `RenderStreamStart`, as soon as each app's release is chosen and its files looked at (no cargo run, no render): per app in first-island order its stylesheet (`<link rel="stylesheet" data-mariner-css>`) and `<link rel="modulepreload">` of the island's pinned `src`, with the `nonce`; nothing for an app it cannot render or the `context` lists ([the early head](../guide/server-rendering#the-early-head)). Then a `RenderStreamApp` per app of the call, in the order the apps finish (an app's `islands` and `head` as a call for that app alone gives them, without the stylesheets the start part has; `markup` their [`streamedMarkup`](#streamedmarkup)), then the `RenderStreamEnd`. Every island needs a unique `id` (a `TypeError`, thrown at once). The timeout ends the renders still running: their apps' parts come then, the islands without HTML. Leaving the loop early (`break`, `return()`) or aborting `signal` ends the renders; a failure of the call itself is thrown from the iterator. Write the page's headers first: [Streamed pages](../guide/server-rendering#streamed-pages).
+
+With `inOrder: true` (a page written in order), an island whose navigator gives its HTML in parts (React's server entry: [React's HTML in parts](../guide/server-rendering#react-s-html-in-parts)) comes with `rest: true` and its shell as `html`; then its `RenderStreamRest` parts, in order, after its app's part: each `html` to write right after the island (after its marker), the last with `last: true` (and `error` when a part failed after the shell). Hold what follows the island until its last part. The `RenderStreamEnd` comes after every rest; the timeout covers them. `renderIslands`, a call without `inOrder` and an app with `ssr: { cache }` give the whole HTML.
 
 ### streamedMarkup
 
@@ -429,7 +441,7 @@ An app's cargo as the script its browser code reads first (experimental): what t
 Server rendering is experimental: the endpoint and its JSON may change in a minor release. The [Nitro module](/guide/nitro#the-render-endpoint) answers it too (`render`), with the server modules in its server build.
 :::
 
-`createMarinerRenderer` over HTTP, for a backend in any language: with `render` (`sail serve --render`), the handler answers `POST /{rootBase}/_mariner/render`. One call per page view (or one per island, [with the context](../guide/server-rendering#one-call-per-island-the-context), or one per microfrontend in parallel, [with the seed](../guide/server-rendering#one-call-per-microfrontend)); the release choice, the dir's state and the cargo modules are the handler's own (each `cargo.mjs` imported once for both), and an island's pinned `src` runs no second cargo in the browser. See [The render service over HTTP](../guide/server-rendering#the-render-service-over-http).
+`createMarinerRenderer` over HTTP, for a backend in any language: with `render` (`sail serve --render`), the handler answers `POST /{rootBase}/_mariner/render`. One call per page view (or one per island, [with the context](../guide/server-rendering#one-call-per-island-the-context), or one per microfrontend in parallel, [with the seed](../guide/server-rendering#one-call-per-microfrontend)); the release choice, the dir's state and the cargo modules are the handler's own (each `cargo.mjs` imported once for both), and an island's pinned `src` runs no second cargo in the browser. See [The render service over HTTP](../guide/server-rendering#the-render-service-over-http). [`mariner-fe/next`](../guide/next#two-ways-to-render) and [`mariner-fe/nuxt`](../guide/nuxt#two-ways-to-render) call it too when given a `url` (or `MARINER_RENDER_URL`) in place of `dist`, at the edge as well.
 
 ```ts
 type MarinerRenderOptions = {
@@ -468,6 +480,52 @@ A problem is `{ "error": "…" }` (JSON, `no-store`). The secret is compared in 
 
 `sail dev` answers the same path with the same JSON, checks and status codes (no `404`: it always answers, whatever `--no-ssr` says; no `401`: it has no secret), rendering the apps' sources through their Vite dev servers: each island's `src` the app's dev `navigator.js`, no `release`, the head's CSS links marked `data-mariner-dev` (the dev `importmap.js` removes them once the app mounted), `context` carrying the cargo values, a call's `cargo` by each app's `cargo.mode` in its `mariner.config` (a `page` app given none: the context's, else a run of its sample `cargo.ts`, else `null`), `no-store` and no cookies. See [The endpoint in `sail dev`](../guide/server-rendering#the-endpoint-in-sail-dev).
 
+## The page endpoint
+
+::: warning Experimental
+Server rendering is experimental: the endpoint and its JSON may change in a minor release (with the [packages that call it](#the-packages-side)). The [Nitro module](/guide/nitro#the-render-endpoint) answers it too, with `render`.
+:::
+
+A backend's whole page, posted once it is made: wherever the render endpoint is answered (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), the handler answers `POST /{rootBase}/_mariner/page` too, with the same secret. Mariner renders the page's islands exactly as [the proxy](#the-proxy) renders a buffered page, over the posted HTML instead of the site's answer: a backend that keeps its page in hand (a middleware after the template ran) gets the proxy's result without putting Mariner in front of its site, and writes no tag of its own beyond the island and the cargo script.
+
+```http
+POST /cdn/_mariner/page HTTP/1.1
+Content-Type: application/json
+Authorization: Bearer <SAIL_RENDER_SECRET>
+
+{
+  "html": "<!doctype html><html><head>…</head><body>… <mariner-island ssr name=\"cart\" props=\"{…}\">…</mariner-island> …</body></html>",
+  "request": { "url": "https://shop.example/product/1", "headers": { "cookie": "…", "accept-language": "de" } },
+  "headers": { "cache-control": "private, max-age=60", "content-security-policy": "…", "vary": "Accept-Encoding" },
+  "base": "/shop"
+}
+```
+
+| Field     | What it is                                                                                                                                                                                                     |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`    | The page as the backend made it (required)                                                                                                                                                                     |
+| `request` | The visitor's request, as the render endpoint's `request` (required): `url`, `headers` with lower-case names; the release choice reads `cookie` (`mariner_seed`, `mariner_release`) and `mariner-release`      |
+| `headers` | The page's own response headers the answer depends on, and only these: `cache-control` (the strictest of it and the render's is answered), `content-security-policy` (its nonce goes on what is added), `vary` |
+| `base`    | The page's Helm base (the proxy's `Mariner-Base`), checked as the render endpoint checks it                                                                                                                    |
+
+The islands that render are those with `ssr`, not `stream` and not `data-mariner-rendered`, in one `renderIslands` call with the request, the base, the nonce and the page's own cargo scripts (their JSON as the call's `cargo`, no second script); each answer's attributes and HTML go in place (an island without HTML loses `ssr`: it mounts in the browser over its fallback), the head part before `</head>` (else after `<body>`, else before the first island). The answer, `200`, `application/json`, `Cache-Control: no-store`:
+
+```ts
+type PageAnswer = {
+  html: string // the page to send
+  headers: { 'cache-control'?: string; vary?: string } // set cache-control (in place of the page's), add vary's names to its Vary
+  cookies: string[] // Set-Cookie values to append after the page's own
+  islands: { app: string; id?: string; error?: string; cached?: true }[] // every island that renders here, in page order
+  rendered: boolean // false: no island renders here, html is the page as posted (headers {}, nothing to set)
+}
+```
+
+`vary` holds the names the page's `vary` lacks (`Cookie`, with overrides `Mariner-Release` too), none when the answer is `no-store` or the page varies by `*`. An island with an `error` (its app failed, timed out, or its props are no JSON object) is left to the browser: a backend logs them, one line per page view. When the call itself fails, every island loses `ssr` and `headers` is empty: the page is still answered. The checks and problems are the render endpoint's (`404` without `render`, `405`, `401`, `400` naming the field, a `{ "error" }` JSON `no-store`), with `413` past `PAGE_MAX_BODY` (8 MiB, the page as JSON); no NDJSON: a streamed page is the proxy's. `sail dev` answers it alike (no secret, the dev renderer's 5 s, its dev URLs). `PAGE_MAX_BODY` and the types (`PageInput`, `PageHeaders`, `PageAnswer`, `PageIslandReport`) are exported.
+
+### The packages' side
+
+The per-language packages (`integrations/`: Go, Python, Ruby, Java, .NET, Elixir, Rust) call it from a middleware, configured as the Laravel package is (`MARINER_RENDER_URL`, the render endpoint's URL, whose sibling `…/_mariner/page` they post to; `MARINER_RENDER_SECRET`; `MARINER_RENDER_TIMEOUT`, 1.5 s; `MARINER_BASE`; `MARINER_PROXY`). The island helper writes `<mariner-island ssr name="…" props="…">fallback</mariner-island>` (`ssr` first, the props JSON in the attribute, escaped as the [Islands guide](/guide/islands) says), the cargo helper the script [`embeddedCargo`](#embeddedcargo) writes. On a `200` HTML page holding `<mariner-island` the middleware posts it, sends `html`, sets `cache-control`, merges `vary` and appends the cookies; on any failure it sends the page as it was with every `<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser. Behind `sail serve --proxy` (the `Mariner-Proxy: 1` request header) it posts nothing: the proxy renders the page. `integrations/fixtures/page-endpoint.mjs` answers as this endpoint does, with a pretend render, for their tests.
+
 ## The proxy
 
 ::: warning Experimental
@@ -484,16 +542,22 @@ type MarinerProxyOptions = {
   timeout?: number // ms a page's renders may take (default: the render option's, else 3000)
   maxBody?: number // the largest page a buffered render reads (default PROXY_MAX_BODY, 4 MiB)
   fetch?: (request: Request) => Promise<Response> // how the site is fetched (default: undici's request() on Node, else the global fetch)
+  cache?: false | { maxSize?: number } // whole pages kept (default PROXY_CACHE_SIZE, 64 MiB, in this process)
 }
+
+type PageCacheStats = { hits: number; misses: number; entries: number; size: number; maxSize: number }
 ```
 
-A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes and `PROXY_MAX_BODY` is the default limit; both are exported.
+A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes, `PROXY_MAX_BODY` is the default limit and `PROXY_CACHE_SIZE` the page cache's default size; all are exported.
+
+A buffered page is kept whole when the site's answer says a shared cache may keep it (`public` or `s-maxage` with a lifetime; no `private`, `no-store`, `no-cache`, `Set-Cookie` or `Vary: *`) and every app rendered on it keeps its renders (`ssr: { cache }`) and rendered it the same for every request its key covers; it is answered from the cache, with an `Age`, before the site is asked, for the shortest of their times ([whole pages kept](/guide/proxy#whole-pages-kept)). `handler.pageCacheStats()` counts the pages answered from it (`hits`) and rendered to be kept (`misses`).
 
 | The site's page                                                 | What Mariner does                                                                                                                                                                             |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Not a `200` `text/html` (UTF-8 or no charset) answer to a `GET` | Passes it through: status, headers (no connection headers, no `Mariner-*`), body                                                                                                              |
 | No `ssr` island                                                 | Its bytes as they came                                                                                                                                                                        |
 | Buffered                                                        | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; the site's `Content-Length` and `ETag` dropped; `Cookie` in `Vary`; the render's cookies after the site's |
+| Buffered, kept                                                  | The kept page's bytes and headers, with `Age`; the site not asked, nothing rendered                                                                                                           |
 | `Mariner-Stream: in-order`                                      | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor      |
 | `Mariner-Stream: any-order`                                     | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers          |
 

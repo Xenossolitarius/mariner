@@ -17,6 +17,8 @@ import { urlBase } from '../utils/paths'
 import { devCargoModes, getServerUrl, type AppRoute } from './dev'
 import { usesReactRefresh } from './dev-client'
 import { createDevLogger, fleetSource } from './logger'
+import { litReloads } from './lit-reloads'
+import { scopedPrefresh } from './prefresh'
 
 /** Where a shared fleet's Vite server is mounted: `/{rootBase}/_fleet/{fleet}` */
 export const fleetDevBase = (rootBase: string | undefined, fleet: string) =>
@@ -54,7 +56,8 @@ export const createFleetNavServers = async (
     projects: group.projects,
     cargo: devCargoModes(group.projects),
     onRun: emit && (({ app, ms, error }) => emit({ type: 'cargo', source: app, ms, error })),
-    ...(ssr.length > 0 && { rendered: ssr.map((project) => project.mariner!) }),
+    // Every app of the fleet: an ssr app's server render embeds the cargo of the fleet apps its code bundles too
+    ...(ssr.length > 0 && { rendered: group.projects.map((project) => project.mariner!) }),
   })
   const shared = sharedDev?.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))
 
@@ -82,7 +85,11 @@ export const createFleetNavServers = async (
       }),
       resolveFleetPublicAssets(group.projects),
       cargo,
-      ...(render ? render.devRenderPlugins(ssr) : []),
+      ...(render ? render.devRenderPlugins(ssr, group.projects) : []),
+      // Preact's hot updates with other servers' apps on a page: the fleet's prefresh on a global of its own
+      scopedPrefresh(`_fleet/${group.name}`),
+      // Lit's apps: an edit loads the page again (Lit has no hot update)
+      litReloads(),
     ],
     optimizeDeps: { entries: group.projects.map((p) => path.join(p.root, p.navigator!)) },
     server: {

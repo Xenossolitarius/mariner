@@ -205,7 +205,7 @@ describe('defaultAnswers', () => {
   it('needs a name and a framework without a terminal, naming the flags', () => {
     const noName = cliError(() => defaultAnswers({ framework: 'vue' }, context()))
     expect(noName.message).toBe('Name the app')
-    expect(noName.hint).toMatch(/^Run sail create <name> --framework vue\|react\|vanilla/)
+    expect(noName.hint).toMatch(/^Run sail create <name> --framework vue\|react\|preact\|svelte\|solid\|lit\|vanilla/)
     expect(cliError(() => defaultAnswers({ name: 'x' }, context())).message).toBe('Pick a framework')
   })
 
@@ -280,6 +280,10 @@ describe('askAnswers', () => {
     expect(vi.mocked(clack.select).mock.calls[0][0].options.map((option) => option.value)).toEqual([
       'vue',
       'react',
+      'preact',
+      'svelte',
+      'solid',
+      'lit',
       'vanilla',
     ])
     expect(clack.confirm).toHaveBeenCalledTimes(1)

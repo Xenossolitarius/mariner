@@ -1,0 +1,127 @@
+"""The ASGI middleware (FastAPI, Starlette, Django's ASGI handler, any ASGI app)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional
+from urllib.parse import quote
+
+from .config import MarinerConfig
+from .page import Headers, MarinerPages, is_page
+
+Scope = MutableMapping[str, Any]
+Message = MutableMapping[str, Any]
+Receive = Callable[[], Awaitable[Message]]
+Send = Callable[[Message], Awaitable[None]]
+
+
+class MarinerASGIMiddleware:
+    """Renders a page's ``ssr`` islands through Mariner's page endpoint.
+
+    It holds a ``200`` HTML response whose body comes in one message (a streamed response, one whose first body
+    message says ``more_body``, or a file sent with ``http.response.pathsend``, passes through), sends the page
+    to the endpoint and the answer to the browser; in proxy mode it only adds ``Mariner-Base``.
+
+    ``app = MarinerASGIMiddleware(app)``, or with FastAPI and Starlette ``app.add_middleware(MarinerASGIMiddleware)``.
+    """
+
+    def __init__(
+        self,
+        app: Callable[[Scope, Receive, Send], Awaitable[None]],
+        config: Optional[MarinerConfig] = None,
+        *,
+        pages: Optional[MarinerPages] = None,
+        logger: Optional[logging.Logger] = None,
+    ) -> None:
+        self.app = app
+        self.pages = pages or MarinerPages(config, logger=logger)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        request_headers = _request_headers(scope)
+        proxied = self.pages.proxied(request_headers)
+        method = str(scope.get("method", "GET"))
+        held: Optional[Message] = None
+        passing = False
+
+        async def wrapped(message: Message) -> None:
+            nonlocal held, passing
+            if passing:
+                await send(message)
+                return
+            kind = message.get("type")
+            if kind == "http.response.start":
+                headers = _decoded(message.get("headers", []))
+                status = int(message.get("status", 200))
+                if proxied:
+                    passing = True
+                    await send({**message, "headers": _encoded(self.pages.for_proxy(headers))})
+                elif message.get("trailers") or not is_page(method, status, headers):
+                    passing = True
+                    await send(message)
+                else:
+                    held = message
+                return
+            if kind == "http.response.body" and held is not None:
+                start, held = held, None
+                passing = True
+                if message.get("more_body", False):
+                    # Streamed: it goes as it comes
+                    await send(start)
+                    await send(message)
+                    return
+                headers = _decoded(start.get("headers", []))
+                body, headers = await self.pages.render_async(
+                    bytes(message.get("body", b"")),
+                    headers,
+                    url=_request_url(scope, request_headers),
+                    request_headers=request_headers,
+                )
+                await send({**start, "headers": _encoded(headers)})
+                await send({**message, "body": body, "more_body": False})
+                return
+            if held is not None:
+                # A file (`http.response.pathsend`) or another extension's message: no page to render
+                start, held = held, None
+                passing = True
+                await send(start)
+            await send(message)
+
+        await self.app(scope, receive, wrapped)
+
+
+def _decoded(raw: Any) -> Headers:
+    return [(bytes(name).decode("latin-1"), bytes(value).decode("latin-1")) for name, value in raw]
+
+
+def _encoded(headers: Headers) -> list:
+    return [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in headers]
+
+
+def _request_headers(scope: Scope) -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    for raw_name, raw_value in scope.get("headers", []):
+        name = bytes(raw_name).decode("latin-1").lower()
+        value = bytes(raw_value).decode("latin-1")
+        if name in headers:
+            headers[name] += ("; " if name == "cookie" else ", ") + value
+        else:
+            headers[name] = value
+    return headers
+
+
+def _request_url(scope: Scope, headers: Dict[str, str]) -> str:
+    scheme = str(scope.get("scheme", "http"))
+    host = headers.get("host")
+    if not host:
+        server = scope.get("server")
+        host = f"{server[0]}:{server[1]}" if server else "localhost"
+    raw_path = scope.get("raw_path")
+    path = bytes(raw_path).decode("latin-1") if raw_path else quote(str(scope.get("root_path", "")) + str(scope.get("path", "/")))
+    query = bytes(scope.get("query_string", b"")).decode("latin-1")
+    return f"{scheme}://{host}{path}" + (f"?{query}" if query else "")
+
+
+__all__ = ["MarinerASGIMiddleware"]

@@ -53,14 +53,18 @@ The navigator file **must** be in the same directory as `mariner.config.ts`. Mar
 
 ## Framework Adapters
 
-Mariner ships two adapters that turn a component into a navigator, each in its own entry:
+Mariner ships six adapters that turn a component into a navigator, each in its own entry:
 
-| Adapter                | Import                       | Needs                              |
-| ---------------------- | ---------------------------- | ---------------------------------- |
-| `createVueNavigator`   | `mariner-fe/navigator/vue`   | `vue` (3.3 or newer)               |
-| `createReactNavigator` | `mariner-fe/navigator/react` | `react`, `react-dom` (18 or newer) |
+| Adapter                 | Import                        | Needs                              |
+| ----------------------- | ----------------------------- | ---------------------------------- |
+| `createVueNavigator`    | `mariner-fe/navigator/vue`    | `vue` (3.3 or newer)               |
+| `createReactNavigator`  | `mariner-fe/navigator/react`  | `react`, `react-dom` (18 or newer) |
+| `createPreactNavigator` | `mariner-fe/navigator/preact` | `preact` (11)                      |
+| `createSvelteNavigator` | `mariner-fe/navigator/svelte` | `svelte` (5)                       |
+| `createSolidNavigator`  | `mariner-fe/navigator/solid`  | `solid-js`, `@solidjs/web` (2)     |
+| `createLitNavigator`    | `mariner-fe/navigator/lit`    | `lit` (3), `@lit-labs/ssr-client`  |
 
-The adapters create the framework's app themselves (Vue's `createApp`, React's `createRoot`), so each imports its framework. Keeping them out of `mariner-fe/navigator` means a React app never resolves `vue` and a Vue app never resolves `react`, and the base entry, which every app bundles, stays free of any framework. `vue`, `react` and `react-dom` are optional peer dependencies of `mariner-fe`: an app installs only its own framework. Both adapter entries also export the contract's types (`Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`).
+The adapters create the framework's app themselves (Vue's `createApp`, React's `createRoot`, Preact's `render`, Svelte's `mount`, Solid's `render`, Lit's `render` of the element it defines), so each imports its framework. Keeping them out of `mariner-fe/navigator` means a React app never resolves `vue` and a Vue app never resolves `react`, and the base entry, which every app bundles, stays free of any framework. `vue`, `react`, `react-dom`, `preact`, `svelte`, `solid-js`, `@solidjs/web`, `lit` and `@lit-labs/ssr-client` are optional peer dependencies of `mariner-fe`: an app installs only its own framework. The adapter entries also export the contract's types (`Navigator`, `MountedNavigator`, `NavigatorProps`, `AnyProps`).
 
 ### Vue: `createVueNavigator`
 
@@ -114,6 +118,51 @@ export const NavigatorApp = (props: AppProps) => (
 
 See the [React guide](./react).
 
+### Preact: `createPreactNavigator`
+
+```tsx
+import { createPreactNavigator } from 'mariner-fe/navigator/preact'
+import { App } from './src/App'
+
+export const navigator = createPreactNavigator(App)
+```
+
+`createPreactNavigator(component, { name })` renders `h(component, props)` into the target per mount (Preact 11's `render`, inside an error boundary); `update` renders it again with the new props, and the component keeps its state. See the [Preact guide](./preact).
+
+### Svelte: `createSvelteNavigator`
+
+```ts
+import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'
+import App from './src/App.svelte'
+
+export const navigator = createSvelteNavigator(App)
+```
+
+`createSvelteNavigator(component, { name, context })` mounts the component on the target per mount (Svelte 5's `mount`, inside an error boundary; `context` a `Map` of contexts every mount starts with); `update` gives it the new props (as a whole), and the component keeps its state. Part of the adapter is Svelte source your app compiles, so the app's config has `@sveltejs/vite-plugin-svelte`. See the [Svelte guide](./svelte).
+
+### Solid: `createSolidNavigator`
+
+```ts
+import { createSolidNavigator } from 'mariner-fe/navigator/solid'
+import App from './src/App'
+
+export const navigator = createSolidNavigator(App)
+```
+
+`createSolidNavigator(component, { name })` renders the component into the target per mount (Solid 2's `render`, inside an error boundary); `update` gives it the new props (as a whole: what reads `props.title` follows), and the component keeps its state. The app's config has `@solidjs/vite-plugin`, which compiles its JSX. See the [Solid guide](./solid).
+
+### Lit: `createLitNavigator`
+
+```ts
+// The adapter first: it installs Lit's hydration support, which must come before Lit
+import { createLitNavigator } from 'mariner-fe/navigator/lit'
+import { App } from './src/App'
+
+export const navigator = createLitNavigator(App, { name: 'card' })
+```
+
+`createLitNavigator(component, { name })` defines the component (a `LitElement` class, never defined by the app) under a tag of Mariner's, `mariner-{name}`, and renders that element into the target per mount; `update` gives it the new props (as a whole: a property left out goes back to the element's default), and the element keeps its state. Its handle's `ready` resolves after the element's first update. No Vite plugin. The element renders into its shadow root, which neither the page's CSS nor the app's CSS files reach: its `static styles` do. See the [Lit guide](./lit).
+
 ### Plain JavaScript and Other Frameworks
 
 For vanilla JavaScript, or any framework without an adapter, write the navigator by hand with `defineNavigator`. `mount` resolves its target with `resolveTarget` (a selector or an element → the element; it throws the same error as the adapters), renders, and returns the instance's `{ update, unmount }`:
@@ -149,6 +198,10 @@ export const navigator = defineNavigator<Props>({
 A navigator's props are typed by its adapter:
 
 - **React**: the component's props (`function App({ title }: { title?: string })` gives `Navigator<{ title?: string }>`), or explicitly: `createReactNavigator<{ title?: string }>(App)`.
+- **Preact**: the component's props, as React's: `createPreactNavigator<{ title?: string }>(App)` to give them explicitly.
+- **Solid**: the component's props (`function App(props: { title?: string })`), as React's: `createSolidNavigator<{ title?: string }>(App)` to give them explicitly.
+- **Lit**: the element's reactive properties, those its `static properties` declare (not `state: true` ones, nor private or protected ones), typed by its `declare`d fields: `createLitNavigator<{ title?: string }>(App)` to give them explicitly.
+- **Svelte**: the component's `$props()` annotation, which [`sail generate`](./type-generation) reads with the app's `svelte/compiler` for other apps; in the app's own code (`declare module '*.svelte'`, Svelte's), give them explicitly: `createSvelteNavigator<{ title?: string }>(App)`.
 - **Vue**: the component's props (its `defineProps`, or the `props` option): what TypeScript sees in an app that type-checks `.vue` files with Golar or vue-tsc, and what [`sail generate`](./type-generation#vue-components) reads for other apps. A `declare module '*.vue'` shim says nothing about them, so in an app's own code under a shim, give them explicitly: `createVueNavigator<{ title?: string }>(App)`.
 
 ```ts
@@ -237,7 +290,7 @@ import { navigator as app3 } from 'navigator:app3'
 const widget = app3.mount('#widget', { title: 'Embedded' })
 ```
 
-Or render an island of it, with no import: [Islands Inside an App](./islands#islands-inside-an-app) (`MarinerIsland` for Vue and React, `islandHtml` for plain JavaScript). An island loads the other app on its own, client-only, and is how an `ssr` app shows another app.
+Or render an island of it, with no import: [Islands Inside an App](./islands#islands-inside-an-app) (`MarinerIsland` for Vue, React, Preact, Svelte, Solid and Lit, `islandHtml` for plain JavaScript). An island loads the other app on its own, client-only, and is how an `ssr` app shows another app.
 
 ## Errors and Fallbacks
 
@@ -329,7 +382,7 @@ Server rendering is experimental: what is here may change in a minor release.
 
 A server-rendered app is in two halves. On the server, `render(props)` resolves to the app's HTML for those props; the page sends that HTML inside the app's element. In the browser, `hydrate(target, props)` starts the app on that HTML: the framework adopts the nodes it finds instead of rendering them again, so the visitor sees the app before its code has loaded, and nothing flickers when it has.
 
-The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`). `render` is in their server entries, `mariner-fe/navigator/vue/server` and `mariner-fe/navigator/react/server`: the same `createVueNavigator` and `createReactNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer` or `react-dom/server`. A hand-written navigator writes both itself: `render` returns the app's HTML as a string, every value through [`escapeHtml`](../api/navigator#escapehtml), and `hydrate` wires up the nodes it finds ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
+The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`, `/preact`, `/svelte`, `/solid`, `/lit`). `render` is in their server entries, `mariner-fe/navigator/vue/server`, `mariner-fe/navigator/react/server`, `mariner-fe/navigator/preact/server`, `mariner-fe/navigator/svelte/server`, `mariner-fe/navigator/solid/server` and `mariner-fe/navigator/lit/server`: the same `createVueNavigator`, `createReactNavigator`, `createPreactNavigator`, `createSvelteNavigator`, `createSolidNavigator` and `createLitNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer`, `react-dom/server`, `preact-render-to-string`, `svelte/server`, Solid's server build or `@lit-labs/ssr`. A hand-written navigator writes both itself: `render` returns the app's HTML as a string, every value through [`escapeHtml`](../api/navigator#escapehtml), and `hydrate` wires up the nodes it finds ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
 
 ```ts
 // On the server, the app's server module (ssr: true in its mariner.config; sail build writes it as

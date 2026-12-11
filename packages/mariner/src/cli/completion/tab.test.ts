@@ -160,12 +160,20 @@ describe("complete, sail's own commands", () => {
   })
 
   it("offers create's values: frameworks, languages, fleets, fleet modes, packages to share", () => {
-    expect(sailValues('create', 'x', '--framework', '')).toEqual(['vue', 'react', 'vanilla'])
+    expect(sailValues('create', 'x', '--framework', '')).toEqual([
+      'vue',
+      'react',
+      'preact',
+      'svelte',
+      'solid',
+      'lit',
+      'vanilla',
+    ])
     expect(sailValues('create', '--language', '')).toEqual(['ts', 'js'])
     expect(sailValues('create', '--fleet', '')).toEqual(['shared-vue'])
     expect(sailValues('create', '--fleet-mode', '')).toEqual(['isolated', 'shared'])
-    expect(sailValues('create', '--shared', '')).toEqual(['vue', 'pinia', 'react', 'react-dom'])
-    expect(sailValues('create', '--shared', 'vue,')).toEqual(['vue,pinia', 'vue,react', 'vue,react-dom'])
+    expect(sailValues('create', '--shared', '')).toEqual(['vue', 'pinia', 'react', 'react-dom', 'preact'])
+    expect(sailValues('create', '--shared', 'vue,')).toEqual(['vue,pinia', 'vue,react', 'vue,react-dom', 'vue,preact'])
   })
 })
 

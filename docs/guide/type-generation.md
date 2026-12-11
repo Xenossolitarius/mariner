@@ -107,7 +107,7 @@ navigator.mount('#app1', { title: 'Hello' }) // ✅
 navigator.mount('#app1', { title: 42 }) // ❌ Type 'number' is not assignable to type 'string'
 ```
 
-The props are what the navigator's adapter infers or is given (see [Typing Props](./navigators#typing-props)): a React navigator's are its component's, a Vue navigator's its component's `defineProps` or `props` option, a `.vue` file's included (see [`.vue` Components](#vue-components)). `NavigatorProps<typeof navigator>` extracts them.
+The props are what the navigator's adapter infers or is given (see [Typing Props](./navigators#typing-props)): a React, Preact or Solid navigator's are its component's, a Vue navigator's its component's `defineProps` or `props` option, a `.vue` file's included (see [`.vue` Components](#vue-components)), a Svelte navigator's its component's `$props()` (see [`.svelte` Components](#svelte-components)), a Lit navigator's its element's `static properties` (`state: true` ones, private and protected ones left out), each typed by its `declare`d field. `NavigatorProps<typeof navigator>` extracts them.
 
 ## `.vue` Components
 
@@ -130,6 +130,14 @@ The task list names the tool after the time (`✔ app1  374 ms  .vue: golar`); t
 ```
 
 So a Vue navigator needs no explicit generic for other apps: `createVueNavigator(App)` is enough, and `navigator:app1` mounts with `App.vue`'s props. In `sail dev`, saving a `.vue` file the navigator reaches generates the app's declarations again. Inside the app itself, its props are what its own type-check sees: with Golar or vue-tsc, the component's; under a shim alone, give them explicitly (`createVueNavigator<{ title?: string }>(App)`).
+
+## `.svelte` Components
+
+TypeScript sees a `.svelte` file through Svelte's `declare module '*.svelte'`, which gives any props. When a navigator's declarations can come from `.svelte` files, `sail generate` reads each one with the app's own `svelte/compiler` (its `parse`): the type of its `$props()` (`let { title }: { title?: string } = $props()`, or an interface the component declares), the types its `<script>` blocks declare and import, and writes a declaration of the component from them (in a temp dir, beside the app's sources through `rootDirs`: nothing is written in the app). The task list names it (`✔ lantern  310 ms  .svelte: svelte/compiler`).
+
+A `$props()` with no type gives `Record<string, any>`, a component with no `$props()` `Record<string, never>`, and a generic component (`generics="…"`) `Record<string, any>`. Without `svelte` installed for the app, its `.svelte` files keep the module declaration's types (a note says so). In `sail dev`, saving a `.svelte` file the navigator reaches generates the app's declarations again.
+
+So `createSvelteNavigator(App)` is enough for other apps: `navigator:lantern` mounts with `App.svelte`'s props. (Svelte's own `svelte2tsx`, which `svelte-check` uses, needs TypeScript's JavaScript API, which TypeScript 7 removed.)
 
 ## Typed Islands
 
@@ -233,7 +241,7 @@ Re-run `sail generate` when:
 - Changing the types of existing exports, a navigator's props included
 - Switching a navigator from `.js` to `.ts`
 
-`sail dev` does it for the apps it runs: when a TypeScript app's navigator, or a script or `.vue` component its relative imports reach, changes, it generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping the other apps' (see [Types Follow the Navigators](./dev-server#types-follow-the-navigators); `--no-types` turns it off). <kbd>t</kbd> generates every app that runs. [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
+`sail dev` does it for the apps it runs: when a TypeScript app's navigator, or a script, `.vue` or `.svelte` component its relative imports reach, changes, it generates that app's declarations again and puts them into `.mariner/mariner.d.ts`, keeping the other apps' (see [Types Follow the Navigators](./dev-server#types-follow-the-navigators); `--no-types` turns it off). <kbd>t</kbd> generates every app that runs. [`sail doctor`](../api/cli#sail-doctor) tells when `.mariner/mariner.d.ts` is older than a navigator or misses an app.
 
 You do **not** need to re-run when:
 

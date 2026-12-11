@@ -28,6 +28,16 @@ export const RENDER_TIMED_OUT = (ms: number) => `the server render took longer t
 export const CARGO_NOT_TAKEN = (app: string, mode: string | null | undefined) =>
   `${app} cannot take the call's cargo: ${mode === 'build' ? 'its cargo is built into its code (cargo mode build)' : 'it has no cargo'}; a call's cargo needs cargo mode page, runtime or inline`
 
+/**
+ * An app whose server module imports another app (`navigator:{other}`) that the page view cannot load: its islands fall
+ * back (the browser mounts them), naming why
+ */
+export const IMPORT_FAILED = (app: string, other: string, why: string) =>
+  `${app} imports navigator:${other}, which the server cannot load for this page view: ${why}`
+
+/** An app the page view imports has no server module (built without `ssr: true`, or its build predates it) */
+export const NO_SERVER_MODULE = (app: string) => `${app} has no server module: build it with ssr: true`
+
 /** A render navigated elsewhere (Helm on the server): the island falls back, the browser renders it */
 export const REDIRECTED = (url: string) => `redirected to ${url}: the island renders in the browser`
 

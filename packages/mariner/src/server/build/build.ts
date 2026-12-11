@@ -16,6 +16,7 @@ import { composeImportMap, normalizePublicUrl, writeImportMap } from '../import-
 import { type CargoResult, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
+import { mayHoldSolid } from '../plugins/solid-plugin'
 import { type BuildServerOptions, groupsOf, navigatorNames } from '../options'
 import { buildSharedDeps } from '../shared/build-shared'
 import { readAppManifests } from '../shared/shared-dir'
@@ -112,8 +113,8 @@ export const buildNavigator = async (
     emit && createDevLogger(app, ({ level, message }) => emit({ type: 'log', level, message }), config.logLevel)
   const onRun = emit && ((run: { app: string; ms: number; error?: string }) => emit({ type: 'cargo', ...run }))
 
-  // Server rendering (experimental): the server module first, so an app it fails (an import of another app) keeps
-  // its live files; its cargo run is the browser build's too
+  // Server rendering (experimental): the server module first, so an app it fails keeps its live files; its cargo run
+  // is the browser build's too
   const rendered = rendersOnServer(config)
   // Its cache policy (`ssr: { cache }`), checked: a bad one fails the build. Loaded only for such an app
   const cachePolicy =
@@ -135,6 +136,11 @@ export const buildNavigator = async (
         emit ? emit({ type: 'warning', warning: { code: 'ssr-cargo', message } }) : console.warn(message),
     }))
   const css = rendered ? (await import('../plugins/css-file')).cssFiles([app], () => '') : undefined
+  // Solid's plugin made with `ssr: true` would emit the app's external dynamic imports as chunks: wrapped
+  const own = config.plugins ?? []
+  const plugins = mayHoldSolid(own)
+    ? own.map((await import('../plugins/solid-lazy-chunks')).withoutExternalLazyChunks)
+    : own
 
   await build({
     ...withoutSsrFlag(config),
@@ -145,7 +151,7 @@ export const buildNavigator = async (
     configFile: false,
     root: project.root,
     plugins: [
-      ...(config.plugins ?? []),
+      ...plugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       helm,
       shared,

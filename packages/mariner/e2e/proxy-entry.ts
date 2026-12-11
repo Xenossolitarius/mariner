@@ -13,11 +13,16 @@
  * - `/canary`: canary-app (a 50% canary: the seed cookie for a new visitor, after the site's own cookie);
  * - `/stream`: `Mariner-Stream: in-order`, the island runtime `async`; vue-shop, then the page held 1.2 s (`#held`
  *   after it), then vue-broken and react-app; `window.domReady` the time of `DOMContentLoaded`;
+ * - `/parts`: `Mariner-Stream: in-order` and a strict CSP (its nonce on the page's scripts): react-app with a Suspense
+ *   part 1.8 s slow (`later`), its HTML in parts, then `#after`; `window.parts` when its fallback, its part and
+ *   `#after` were first in the page, `window.violations` the CSP's;
  * - `/any`: `Mariner-Stream: any-order`, the island runtime `async`; plain-ssr rendering 1.5 s (`delay`), vue-shop in a
  *   table cell, react-app in a list item, then the page's tail held 800 ms (`#tail`); `window.arrived` each island's
  *   and the tail's arrival as parsed (time, `stream`), `window.colors` each island's first element's color at its
  *   `mariner-island:mount`;
  * - `/routed/item/1`: `Mariner-Base: /routed`, vue-routes at its route (the page base for the browser in a script);
+ * - `/kept`: `Cache-Control: public, s-maxage=60`, kept-plain (its renders kept, no cargo): the proxy keeps the page
+ *   whole; `/kept-hits` (JSON) how often the site was asked for it;
  * - `/data.json` (JSON with an `ETag`), `/old` (a 302 to `/`), `/missing` (a 404 page with an `ssr` island),
  *   `POST /echo` (the method, the body and the headers the origin got, as JSON).
  *
@@ -88,6 +93,24 @@ addEventListener('mariner-island:mount', (event) => {
 }, true)
 </script>`
 
+/**
+ * A page with react-app's HTML in parts (`window.parts`): when its Suspense fallback, its part (anywhere: it comes
+ * after the island) and what follows it (#after) were first in the page, and the CSP violations (`window.violations`)
+ */
+const PARTS = `<script>
+window.parts = {}
+window.violations = []
+addEventListener('securitypolicyviolation', (event) => window.violations.push(event.violatedDirective))
+const seen = (key, yes) => { if (yes && !window.parts[key]) window.parts[key] = performance.now() }
+new MutationObserver(() => {
+  const island = document.getElementById('react')
+  seen('fallback', island && [...island.querySelectorAll('span')].some((span) => span.textContent === 'loading'))
+  // The part as it arrives, in React's hidden segment after the island (revealed in it a frame later)
+  seen('part', document.querySelector('.later'))
+  seen('after', document.getElementById('after'))
+}).observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+</script>`
+
 /** The page's head and body, the island runtime from Mariner's root (`async` for a streamed page) */
 const page = (body: string, { head = '', async = false } = {}) =>
   `<!doctype html><html><head><meta charset="utf-8"><title>proxied</title>${RECORDER}${head}` +
@@ -108,9 +131,21 @@ const html = (response: http.ServerResponse, body: string, headers: http.Outgoin
   response.end(body)
 }
 
+/** How often the site was asked for `/kept` (the proxy keeps it whole) */
+let keptHits = 0
+
 const site = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', `http://localhost:${PROXY_E2E.site}`)
   switch (url.pathname) {
+    case '/kept':
+      keptHits++
+      return html(response, page(island('kept-plain', 'kept', { title: 'Kept <whole>' })), {
+        'Cache-Control': 'public, s-maxage=60',
+      })
+    case '/kept-hits':
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      response.end(JSON.stringify({ hits: keptHits }))
+      return
     case '/':
       return html(
         response,
@@ -152,6 +187,23 @@ const site = http.createServer((request, response) => {
       const [top, rest] = whole.split('<!--hold-->')
       response.write(top)
       setTimeout(() => response.end(rest), 1200)
+      return
+    }
+    case '/parts': {
+      // In order, react-app's HTML in parts: its shell, then its Suspense part 1.8 s later; a strict CSP whose nonce
+      // the proxy gives React's scripts; what follows the island (#after) waits for the part
+      const nonce = 'e2e-parts'
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Mariner-Stream': 'in-order',
+        'Content-Security-Policy': `script-src 'nonce-${nonce}' 'strict-dynamic'; style-src 'nonce-${nonce}'`,
+      })
+      response.end(
+        page(island('react-app', 'react', { title: 'Parts', later: 1800 }) + '<p id="after">after</p>', {
+          async: true,
+          head: PARTS,
+        }).replaceAll('<script', `<script nonce="${nonce}"`),
+      )
       return
     }
     case '/any': {

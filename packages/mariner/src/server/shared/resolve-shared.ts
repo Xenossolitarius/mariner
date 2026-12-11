@@ -260,8 +260,20 @@ export const resolveShared = (options: ResolveSharedOptions): ResolveSharedPlugi
       // sessions (node_modules/.vite) and its cache key has no dev origin, so a full URL would outlive a session on
       // another port or --origin (every import of the bundle then on a server that is gone). Serving the bundle,
       // Vite's import analysis resolves the root-relative URL through this plugin's `resolveId` (the shared base):
-      // the session's full URL. The plugin's name is in that cache key: renamed when the code it makes changes
+      // the session's full URL. The plugin's name is in that cache key: renamed when the code it makes changes.
+      // The root base is not in it: under a root base of its own (sail dev --rootBase, beside a session without one)
+      // the bundles go to a dir of their own, or one session would serve the other's URLs (or replace its files)
+      const base = urlBase(options.rootBase)
       return {
+        ...(base &&
+          config.cacheDir === undefined && {
+            cacheDir: path.join(
+              config.root ?? process.cwd(),
+              'node_modules',
+              '.vite',
+              `mariner${base.replace(/[^\w-]+/g, '-')}`,
+            ),
+          }),
         optimizeDeps: {
           exclude: [...(config.optimizeDeps?.exclude ?? []), ...shared.keys(), LIGHTHOUSE_SPECIFIER, HELM_SPECIFIER],
           rolldownOptions: {

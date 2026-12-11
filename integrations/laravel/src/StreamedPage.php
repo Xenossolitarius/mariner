@@ -19,7 +19,9 @@ use Throwable;
  * most `mariner.stream_head_wait`, else written where the stream is when they come. Then, in any order, the rest of
  * the page up to its last `</body>` with `stream` islands and each app line's `markup` as it arrives; in order, the
  * page in segments, each island written in its place (its app's head part before its first island, the result's
- * attributes and HTML or its fallback, a bare `<mariner-swap hidden>`) once its app's line came or its call ended.
+ * attributes and HTML or its fallback, a bare `<mariner-swap hidden>`) once its app's line came or its call ended;
+ * an island whose HTML comes in parts (React's Suspense parts: the call says `inOrder`) gets its rest lines after
+ * it as they come, and what follows it waits for its last.
  * Then the rest of the page, whatever the calls did. The cargo scripts of the apps given cargo (`Mariner::cargo()`)
  * that no line brought: with the start lines for an app with no island sent, else before the last `</body>`.
  *
@@ -60,6 +62,15 @@ final class StreamedPage
 
     /** In order: the next island to write */
     private int $next = 0;
+
+    /** In order: the island written whose HTML's rest is still coming (React's Suspense parts), what follows held */
+    private ?int $open = null;
+
+    /** @var array<string, list<string>> in order: each island's rest pieces not written yet, by its id */
+    private array $rests = [];
+
+    /** @var array<string, true> in order: the islands whose rest ended, by id */
+    private array $restEnded = [];
 
     /** No more lines will come */
     private bool $over = false;
@@ -129,6 +140,7 @@ final class StreamedPage
                     ended: fn (int $call, array|RenderFailed $end) => $this->end($call),
                     tick: fn () => $this->tick(),
                     cargo: $view->cargo(),
+                    inOrder: $this->order === PageStreamer::IN_ORDER,
                 );
             }
         } catch (RenderFailed $failure) {
@@ -143,12 +155,30 @@ final class StreamedPage
     }
 
     /**
-     * A call's start or app line
+     * A call's start, app or rest line
      *
      * @param array<string, mixed> $line
      */
     private function line(int $call, array $line): void
     {
+        if ($line['type'] === 'rest') {
+            // In order: a piece of an island's HTML after its shell, written after it; its last lets the page go on
+            if ($this->order === PageStreamer::IN_ORDER) {
+                $id = $line['id'];
+                if ($line['html'] !== '') {
+                    $this->rests[$id][] = $line['html'];
+                }
+                if (($line['last'] ?? false) === true) {
+                    $this->restEnded[$id] = true;
+                }
+                if (is_string($line['error'] ?? null)) {
+                    $this->failed[] = "{$line['app']}: {$line['error']}";
+                }
+                $this->advance();
+            }
+
+            return;
+        }
         if ($line['type'] === 'start') {
             if ($this->headDone) {
                 // Late: where the stream is
@@ -237,7 +267,11 @@ final class StreamedPage
         $this->held = [];
     }
 
-    /** In order: each island whose line came (or whose call ended) written in its place, up to the first still waited */
+    /**
+     * In order: each island whose line came (or whose call ended) written in its place, up to the first still waited;
+     * an island whose HTML comes in parts, its pieces after it as they come, what follows it once its last came (or
+     * its call ended)
+     */
     private function advance(): void
     {
         if ($this->order !== PageStreamer::IN_ORDER || !$this->headDone) {
@@ -245,16 +279,50 @@ final class StreamedPage
         }
         while ($this->next < count($this->islands)) {
             $i = $this->next;
-            $app = $this->asked[$i]['app'];
-            if (!$this->over && !isset($this->lines[$app]) && !isset($this->ended[$this->callOf($i)])) {
-                return;
+            $call = $this->callOf($i);
+            if ($this->open !== $i) {
+                $app = $this->asked[$i]['app'];
+                if (!$this->over && !isset($this->lines[$app]) && !isset($this->ended[$call])) {
+                    return;
+                }
+                $island = $this->islands[$i];
+                $this->writeTo($island->tag->start);
+                $this->output->write($this->islandMarkup($i));
+                $this->written = $island->end;
+                $result = $this->resultOf($i);
+                if (($result['rest'] ?? false) === true && is_string($result['html'] ?? null)) {
+                    $this->open = $i;
+                }
             }
-            $island = $this->islands[$i];
-            $this->writeTo($island->tag->start);
-            $this->output->write($this->islandMarkup($i));
-            $this->written = $island->end;
+            if ($this->open === $i) {
+                $id = $this->asked[$i]['id'];
+                foreach ($this->rests[$id] ?? [] as $piece) {
+                    $this->output->write($piece);
+                }
+                $this->rests[$id] = [];
+                if (!$this->over && !isset($this->restEnded[$id]) && !isset($this->ended[$call])) {
+                    return;
+                }
+                $this->open = null;
+            }
             $this->next++;
         }
+    }
+
+    /**
+     * In order: an island's result in its app's line, if it came
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resultOf(int $i): ?array
+    {
+        foreach ($this->lines[$this->asked[$i]['app']]['islands'] ?? [] as $one) {
+            if (is_array($one) && ($one['id'] ?? null) === $this->asked[$i]['id']) {
+                return $one;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -287,20 +355,14 @@ final class StreamedPage
         $app = $this->asked[$i]['app'];
         $line = $this->lines[$app] ?? null;
         $markup = '';
-        $result = null;
         if ($line !== null) {
             $head = $line['head'] ?? '';
             if ($head !== '' && $this->firstOf($app) === $i) {
                 $markup .= '<template data-mariner-result="' . htmlspecialchars($app, self::ESCAPE, 'UTF-8') . '">'
                     . $head . '</template>' . self::SWAP_MARKER;
             }
-            foreach ($line['islands'] as $one) {
-                if (is_array($one) && ($one['id'] ?? null) === $this->asked[$i]['id']) {
-                    $result = $one;
-                    break;
-                }
-            }
         }
+        $result = $this->resultOf($i);
         $html = is_string($result['html'] ?? null) ? $result['html'] : null;
         $attributes = self::attributes($result['attributes'] ?? []);
         if ($html === null) {

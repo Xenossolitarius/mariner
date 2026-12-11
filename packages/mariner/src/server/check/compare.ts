@@ -174,11 +174,11 @@ export const MISSING_EXPORT = (problem: ImportProblem) =>
 
 /** `sail build --types`: an app it built changed the type of a name another app imports (the provider's warning) */
 export const BREAKING_TYPE = (problem: TypeProblem) =>
-  `changed the ${problem.props ? 'props of navigator' : `type of ${problem.name}`}, which ${versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)} imports (sail check --types): ${firstLine(problem.message)}`
+  `changed the ${problem.props ? 'props of navigator' : problem.methods ? `parameters of ${problem.name}'s methods` : `type of ${problem.name}`}, which ${versionName(problem.consumer, problem.consumerVersion, problem.consumerOrigin)} imports (sail check --types): ${firstLine(problem.message)}`
 
 /** `sail build --types`: an app it built was built against another type of a name it imports (the importer's warning) */
 export const IMPORTED_TYPE = (problem: TypeProblem) =>
-  `imports ${problem.name} from navigator:${problem.provider}${problem.props ? ' (its props)' : ''}, whose type in ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} is another (sail check --types): ${firstLine(problem.message)}`
+  `imports ${problem.name} from navigator:${problem.provider}${problem.props ? ' (its props)' : problem.methods ? " (its methods' parameters)" : ''}, whose type in ${versionName(problem.provider, problem.providerVersion, problem.providerOrigin)} is another (sail check --types): ${firstLine(problem.message)}`
 
 /**
  * `sail build --types`: an app it built declares a Lighthouse beacon or event with another type than another app

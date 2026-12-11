@@ -52,7 +52,9 @@ vi.mock('../../utils/json', async (importOriginal) => ({
   readJsonSync: vi.fn(() => null),
 }))
 vi.mock('./fleet', () => ({ buildFleet: vi.fn() }))
-vi.mock('./server-module', () => ({ buildServerModule: vi.fn(async () => 'server-abcdefgh.mjs') }))
+vi.mock('./server-module', () => ({
+  buildServerModule: vi.fn(async () => ({ file: 'server-abcdefgh.mjs', imports: [], bundles: [] })),
+}))
 vi.mock('./report', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./report')>()),
   appOutputStats: vi.fn(async () => ({
@@ -272,7 +274,7 @@ describe('buildNavigator', () => {
     const order: string[] = []
     vi.mocked(buildServerModule).mockImplementationOnce(async () => {
       order.push('server')
-      return 'server-abcdefgh.mjs'
+      return { file: 'server-abcdefgh.mjs', imports: [], bundles: [] }
     })
     vi.mocked(build).mockImplementationOnce(async () => {
       order.push('browser')

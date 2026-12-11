@@ -1,6 +1,6 @@
 # Lighthouse API
 
-The page-wide store and event hub: `mariner-fe/lighthouse` (the core), `mariner-fe/lighthouse/vue` and `mariner-fe/lighthouse/react` (the bindings). See the [Lighthouse guide](../guide/lighthouse) for how to use it.
+The page-wide store and event hub: `mariner-fe/lighthouse` (the core), `mariner-fe/lighthouse/vue`, `mariner-fe/lighthouse/react`, `mariner-fe/lighthouse/preact`, `mariner-fe/lighthouse/svelte`, `mariner-fe/lighthouse/solid` and `mariner-fe/lighthouse/lit` (the bindings). See the [Lighthouse guide](../guide/lighthouse) for how to use it.
 
 ```ts
 import {
@@ -18,6 +18,10 @@ import {
 } from 'mariner-fe/lighthouse'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/vue'
 import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/react'
+import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/preact'
+import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/svelte'
+import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/solid'
+import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/lit'
 ```
 
 In an app built by Mariner, the core's functions are attributed to the app (the build binds them to its name); on the host page, through the import map, they are the page's (unattributed, `app: null`).
@@ -259,6 +263,74 @@ function useLighthouseEvent<N extends keyof MarinerEvents>(
 ```
 
 `useLighthouse` returns the beacon's value, or `select`'s result (`useSyncExternalStore`): the component renders again only when that changes (`Object.is`). React hears of a write one microtask later. A key not declared takes type arguments. Write through the beacon's actions in event handlers. `useLighthouseEvent` keeps the latest listener without subscribing again. Attributed to the app `createReactNavigator` mounted (its `name`), else the page.
+
+## Preact: `mariner-fe/lighthouse/preact`
+
+```ts
+function useLighthouse<K extends keyof MarinerState>(key: K): ValueOf<StateBeacon<K>>
+function useLighthouse<K extends keyof MarinerState, S>(key: K, select: (value: ValueOf<StateBeacon<K>>) => S): S
+function useLighthouseEvent<N extends keyof MarinerEvents>(
+  name: N,
+  listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
+): void
+```
+
+React's, for Preact 11 (`preact/hooks`): `useLighthouse` returns the beacon's value, or `select`'s result, and the component renders again only when that changes (`Object.is`); hydrating, it starts from what the app's server render read (`serverValue`). Both subscribe in a layout effect, since Preact runs `useEffect` only after the next frame: a write or an event right after the render that subscribed is heard. `useLighthouseEvent` keeps the latest listener without subscribing again. Attributed to the app `createPreactNavigator` mounted (its `name`), else the page.
+
+## Svelte: `mariner-fe/lighthouse/svelte`
+
+```ts
+function useLighthouse<K extends keyof MarinerState>(key: K): LighthouseValue<ValueOf<StateBeacon<K>>>
+function useLighthouse<K extends keyof MarinerState, S>(
+  key: K,
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): LighthouseValue<S>
+function useLighthouseEvent<N extends keyof MarinerEvents>(
+  name: N,
+  listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
+): void
+
+type LighthouseValue<T> = { readonly current: T }
+```
+
+For Svelte 5, called while a component initialises (its `<script>`). `useLighthouse` returns an object whose `current` is the beacon's value, or `select`'s result: Svelte updates what reads it (markup, `$derived`, `$effect`) when the beacon changes (`Object.is`), subscribed while something reactive reads it (`createSubscriber`). Hydrating, `current` is what the app's server render read (`serverValue`) until the component is mounted, then the page's value. `useLighthouseEvent` listens from the component's mount until it is destroyed. Attributed to the app `createSvelteNavigator` mounted (its `name`), else the page.
+
+## Solid: `mariner-fe/lighthouse/solid`
+
+```ts
+function useLighthouse<K extends keyof MarinerState>(key: K): Accessor<ValueOf<StateBeacon<K>>>
+function useLighthouse<K extends keyof MarinerState, S>(
+  key: K,
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): Accessor<S>
+function useLighthouseEvent<N extends keyof MarinerEvents>(
+  name: N,
+  listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
+): void
+```
+
+For Solid 2, called while a component runs. `useLighthouse` returns an accessor of the beacon's value, or `select`'s result: what reads it (JSX, a memo, an effect) follows it when it changes (`Object.is`; with `select`, only when the result does), subscribed from when the component settled until it is disposed. Hydrating, it gives what the app's server render read (`serverValue`) until the component settled, then the page's value. `useLighthouseEvent` listens from when the component settled until it is disposed. Attributed to the app `createSolidNavigator` mounted (its `name`), else the page.
+
+## Lit: `mariner-fe/lighthouse/lit`
+
+```ts
+function useLighthouse<K extends keyof MarinerState>(host: LitHost, key: K): LighthouseValue<ValueOf<StateBeacon<K>>>
+function useLighthouse<K extends keyof MarinerState, S>(
+  host: LitHost,
+  key: K,
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): LighthouseValue<S>
+function useLighthouseEvent<N extends keyof MarinerEvents>(
+  host: LitHost,
+  name: N,
+  listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
+): void
+
+type LitHost = ReactiveControllerHost & object // a LitElement: `this`
+type LighthouseValue<T> = { readonly value: T }
+```
+
+For Lit 3, reactive controllers of the element `host`, made as it is made (`#cart = useLighthouse(this, 'cart')`). `useLighthouse` returns an object whose `value` is the beacon's value, or `select`'s result, read in `render`: the element updates when it changes (`Object.is`; with `select`, only when the result does), subscribed while the element is in the page (from its first update). Hydrating, `value` is what the app's server render read (`serverValue`), then the page's value. On the server it reads the value as `render` asks, subscribing to nothing. `useLighthouseEvent` listens while the element is in the page (from its first update). Attributed to the app `createLitNavigator` mounted (its `name`), found from the host through the elements around it, else the page. They import nothing of Lit's.
 
 ## The Import Maps' Notes
 

@@ -169,9 +169,9 @@ const match = useHelm(routes) // null at a URL none of its routes matches: rende
 </template>
 ```
 
-`useHelm(routes)` is the page's match among the table's routes: `{ name, params, search, data }`, a union by `name`, so `match.params` is typed once the name is narrowed. `data` is what the route's loader resolved with. In Vue it is a read-only computed ref; in React, `useHelm(routes)` returns the match, and the component renders again only when it changes, not when another app navigates. `useHelm(routes, select)` gives `select(match)` instead, and changes (React: renders again) only when the selection does. While a component using it is mounted, the app is live.
+`useHelm(routes)` is the page's match among the table's routes: `{ name, params, search, data }`, a union by `name`, so `match.params` is typed once the name is narrowed. `data` is what the route's loader resolved with. In Vue it is a read-only computed ref; in React and Preact, `useHelm(routes)` returns the match, and the component renders again only when it changes, not when another app navigates; in Svelte, an object whose `current` is the match, which Svelte tracks where it is read; in Solid, an accessor of the match, which what reads it follows; in Lit, a controller whose `value` the element reads in `render`, updating when it changes. `useHelm(routes, select)` gives `select(match)` instead, and changes (React: renders again) only when the selection does. While a component using it is mounted, the app is live.
 
-The bindings, in `mariner-fe/helm/vue` and `mariner-fe/helm/react`:
+The bindings, in `mariner-fe/helm/vue`, `mariner-fe/helm/react`, `mariner-fe/helm/preact` (Preact 11: its subscriptions and guards added in layout effects, as Preact runs `useEffect` only after the next frame) `mariner-fe/helm/svelte` (Svelte 5: called in the component's `<script>`, `HelmLink` a Svelte component the app compiles) `mariner-fe/helm/solid` (Solid 2: called while the component runs, its subscriptions and guards from when it settled) and `mariner-fe/helm/lit` (Lit 3: reactive controllers of the element, `useHelm(this, …)`, made as it is made; `helmLink(this, to, options)` in place of `HelmLink`):
 
 | Binding                        | Does                                                                                                                          |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -182,6 +182,8 @@ The bindings, in `mariner-fe/helm/vue` and `mariner-fe/helm/react`:
 | `useLeaveGuard(guard)`         | A guard asked only when a navigation leaves the app's current page, removed with the component                                |
 
 Their names never clash with vue-router's or React Router's, so an app on a router may use them too (`HelmLink` to another app, `useLeaveGuard` in React Router).
+
+In Lit, a link is `helmLink(this, to, options)`'s attributes on an anchor, `<a href=${link.href} @click=${link.onClick}>`, and its click starts the navigation as the app. A plain link's click is attributed by the `<mariner-island>` around it, which Helm cannot see from inside a shadow root: a plain `<a>` in a Lit app's shadow DOM navigates as the page (`app: null`). See the [Lit guide](./lit#lighthouse-and-helm).
 
 A plain JavaScript app subscribes to the table itself: `routes.subscribe((match) => render(match))` calls it at once and after each change, and keeps the app live until the returned function is called.
 
@@ -201,7 +203,7 @@ Params are decoded strings. Matching is case-sensitive. When two routes match, t
 
 ### The App's Name
 
-Helm attributes what an app does to the app: its tables, its guards and the navigations it starts (`mariner-helm:navigate`'s `app`, the overlay, the errors). The build binds the app's `mariner-fe/helm` and its history to the app's name. The bindings take the name from the adapter, so give it: `createVueNavigator(App, { name: 'help' })`, `createReactNavigator(App, { name: 'orders' })` (else the island's name, see [The App's Name](./navigators#the-app-s-name)). A plain link click is attributed to the `<mariner-island>` it is in. In an app mounted with `navigator.mount()` outside an island, a plain link's navigation is the page's (`app: null`).
+Helm attributes what an app does to the app: its tables, its guards and the navigations it starts (`mariner-helm:navigate`'s `app`, the overlay, the errors). The build binds the app's `mariner-fe/helm` and its history to the app's name. The bindings take the name from the adapter, so give it: `createVueNavigator(App, { name: 'help' })`, `createReactNavigator(App, { name: 'orders' })`, `createPreactNavigator(App, { name: 'glow' })`, `createSvelteNavigator(App, { name: 'lantern' })` (else the island's name, see [The App's Name](./navigators#the-app-s-name)). A plain link click is attributed to the `<mariner-island>` it is in. In an app mounted with `navigator.mount()` outside an island, a plain link's navigation is the page's (`app: null`).
 
 ## Links Between Apps
 
@@ -397,7 +399,7 @@ Every build records the routes each app declares and the links it makes by name 
 
 `sail build` warns about the same on the apps it built (`helm-conflict`, `helm-link`), and about what it could not read: `helm-table` (a computed route list, `addRoute`, routes in a module the navigator does not reach) and `helm-pattern` (a path a pattern cannot say: skipped, or loosened). A link whose target the build cannot read (a computed name) is counted, not checked.
 
-The build reads `createRouter({ history: createHelmHistory(), routes })`, `createHelmRouter(routes)` (`createRoutesFromElements` too), the `<Route>`s next to a declarative `createHelmHistory()`, and `defineRoutes`, following the route list to its literal in the module or one it imports. Links: `helm(key)` (its `href` and `navigate` with their params; a handle used otherwise, and `useHelm(key)`, as a link without params: the route must be there), the `href` and `navigate` shortcuts, `useHelmNavigate()`'s function and `HelmLink` (in JSX and in Vue templates). Routes the build could not read can be registered at run time with `registerRoutes(router)`: unchecked.
+The build reads `createRouter({ history: createHelmHistory(), routes })`, `createHelmRouter(routes)` (`createRoutesFromElements` too), the `<Route>`s next to a declarative `createHelmHistory()`, and `defineRoutes`, following the route list to its literal in the module or one it imports. Links: `helm(key)` (its `href` and `navigate` with their params; a handle used otherwise, and `useHelm(key)`, as a link without params: the route must be there), the `href` and `navigate` shortcuts, `useHelmNavigate()`'s function and `HelmLink` (in JSX and in Vue templates; a Svelte component's `<script>` is read, its markup's `HelmLink` tags are not). Routes the build could not read can be registered at run time with `registerRoutes(router)`: unchecked.
 
 ## The Overlay
 

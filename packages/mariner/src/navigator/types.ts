@@ -64,13 +64,36 @@ export type RenderContext = {
    * give it whenever the island has an `id`, or hydrating finds other ids than the server rendered (a mismatch)
    */
   id?: string
+  /**
+   * The page is written in order and can take the HTML in parts (a page streamed in order, or the render endpoint's
+   * NDJSON for one): `render` may resolve with its first part (React: the shell, each Suspense boundary still waiting
+   * showing its fallback) and give the rest in {@link RenderResult.rest}. Without it, `render` resolves with the whole
+   * HTML. An app whose release keeps its renders (`ssr: { cache }`) is never asked for parts
+   */
+  stream?: boolean
+  /**
+   * The page's CSP nonce, for the inline scripts the rest needs (React's, which put each Suspense part in place). Only
+   * with `stream`
+   */
+  nonce?: string
 }
 
 /**
  * What `render` resolves to (experimental): the app's HTML, to go inside the island, and what the page's
  * `<head>` needs for it, if anything
  */
-export type RenderResult = { html: string; head?: string }
+export type RenderResult = {
+  html: string
+  head?: string
+  /**
+   * Only when the context asked for parts (`stream`): what completes `html`, as it comes (React: each Suspense part
+   * once it resolved, hidden, and the inline script that puts it in place, with the context's nonce). The page writes
+   * it right after the island (outside it), in order: the island hydrates once `html` is in, each part as it arrives.
+   * It ends when the render is done or its signal aborted (React then hands the parts still waiting to the browser);
+   * it throws, after the parts it gave, for an error after the first part (that part renders in the browser)
+   */
+  rest?: AsyncIterable<string>
+}
 
 /** The props a navigator mounts with: `NavigatorProps<typeof navigator>` */
 export type NavigatorProps<N> = N extends Navigator<infer Props> ? Props : never

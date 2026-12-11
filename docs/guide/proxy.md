@@ -15,6 +15,10 @@ The paths under `/mfe/` are Mariner's: it answers them as [`sail serve`](./serve
 
 Mariner renders the page in its own process, with the build's server modules, the request's URL, cookies and headers: the release choice (a canary's seed, an override with `--overrides`), the cargo, Lighthouse and Helm are those of [server rendering](./server-rendering), one page view per request. It never renders the whole document: the site keeps the page, and Mariner fills its islands.
 
+::: tip Try it
+In the repository, `pnpm client:harbor:ssr` runs [Harbor](../examples/showcase), the playground's demo shop, this way: six apps in three frameworks (vue-router, React Router with loaders, plain TypeScript), a small site serving its page with every island `ssr`, and `sail serve --proxy` in front of it on `http://localhost:8083/catalog`. Add `--dev` for `sail dev --proxy`, `--mode in-order` or `--mode any-order` to stream the pages.
+:::
+
 ## What passes through
 
 Mariner forwards a request with its method, its body (streamed) and its headers, without the ones that belong to one connection (`Connection`, `Keep-Alive`, `Transfer-Encoding`, …) and `Host`. It adds:
@@ -60,6 +64,17 @@ The default. Mariner reads the page whole (up to 4 MiB: a larger one goes out as
 - The head part (each app's CSS file, its cargo script unless the page has one, its Lighthouse state) goes before `</head>`, else after `<body>`, else before the first island
 - `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. The site's `Content-Length` and `ETag` are dropped (the body changed; `sail serve` sends the new length), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
 
+### Whole pages kept
+
+A buffered page can be kept whole, so the next request for it gets the same bytes without asking the site or rendering anything (experimental; `sail serve`, `createMarinerHandler` and the Nitro module; never `sail dev`). Two parties have to say it may be:
+
+- **The site.** Its answer is one a shared cache may keep: `Cache-Control` with `public` or `s-maxage` and a lifetime (`s-maxage`, else `max-age`, less its `Age`), and no `private`, `no-store` or `no-cache`, no `Set-Cookie`, no `Vary: *`. `Expires` alone is not read
+- **Every app rendered on it.** Each keeps its renders ([caching per microfrontend](./server-rendering#caching-per-microfrontend): `ssr: { cache }` in its `mariner.config`), and the render made the page the same for everyone its key covers: every island rendered, no cargo run per request, no canary on and no override chosen (each of those makes the page `no-store`, or would give another visitor another release), no loader run, no cookie to set
+
+The page is kept for the shortest of the site's lifetime and the apps' `maxAge`, under a key of its URL, its Helm base, the request headers the site's `Vary` names, and per app the release it rendered and the request headers and cookies its `vary` names. Before the site is asked, the proxy looks the URL up: it knows which apps the last kept page there had, asks the render service for their releases now (a rollback, a promote or a new canary is a new key at once) and answers the kept page with its headers and an `Age`. A request asks the site again with `Cache-Control: no-cache` (or `Pragma: no-cache`), and nothing is looked up or kept for a request with `Authorization`, `Cache-Control: no-store`, or a method other than `GET`.
+
+The cache is in each process (each of `--workers` has its own), 64 MiB by default, the least recently used pages going first: `--proxy-cache <size|off>` (`SAIL_PROXY_CACHE`), `proxy: { cache: false | { maxSize } }`, and `handler.pageCacheStats()` (`{ hits, misses, entries, size, maxSize }`: pages answered from it, pages rendered to be kept). Pages streamed in order or in any order are never kept, and two requests for a page not kept yet both render it.
+
 ## Pages streamed in order
 
 With `Mariner-Stream: in-order` (or `--proxy-mode in-order`), the page goes out as it comes from the site, and each `ssr` island is held until its app has rendered it; what follows the island waits for it. Each island is written as [`inOrderMarkup`](./server-rendering#in-order) writes it: the app's head part before its first island, the island with its HTML, then a hidden `<mariner-swap>` that begins it before the document ends.
@@ -68,6 +83,7 @@ With `Mariner-Stream: in-order` (or `--proxy-mode in-order`), the page goes out 
 - Before the first island still waiting, Mariner writes the early head: each app's stylesheet and a `modulepreload` of its module, known before any render
 - The headers go out before the first byte: `Cache-Control: no-store, private`, `X-Accel-Buffering: no`, and the seed cookie for every visitor without one
 - An island with no `id` gets one (`mariner-1`, …); an island that could not render gets its fallback without `ssr` and its marker, and mounts in the browser
+- A React island's HTML comes in parts: its shell (Suspense fallbacks for what is still loading) with its marker, so it hydrates, then each Suspense part as it resolves, with React's scripts carrying the nonce of the page's `Content-Security-Policy`; what follows the island waits for its last part ([React's HTML in parts](./server-rendering#react-s-html-in-parts)). A buffered page and a page in any order get it whole
 - Load the island runtime `async` (`<script type="module" async src="/mfe/mariner-island.js">`): a module script without it runs only once the page ended
 
 A failure while streaming (the site's body breaks, or Mariner's own) sends the rest of the page as the site sent it.
@@ -110,6 +126,7 @@ The flags are `sail serve`'s, below (`--proxy`, `--proxy-mode`, `--proxy-base` a
 | `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path). Needs `--rootBase`                           |
 | `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order` |
 | `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                 |
+| `--proxy-cache <size>`  | `SAIL_PROXY_CACHE`    | `64m`      | `sail serve` only: [whole pages kept](#whole-pages-kept) in each process, a size or `off`          |
 | `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser         |
 
 `--render` may be on too: a backend can still call the render endpoint, and both share one render service. Its `--render-origin` applies to both (the islands' `src`; without it they are root-relative, on the proxy's own origin).
@@ -136,6 +153,7 @@ http.createServer(toNodeListener(handler)).listen(3000)
 | `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                            |
 | `maxBody` | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                           |
 | `fetch`   | undici on Node, else `fetch`     | How the site is fetched (a Workers service binding's, a test's)                                    |
+| `cache`   | `{ maxSize: 64 MiB }`            | [Whole pages kept](#whole-pages-kept): `false`, or `{ maxSize }` in bytes (`PROXY_CACHE_SIZE`)     |
 
 `toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
 
@@ -189,7 +207,7 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 
 ## Limits
 
-- No rendered page is cached whole: each page view renders its islands, except the renders an app keeps ([caching per microfrontend](./server-rendering#caching-per-microfrontend): `ssr: { cache }` in its config, `--render-cache` here). A cache of whole pages is left ([roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md))
+- A page is kept whole only when buffered, and only in the process that rendered it: no store shared between processes, and no single render for requests that miss at once ([whole pages kept](#whole-pages-kept))
 - WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
 - A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written

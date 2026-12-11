@@ -39,6 +39,23 @@ const pkgVersion = (
  */
 const inEntry = /[\\/]node_modules[\\/]alien-signals[\\/]/
 
+/**
+ * Svelte's components (`MarinerRoot`, `MarinerIsland`, `HelmLink`) as their source with their declarations, beside the
+ * entries that import them by the package's name (`mariner-fe/navigator/svelte/*.svelte`, `mariner-fe/helm/svelte/
+ * *.svelte`): an app's Svelte compiles them as its own, for the browser or the server
+ */
+const copySvelteComponents = (pkgDir: string) => {
+  for (const area of ['navigator', 'helm']) {
+    const from = path.join(pkgDir, 'src', area, 'svelte')
+    const to = path.join(pkgDir, 'dist', area, 'svelte')
+    fs.mkdirSync(to, { recursive: true })
+    for (const file of fs.readdirSync(from)) {
+      if (file.endsWith('.svelte') || file.endsWith('.svelte.d.ts'))
+        fs.copyFileSync(path.join(from, file), path.join(to, file))
+    }
+  }
+}
+
 const minifyIsland = (pkgDir: string) => {
   const dir = path.join(pkgDir, 'dist', 'island')
   const result = minifySync('index.mjs', fs.readFileSync(path.join(dir, 'index.mjs'), 'utf8'), {
@@ -55,15 +72,22 @@ const minifyIsland = (pkgDir: string) => {
   fs.writeFileSync(path.join(dir, 'mariner-island.js.map'), JSON.stringify(map))
 }
 
+/** The externals the library imports for their side effects alone: kept */
+const SIDE_EFFECT_EXTERNALS = new Set(['@lit-labs/ssr-client/lit-element-hydrate-support.js'])
+
 export default defineBuildConfig({
   entries: [
     // Library entries (consumed by user code) — with declarations. The navigator adapters are entries of
-    // their own (`mariner-fe/navigator/vue`, `/react`), each importing its framework: `mariner-fe/navigator`,
-    // bundled into every app, imports none. Their server entries (`/vue/server`, `/react/server`: server rendering,
+    // their own (`mariner-fe/navigator/vue`, `/react`, `/preact`, `/svelte`, `/solid`, `/lit`), each importing its
+    // framework: `mariner-fe/navigator`, bundled into every app, imports none. Their server entries (`/vue/server`,
+    // `/react/server`, `/preact/server`, `/svelte/server`, `/solid/server`, `/lit/server`: server rendering,
     // experimental) are the only modules importing a server renderer (`vue/server-renderer`, `react-dom/server`,
-    // external: the app's own), so the browser's adapters never load one. The island (`mariner-fe/island`, also served as
-    // `mariner-island.js`) is a browser module importing nothing: it shares no code with the other entries. So is
-    // the Lighthouse core (`mariner-fe/lighthouse`, alien-signals bundled in); its bindings (`/vue`, `/react`)
+    // `preact-render-to-string`, `svelte/server`, `@lit-labs/ssr`, external: the app's own; Solid's `renderToStream`,
+    // the server build of `@solidjs/web` an app's server build resolves), so the browser's adapters never load one. Svelte's components
+    // (`MarinerRoot`, `MarinerIsland`, `HelmLink`) ship as their source (`end`: copied into `dist/navigator/svelte/`
+    // and `dist/helm/svelte/`), which the app's Svelte compiles: the entries import them by the package's name. The island (`mariner-fe/island`, also served as `mariner-island.js`) is a
+    // browser module importing nothing: it shares no code with the other entries. So is the Lighthouse core
+    // (`mariner-fe/lighthouse`, alien-signals bundled in); its bindings (`/vue`, `/react`, `/preact`)
     // import it by that name, external, so an app's bindings use the app's copy (or the page's shared one). Helm,
     // the page router (`mariner-fe/helm`), imports only the Lighthouse core, by that name (its route is a beacon), and
     // its bindings import it by its own name, so the adapters, which import neither, never load it. The histories
@@ -75,7 +99,18 @@ export default defineBuildConfig({
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
     // preview pages, `dist/nitro/preview.mjs` into the server build, and with `render` or `proxy`
-    // `dist/nitro/render.mjs` and `dist/nitro/proxy.mjs`, lazily (entries, so they keep those names)
+    // `dist/nitro/render.mjs` and `dist/nitro/proxy.mjs`, lazily (entries, so they keep those names). A render thread
+    // (`createMarinerRenderer({ threads })`, `sail serve --render-threads`) runs `dist/server/render/thread.mjs`.
+    // `mariner-fe/express` (server rendering, experimental) is the Express middleware: it never imports Express, and
+    // loads the proxy's streamed pages and the node adapter only for a page it streams (or the build it serves).
+    // `mariner-fe/next` (experimental) is Next.js's: the Server Components and `pageIslands` (server only: Next leaves
+    // the package to Node; `next/edge` the same over HTTP only, the export's `edge-light` condition: Next's edge
+    // runtime), `next/pages` the Pages Router's components (React only: in the browser's bundle too),
+    // `next/proxy` the proxy's helper (`next/server.js`, no renderer); `next/headers.js` and `next/server.js` external.
+    // `mariner-fe/nuxt` (experimental) is the Nuxt module (build time: it imports nothing of Nuxt), `nuxt/server` the
+    // Nitro plugin and handler it writes into the server build (Nitro leaves it to Node; `nuxt/server-edge` the same
+    // over HTTP only, the export's `workerd` and `edge-light` conditions: an edge preset), `nuxt/runtime/component` the
+    // component's factory (Vue only: the app's bundle takes it, by its file, from the template the module writes)
     {
       type: 'bundle',
       input: [
@@ -85,23 +120,49 @@ export default defineBuildConfig({
         'src/navigator/vue-server.ts',
         'src/navigator/react.ts',
         'src/navigator/react-server.ts',
+        'src/navigator/preact.ts',
+        'src/navigator/preact-server.ts',
+        'src/navigator/svelte.ts',
+        'src/navigator/svelte-server.ts',
+        'src/navigator/solid.ts',
+        'src/navigator/solid-server.ts',
+        'src/navigator/lit.ts',
+        'src/navigator/lit-server.ts',
         'src/island/index.ts',
         'src/lighthouse/index.ts',
         'src/lighthouse/vue.ts',
         'src/lighthouse/react.ts',
+        'src/lighthouse/preact.ts',
+        'src/lighthouse/svelte.ts',
+        'src/lighthouse/solid.ts',
+        'src/lighthouse/lit.ts',
         'src/helm/index.ts',
         'src/helm/vue.ts',
         'src/helm/react.ts',
+        'src/helm/preact.ts',
+        'src/helm/svelte.ts',
+        'src/helm/solid.ts',
+        'src/helm/lit.ts',
         'src/helm/vue-router.ts',
         'src/helm/react-router.ts',
         'src/helm/react-router-server.ts',
         'src/server/plugins/index.ts',
         'src/server/index.ts',
+        'src/server/render/thread.ts',
         'src/nitro/index.ts',
         'src/nitro/runtime.ts',
         'src/nitro/preview.ts',
         'src/nitro/render.ts',
         'src/nitro/proxy.ts',
+        'src/express/index.ts',
+        'src/next/index.ts',
+        'src/next/edge.ts',
+        'src/next/pages.ts',
+        'src/next/proxy.ts',
+        'src/nuxt/index.ts',
+        'src/nuxt/server.ts',
+        'src/nuxt/server-edge.ts',
+        'src/nuxt/runtime/component.ts',
       ],
       dts: true,
       license: { gzip: false },
@@ -114,9 +175,21 @@ export default defineBuildConfig({
           'react',
           'react-dom/client',
           'react-dom/server',
+          /^preact(\/|$)/,
+          'preact-render-to-string',
+          /^svelte(\/|$)/,
+          /^solid-js(\/|$)/,
+          /^@solidjs\/web(\/|$)/,
+          // Lit, and its server renderer and hydration (the app's own)
+          /^lit(-html|-element)?(\/|$)/,
+          /^@lit\/reactive-element(\/|$)/,
+          /^@lit-labs\/ssr(-client|-dom-shim)?(\/|$)/,
+          // Svelte's components, as their source: the app's Svelte compiles them
+          /^mariner-fe\/(navigator|helm)\/svelte\/\w+\.svelte$/,
           'vue-router',
           'react-router',
           /^nitro(\/|$)/,
+          /^next(\/|$)/,
           'mariner-fe/lighthouse',
           'mariner-fe/helm',
         ],
@@ -185,6 +258,7 @@ export default defineBuildConfig({
   hooks: {
     end(ctx) {
       minifyIsland(ctx.pkgDir)
+      copySvelteComponents(ctx.pkgDir)
     },
     // obuild keeps every `#…` import external, meant for a package's own "imports" map. mariner-fe has
     // none, so a bundled dependency's internal `#…` import left external breaks the published CLI
@@ -195,6 +269,15 @@ export default defineBuildConfig({
         config.external = config.external.filter((rule) => !(rule instanceof RegExp && rule.source === '^#'))
       }
       bundle = bundleOf(config.input)
+      // obuild takes every external as free of side effects (`moduleSideEffects: 'no-external'`), so a bare import of
+      // one is dropped: Lit's hydration support (`mariner-fe/navigator/lit`'s first import, which patches LitElement
+      // as it evaluates) is an import for its side effect alone
+      if (bundle === 'library') {
+        config.treeshake = {
+          ...(typeof config.treeshake === 'object' ? config.treeshake : {}),
+          moduleSideEffects: (id, external) => !external || SIDE_EFFECT_EXTERNALS.has(id),
+        }
+      }
     },
     rolldownOutput(config) {
       if (bundle !== 'cli') config.chunkFileNames = `_chunks/${bundle}/[name].mjs`

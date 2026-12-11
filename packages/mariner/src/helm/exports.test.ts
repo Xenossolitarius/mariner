@@ -49,7 +49,14 @@ describe('what the server and the overlay know of Helm', () => {
   it("the specifiers, the protocol, the global's key and the route's beacon are the runtime's", () => {
     expect(HELM_SPECIFIER).toBe(`${HELM_PACKAGE}/${HELM_SUBPATH}`)
     expect(HELM_SPECIFIER).toBe('mariner-fe/helm')
-    expect(HELM_BINDINGS).toEqual(['mariner-fe/helm/vue', 'mariner-fe/helm/react'])
+    expect(HELM_BINDINGS).toEqual([
+      'mariner-fe/helm/vue',
+      'mariner-fe/helm/react',
+      'mariner-fe/helm/preact',
+      'mariner-fe/helm/svelte',
+      'mariner-fe/helm/solid',
+      'mariner-fe/helm/lit',
+    ])
     expect(HELM_HISTORIES).toEqual(['mariner-fe/helm/vue-router', 'mariner-fe/helm/react-router'])
     expect(Symbol.for(HELM_HISTORY)).toBe(HISTORY)
     expect(HELM_ELSEWHERE).toEqual({ name: ELSEWHERE, path: ELSEWHERE_PATH })

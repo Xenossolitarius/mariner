@@ -1,5 +1,11 @@
-import { checkRenderInput, type RenderedApp, type RenderIslandsInput, type RenderIslandsResult } from './call'
-import { streamedMarkup } from './page'
+import {
+  checkRenderInput,
+  type RenderedApp,
+  type RenderedRest,
+  type RenderIslandsInput,
+  type RenderIslandsResult,
+} from './call'
+import { describeError, streamedMarkup, within } from './page'
 
 // Server rendering (experimental): a call's parts as they come, for a streamed page (step 6). The render service's and
 // `sail dev`'s `renderIslandsStream`, and the render endpoint's NDJSON lines (`Accept: application/x-ndjson`): first
@@ -25,13 +31,65 @@ export type RenderStreamApp = RenderedApp & {
   markup: string
 }
 
-/** The last part: the next call's `context`, and the response's `Cache-Control` and cookies (for a buffered page) */
+/**
+ * A call in order (`inOrder`): a piece of an island's HTML after its first part (React's Suspense parts), after the
+ * island's app part, as it comes; the island's last one `last: true`. Write it right after the island, in order
+ */
+export type RenderStreamRest = { type: 'rest' } & RenderedRest
+
+/**
+ * The last part: the next call's `context`, and the response's `Cache-Control` and cookies (for a buffered page). After
+ * every island's rest
+ */
 export type RenderStreamEnd = { type: 'end' } & Pick<RenderIslandsResult, 'context' | 'cacheControl' | 'cookies'>
 
-export type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamEnd
+export type RenderStreamPart = RenderStreamStart | RenderStreamApp | RenderStreamRest | RenderStreamEnd
 
-/** Where a streamed call's render gives its parts: the start part's head once, then each app's part as it finishes */
-export type PartsHooks = { onStart: (head: string) => void; onApp: (part: RenderedApp) => void }
+/**
+ * Where a streamed call's render gives its parts: the start part's head once, then each app's part as it finishes, and
+ * in order each island's rest after its app's part
+ */
+export type PartsHooks = {
+  onStart: (head: string) => void
+  onApp: (part: RenderedApp) => void
+  onRest: (part: RenderedRest) => void
+}
+
+/** Resolves with `promise`, or with undefined once the tasks queued now ran (what is in now, and no more) */
+const soon = <T>(promise: Promise<T>) =>
+  Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 0))])
+
+/**
+ * An island's rest (`RenderResult.rest`) given piece by piece as it comes; past `signal`'s abort, only what the render
+ * gives at once (React writes what it hands to the browser as it aborts), then no more. Resolves with the error that
+ * ended it, in words (undefined: it ended)
+ */
+export const drainRest = async (
+  rest: AsyncIterable<string>,
+  signal: AbortSignal,
+  give: (html: string) => void,
+): Promise<string | undefined> => {
+  const iterator = rest[Symbol.asyncIterator]()
+  let ended = false
+  try {
+    for (;;) {
+      const next = iterator.next()
+      const result = signal.aborted ? await soon(next) : await within(signal, next).catch(() => soon(next))
+      if (!result) return describeError(signal.reason)
+      if (result.done) {
+        ended = true
+        return undefined
+      }
+      give(result.value)
+    }
+  } catch (error) {
+    ended = true
+    return describeError(error)
+  } finally {
+    // Stopped early: the render stops too
+    if (!ended) void Promise.resolve(iterator.return?.()).catch(() => {})
+  }
+}
 
 /** A call rendered with its parts given to `hooks` as they come; `signal`'s abort ends its renders */
 export type PartsRender = (hooks: PartsHooks, signal: AbortSignal) => Promise<RenderIslandsResult>
@@ -59,7 +117,7 @@ export const checkStreamInput = (input: unknown): RenderIslandsInput => {
 /**
  * The parts of a call as they come: the start part first (an app part given before it waits for it; a render that
  * never gave one: an empty head before the end part), each app's (`type: 'app'`, with its `markup`) as it finishes,
- * then the end part. Leaving early
+ * in order each island's rest after it (`type: 'rest'`), then the end part. Leaving early
  * (`return()`, a `for await` left) or `signal`'s abort cancels the renders still running; a call that fails (never for
  * what an app does) throws from `next()`
  */
@@ -103,6 +161,11 @@ export const streamParts = (render: PartsRender, signal?: AbortSignal): AsyncIte
       }
       if (early) early.push(app)
       else add(app)
+    },
+    onRest: (part) => {
+      const rest: RenderStreamRest = { type: 'rest', ...part }
+      if (early) early.push(rest)
+      else add(rest)
     },
   }
   render(hooks, controller.signal)

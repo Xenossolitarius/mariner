@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mariner.AspNetCore/Mariner.AspNetCore.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Mariner.AspNetCore.Tests/Mariner.AspNetCore.Tests.csproj" />
+  </Folder>
+</Solution>

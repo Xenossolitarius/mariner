@@ -18,6 +18,10 @@
     "vite-plugin",
     "vue",
     "react",
+    "preact",
+    "svelte",
+    "solid",
+    "lit",
     "islands",
     "mariner-fe"
   ],
@@ -57,6 +61,43 @@
       "types": "./dist/navigator/react-server.d.mts",
       "import": "./dist/navigator/react-server.mjs"
     },
+    "./navigator/preact": {
+      "types": "./dist/navigator/preact.d.mts",
+      "import": "./dist/navigator/preact.mjs"
+    },
+    "./navigator/preact/server": {
+      "types": "./dist/navigator/preact-server.d.mts",
+      "import": "./dist/navigator/preact-server.mjs"
+    },
+    "./navigator/svelte": {
+      "types": "./dist/navigator/svelte.d.mts",
+      "import": "./dist/navigator/svelte.mjs"
+    },
+    "./navigator/svelte/server": {
+      "types": "./dist/navigator/svelte-server.d.mts",
+      "import": "./dist/navigator/svelte-server.mjs"
+    },
+    "./navigator/svelte/*.svelte": {
+      "types": "./dist/navigator/svelte/*.svelte.d.ts",
+      "svelte": "./dist/navigator/svelte/*.svelte",
+      "default": "./dist/navigator/svelte/*.svelte"
+    },
+    "./navigator/solid": {
+      "types": "./dist/navigator/solid.d.mts",
+      "import": "./dist/navigator/solid.mjs"
+    },
+    "./navigator/solid/server": {
+      "types": "./dist/navigator/solid-server.d.mts",
+      "import": "./dist/navigator/solid-server.mjs"
+    },
+    "./navigator/lit": {
+      "types": "./dist/navigator/lit.d.mts",
+      "import": "./dist/navigator/lit.mjs"
+    },
+    "./navigator/lit/server": {
+      "types": "./dist/navigator/lit-server.d.mts",
+      "import": "./dist/navigator/lit-server.mjs"
+    },
     "./island": {
       "types": "./dist/island/index.d.mts",
       "import": "./dist/island/index.mjs"
@@ -73,6 +114,22 @@
       "types": "./dist/lighthouse/react.d.mts",
       "import": "./dist/lighthouse/react.mjs"
     },
+    "./lighthouse/preact": {
+      "types": "./dist/lighthouse/preact.d.mts",
+      "import": "./dist/lighthouse/preact.mjs"
+    },
+    "./lighthouse/svelte": {
+      "types": "./dist/lighthouse/svelte.d.mts",
+      "import": "./dist/lighthouse/svelte.mjs"
+    },
+    "./lighthouse/solid": {
+      "types": "./dist/lighthouse/solid.d.mts",
+      "import": "./dist/lighthouse/solid.mjs"
+    },
+    "./lighthouse/lit": {
+      "types": "./dist/lighthouse/lit.d.mts",
+      "import": "./dist/lighthouse/lit.mjs"
+    },
     "./helm": {
       "types": "./dist/helm/index.d.mts",
       "import": "./dist/helm/index.mjs"
@@ -84,6 +141,27 @@
     "./helm/react": {
       "types": "./dist/helm/react.d.mts",
       "import": "./dist/helm/react.mjs"
+    },
+    "./helm/preact": {
+      "types": "./dist/helm/preact.d.mts",
+      "import": "./dist/helm/preact.mjs"
+    },
+    "./helm/svelte": {
+      "types": "./dist/helm/svelte.d.mts",
+      "import": "./dist/helm/svelte.mjs"
+    },
+    "./helm/svelte/*.svelte": {
+      "types": "./dist/helm/svelte/*.svelte.d.ts",
+      "svelte": "./dist/helm/svelte/*.svelte",
+      "default": "./dist/helm/svelte/*.svelte"
+    },
+    "./helm/solid": {
+      "types": "./dist/helm/solid.d.mts",
+      "import": "./dist/helm/solid.mjs"
+    },
+    "./helm/lit": {
+      "types": "./dist/helm/lit.d.mts",
+      "import": "./dist/helm/lit.mjs"
     },
     "./helm/vue-router": {
       "types": "./dist/helm/vue-router.d.mts",
@@ -104,6 +182,33 @@
     "./server": {
       "types": "./dist/server/index.d.mts",
       "import": "./dist/server/index.mjs"
+    },
+    "./express": {
+      "types": "./dist/express/index.d.mts",
+      "import": "./dist/express/index.mjs"
+    },
+    "./next": {
+      "types": "./dist/next/index.d.mts",
+      "edge-light": "./dist/next/edge.mjs",
+      "import": "./dist/next/index.mjs"
+    },
+    "./next/pages": {
+      "types": "./dist/next/pages.d.mts",
+      "import": "./dist/next/pages.mjs"
+    },
+    "./next/proxy": {
+      "types": "./dist/next/proxy.d.mts",
+      "import": "./dist/next/proxy.mjs"
+    },
+    "./nuxt": {
+      "types": "./dist/nuxt/index.d.mts",
+      "import": "./dist/nuxt/index.mjs"
+    },
+    "./nuxt/server": {
+      "types": "./dist/nuxt/server.d.mts",
+      "workerd": "./dist/nuxt/server-edge.mjs",
+      "edge-light": "./dist/nuxt/server-edge.mjs",
+      "import": "./dist/nuxt/server.mjs"
     },
     "./nitro": {
       "types": "./dist/nitro/index.d.mts",
@@ -153,25 +258,42 @@
     "undici": "^8.14.1"
   },
   "devDependencies": {
+    "@babel/core": "^7.29.17",
     "@bomb.sh/tab": "^0.0.23",
     "@clack/prompts": "^1.9.0",
     "@jridgewell/sourcemap-codec": "^1.6.0",
+    "@lit-labs/ssr": "^4.1.0",
+    "@lit-labs/ssr-client": "^1.1.8",
     "@playwright/test": "^1.65.2",
+    "@preact/preset-vite": "^2.10.6",
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@solidjs/web": "^2.0.5",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/express": "^5.0.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "^5.1.2",
     "alien-signals": "3.2.1",
     "commander": "^15.1.0",
+    "ejs": "^7.0.2",
     "es-module-shims": "2.8.4",
+    "express": "^5.3.0",
     "jsdom": "^31.0.1",
+    "lit": "^3.3.3",
+    "next": "^16.5.1",
     "nitro": "3.0.261103-rc",
+    "nuxt": "^4.7.1",
     "pinia": "4.1.0",
+    "preact": "^11.3.0",
+    "preact-render-to-string": "^6.8.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "8.5.3",
     "selfsigned": "^5.5.0",
     "semver": "^7.8.6",
+    "solid-js": "^2.0.5",
+    "svelte": "^5.60.2",
     "typescript": "~7.0.2",
     "vite": "^8.4.1",
     "vite-plugin-css-injected-by-js": "^5.0.3",
@@ -180,17 +302,55 @@
     "vue-router": "5.6.1"
   },
   "peerDependencies": {
+    "@lit-labs/ssr": "^4.0.0",
+    "@lit-labs/ssr-client": "^1.1.0",
+    "@solidjs/web": "^2.0.0",
+    "express": "^4.21.0 || ^5.0.0",
+    "lit": "^3.0.0",
+    "next": "^16.0.0",
     "nitro": "^3.0.261103-rc",
+    "nuxt": "^4.0.0",
+    "preact": "^11.0.0",
+    "preact-render-to-string": "^6.6.0",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0",
     "react-router": "~8.5.3",
+    "solid-js": "^2.0.0",
+    "svelte": "^5.20.0",
     "typescript": ">=5.0.0",
     "vite": "^8.0.0",
     "vue": "^3.3.0",
     "vue-router": "^4.0.0 || ^5.0.0"
   },
   "peerDependenciesMeta": {
+    "@lit-labs/ssr": {
+      "optional": true
+    },
+    "@lit-labs/ssr-client": {
+      "optional": true
+    },
+    "@solidjs/web": {
+      "optional": true
+    },
+    "express": {
+      "optional": true
+    },
+    "lit": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    },
     "nitro": {
+      "optional": true
+    },
+    "nuxt": {
+      "optional": true
+    },
+    "preact": {
+      "optional": true
+    },
+    "preact-render-to-string": {
       "optional": true
     },
     "react": {
@@ -200,6 +360,12 @@
       "optional": true
     },
     "react-router": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    },
+    "svelte": {
       "optional": true
     },
     "typescript": {

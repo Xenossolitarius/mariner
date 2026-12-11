@@ -261,6 +261,8 @@ Automatic escaping converts `<`, `>`, `'`, `"` and `&` ([Django: Automatic HTML 
 
 In an attribute, `<%= %>` escapes the JSON: "any unsafe characters (including quotation marks) will be automatically escaped for you", the docs' example being `<div data-user-info="<%= current_user.to_json %>">` ([Rails: ERB::Util#json_escape](https://api.rubyonrails.org/classes/ERB/Util.html)). In a script, with `json_escape` "the `&`, `>` and `<` characters are replaced with their equivalent unicode escaped form", and "it is necessary to `raw` the result of json_escape, so that quotation marks don't get converted to `&quot;` entities" (the same page; its raw result is for scripts only, "unsafe to use inside HTML attributes").
 
+Mariner's backend packages write the tag for you, escaped as above, and render a page's `ssr` islands on the server ([Server-Rendered HTML](#server-rendered-html-ssr)), all experimental: [Laravel](./laravel) (Blade), [Python](./python) (Jinja with FastAPI and Flask, Django), [Spring Boot](./java) (Thymeleaf), [ASP.NET Core](./dotnet) (Razor, Blazor), [Rails](./ruby) (ERB), [Go](./go) (`html/template`), [Phoenix](./elixir) (HEEx, LiveView) and [Axum](./rust) (minijinja, askama).
+
 ::: warning Props are in the page source
 Whatever a template writes as props, in either form, is in the HTML every visitor (and every cache in between) can read. Never put secrets, tokens meant for the server, or another user's data in props. The same holds for [cargo](./cargo#cargo-or-props), which is a module any visitor can fetch.
 :::
@@ -487,9 +489,9 @@ An app can show another app: it renders a `<mariner-island>` among its own eleme
 
 Mariner's components render no children their framework manages, and write the props as the island's JSON.
 
-### Vue and React: `MarinerIsland`
+### Vue, React, Preact, Svelte, Solid and Lit: `MarinerIsland`
 
-From the adapter's entry, `mariner-fe/navigator/vue` or `mariner-fe/navigator/react` (and its `/server` entry, the same component):
+From the adapter's entry, `mariner-fe/navigator/vue`, `mariner-fe/navigator/react`, `mariner-fe/navigator/preact`, `mariner-fe/navigator/svelte`, `mariner-fe/navigator/solid` or `mariner-fe/navigator/lit` (and its `/server` entry, the same component):
 
 ```vue
 <script setup lang="ts">
@@ -525,7 +527,7 @@ export const Sidebar = ({ currency }: { currency: string }) => (
 | `id`       | The island's `id`: its [measures](#performance), the app's [ids](../api/navigator#ids)                 |
 | `fallback` | Text shown until the app mounts and after it fails (escaped). Read once: a later value changes nothing |
 
-Vue's `class` and `style`, and React's `className`, go on the element. What happens to the app inside:
+Vue's `class` and `style`, React's `className`, Preact's `class` or `className`, and Svelte's, Solid's and Lit's `class`, go on the element. Preact's has React's props and behavior (`import { MarinerIsland } from 'mariner-fe/navigator/preact'`). Svelte's (`import { MarinerIsland } from 'mariner-fe/navigator/svelte'`, `<MarinerIsland name="cart" props={{ currency }} fallback="Loading the cart…" />`) writes the element once and its attributes as they change, and so does Solid's (`import { MarinerIsland } from 'mariner-fe/navigator/solid'`, the same JSX as React's with `class`). Lit's is a directive in a template, `${MarinerIsland({ name: 'cart', props: { currency }, fallback: 'Loading the cart…', class: 'cart' })}` (`import { MarinerIsland } from 'mariner-fe/navigator/lit'`): its fallback is the template's static text, so a later render never touches the island's children. It is in the Lit app's shadow root, where the inner app's CSS, injected into the document, does not reach. What happens to the app inside:
 
 | The holder                                                   | The app inside                                                 |
 | ------------------------------------------------------------ | -------------------------------------------------------------- |
@@ -534,7 +536,7 @@ Vue's `class` and `style`, and React's `className`, go on the element. What happ
 | Renders another `name` or `src`                              | Unmounted; the other app mounts (the fallback shows meanwhile) |
 | Removes the component (`v-if`, a condition, its own unmount) | Unmounted with its island                                      |
 
-Vue writes the `props` attribute. React 19 sets the element's `props` property to the same JSON, which the island takes as it takes the attribute; React 18 writes the attribute.
+Vue, Svelte, Solid and Lit write the `props` attribute. React 19 and Preact set the element's `props` property to the same JSON, which the island takes as it takes the attribute; React 18 writes the attribute.
 
 ### Plain JavaScript: `islandHtml`
 

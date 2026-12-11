@@ -1,16 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { MarinerProject } from '../../setup/setup'
-import { declarationSources, isVueFile } from '../dev/sources'
+import { declarationSources, isSvelteFile, isVueFile } from '../dev/sources'
 import { loadParser } from '../link/specifiers'
 import { type PageBeacons, pageBeaconsOf } from './page-beacons'
 import { LIGHTHOUSE_CODE, type LighthouseUsage, type ModuleUsage, recordedUsage } from './usage'
 
-/** A Vue component's script blocks (`<script>` and `<script setup>`), one module's code */
+/** A Vue or Svelte component's script blocks (`<script>`, `<script setup>`, `<script module>`), one module's code */
 const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script>/g
 
 const scriptOf = (file: string, text: string) =>
-  isVueFile(file) ? [...text.matchAll(SCRIPT_BLOCK)].map(([, code]) => code).join('\n') : text
+  isVueFile(file) || isSvelteFile(file) ? [...text.matchAll(SCRIPT_BLOCK)].map(([, code]) => code).join('\n') : text
 
 const mtimeOf = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? -1
 

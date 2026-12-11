@@ -412,3 +412,73 @@ test.describe('a page streamed in order: each island in its place, hydrated as i
     await expect(page.locator('#react .react-box')).toHaveCSS('color', 'rgb(4, 5, 6)')
   })
 })
+
+test.describe('a page posted to the page endpoint: rendered whole, sent as a backend’s middleware sends it', () => {
+  /** The answer without its HTML, as the page embeds it */
+  const answerOf = (page: Page) =>
+    page.evaluate(() => JSON.parse(document.getElementById('page-answer')!.textContent!) as Record<string, unknown>)
+  /** Each island's first node before the runtime ran: still its first node */
+  const keptNodes = (page: Page) =>
+    page.evaluate(() =>
+      Object.fromEntries(
+        Object.entries((window as unknown as { serverNodes: Record<string, Element | null> }).serverNodes).map(
+          ([id, node]) => [id, !!node && node.isConnected && document.getElementById(id)!.firstElementChild === node],
+        ),
+      ),
+    )
+
+  test('hydrated with no error, the server’s nodes kept, the page view’s cargo, the headers the answer named', async ({
+    page,
+  }) => {
+    const found = problems(page)
+    const asked: string[] = []
+    page.on('request', (request) => asked.push(request.url()))
+    const response = await page.goto(`${PAGES}/page-endpoint`)
+    // vue-shop's runtime cargo is the request's: no-store, the page's private kept; the page's own cookie first
+    expect(response!.headers()['cache-control']).toBe('no-store, private')
+    expect((await response!.headerValue('set-cookie'))?.split('\n')[0]).toBe('session=page; Path=/')
+    await mounted(page, 2)
+    const { events } = await recorded(page)
+    expect(mounts(events)).toEqual({ vue: 'hydrated', react: 'hydrated' })
+    expect(events.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(found).toEqual([])
+    expect(await keptNodes(page)).toEqual({ vue: true, react: true })
+    await expect(page.locator('#vue .greeting')).toHaveText('runtime cargo N')
+    await expect(page.locator('#react label')).toHaveText('T inline cargo')
+    // The pinned modules and the embedded cargo: no navigator.js, no cargo-data.js
+    expect(asked.filter((url) => /\/navigator\.js|cargo-data\.js/.test(url))).toEqual([])
+    expect(await page.locator('link[data-mariner-css]').count()).toBe(2)
+    expect(await answerOf(page)).toEqual({
+      headers: { 'cache-control': 'no-store, private' },
+      cookies: [],
+      islands: [
+        { app: 'vue-shop', id: 'vue' },
+        { app: 'react-app', id: 'react' },
+      ],
+      rendered: true,
+    })
+    await page.locator('#vue button').click()
+    await page.locator('#react button').click()
+    await expect(page.locator('#vue button')).toHaveText('clicked 1')
+    await expect(page.locator('#react button')).toHaveText('clicked 1')
+  })
+
+  test('an island that fails on the server loses ssr, keeps its fallback and mounts; the others hydrate', async ({
+    page,
+  }) => {
+    const found = problems(page)
+    await page.goto(`${PAGES}/page-endpoint?broken`)
+    await mounted(page, 3)
+    const { events } = await recorded(page)
+    expect(mounts(events)).toEqual({ vue: 'hydrated', broken: 'mounted', react: 'hydrated' })
+    expect(events.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(found).toEqual([])
+    await expect(page.locator('#broken .broken')).toHaveText('rendered in the browser')
+    const answer = await answerOf(page)
+    expect(answer.islands).toEqual([
+      { app: 'vue-shop', id: 'vue' },
+      { app: 'vue-broken', id: 'broken', error: expect.stringContaining('vue-broken does not render on a server') },
+      { app: 'react-app', id: 'react' },
+    ])
+  })
+})

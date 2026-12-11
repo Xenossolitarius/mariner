@@ -1,6 +1,6 @@
 # Helm API
 
-Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue` and `mariner-fe/helm/react` (the bindings), `mariner-fe/helm/vue-router` and `mariner-fe/helm/react-router` (the histories), and `mariner-fe/helm/react-router/server` (React Router's on the server, experimental). See the [Helm guide](../guide/helm) for how to use it.
+Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue`, `mariner-fe/helm/react`, `mariner-fe/helm/preact`, `mariner-fe/helm/svelte`, `mariner-fe/helm/solid` and `mariner-fe/helm/lit` (the bindings), `mariner-fe/helm/vue-router` and `mariner-fe/helm/react-router` (the histories), and `mariner-fe/helm/react-router/server` (React Router's on the server, experimental). See the [Helm guide](../guide/helm) for how to use it.
 
 ```ts
 import {
@@ -16,7 +16,8 @@ import {
   inspect,
   forApp,
 } from 'mariner-fe/helm'
-import { useHelm, useHelmNavigate, useLeaveGuard, HelmLink } from 'mariner-fe/helm/vue' // or /react
+import { useHelm, useHelmNavigate, useLeaveGuard, HelmLink } from 'mariner-fe/helm/vue' // or /react, /preact, /svelte, /solid
+import { useHelm, useHelmNavigate, useLeaveGuard, helmLink } from 'mariner-fe/helm/lit'
 import { createHelmHistory, elsewhereRoute, pageGuardsFirst } from 'mariner-fe/helm/vue-router'
 import { createHelmRouter, createHelmHistory, elsewhereRoute, pageGuardsFirst } from 'mariner-fe/helm/react-router'
 ```
@@ -304,6 +305,93 @@ type HelmLinkProps<T, K> = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>
 ```
 
 The same, with `useSyncExternalStore`: the component renders again only when the match changes (with `select`, only when the selection changes, compared with `Object.is`), and the commit waits for that render (a layout effect; nothing is waited for when the selection did not change). `useLeaveGuard` always asks the guard of the last render. `HelmLink` takes an anchor's props but `href`; its `onClick` runs first. The app is the one `createReactNavigator` provides (its `name`, else the island's).
+
+## Preact: `mariner-fe/helm/preact`
+
+```ts
+function useHelm<K extends keyof MarinerRoutes>(key: K): HandleMatch<MarinerRoutes[K]> | null
+function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): S
+function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): RouteMatch<T, L> | null
+function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): S
+function useHelmNavigate(): Navigate
+function useLeaveGuard(guard: Guard): void
+function HelmLink<T, K>(props: HelmLinkProps<T, K>): JSX.Element
+
+type HelmLinkProps<T, K> = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
+  to: K
+  routes?: Routes<T>
+  params?: …
+  replace?: boolean
+  state?: unknown
+}
+```
+
+React's, for Preact 11: the component renders again only when the match (or the selection) changes, and the commit waits for that render. The subscriptions and `useLeaveGuard`'s guard are added in layout effects (Preact runs `useEffect` only after the next frame), so they hold from the render that committed them. `HelmLink` takes an anchor's props (`class` or `className`) but `href`; its `onClick` runs first. The app is the one `createPreactNavigator` provides (its `name`, else the island's).
+
+## Svelte: `mariner-fe/helm/svelte`
+
+```ts
+function useHelm<K extends keyof MarinerRoutes>(key: K): HelmValue<HandleMatch<MarinerRoutes[K]> | null>
+function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): HelmValue<S>
+function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): HelmValue<RouteMatch<T, L> | null>
+function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): HelmValue<S>
+function useHelmNavigate(): Navigate
+function useLeaveGuard(guard: Guard): void
+const HelmLink: Component<HelmLinkProps>
+
+type HelmValue<T> = { readonly current: T }
+type HelmLinkProps<T, K> = Omit<HTMLAnchorAttributes, 'href'> & {
+  to: K
+  routes?: Routes<T>
+  params?: …
+  replace?: boolean
+  state?: unknown
+  children?: Snippet
+}
+```
+
+For Svelte 5, called while a component initialises (its `<script>`). `useHelm` returns an object whose `current` is the match (or the selection): Svelte updates what reads it when it changes, and the commit waits for that update (`tick()`; nothing is waited for when what it shows did not change). It subscribes once the component is mounted (a table's subscription makes the app live). Hydrating another app's route, `current` is its match without data until the component is mounted. `useLeaveGuard` adds its guard while the component is mounted. `HelmLink` is a Svelte component (shipped as source, compiled by the app's Svelte): an anchor's props but `href`, its `onclick` runs first, its children the link's content; not generic, so a template's `to` and `params` are not checked against `MarinerRoutes`, and the build does not read the links of a component's markup (its `<script>`'s calls it reads). The app is the one `createSvelteNavigator` puts in the context (its `name`, else the island's).
+
+## Solid: `mariner-fe/helm/solid`
+
+```ts
+function useHelm<K extends keyof MarinerRoutes>(key: K): Accessor<HandleMatch<MarinerRoutes[K]> | null>
+function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): Accessor<S>
+function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): Accessor<RouteMatch<T, L> | null>
+function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): Accessor<S>
+function useHelmNavigate(): Navigate
+function useLeaveGuard(guard: Guard): void
+function HelmLink<T, K>(props: HelmLinkProps<T, K>): JSX.Element
+
+type HelmLinkProps<T, K> = Omit<JSX.AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
+  to: K
+  routes?: Routes<T>
+  params?: …
+  replace?: boolean
+  state?: unknown
+}
+```
+
+For Solid 2, called while a component runs. `useHelm` returns an accessor of the match (or the selection): what reads it follows it when it changes, applied at once as the commit happens (Solid's `flush`). It subscribes once the component settled (a table's subscription makes the app live) until it is disposed. Hydrating another app's route, it gives its match without data until the component settled. `useLeaveGuard` adds its guard from when the component settled until it is disposed. `HelmLink` renders an `<a>` with an anchor's props but `href`, its `href` following `to` and `params`; its `onClick` (a function, or Solid's `[handler, data]`) runs first. The build reads its links in JSX as it reads React's. The app is the one `createSolidNavigator` provides (its `name`, else the island's).
+
+## Lit: `mariner-fe/helm/lit`
+
+```ts
+function useHelm<K extends keyof MarinerRoutes>(host: LitHost, key: K): HelmValue<HandleMatch<MarinerRoutes[K]> | null>
+function useHelm<K extends keyof MarinerRoutes, S>(host: LitHost, key: K, select: (match: HandleMatch<…> | null) => S): HelmValue<S>
+function useHelm<T extends RouteTable, L>(host: LitHost, routes: Routes<T, L>): HelmValue<RouteMatch<T, L> | null>
+function useHelm<T extends RouteTable, L, S>(host: LitHost, routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): HelmValue<S>
+function useHelmNavigate(host: LitHost): Navigate
+function useLeaveGuard(host: LitHost, guard: Guard): void
+function helmLink<T, K>(host: LitHost, to: K, options?: HelmLinkOptions<T, K>): HelmLinkAttributes
+
+type LitHost = ReactiveControllerHost & object // a LitElement: `this`
+type HelmValue<T> = { readonly value: T }
+type HelmLinkOptions<T, K> = { routes?: Routes<T>; params?: …; replace?: boolean; state?: unknown }
+type HelmLinkAttributes = { readonly href: string; readonly onClick: (event: MouseEvent) => void }
+```
+
+For Lit 3, reactive controllers of the element `host`, made as it is made (`#order = useHelm(this, 'orders:order')`). `useHelm` returns an object whose `value` is the match (or the selection), read in `render`: the element updates when it changes, and the commit waits for that update (`updateComplete`). It subscribes while the element is in the page, from its first update (a table's subscription makes the app live). Hydrating another app's route, `value` is its match without data (what the app's server render saw), then the page's. `useLeaveGuard` adds its guard while the element is in the page. `helmLink` is no element: in `render`, `<a href=${link.href} @click=${link.onClick}>`, the `href` following `to` and `params` (the server writes it). Its click starts the navigation as the element's app, with `replace` and `state`, unless the browser keeps it (a modifier key, another button, a `target`, a `download`, a handler that prevented it): Helm's core attributes a plain link's click by the `<mariner-island>` around it, which it cannot see from inside a shadow root, so a plain `<a>` in a Lit app's shadow DOM is the page's. The build reads `helmLink` calls as links. The app is the one `createLitNavigator` mounted (its `name`, else the island's), found from the host through the elements around it.
 
 ## vue-router: `mariner-fe/helm/vue-router`
 

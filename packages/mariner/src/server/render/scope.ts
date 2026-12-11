@@ -41,6 +41,11 @@ export type RenderScope = {
    * server build makes the app's `createPinia`), whose stores the renderers embed for the browser (`pageState`)
    */
   pinias?: Record<string, PagePinia[]>
+  /**
+   * App → the module of the other apps this page view's server modules import (`navigator:{app}`: the server module of
+   * the release the page view chose for that app), which a server module reads at each use of the import
+   */
+  navigators?: Record<string, object>
   /** An island's scope (`renderIsland`): the page view's scope it renders in */
   parent?: RenderScope
   /** An island's scope (`renderIsland`): which island of the page view it is */
@@ -73,6 +78,13 @@ export type RenderGlobal = {
   run?: <T>(scope: RenderScope, render: () => T) => T
   /** The origin the apps' files are served from (`setRenderOrigin`) */
   origin?: string
+  /**
+   * Another app's module as a server module's `navigator:{app}` reads it: the page view's (`scope().navigators`), else
+   * the last one the process loaded (`provideNavigator`: code at module scope runs outside every page view)
+   */
+  navigator?: (app: string) => object | undefined
+  /** App → the last module of it the process loaded, for {@link RenderGlobal.navigator} outside a page view */
+  navigators?: Map<string, object>
 }
 
 type Storage<T> = { run<R>(store: T, fn: () => R): R; getStore(): T | undefined }
@@ -95,11 +107,28 @@ const renderGlobal = (): RenderGlobal => {
   return created
 }
 
+/** The global's `navigator` lookup, installed by whichever copy gets there first */
+const withNavigator = (global: RenderGlobal) => {
+  global.navigator ??= (app) => global.scope?.()?.navigators?.[app] ?? global.navigators?.get(app)
+  return global
+}
+
+/**
+ * Notes a module of `app` the process loaded (experimental): what another app's server module reads for its
+ * `navigator:{app}` outside a page view (code at module scope, evaluated once per process), the last one loaded. A
+ * page view's own come from its scope's `navigators`
+ */
+export const provideNavigator = (app: string, module: object) => {
+  const global = withNavigator(renderGlobal())
+  global.navigators ??= new Map()
+  global.navigators.set(app, module)
+}
+
 let installing: Promise<void> | undefined
 
 /** The global with its storage: the first copy of mariner-fe/server that renders installs it */
 const installed = async () => {
-  const global = renderGlobal()
+  const global = withNavigator(renderGlobal())
   if (global.run && global.scope) return global
   installing ??= (async () => {
     const Storage =

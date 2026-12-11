@@ -1,0 +1,138 @@
+# The Laravel package (integrations/laravel, `mariner-fe/laravel`; server rendering, experimental): its PHPUnit suite
+# and PHP_CodeSniffer, its endpoint test against a real `sail serve --render` over the playground's `ssr` fleet, and its
+# streamed pages as production serves them: behind nginx + PHP-FPM and under Octane with FrankenPHP
+# (packages/mariner/src/__build-integration__/laravel-stack.integration.test.ts, over the bench's PHP stack). Laravel 13
+# only: 12 is declared, not tested. The other backends' packages are in integrations.yml
+name: Laravel
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/laravel/**'
+      - 'packages/mariner/src/**'
+      - 'packages/mariner/bench/lib/php-stack.ts'
+      - 'packages/mariner/bench/servers/php/**'
+      - 'playground/tides/**'
+      - 'playground/logbook/**'
+      - 'playground/buoy/**'
+      - '.github/workflows/laravel.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/laravel/**'
+      - 'packages/mariner/src/**'
+      - 'packages/mariner/bench/lib/php-stack.ts'
+      - 'packages/mariner/bench/servers/php/**'
+      - 'playground/tides/**'
+      - 'playground/logbook/**'
+      - 'playground/buoy/**'
+      - '.github/workflows/laravel.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: laravel-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PHP_VERSION: '8.5'
+  # FrankenPHP's release binary, as Octane's `octane:install` fetches it (static: its own PHP and extensions)
+  FRANKENPHP_URL: https://github.com/php/frankenphp/releases/latest/download/frankenphp-linux-x86_64
+
+jobs:
+  laravel:
+    name: Laravel package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          tools: composer:v2
+          extensions: curl, mbstring, pcntl
+          coverage: none
+
+      - name: Composer's cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-php${{ env.PHP_VERSION }}-${{ hashFiles('integrations/laravel/composer.json') }}
+          restore-keys: composer-${{ runner.os }}-php${{ env.PHP_VERSION }}-
+
+      - run: pnpm install --frozen-lockfile
+
+      # The CLI that builds and serves the fleet for the endpoint test
+      - name: Build package
+        run: pnpm --filter mariner-fe build
+
+      # No composer.lock in the repo (a library): the newest Laravel 13 the constraints allow
+      - name: Composer install
+        working-directory: integrations/laravel
+        run: composer install --no-interaction --no-progress
+
+      - name: Lint (PHP_CodeSniffer)
+        working-directory: integrations/laravel
+        run: composer lint
+
+      # The fixtures' stand-in endpoints are Node, StreamOutput's check `php -S`: none skipped here
+      - name: Unit tests
+        working-directory: integrations/laravel
+        run: composer test -- --testsuite Unit
+
+      - name: Build the ssr fleet (rootBase laravel-it)
+        run: node packages/mariner/bin/index.mjs build -f ssr --rootBase laravel-it
+        env:
+          CI: '1'
+
+      - name: Endpoint test against sail serve --render
+        run: |
+          SAIL_RENDER_SECRET=dev node packages/mariner/bin/index.mjs serve --render --rootBase laravel-it --port 4950 > "$RUNNER_TEMP/sail-serve.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:4950/laravel-it/_mariner/ready > /dev/null && break
+            sleep 1
+          done
+          cd integrations/laravel
+          MARINER_RENDER_URL=http://localhost:4950/laravel-it/_mariner/render MARINER_RENDER_SECRET=dev \
+            vendor/bin/phpunit --testsuite Integration --fail-on-skipped
+        env:
+          CI: '1'
+
+      - name: sail serve's log
+        if: failure()
+        run: cat "$RUNNER_TEMP/sail-serve.log" || true
+
+      # PHP-FPM of the same PHP (setup-php's PPA), nginx, FrankenPHP: the stack test finds them through BENCH_*
+      - name: PHP-FPM, nginx and FrankenPHP
+        run: |
+          fpm="$(command -v "php-fpm$PHP_VERSION" || true)"
+          [ -x "$fpm" ] || fpm="/usr/sbin/php-fpm$PHP_VERSION"
+          if [ ! -x "$fpm" ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends "php$PHP_VERSION-fpm"
+          fi
+          command -v nginx > /dev/null || sudo apt-get install -y -q --no-install-recommends nginx
+          mkdir -p "$RUNNER_TEMP/frankenphp"
+          curl -fsSL -o "$RUNNER_TEMP/frankenphp/frankenphp" "$FRANKENPHP_URL"
+          chmod +x "$RUNNER_TEMP/frankenphp/frankenphp"
+          "$fpm" -v
+          nginx -v
+          "$RUNNER_TEMP/frankenphp/frankenphp" version
+          echo "BENCH_PHP_FPM=$fpm" >> "$GITHUB_ENV"
+          echo "BENCH_NGINX=$(command -v nginx)" >> "$GITHUB_ENV"
+          echo "BENCH_FRANKENPHP=$RUNNER_TEMP/frankenphp/frankenphp" >> "$GITHUB_ENV"
+
+      - name: Streamed pages behind nginx + PHP-FPM and under Octane with FrankenPHP
+        run: pnpm --filter mariner-fe exec vitest run --fileParallelism=false src/__build-integration__/laravel-stack.integration.test.ts
+        env:
+          LARAVEL_STACK_REQUIRED: '1'

@@ -252,8 +252,12 @@ export const NO_TYPES_FOR_JS = 'JavaScript: no types'
 export const TYPES_WRITTEN = (file: string, apps: number, routes = 0) =>
   `${file}: ${plural(apps, 'app')}${routes > 0 ? `, ${plural(routes, 'route')} in MarinerRoutes` : ''}`
 
-/** What wrote an app's declarations, when its navigator has `.vue` components (`.vue: golar`) */
-export const VUE_DECLARATIONS = (tool: string) => `.vue: ${tool}`
+/**
+ * What wrote an app's declarations, when its navigator has `.vue` components (`.vue: golar`) or `.svelte` ones
+ * (`.svelte: svelte/compiler`)
+ */
+export const VUE_DECLARATIONS = (tool: string) =>
+  tool === 'svelte-compiler' ? '.svelte: svelte/compiler' : `.vue: ${tool}`
 
 export const TYPES_NOT_WRITTEN = 'Kept the last .mariner/mariner.d.ts: an app failed'
 

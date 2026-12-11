@@ -1,0 +1,18 @@
+@page "/razor"
+@{
+  var title = "Fish & <Chips> é";
+  var cargo = new { tip = "</script>" };
+  var extra = "x";
+}
+<!doctype html>
+<html>
+<head>
+  <title>Razor</title>
+  <mariner-cargo app="cart" data="cargo" />
+</head>
+<body>
+  <mariner-island name="cart" props="new { title }" id="cart-1" class="wide @extra" loading="visible"><p>Loading…</p></mariner-island>
+  <mariner-island name="note" ssr="false"><p>Note</p></mariner-island>
+  @Html.MarinerIsland("helper", new { n = 1 }, "<i>helper</i>")
+</body>
+</html>

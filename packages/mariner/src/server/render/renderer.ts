@@ -13,6 +13,7 @@ import {
   type ServerModuleLoader,
   type ServiceCargoRun,
 } from './service'
+import { createRenderPool, threadCache } from './pool'
 import type { RenderStreamPart } from './stream'
 
 // `createMarinerRenderer` (server rendering, experimental): the render service in your own server's process. A
@@ -56,6 +57,12 @@ export type MarinerRendererOptions = {
    * in bytes (`{ maxSize }`, default 64 MiB)
    */
   cache?: RenderCacheOptions
+  /**
+   * Renders in this many worker threads (Node, Bun, Deno; with `dist` only), each with its own server modules and its
+   * share of the cache: a render that never ends is stopped past its timeout (its thread terminated and replaced, its
+   * islands without HTML), and the apps of a call render in parallel on several threads. None: in this thread
+   */
+  threads?: number
 }
 
 export type MarinerRenderer = {
@@ -94,10 +101,55 @@ const noCargo: CargoLoader = () => Promise.reject(new Error('the renderer was gi
  * release
  */
 export const createMarinerRenderer = (options: MarinerRendererOptions = {}): MarinerRenderer => {
-  const rootBase = options.rootBase ?? ''
   if (options.files && !options.serverModules) {
     throw new TypeError('[mariner] createMarinerRenderer with files needs serverModules: how to import a server module')
   }
+  const threads = options.threads
+  if (threads !== undefined && !(Number.isInteger(threads) && threads >= 1)) {
+    throw new TypeError(`[mariner] createMarinerRenderer's threads: a whole number from 1, got ${String(threads)}`)
+  }
+  if (threads !== undefined && options.files) {
+    throw new TypeError('[mariner] createMarinerRenderer with threads needs dist: each thread reads the dir from disk')
+  }
+  const { service, state } = rendererService(threads === undefined ? options : { ...options, cache: false })
+  const rendering =
+    threads === undefined
+      ? service
+      : createRenderPool({
+          threads,
+          main: service,
+          state,
+          ...(options.timeout !== undefined && { timeout: options.timeout }),
+          ...(options.cache !== undefined && { cache: options.cache }),
+          ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
+          spawner: async () =>
+            (await import('./pool-node')).nodeSpawner({
+              dist: options.dist ?? 'dist',
+              rootBase: options.rootBase ?? '',
+              ...(options.origin !== undefined && { origin: options.origin }),
+              ...(options.overrides !== undefined && { overrides: options.overrides }),
+              ...(options.overrideSecret !== undefined && { overrideSecret: options.overrideSecret }),
+              ...(options.canary !== undefined && { canary: options.canary }),
+              ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
+              ...(options.timeout !== undefined && { timeout: options.timeout }),
+              cache: threadCache(options.cache, threads),
+              cargoRuns: options.onCargoRun !== undefined,
+            }),
+        })
+  return {
+    renderIslands: rendering.renderIslands,
+    renderIslandsStream: rendering.renderIslandsStream,
+    cacheStats: rendering.cacheStats,
+    close: rendering.close,
+  }
+}
+
+/**
+ * @internal The render service `createMarinerRenderer` makes (and each render thread: `thread.ts`), with the dir's
+ * state as it reads it
+ */
+export const rendererService = (options: MarinerRendererOptions) => {
+  const rootBase = options.rootBase ?? ''
   const disk = options.files ? null : onDisk(options.dist ?? 'dist', rootBase)
   const files = options.files ?? disk!.files
   const cargo = options.files ? (options.cargo ?? noCargo) : disk!.cargo
@@ -126,10 +178,5 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
     ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
     ...(options.cache !== undefined && { cache: options.cache }),
   })
-  return {
-    renderIslands: service.renderIslands,
-    renderIslandsStream: service.renderIslandsStream,
-    cacheStats: service.cacheStats,
-    close: service.close,
-  }
+  return { service, state: state.get }
 }

@@ -1,11 +1,12 @@
 # The bench's Testbench working path (lib/php-stack.ts writes it into the system's temp dir with {{skeleton}} filled
 # in): the package's provider, its workbench routes and views as `composer preview` has them, plus the bench's heavy
 # page; Laravel's skeleton a copy of Testbench's, so its caches and compiled views stay in the temp dir. No `env`
-# here: PHP-FPM's pool gives the whole environment (clear_env)
+# here: PHP-FPM's pool gives the whole environment (clear_env). Octane's provider only for Octane (the Laravel stack's
+# integration test)
 laravel: '{{skeleton}}'
 
 providers:
-  - Mariner\Laravel\MarinerServiceProvider
+  - Mariner\Laravel\MarinerServiceProvider{{octaneProvider}}
 
 workbench:
   start: '/'

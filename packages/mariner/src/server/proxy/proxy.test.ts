@@ -413,6 +413,81 @@ describe('the proxy: pages streamed in order', () => {
     expect(buffered.headers.get('cache-control')).toBe('no-store')
     expect(await buffered.text()).not.toContain('mariner-swap')
   })
+
+  /** A service whose island's HTML comes in parts: the shell, then each piece, the second once `gate` resolved */
+  const inParts = (gate: Promise<void>, end: 'last' | 'error' | 'lost') => {
+    const inputs: RenderIslandsInput[] = []
+    const service = {
+      renderIslands: async () => {
+        throw new Error('unused')
+      },
+      renderIslandsStream: async function* (input: RenderIslandsInput) {
+        inputs.push(input)
+        const id = input.islands[0]!.id!
+        yield { type: 'start' as const, head: '' }
+        const island = { app: 'shop', id, html: '<p>shell</p>', attributes: { src: '/s.js', ssr: '' }, ms: 1 }
+        yield { type: 'app' as const, app: 'shop', islands: [{ ...island, rest: true as const }], head: '', markup: '' }
+        yield { type: 'rest' as const, app: 'shop', id, html: '<div hidden id="S:0">part</div>' }
+        await gate
+        yield { type: 'rest' as const, app: 'shop', id, html: '<script>$RC()</script>' }
+        if (end === 'lost') throw new Error('gone')
+        yield {
+          type: 'rest' as const,
+          app: 'shop',
+          id,
+          html: '',
+          last: true as const,
+          ...(end === 'error' && { error: 'no harbour' }),
+        }
+        yield { type: 'end' as const, context: 'c', cacheControl: 'no-store', cookies: [] }
+      },
+      close: async () => {},
+    }
+    const proxy = createProxy({
+      settings: proxySettings({
+        origin: 'http://site.test',
+        mode: 'in-order',
+        fetch: async () =>
+          html('<body><h1>Top</h1><mariner-island ssr name="shop">a</mariner-island><footer>end</footer></body>'),
+      }),
+      service: async () => service as unknown as RenderService,
+      overrides: false,
+    })
+    return { proxy, inputs }
+  }
+
+  it("an island's HTML in parts (React's Suspense parts): its pieces after its marker, what follows after the last", async () => {
+    let release!: () => void
+    const { proxy, inputs } = inParts(new Promise<void>((resolve) => (release = resolve)), 'last')
+    const received = receiving(await proxy(new Request('http://localhost/')))
+    await received.until('part</div>')
+    // The island and its marker (it hydrates at its shell), its first piece; the page held until its last
+    expect(received.state.text).toBe(
+      '<body><h1>Top</h1><mariner-island ssr name="shop" id="mariner-1" src="/s.js"><p>shell</p></mariner-island><mariner-swap hidden></mariner-swap><div hidden id="S:0">part</div>',
+    )
+    await pause(20)
+    expect(received.state.text).not.toContain('<footer>')
+    release()
+    await received.finished
+    expect(received.state.text).toBe(
+      '<body><h1>Top</h1><mariner-island ssr name="shop" id="mariner-1" src="/s.js"><p>shell</p></mariner-island><mariner-swap hidden></mariner-swap><div hidden id="S:0">part</div><script>$RC()</script><footer>end</footer></body>',
+    )
+    // An in-order call asks for the parts
+    expect(inputs[0]).toMatchObject({ inOrder: true })
+  })
+
+  it('a rest that failed or never ended: what came stays, the page goes on, one warning line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const end of ['error', 'lost'] as const) {
+      const { proxy } = inParts(Promise.resolve(), end)
+      const out = await (await proxy(new Request('http://localhost/'))).text()
+      expect(out).toContain('</mariner-island><mariner-swap hidden></mariner-swap><div hidden id="S:0">part</div>')
+      expect(out).toMatch(/<script>\$RC\(\)<\/script><footer>end<\/footer><\/body>$/)
+    }
+    const lines = warn.mock.calls.map(([text]) => String(text))
+    expect(lines.some((line) => line.includes('shop: no harbour'))).toBe(true)
+    expect(lines.some((line) => line.includes('shop (gone)'))).toBe(true)
+  })
 })
 
 describe('the proxy: pages streamed in any order', () => {
@@ -633,6 +708,112 @@ describe('the proxy: a visitor who leaves a streamed page', () => {
       }
     },
   )
+})
+
+describe('the proxy: whole pages kept', () => {
+  // keep: no cargo, its renders kept 30 s by the region cookie (`ssr: { cache }`); tags: no policy
+  const KEEP = {
+    ...DIST,
+    'keep/navigator.js': 'export const navigator = "keep"\n',
+    'keep/mariner-manifest.json': JSON.stringify({
+      ...manifest('keep', null),
+      ssr: {
+        server: 'server-Ss11Ss11.mjs',
+        css: ['style-Cc22Cc22.css'],
+        cache: { maxAge: 30, vary: { cookies: ['region'] } },
+      },
+    }),
+    'keep/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+    'keep/style-Cc22Cc22.css': '.keep{}',
+  }
+  const page = (apps: string[]) =>
+    `<html><head></head><body>${apps.map((app, i) => `<mariner-island ssr name="${app}" props='{"name":"${app}${i}"}'>wait</mariner-island>`).join('')}</body></html>`
+  const keeping = (
+    origin: Origin = () =>
+      html(page(['keep', 'keep']), { 'Cache-Control': 'public, s-maxage=60', Vary: 'Accept-Language' }),
+    proxy: Record<string, unknown> = {},
+  ) => proxied(origin, { files: bundledFiles(table(KEEP)) }, proxy)
+
+  it('answers a page the site lets shared caches keep and whose apps keep their renders from the cache', async () => {
+    const { handler, get, asked } = keeping()
+    const first = await get('/shop?q=1')
+    const body = await first.text()
+    expect(body).toContain('<p class="keep">keep0 cargo=null base=- #</p>')
+    expect(first.headers.get('cache-control')).toBe('no-cache')
+    expect(first.headers.get('age')).toBeNull()
+    const second = await get('/shop?q=1')
+    expect(await second.text()).toBe(body)
+    expect(asked).toHaveLength(1)
+    expect(second.headers.get('age')).toBe('0')
+    expect(second.headers.get('cache-control')).toBe('no-cache')
+    expect(second.headers.get('vary')).toBe(first.headers.get('vary'))
+    expect(second.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(handler.pageCacheStats()).toMatchObject({ hits: 1, misses: 1, entries: 1 })
+    // Another query is another page
+    await get('/shop?q=2')
+    expect(asked).toHaveLength(2)
+  })
+
+  it("keys the page by the headers the site's Vary names and the request parts the apps' vary names", async () => {
+    const { get, asked } = keeping()
+    await get('/', { headers: { 'Accept-Language': 'de', Cookie: 'region=eu; session=1' } })
+    await get('/', { headers: { 'Accept-Language': 'de', Cookie: 'region=eu; session=2' } })
+    expect(asked).toHaveLength(1)
+    await get('/', { headers: { 'Accept-Language': 'fr', Cookie: 'region=eu' } })
+    expect(asked).toHaveLength(2)
+    await get('/', { headers: { 'Accept-Language': 'de', Cookie: 'region=us' } })
+    expect(asked).toHaveLength(3)
+  })
+
+  it('asks the site again for a request wanting a fresh page, and keeps nothing for one with Authorization', async () => {
+    const { get, asked } = keeping()
+    await get('/')
+    await get('/', { headers: { 'Cache-Control': 'no-cache' } })
+    expect(asked).toHaveLength(2)
+    await get('/')
+    expect(asked).toHaveLength(2)
+    await get('/a', { headers: { Authorization: 'Bearer x' } })
+    await get('/a', { headers: { Authorization: 'Bearer x' } })
+    await get('/b', { method: 'HEAD' })
+    await get('/b', { method: 'HEAD' })
+    expect(asked).toHaveLength(6)
+  })
+
+  it('keeps nothing the site keeps to itself, an app that keeps no renders, a failed island, per-request cargo', async () => {
+    const cases: [string, Origin][] = [
+      ['private', () => html(page(['keep']), { 'Cache-Control': 'private, max-age=60' })],
+      ['no lifetime', () => html(page(['keep']), { 'Cache-Control': 'public' })],
+      ['a cookie', () => html(page(['keep']), { 'Cache-Control': 'public, max-age=60', 'Set-Cookie': 's=1' })],
+      ['no policy', () => html(page(['keep', 'tags']), { 'Cache-Control': 'public, max-age=60' })],
+      ['runtime cargo', () => html(page(['shop']), { 'Cache-Control': 'public, max-age=60' })],
+      [
+        'a failure',
+        () =>
+          html(`<body><mariner-island ssr name="keep" props='{"fail":true}'>x</mariner-island></body>`, {
+            'Cache-Control': 'public, max-age=60',
+          }),
+      ],
+      ['streamed', () => html(page(['keep']), { 'Cache-Control': 'public, max-age=60', 'Mariner-Stream': 'in-order' })],
+    ]
+    for (const [name, origin] of cases) {
+      const { get, asked, handler } = keeping(origin)
+      await (await get('/')).text()
+      await (await get('/')).text()
+      expect(asked, name).toHaveLength(2)
+      expect(handler.pageCacheStats()?.entries, name).toBe(0)
+    }
+  })
+
+  it('keeps nothing with cache: false; its size checked', async () => {
+    const { get, asked, handler } = keeping(undefined, { cache: false })
+    await get('/')
+    await get('/')
+    expect(asked).toHaveLength(2)
+    expect(handler.pageCacheStats()).toBeUndefined()
+    expect(() => proxySettings({ origin: 'http://a.test', cache: { maxSize: 10 } })).toThrow('proxy.cache.maxSize')
+    expect(() => proxySettings({ origin: 'http://a.test', cache: { size: 10 } as never })).toThrow('no option size')
+    expect(proxySettings('http://a.test').cache).toEqual({ maxSize: 64 * 1024 * 1024 })
+  })
 })
 
 describe('the proxy: its options', () => {

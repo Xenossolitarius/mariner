@@ -23,6 +23,59 @@ export const serverCargoModule = (app: string, mode: CargoMode, data: unknown) =
         '',
       ].join('\n')
 
+/**
+ * The other app as a module looked up at each use (`navigator:{app}` in a server module): an object with no own names
+ * but `__esModule` and `default`, whose prototype gives every other name of the app's module of the current page view
+ * (the render global's `navigator(app)`: the scope's `navigators[app]`, else the first one the process loaded, for code
+ * at module scope). A bundle's named import of a CommonJS module reads it as `ns.name` at each use (Rolldown's
+ * `__toESM` copies the own names and keeps the prototype), as `sail dev`'s module runner reads an import, so the
+ * importer's module, evaluated once per process, uses the module the page view chose
+ */
+const navigatorDelegate = (app: string) => [
+  `const app = ${JSON.stringify(app)}`,
+  'const current = (name) => {',
+  `  const found = ${RENDER}?.navigator?.(app)`,
+  '  if (found) return found',
+  // A promise's check, a symbol's lookup: no module yet is no such name
+  '  if (typeof name !== "string" || name === "then") return undefined',
+  `  throw new Error(${JSON.stringify(`[mariner] navigator:${app} is not loaded here: a server module reads another app's module while a renderer renders it (the render service and sail dev load the module of the release the page view runs)`)})`,
+  '}',
+  'const lookup = new Proxy(Object.create(null), {',
+  '  get: (_, name) => current(name)?.[name],',
+  // Before any module is loaded (a module runner checking the importer's names), every name may come
+  `  has: (_, name) => { const found = ${RENDER}?.navigator?.(app); return found ? name in found : typeof name === "string" },`,
+  '})',
+]
+
+/**
+ * `navigator:{app}` in a server build (CommonJS: the bundle's named imports of it are reads at each use,
+ * {@link navigatorDelegate})
+ */
+export const serverNavigatorModule = (app: string) =>
+  [
+    `// navigator:${app} in a server module: ${app}'s module of the release the page view runs`,
+    ...navigatorDelegate(app),
+    'const ns = Object.create(lookup)',
+    'Object.defineProperty(ns, "__esModule", { value: true })',
+    'Object.defineProperty(ns, "default", { enumerable: true, get: () => current("default")?.default })',
+    'module.exports = ns',
+    '',
+  ].join('\n')
+
+/**
+ * `navigator:{app}` in `sail dev`'s SSR environment: Vite's module runner reads an import as `module.name` at each use,
+ * so the module's own exports object (`exports`, the runner's `__vite_ssr_exports__`, sealed once the module ran) takes
+ * the lookup as its prototype
+ */
+export const devNavigatorModule = (app: string, exports: string) =>
+  [
+    `// navigator:${app} in sail dev's SSR environment: ${app}'s navigator module as the dev renderer loaded it`,
+    ...navigatorDelegate(app),
+    `Object.setPrototypeOf(${exports}, lookup)`,
+    `Object.defineProperty(${exports}, "default", { enumerable: true, configurable: true, get: () => current("default")?.default })`,
+    '',
+  ].join('\n')
+
 /** The selector of an app's embedded cargo (`<script type="application/json" data-mariner="cargo" data-app>`) */
 export const embeddedCargoSelector = (app: string) =>
   `script[type="application/json"][${EMBEDDED_CARGO.attribute}=${JSON.stringify(EMBEDDED_CARGO.value)}][${EMBEDDED_CARGO.app}=${JSON.stringify(app)}]`

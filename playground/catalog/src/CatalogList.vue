@@ -3,7 +3,9 @@ import { RouterLink } from 'vue-router'
 import { HelmLink } from 'mariner-fe/helm/vue'
 import AddToCart from './AddToCart.vue'
 import ProductIcon from './ProductIcon.vue'
-import { euros, PRODUCTS } from './products'
+import { euros, products } from './products'
+
+const list = products()
 </script>
 
 <template>
@@ -13,7 +15,7 @@ import { euros, PRODUCTS } from './products'
       <p>Instruments and fittings for every voyage, packed in the harbour and shipped within two days.</p>
     </div>
     <ul class="catalog-grid">
-      <li v-for="product in PRODUCTS" :key="product.id" class="catalog-card" :data-product="product.id">
+      <li v-for="product in list" :key="product.id" class="catalog-card" :data-product="product.id">
         <ProductIcon :id="product.id" class="catalog-icon" />
         <h2 class="catalog-card-name">
           <RouterLink :to="{ name: 'item', params: { id: product.id } }">{{ product.name }}</RouterLink>

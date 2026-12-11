@@ -308,19 +308,62 @@ export const CARGO_PAGE_SAMPLE = (app: string) =>
 export const SSR_NONE = 'No app renders on the server (ssr: true in its mariner.config)'
 
 export const SSR_OK = (apps: string[], dir: string, built: number) =>
-  `${apps.join(', ')} ${apps.length === 1 ? 'renders' : 'render'} on the server (ssr: true, experimental)${built > 0 ? `: ${dir} has ${built === apps.length ? (built === 1 ? 'its' : 'their') : `${built} of their`} server ${built === 1 ? 'module' : 'modules'}` : ''}`
+  `${apps.join(', ')} ${apps.length === 1 ? 'renders' : 'render'} on the server (ssr: true, experimental)${built > 0 ? `: ${dir} has ${built === apps.length ? (built === 1 ? 'its' : 'their') : `${built} of their`} server ${apps.length === 1 ? 'module' : 'modules'}` : ''}`
 
 export const SSR_PROBLEMS = 'Apps with ssr: true whose server module cannot be built'
 
 export const SSR_CONFIG_PROBLEM = (folder: string, configFile: string, problem: string) =>
   `${folder}/${configFile}: ${problem}`
 
-export const SSR_NAVIGATOR_IMPORT = (app: string, file: string, source: string) =>
-  `${app}: ${file} imports "${source}", which a server module cannot do yet (sail build fails it)`
+export const SSR_IMPORT_NOT_SSR = (app: string, file: string, other: string) =>
+  `${app}: ${file} imports "navigator:${other}", and ${other} has no ssr: true: its renders load ${other}'s server module, which is not built (they fail, the islands mount in the browser)`
 
-export const SSR_IMPORT_FIX = "drop the import of the other app, or the app's ssr: true"
+export const SSR_IMPORT_EXPORT_ALL = (app: string, file: string, other: string) =>
+  `${app}: ${file} has export * from "navigator:${other}", which a server module cannot have (sail build fails it): re-export the names one by one`
+
+export const SSR_IMPORT_FIX = (apps: string[]) =>
+  `give ${apps.join(', ')} ssr: true, or drop ${apps.length === 1 ? 'its import' : 'their imports'} from the apps with ssr: true`
+
+export const SSR_EXPORT_ALL_FIX = 'export { a, b } from "navigator:…" in place of export * from it'
+
+/** An app with `ssr: true` importing another: what its renders load (`bundled`: its shared fleet's, in its code) */
+export const SSR_IMPORTS = (app: string, loaded: string[], bundled: string[]) =>
+  `${app} imports ${[
+    ...(loaded.length > 0
+      ? [`${loaded.join(', ')} (${loaded.length === 1 ? 'its server module' : 'their server modules'} loaded with it)`]
+      : []),
+    ...(bundled.length > 0 ? [`${bundled.join(', ')} (in its shared fleet: bundled into its server module)`] : []),
+  ].join(' and ')}`
+
+/** An app with `ssr: true` importing an app this workspace does not have */
+export const SSR_IMPORT_ELSEWHERE = (app: string, others: string[]) =>
+  `${app} imports ${others.map((other) => `navigator:${other}`).join(', ')}, not in this workspace: the dist dir the render service reads needs ${others.length === 1 ? 'its' : 'their'} server ${others.length === 1 ? 'module' : 'modules'}`
 
 export const SSR_CONFIG_FIX = 'set ssr to true, false or { cache }'
+
+/** An app with `ssr: true` whose framework renders on the server with a package it has not installed */
+export const SSR_RENDERER_MISSING = (app: string, folder: string, framework: string, renderer: string) =>
+  `${app} (${folder}): a ${framework} app with ssr: true, and ${renderer} is not installed: its server module renders with it (sail build cannot resolve it)`
+
+export const SSR_RENDERER_FIX = (renderer: string, folders: string[], install: string) =>
+  `install ${renderer} in ${folders.join(', ')} (${install})`
+
+export const SSR_SVELTE_OLD = (app: string, folder: string, version: string, needed: string) =>
+  `${app} (${folder}): a Svelte app with ssr: true on svelte ${version}: its server render and hydration need ${needed} or later ($props.id() and render()'s idPrefix: the ids hydration finds)`
+
+export const SSR_SVELTE_FIX = (folders: string[], install: string) =>
+  `upgrade svelte in ${folders.join(', ')} (${install})`
+
+export const SSR_SOLID_OLD = (app: string, folder: string, version: string) =>
+  `${app} (${folder}): a Solid app with ssr: true on solid-js ${version}: mariner-fe/navigator/solid is for Solid 2 (solid-js and @solidjs/web 2)`
+
+export const SSR_SOLID_FIX = (folders: string[], install: string) =>
+  `upgrade Solid in ${folders.join(', ')} (${install})`
+
+export const SSR_SOLID_PLUGIN = (app: string, folder: string) =>
+  `${app} (${folder}): a Solid app with ssr: true whose @solidjs/vite-plugin is made without { ssr: true }: its components compile without hydration keys, so every island is rendered again in the browser`
+
+export const SSR_SOLID_PLUGIN_FIX = 'solid({ ssr: true }) in its mariner.config'
 
 export const SSR_UNBUILT = (dir: string, apps: string[]) =>
   `${dir} has ${apps.join(', ')} built without ${apps.length === 1 ? 'its' : 'their'} server ${apps.length === 1 ? 'module' : 'modules'}: built before ssr: true (sail serve --render cannot render ${apps.length === 1 ? 'it' : 'them'})`

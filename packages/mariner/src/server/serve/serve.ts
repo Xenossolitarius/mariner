@@ -71,6 +71,11 @@ export type ServeOptions = {
    * renders, for the apps whose release keeps them (`ssr: { cache }`), in each process: `false` none, else its size
    */
   renderCache?: RenderCacheOptions
+  /**
+   * `--render-threads` (`SAIL_RENDER_THREADS`; server rendering, experimental): the render service in this many
+   * worker threads in each process (`createMarinerHandler`'s `renderThreads`)
+   */
+  renderThreads?: number
 }
 
 /** How long a graceful stop lets the requests being answered finish, in ms */
@@ -101,9 +106,17 @@ export const loadAppBundles = (distDir: string): AppBundle[] => {
  * the dir the CLI joined (`{dist}/{rootBase}`) as the files
  */
 export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOptions => ({
-  files: nodeFiles(options.distDir),
-  cargo: nodeCargo(options.distDir),
-  serverModules: nodeServerModules(options.distDir),
+  // Render threads read the dir from disk themselves: the handler's `dist` (the dir above the root base's)
+  ...(options.renderThreads === undefined
+    ? {
+        files: nodeFiles(options.distDir),
+        cargo: nodeCargo(options.distDir),
+        serverModules: nodeServerModules(options.distDir),
+      }
+    : {
+        dist: path.resolve(options.distDir, ...options.rootBase.split('/').flatMap((part) => (part ? ['..'] : []))),
+        renderThreads: options.renderThreads,
+      }),
   rootBase: options.rootBase,
   overrides: options.overrides === true,
   ...(options.overrideSecret && { overrideSecret: options.overrideSecret }),

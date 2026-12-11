@@ -482,7 +482,11 @@ describe('navigatorOutput (server rendering)', () => {
       all: () => ['shop/style-Ss.css', 'cart/style-Ss.css'],
     }
     await runWriteBundle(
-      { projects: [shop, cart, plain], serverModules: { shop: 'server-Aa1.mjs', cart: 'server-Bb2.mjs' }, cssFiles },
+      {
+        projects: [shop, cart, plain],
+        serverModules: { shop: { file: 'server-Aa1.mjs' }, cart: { file: 'server-Bb2.mjs' } },
+        cssFiles,
+      },
       {
         'shop/navigator.js': entry('shop/navigator.js', shop, { exports: ['navigator'] }),
         'cart/navigator.js': entry('cart/navigator.js', cart, { exports: ['navigator'] }),
@@ -508,7 +512,11 @@ describe('navigatorOutput (server rendering)', () => {
     write('navigator.js', 'export const navigator = 1')
     const shop = project('shop')
     await runWriteBundle(
-      { projects: [shop], serverModules: { shop: 'server-Aa1.mjs' }, cssFiles: { files: () => [], all: () => [] } },
+      {
+        projects: [shop],
+        serverModules: { shop: { file: 'server-Aa1.mjs' } },
+        cssFiles: { files: () => [], all: () => [] },
+      },
       { 'navigator.js': entry('navigator.js', shop, { exports: ['navigator'] }) },
     )
 

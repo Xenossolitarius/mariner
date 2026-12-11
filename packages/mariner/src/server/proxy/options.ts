@@ -32,11 +32,27 @@ export type MarinerProxyOptions = {
   maxBody?: number
   /** How the origin is fetched (default: the global `fetch`): a Workers service binding's, a test's */
   fetch?: (request: Request) => Promise<Response>
+  /**
+   * The cache of whole pages (default on, {@link PROXY_CACHE_SIZE} bytes; `false`: none): a buffered page is kept when
+   * the site's answer says a shared cache may keep it (`public` or `s-maxage`, no `private`, `no-store`, `no-cache` or
+   * `Set-Cookie`) and every app rendered on it keeps its renders (`ssr: { cache }`), for the shortest of their times
+   */
+  cache?: ProxyCacheOptions
 }
+
+/** The proxy's cache of whole pages: `false` none, else its size in bytes (default {@link PROXY_CACHE_SIZE}) */
+export type ProxyCacheOptions = false | { maxSize?: number }
+
+/** The proxy's page cache's size by default, in bytes */
+export const PROXY_CACHE_SIZE = 64 * 1024 * 1024
 
 /** The proxy's options, checked: the origin without a trailing slash, the mode, base and body limit settled */
 export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody'>> &
-  Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & { origin: string }
+  Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & {
+    origin: string
+    /** The page cache's size in bytes; `false`: none */
+    cache: false | { maxSize: number }
+  }
 
 /** The request header the proxy sends the origin: the page is Mariner's to render (`1`) */
 export const PROXY_HEADER = 'mariner-proxy'
@@ -79,10 +95,23 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
       throw new TypeError(`proxy.${name}: a positive number`)
     }
   }
+  const cache = options.cache
+  if (cache !== undefined && cache !== false) {
+    if (typeof cache !== 'object' || cache === null || Array.isArray(cache)) {
+      throw new TypeError('proxy.cache: false or { maxSize }')
+    }
+    const other = Object.keys(cache).find((key) => key !== 'maxSize')
+    if (other !== undefined) throw new TypeError(`proxy.cache has no option ${other}: false or { maxSize }`)
+    const size = cache.maxSize
+    if (size !== undefined && !(typeof size === 'number' && Number.isFinite(size) && size >= 1024)) {
+      throw new TypeError('proxy.cache.maxSize: a number of bytes from 1024')
+    }
+  }
   return {
     origin: url.origin,
     mode,
     maxBody: options.maxBody ?? PROXY_MAX_BODY,
+    cache: cache === false ? false : { maxSize: Math.floor(cache?.maxSize ?? PROXY_CACHE_SIZE) },
     ...(options.base !== undefined && { base: options.base }),
     ...(options.timeout !== undefined && { timeout: options.timeout }),
     ...(options.fetch && { fetch: options.fetch }),

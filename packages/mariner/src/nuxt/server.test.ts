@@ -1,0 +1,376 @@
+import fs from 'node:fs'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { RenderIslandsInput, RenderIslandsResult } from '../server/render/call'
+import { type EndpointDouble, startEndpointDouble } from '../server/render/endpoint-double'
+import { cssLink, embeddedCargo } from '../server/render/page'
+import { NUXT_CONTEXT } from './context'
+import { createNuxtServer, marinerNitroPlugin, marinerServeHandler } from './server'
+
+const SRC = 'https://cdn.test/mfe'
+
+/** A renderer answering each island with its app's HTML; `result` changes an answer */
+const fakeRenderer = (
+  result: (input: RenderIslandsInput, call: number) => Partial<RenderIslandsResult> = () => ({}),
+) => {
+  const calls: RenderIslandsInput[] = []
+  return {
+    calls,
+    renderIslands: vi.fn(async (input: RenderIslandsInput): Promise<RenderIslandsResult> => {
+      const call = calls.push(input)
+      const apps = [...new Set(input.islands.map((island) => island.app))]
+      return {
+        islands: input.islands.map(({ app, id, props }) => ({
+          app,
+          ...(id !== undefined && { id }),
+          html: `<p>${app} ${JSON.stringify(props ?? {})}</p>`,
+          attributes: { src: `${SRC}/${app}/navigator-a.js`, ssr: '' },
+          ms: 1,
+        })),
+        head: input.context
+          ? ''
+          : apps.map((app) => cssLink(app, `${SRC}/${app}/style.css`, input.nonce)).join('') +
+            (input.cargo && !input.embedded
+              ? Object.entries(input.cargo)
+                  .map(([app, data]) => embeddedCargo(app, data))
+                  .join('')
+              : ''),
+        context: `${apps.join('+')}#${call}`,
+        cacheControl: 'no-cache',
+        cookies: [],
+        ...result(input, call),
+      }
+    }),
+  }
+}
+
+/** An h3 event of Nuxt 4 (Node's request and response) */
+const nodeEvent = (
+  headers: Record<string, string>,
+  url = '/shop/7?x=1',
+  set: Record<string, string | string[]> = {},
+) => {
+  const out = new Map<string, string | string[]>(Object.entries(set))
+  const res = {
+    getHeader: (name: string) => out.get(name.toLowerCase()),
+    setHeader: (name: string, value: string | string[]) => out.set(name.toLowerCase(), value),
+  }
+  const req = { headers: { host: 'shop.test', ...headers }, url, socket: {} }
+  return { event: { node: { req, res }, path: url, context: {} as Record<PropertyKey, unknown> }, out }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+})
+
+describe('createNuxtServer', () => {
+  it('renders the islands Vue meets in one pass in one call per app, with the request’s URL, seed and nonce', async () => {
+    const renderer = fakeRenderer()
+    const server = createNuxtServer({ base: '/shop' }, renderer)
+    const { event } = nodeEvent({
+      cookie: 'mariner_seed=visitorseed; other=1',
+      'x-forwarded-proto': 'https',
+      'content-security-policy': "script-src 'nonce-abc'",
+    })
+    const [first, second, cart] = await Promise.all([
+      server.island(event, { name: 'shop', id: 'one', props: { a: 1 } }),
+      server.island(event, { name: 'shop', id: 'two' }),
+      server.island(event, { name: 'cart', id: 'cart', base: '/cart' }),
+    ])
+    expect(renderer.calls).toHaveLength(2)
+    expect(renderer.calls[0]).toMatchObject({
+      islands: [
+        { app: 'shop', id: 'one', props: { a: 1 } },
+        { app: 'shop', id: 'two' },
+      ],
+      request: { url: 'https://shop.test/shop/7?x=1' },
+      seed: 'visitorseed',
+      nonce: 'abc',
+      base: '/shop',
+    })
+    expect(renderer.calls[1]).toMatchObject({ islands: [{ app: 'cart', id: 'cart' }], base: '/cart' })
+    expect(renderer.calls[0]!.request!.headers).toMatchObject({ cookie: 'mariner_seed=visitorseed; other=1' })
+    // The call's head part with its first island
+    expect(first).toEqual({
+      attributes: { src: `${SRC}/shop/navigator-a.js`, ssr: '' },
+      html: '<p>shop {"a":1}</p>',
+      head: [
+        {
+          tag: 'link',
+          attributes: { rel: 'stylesheet', href: `${SRC}/shop/style.css`, 'data-mariner-css': 'shop', nonce: 'abc' },
+        },
+      ],
+    })
+    expect(second).toEqual({
+      attributes: { src: `${SRC}/shop/navigator-a.js`, ssr: '' },
+      html: '<p>shop {}</p>',
+      head: [],
+    })
+    expect(cart.head).toHaveLength(1)
+  })
+
+  it('chains an app’s later islands (another pass) to its earlier call’s context; another request is another page view', async () => {
+    const renderer = fakeRenderer()
+    const server = createNuxtServer({}, renderer)
+    const { event } = nodeEvent({})
+    await server.island(event, { name: 'shop', id: 'one' })
+    const late = await server.island(event, { name: 'shop', id: 'late' })
+    expect(renderer.calls.map((call) => call.context)).toEqual([undefined, 'shop#1'])
+    expect(late.head).toEqual([])
+    // A drawn seed, the same for both calls
+    expect(renderer.calls[1]!.seed).toBe(renderer.calls[0]!.seed)
+
+    await server.island(nodeEvent({}).event, { name: 'shop', id: 'one' })
+    expect(renderer.calls[2]!.context).toBeUndefined()
+    expect(renderer.calls[2]!.seed).not.toBe(renderer.calls[0]!.seed)
+  })
+
+  it('sets the drawn seed’s cookie once per page view, after the page’s own cookies', async () => {
+    const renderer = fakeRenderer((input) => ({ cookies: [`mariner_seed=${input.seed}; Path=/`] }))
+    const server = createNuxtServer({}, renderer)
+    const { event, out } = nodeEvent({}, '/', { 'set-cookie': 'session=1' })
+    await Promise.all([
+      server.island(event, { name: 'shop', id: 'a' }),
+      server.island(event, { name: 'cart', id: 'b' }),
+    ])
+    expect(out.get('set-cookie')).toEqual(['session=1', `mariner_seed=${renderer.calls[0]!.seed}; Path=/`])
+  })
+
+  it('makes the page’s Cache-Control the strictest of its own and the renders’, with Vary: Cookie unless no-store', async () => {
+    const server = createNuxtServer({}, fakeRenderer())
+    const cached = nodeEvent({}, '/', { 'cache-control': 'public, max-age=60', vary: 'Accept-Encoding' })
+    await server.island(cached.event, { name: 'shop', id: 'a' })
+    expect(cached.out.get('cache-control')).toBe('no-cache')
+    expect(cached.out.get('vary')).toBe('Accept-Encoding, Cookie')
+
+    const stored = createNuxtServer(
+      {},
+      fakeRenderer(() => ({ cacheControl: 'no-store' })),
+    )
+    const page = nodeEvent({}, '/', { 'cache-control': 'private, max-age=60' })
+    await stored.island(page.event, { name: 'shop', id: 'a' })
+    expect(page.out.get('cache-control')).toBe('no-store, private')
+    expect(page.out.has('vary')).toBe(false)
+
+    // Overrides: the release header too
+    const overrides = createNuxtServer({ overrides: true }, fakeRenderer())
+    const other = nodeEvent({})
+    await overrides.island(other.event, { name: 'shop', id: 'a' })
+    expect(other.out.get('vary')).toBe('Cookie, Mariner-Release')
+  })
+
+  it('works with a fetch request and response (an h3 event of another runtime)', async () => {
+    const renderer = fakeRenderer((input) => ({ cookies: [`mariner_seed=${input.seed}`] }))
+    const server = createNuxtServer({}, renderer)
+    const headers = new Headers()
+    const event = {
+      req: new Request('https://shop.test/a?b=1', { headers: { 'x-nonce': 'n1' } }),
+      res: { headers },
+      context: {},
+    }
+    const answer = await server.island(event, { name: 'shop', id: 'a' })
+    expect(answer.html).toBe('<p>shop {}</p>')
+    expect(renderer.calls[0]).toMatchObject({ request: { url: 'https://shop.test/a?b=1' }, nonce: 'n1' })
+    expect(headers.get('cache-control')).toBe('no-cache')
+    expect(headers.getSetCookie()).toEqual([`mariner_seed=${renderer.calls[0]!.seed}`])
+  })
+
+  it('gives a client-only island’s cargo once per app: a later call of the app sends it as embedded', async () => {
+    const renderer = fakeRenderer()
+    const server = createNuxtServer({}, renderer)
+    const { event } = nodeEvent({})
+    const client = await server.island(event, { name: 'shop', id: 'a', ssr: false, cargo: { n: 1 } })
+    expect(client).toEqual({
+      attributes: {},
+      head: [
+        {
+          tag: 'script',
+          attributes: { type: 'application/json', 'data-mariner': 'cargo', 'data-app': 'shop' },
+          text: '{"n":1}',
+        },
+      ],
+    })
+    expect(await server.island(event, { name: 'shop', id: 'b', ssr: false, cargo: { n: 2 } })).toEqual({
+      attributes: {},
+      head: [],
+    })
+    expect(await server.island(event, { name: 'cart', id: 'c', ssr: false })).toEqual({ attributes: {}, head: [] })
+    expect(renderer.calls).toEqual([])
+
+    await server.island(event, { name: 'shop', id: 'd' })
+    expect(renderer.calls[0]).toMatchObject({ cargo: { shop: { n: 1 } }, embedded: ['shop'] })
+  })
+
+  it('leaves the islands of a call that failed to the browser, with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const server = createNuxtServer(
+      {},
+      {
+        renderIslands: () => Promise.reject(new Error('down')),
+      },
+    )
+    const { event } = nodeEvent({}, '/page')
+    expect(await server.island(event, { name: 'shop', id: 'a' })).toEqual({ attributes: {}, head: [] })
+    expect(warn.mock.calls[0]![0]).toBe("[mariner] nuxt /page: shop's islands left to the browser:")
+  })
+
+  it('refuses a base that is no path', () => {
+    expect(() => createNuxtServer({ base: 'shop' })).toThrow(TypeError)
+    const server = createNuxtServer({}, fakeRenderer())
+    return expect(server.island(nodeEvent({}).event, { name: 'shop', id: 'a', base: '?x' })).rejects.toThrow(TypeError)
+  })
+})
+
+describe('over HTTP (url, MARINER_RENDER_URL)', () => {
+  let endpoint: EndpointDouble
+  beforeAll(async () => {
+    endpoint = await startEndpointDouble({ secret: 's3cret' })
+  })
+  afterAll(() => endpoint.close())
+  afterEach(() => {
+    endpoint.calls.length = 0
+  })
+
+  it('renders a page view’s islands through the endpoint: one call per app and pass, chained, the headers set', async () => {
+    const server = createNuxtServer({}, undefined, {
+      MARINER_RENDER_URL: endpoint.url,
+      MARINER_RENDER_SECRET: 's3cret',
+    })
+    const { event, out } = nodeEvent({ 'x-forwarded-proto': 'https', authorization: 'Basic visitor' }, '/shop/7', {
+      'cache-control': 'private, max-age=60',
+    })
+    const [first, second] = await Promise.all([
+      server.island(event, { name: 'shop', id: 'one', props: { a: 1 } }),
+      server.island(event, { name: 'shop', id: 'two' }),
+    ])
+    expect(endpoint.calls).toHaveLength(1)
+    const [call] = endpoint.calls
+    expect(call!.headers.authorization).toBe('Bearer s3cret')
+    expect(call!.body.request).toEqual({ url: 'https://shop.test/shop/7', headers: {} })
+    expect(first).toEqual({
+      attributes: { src: 'https://cdn.test/mfe/shop/navigator-a.js', ssr: '' },
+      html: '<p>shop {"a":1}</p>',
+      head: [
+        {
+          tag: 'link',
+          attributes: { rel: 'stylesheet', href: 'https://cdn.test/mfe/shop/style.css', 'data-mariner-css': 'shop' },
+        },
+      ],
+    })
+    expect(second.head).toEqual([])
+    // The seed the endpoint drew, the answer's no-store; the server decides overrides: no Vary with no-store
+    expect(out.get('set-cookie')).toEqual([`mariner_seed=${call!.body.seed}; Path=/; SameSite=Lax`])
+    expect(out.get('cache-control')).toBe('no-store, private')
+    // A later island: the app's context carried
+    await server.island(event, { name: 'shop', id: 'three' })
+    expect(endpoint.calls[1]!.body.context).toBe('apps:shop')
+  })
+
+  it('leaves the islands to the browser when the endpoint fails: no ssr, their fallbacks, one warning per page view', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const server = createNuxtServer({ url: endpoint.url, secret: 's3cret', timeout: 100 }, undefined, {})
+    const { event } = nodeEvent({}, '/page')
+    const answers = await Promise.all([
+      server.island(event, { name: 'shop', id: 'a', props: { delay: 400 } }),
+      server.island(event, { name: 'cart', id: 'b', props: { status: 502 } }),
+    ])
+    expect(answers).toEqual([
+      { attributes: {}, head: [] },
+      { attributes: {}, head: [] },
+    ])
+    expect(warn).toHaveBeenCalledTimes(1)
+    // Without any endpoint: one warning in the process, none per page view
+    const none = createNuxtServer({}, undefined, {})
+    await none.island(nodeEvent({}).event, { name: 'shop', id: 'a' })
+    await none.island(nodeEvent({}).event, { name: 'shop', id: 'a' })
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn.mock.calls[1]![0]).toMatch(/nuxt: no render endpoint/)
+  })
+
+  it('refuses dist and url together', () => {
+    expect(() => createNuxtServer({ dist: 'dist', url: endpoint.url })).toThrow(/dist and url are both given/)
+  })
+
+  it('stays over HTTP when the server has SAIL_DIST: a build without dist never renders in process', async () => {
+    vi.stubEnv('SAIL_DIST', '/srv/dist')
+    vi.stubEnv('MARINER_RENDER_URL', endpoint.url)
+    vi.stubEnv('MARINER_RENDER_SECRET', 's3cret')
+    const hooks = new Map<string, (...args: never[]) => unknown>()
+    marinerNitroPlugin({ rootBase: 'mfe' })({ hooks: { hook: (name, run) => hooks.set(name, run) } })
+    const { event } = nodeEvent({})
+    ;(hooks.get('request') as (event: unknown) => void)(event)
+    const server = event.context[NUXT_CONTEXT] as ReturnType<typeof createNuxtServer>
+    expect((await server.island(event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+    expect(endpoint.calls).toHaveLength(1)
+  })
+})
+
+describe('on an edge preset (server-edge.ts: the workerd and edge-light conditions)', () => {
+  it('renders over HTTP; dist leaves the islands to the browser with one warning; serve answers that it needs Node', async () => {
+    const edge = await import('./server-edge')
+    const endpoint = await startEndpointDouble()
+    try {
+      const server = edge.createNuxtServer({ url: endpoint.url }, undefined, {})
+      const { event } = nodeEvent({})
+      expect((await server.island(event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+      expect(endpoint.calls).toHaveLength(1)
+    } finally {
+      await endpoint.close()
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const hooks = new Map<string, (...args: never[]) => unknown>()
+    edge.marinerNitroPlugin({ dist: '/nowhere/dist' })({ hooks: { hook: (name, run) => hooks.set(name, run) } })
+    for (const path of ['/one', '/two']) {
+      const { event } = nodeEvent({}, path)
+      ;(hooks.get('request') as (event: unknown) => void)(event)
+      const server = event.context[NUXT_CONTEXT] as ReturnType<typeof createNuxtServer>
+      expect(await server.island(event, { name: 'shop', id: 'a' })).toEqual({ attributes: {}, head: [] })
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatch(/nuxt: dist renders in Node’s runtime only \(this preset/)
+    expect(() => edge.marinerServeHandler({})()).toThrow(/serve needs a Node preset/)
+  })
+})
+
+describe('marinerNitroPlugin', () => {
+  it('puts the Mariner server on every request’s context, closed with Nitro', () => {
+    const hooks = new Map<string, (...args: never[]) => unknown>()
+    marinerNitroPlugin({ dist: 'nowhere' })({ hooks: { hook: (name, run) => hooks.set(name, run) } })
+    const event = { context: {} as Record<PropertyKey, unknown> }
+    ;(hooks.get('request') as (event: unknown) => void)(event)
+    const server = event.context[NUXT_CONTEXT] as { island: unknown; close: () => void }
+    expect(typeof server.island).toBe('function')
+    // Closing a server that never rendered makes no renderer
+    expect(() => (hooks.get('close') as () => void)()).not.toThrow()
+  })
+})
+
+describe('marinerServeHandler', () => {
+  it('answers the dist dir’s files on Nuxt’s Node request, as sail serve does', async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-nuxt-serve-'))
+    fs.mkdirSync(path.join(dist, 'mfe'))
+    fs.writeFileSync(path.join(dist, 'mfe/hello.js'), 'export const hello = 1\n')
+    // The server's SAIL_DIST over the dir the module resolved as Nuxt built
+    vi.stubEnv('SAIL_DIST', dist)
+    const handler = marinerServeHandler({ dist: '/built/elsewhere', rootBase: '/mfe/' })
+    expect(handler.__is_handler__).toBe(true)
+    const server = http.createServer((req, res) => void handler({ node: { req, res }, context: {} }))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const answer = await fetch(`http://127.0.0.1:${port}/mfe/hello.js`)
+      expect(answer.status).toBe(200)
+      expect(answer.headers.get('cache-control')).toBe('no-cache')
+      expect(await answer.text()).toBe('export const hello = 1\n')
+      expect((await fetch(`http://127.0.0.1:${port}/mfe/missing.js`)).status).toBe(404)
+    } finally {
+      server.close()
+      fs.rmSync(dist, { recursive: true, force: true })
+    }
+    await expect(handler({ context: {} })).rejects.toThrow(/needs a Node server/)
+  })
+})

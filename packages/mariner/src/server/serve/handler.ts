@@ -4,6 +4,7 @@ import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import type { PanelCargo, PanelCargoRun } from '../../preview/shared'
 import { type AppManifest, codeAtNavigator, createPointerSource, SERVER_MODULE_FILE } from '../build/manifest'
 import { type MarinerProxyOptions, proxySettings } from '../proxy/options'
+import type { PageCacheStats } from '../proxy/page-cache'
 import { createRenderEndpoint } from '../render/endpoint'
 import { renderOrigin } from '../render/page'
 import { type RenderCacheOptions, type RenderCacheStats, renderCacheProblem } from '../render/cache'
@@ -90,7 +91,7 @@ export type MarinerRenderOptions = {
   secret?: string
 }
 
-export { RENDER_MAX_BODY, RENDER_MAX_ISLANDS } from '../render/endpoint'
+export { PAGE_MAX_BODY, RENDER_MAX_BODY, RENDER_MAX_ISLANDS } from '../render/endpoint'
 
 export type MarinerHandlerOptions = {
   /**
@@ -183,6 +184,13 @@ export type MarinerHandlerOptions = {
    * bytes (`{ maxSize }`, default 64 MiB). Each process fills its own
    */
   renderCache?: RenderCacheOptions
+  /**
+   * Renders in this many worker threads (server rendering, experimental; a dir on disk, `dist`, only): the render
+   * endpoint's, the proxy's and the preview pages' renders. A render that never ends is stopped past its timeout (its
+   * thread terminated and replaced, its islands without HTML); a call's apps render on several threads at once; each
+   * thread has its own server modules and its share of `renderCache`. None: in the handler's own thread
+   */
+  renderThreads?: number
 }
 
 /** How much the handler warms before it says ready (`MarinerHandlerOptions.warm`) */
@@ -246,6 +254,11 @@ export type MarinerHandler = {
    * entries and bytes; undefined until the handler renders, or without a cache
    */
   renderCacheStats: () => RenderCacheStats | undefined
+  /**
+   * The proxy's page cache's counts (Mariner in front of the page, experimental): pages answered from it (`hits`) and
+   * rendered to be kept (`misses`), pages and bytes; undefined until the proxy answered a request, or without a cache
+   */
+  pageCacheStats: () => PageCacheStats | undefined
 }
 
 /**
@@ -322,6 +335,8 @@ export type HandlerParts = {
   render?: () => Promise<RenderPart>
   /** Mariner in front of the page (`proxy`): its module, loaded when first used */
   proxy?: () => Promise<ProxyPart>
+  /** The render service in worker threads (`renderThreads`): its module, loaded when first used */
+  renderPool?: () => Promise<RenderPoolPart>
   /**
    * How the proxy asks the site when its options name no `fetch`: Node's client (`node-fetch.ts`), loaded when first
    * used; undefined (or none) where the runtime is not Node: the global `fetch`
@@ -333,6 +348,8 @@ export type HandlerParts = {
 type RenderPart = typeof import('../render/handler-part')
 /** The proxy's module, as the handler loads it */
 type ProxyPart = typeof import('../proxy/handler-part')
+/** The render threads' module, as the handler loads it */
+type RenderPoolPart = typeof import('../render/pool-node')
 
 const noCargo: CargoLoader = () => Promise.reject(new Error('the handler was given files without a cargo loader'))
 
@@ -379,6 +396,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const choicePath = `${root}/${MARINER_DIR}/choice`
   const releaseIndexPath = `${root}/${MARINER_DIR}/releases`
   const renderPath = `${root}/${MARINER_DIR}/render`
+  const pagePath = `${root}/${MARINER_DIR}/page`
   const healthPath = `${root}/${MARINER_DIR}/${HEALTH_PATH}`
   const readyPath = `${root}/${MARINER_DIR}/${READY_PATH}`
   const warmLevel = options.warm ?? 'modules'
@@ -387,6 +405,15 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   }
   const cacheProblem = renderCacheProblem(options.renderCache)
   if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
+  const threads = options.renderThreads
+  if (threads !== undefined && !(Number.isInteger(threads) && threads >= 1)) {
+    throw new TypeError(`[mariner] renderThreads: a whole number from 1, got ${String(threads)}`)
+  }
+  if (threads !== undefined && (!disk || !parts.renderPool)) {
+    throw new TypeError(
+      '[mariner] renderThreads needs dist and createMarinerHandler: each thread reads the dir from disk',
+    )
+  }
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
   const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${BUILT_CARGO_PATTERN}$`)
@@ -530,25 +557,60 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const renderService =
     serverModules && loadRender && (renderOptions || previewOptions || proxy)
       ? () =>
-          (rendering ??= loadRender().then((part) => ({
-            part,
-            service: (made = part.createRenderService({
-              files,
-              state: state.get,
-              cargo: load,
-              cargoCaches: { live: liveCargo, releases: releaseCargo },
-              serverModules,
-              rootBase: options.rootBase,
-              overrides,
-              ...(secret && { overrideSecret: secret }),
-              ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
-              ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
-              ...(options.renderCache !== undefined && { cache: options.renderCache }),
-              // The preview panel shows each app's last run
-              onCargoRun: (app, run) => lastRuns.set(app, run),
-            })),
-          })))
+          (rendering ??= Promise.all([loadRender(), threads === undefined ? undefined : parts.renderPool!()]).then(
+            ([part, pool]) => ({
+              part,
+              service: (made = inThreads(
+                pool,
+                part.createRenderService({
+                  files,
+                  state: state.get,
+                  cargo: load,
+                  cargoCaches: { live: liveCargo, releases: releaseCargo },
+                  serverModules,
+                  rootBase: options.rootBase,
+                  overrides,
+                  ...(secret && { overrideSecret: secret }),
+                  ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
+                  ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
+                  ...(threads === undefined
+                    ? options.renderCache !== undefined && { cache: options.renderCache }
+                    : { cache: false }),
+                  // The preview panel shows each app's last run
+                  onCargoRun: (app, run) => lastRuns.set(app, run),
+                }),
+              )),
+            }),
+          ))
       : null
+  /**
+   * With `renderThreads`, the service in worker threads over the dir on disk (each reads it, imports the modules and
+   * runs the cargo itself); this thread's keys the proxy's kept pages
+   */
+  function inThreads(pool: RenderPoolPart | undefined, service: RenderService): RenderService {
+    if (!pool || threads === undefined) return service
+    return pool.createRenderPool({
+      threads,
+      main: service,
+      state: state.get,
+      ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
+      ...(options.renderCache !== undefined && { cache: options.renderCache }),
+      onCargoRun: (app, run) => lastRuns.set(app, run),
+      spawner: async () =>
+        pool.nodeSpawner({
+          dist: options.dist ?? 'dist',
+          rootBase: options.rootBase ?? '',
+          ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
+          overrides,
+          ...(secret && { overrideSecret: secret }),
+          ...(options.canary !== undefined && { canary: options.canary }),
+          ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
+          ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
+          cache: pool.threadCache(options.renderCache, threads),
+          cargoRuns: true,
+        }),
+    })
+  }
   let preview: Promise<PreviewFetch> | undefined
   const previewHandler = () => {
     preview ??= Promise.all([loadPreview!(), renderService?.()]).then(([{ createPreviewFetch }, rendered]) => {
@@ -622,18 +684,40 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         })
       : () => Promise.resolve(new Response(null, { status: 404 }))
 
+  /**
+   * `POST {root}/_mariner/page` (server rendering, experimental): a backend's page posted whole, its `ssr` islands
+   * rendered as the proxy renders a buffered page (`proxy/page-endpoint.ts`, the proxy's part); on with the render
+   * endpoint (its secret too), else 404
+   */
+  let paging: Promise<(request: Request) => Promise<Response>> | undefined
+  const loadProxy = parts.proxy
+  const pageEndpoint =
+    renderService && renderOptions && loadProxy
+      ? async (request: Request) =>
+          (
+            await (paging ??= loadProxy().then(({ createPageEndpoint }) =>
+              createPageEndpoint({
+                render: async (input, callOptions) => (await renderService()).service.renderIslands(input, callOptions),
+                ...(renderOptions.secret && { secret: renderOptions.secret }),
+                overrides,
+              }),
+            ))
+          )(request)
+      : () => Promise.resolve(new Response(null, { status: 404 }))
+
   /** The proxy, made on first use */
-  let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
+  let proxying: Promise<ReturnType<ProxyPart['createProxy']>> | undefined
+  let proxied: ReturnType<ProxyPart['createProxy']> | undefined
   const proxyHandler = () =>
     (proxying ??= Promise.all([parts.proxy!(), proxy!.fetch ? undefined : parts.originFetch?.()]).then(
       ([{ createProxy }, client]) =>
-        createProxy({
+        (proxied = createProxy({
           settings: proxy!,
           service: async () => (await renderService!()).service,
           ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
           overrides,
           ...(client && { client }),
-        }),
+        })),
     ))
   /** A path of the site's: outside the root (an unreadable path too: the site answers it) */
   const forSite = (pathname: string | null) =>
@@ -673,8 +757,9 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       // `asked` stays null: the site answers it (proxy), else a 400 below
     }
     if (asked === healthPath || asked === readyPath) return probe(request, asked === healthPath)
-    // The render endpoint: any method (it answers them all, without CORS)
+    // The render endpoint and the page endpoint: any method (they answer them all, without CORS)
     if (asked === renderPath) return renderEndpoint(request)
+    if (asked === pagePath) return pageEndpoint(request)
     // The site's own paths: its server answers them (any method, no CORS of Mariner's)
     if (proxy && forSite(asked)) return (await proxyHandler())(request, context?.address)
     const cached = context?.cached
@@ -1087,6 +1172,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       stopped = true
     },
     renderCacheStats: () => made?.cacheStats(),
+    pageCacheStats: () => proxied?.cacheStats(),
   })
 }
 

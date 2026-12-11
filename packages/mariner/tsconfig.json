@@ -15,11 +15,19 @@
     "resolveJsonModule": true,
     "lib": ["ESNext", "DOM"],
     "types": ["node", "vite"],
+    // The Solid tests' components (`solid-fixtures/*.jsx`, compiled by Vitest's Solid plugin): left as they are
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web",
     // The Lighthouse and Helm bindings (and the Helm core) import their cores by package name (kept external
     // in the build): the source here
     "paths": {
       "mariner-fe/lighthouse": ["./src/lighthouse/index.ts"],
-      "mariner-fe/helm": ["./src/helm/index.ts"]
+      "mariner-fe/helm": ["./src/helm/index.ts"],
+      // The Svelte components (shipped as their source) import the navigator entry by name; the Svelte entries
+      // import the components by theirs
+      "mariner-fe/navigator": ["./src/navigator/index.ts"],
+      "mariner-fe/navigator/svelte/*": ["./src/navigator/svelte/*"],
+      "mariner-fe/helm/svelte/*": ["./src/helm/svelte/*"]
     }
   },
   // bench/results/: the bench's runs, and `bench:ab save`'s copy of the built package, whose bin/ would pull its dist/

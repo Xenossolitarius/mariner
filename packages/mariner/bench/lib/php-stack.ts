@@ -22,6 +22,10 @@ export const PHP_PORTS = {
   nginx: 4990,
   /** `sail serve --render --proxy http://localhost:4990 --workers <n>`: Laravel's render service, and Mariner in front */
   mariner: 4991,
+  /** Laravel under Octane with FrankenPHP (`startOctaneStack`: the Laravel stack's integration test, no scenario) */
+  octane: 4992,
+  /** Caddy's admin endpoint in FrankenPHP (Octane's `--admin-port`) */
+  octaneAdmin: 4993,
 } as const
 
 export const PHP_DIR = path.join(os.tmpdir(), 'mariner-bench-php')
@@ -78,13 +82,36 @@ const nginx = () =>
     (file) => !!file && fs.existsSync(file),
   )
 
-/** Why the stack cannot run here (the scenarios are then skipped) */
-export const phpStackMissing = () => {
+/**
+ * Why the stack cannot run here (the scenarios are then skipped); `build: false` for a caller with a render service of
+ * its own (the Laravel stack's integration test), which needs no bench build
+ */
+export const phpStackMissing = ({ build = true }: { build?: boolean } = {}) => {
   if (!phpFpm()) return 'no php-fpm (BENCH_PHP_FPM, /opt/homebrew/sbin/php-fpm or the PATH)'
   if (!nginx()) return 'no nginx (brew install nginx, or BENCH_NGINX)'
   if (!fs.existsSync(path.join(SKELETON_SOURCE, 'public/index.php')))
     return 'integrations/laravel/vendor is missing (composer install there)'
-  if (!fs.existsSync(path.join(DIST, ROOT_BASE, 'mariner-island.js'))) return 'no bench build (run the bench once)'
+  if (build && !fs.existsSync(path.join(DIST, ROOT_BASE, 'mariner-island.js')))
+    return 'no bench build (run the bench once)'
+  return undefined
+}
+
+/**
+ * FrankenPHP's binary, for Octane: BENCH_FRANKENPHP, else the PATH's, else `$TMPDIR/mariner-frankenphp/frankenphp`
+ * (Homebrew has no formula and its tap needs `brew trust`: the release's binary, as Octane's `octane:install` fetches
+ * it, `https://github.com/php/frankenphp/releases`)
+ */
+export const frankenPhp = () =>
+  [process.env.BENCH_FRANKENPHP, which('frankenphp'), path.join(os.tmpdir(), 'mariner-frankenphp/frankenphp')].find(
+    (file) => !!file && fs.existsSync(file),
+  )
+
+/** Why Octane cannot run here: no FrankenPHP, or no Octane in the package's dev dependencies */
+export const octaneMissing = () => {
+  if (!frankenPhp()) return 'no FrankenPHP (BENCH_FRANKENPHP, the PATH or $TMPDIR/mariner-frankenphp/frankenphp)'
+  if (!fs.existsSync(path.join(LARAVEL_DIR, 'vendor/laravel/octane/bin/frankenphp-worker.php')))
+    return 'no laravel/octane in integrations/laravel/vendor (composer install there)'
+  if (!which('php')) return "no php on the PATH (Testbench runs Octane's command)"
   return undefined
 }
 
@@ -153,9 +180,15 @@ const optimizedVendor = () => {
  * The temp dir, written again: Testbench's skeleton copied (no vendor dir, no storage files, no caches), the working
  * path (the bench's testbench.yaml, the package's composer.json linked, the workbench's routes: the preview's required,
  * the heavy page's added; its views: the preview's linked, the heavy page's), nginx's and PHP-FPM's dirs. Both link the
- * vendor dir: optimizedVendor()'s (`optimizeAutoloader`, the default), else the package's
+ * vendor dir: optimizedVendor()'s (`optimizeAutoloader`, the default), else the package's. `routes`: PHP added at the
+ * end of the routes file (the Laravel stack's test pages); `octane`: Octane's provider registered and its FrankenPHP
+ * worker file written (`startOctaneStack`). The bench's scenarios pass neither
  */
-export const preparePhpStack = ({ optimizeAutoloader = true }: { optimizeAutoloader?: boolean } = {}) => {
+export const preparePhpStack = ({
+  optimizeAutoloader = true,
+  routes = '',
+  octane = false,
+}: { optimizeAutoloader?: boolean; routes?: string; octane?: boolean } = {}) => {
   fs.rmSync(PHP_DIR, { recursive: true, force: true })
   const vendor = (optimizeAutoloader && optimizedVendor()) || path.join(LARAVEL_DIR, 'vendor')
   fs.cpSync(SKELETON_SOURCE, SKELETON, {
@@ -184,7 +217,14 @@ export const preparePhpStack = ({ optimizeAutoloader = true }: { optimizeAutoloa
 
   fs.mkdirSync(path.join(WORK, 'workbench/routes'), { recursive: true })
   fs.mkdirSync(path.join(WORK, 'workbench/resources/views'), { recursive: true })
-  fs.writeFileSync(path.join(WORK, 'testbench.yaml'), fill('testbench.yaml', { skeleton: SKELETON }))
+  fs.writeFileSync(
+    path.join(WORK, 'testbench.yaml'),
+    fill('testbench.yaml', {
+      skeleton: SKELETON,
+      octaneProvider: octane ? '\n  - Laravel\\Octane\\OctaneServiceProvider' : '',
+    }),
+  )
+  if (octane) fs.writeFileSync(path.join(SKELETON, 'public/frankenphp-worker.php'), OCTANE_WORKER)
   fs.symlinkSync(vendor, path.join(WORK, 'vendor'))
   fs.symlinkSync(path.join(LARAVEL_DIR, 'composer.json'), path.join(WORK, 'composer.json'))
   fs.writeFileSync(
@@ -193,6 +233,7 @@ export const preparePhpStack = ({ optimizeAutoloader = true }: { optimizeAutoloa
       previewRoutes: path.join(LARAVEL_DIR, 'workbench/routes/web.php'),
       rows: HEAVY_ROWS,
       work: ROW_WORK,
+      extraRoutes: routes,
     }),
   )
   fs.symlinkSync(
@@ -207,6 +248,24 @@ export const preparePhpStack = ({ optimizeAutoloader = true }: { optimizeAutoloa
     fs.mkdirSync(path.join(NGINX_DIR, dir), { recursive: true })
   fs.mkdirSync(FPM_DIR, { recursive: true })
 }
+
+/**
+ * The worker file Octane's FrankenPHP server runs (its stub, `public/frankenphp-worker.php`, which Octane writes only
+ * when there is none), plus what a Testbench skeleton needs: its `bootstrap/app.php` finds the working path (the
+ * testbench.yaml, the workbench) through the constant `TESTBENCH_WORKING_PATH`, which its `bootstrap/autoload.php`
+ * defines for `public/index.php` from the environment and Octane's worker never loads. A Laravel app needs none of it
+ */
+const OCTANE_WORKER = `<?php
+
+if (! defined('TESTBENCH_WORKING_PATH') && is_string(getenv('TESTBENCH_WORKING_PATH'))) {
+    define('TESTBENCH_WORKING_PATH', getenv('TESTBENCH_WORKING_PATH'));
+}
+
+$_SERVER['APP_BASE_PATH'] = $_ENV['APP_BASE_PATH'] ?? $_SERVER['APP_BASE_PATH'] ?? __DIR__.'/..';
+$_SERVER['APP_PUBLIC_PATH'] = $_ENV['APP_PUBLIC_PATH'] ?? $_SERVER['APP_PUBLIC_PATH'] ?? __DIR__;
+
+require __DIR__.'/../vendor/laravel/octane/bin/frankenphp-worker.php';
+`
 
 /** Laravel's environment, all of it (the pool clears the rest): production, the render service on `marinerPort` */
 const laravelEnv = (marinerPort: number): Record<string, string> => ({
@@ -254,7 +313,14 @@ export const startPhpStack = async ({
   children = DEFAULT_CHILDREN,
   marinerPort = PHP_PORTS.mariner,
   nginxWorkers = 2,
-}: { children?: number; marinerPort?: number; nginxWorkers?: number } = {}): Promise<PhpStack> => {
+  gzip = false,
+}: {
+  children?: number
+  marinerPort?: number
+  nginxWorkers?: number
+  /** nginx compresses HTML for a client that accepts gzip, as Forge's config does (the bench's scenarios: off) */
+  gzip?: boolean
+} = {}): Promise<PhpStack> => {
   const env = Object.entries(laravelEnv(marinerPort))
     .map(([name, value]) => `env[${name}] = "${value}"`)
     .join('\n')
@@ -278,6 +344,7 @@ export const startPhpStack = async ({
       root: path.join(SKELETON, 'public'),
       socket: SOCKET,
       workers: nginxWorkers,
+      gzip: gzip ? 'gzip on;\n  gzip_comp_level 5;\n  gzip_min_length 256;\n  gzip_vary on;' : '',
     }),
   )
   const web = start(
@@ -356,4 +423,81 @@ export const startMarinerServer = async (workers: number, { profile, cli = CLI }
       answers(PHP_PORTS.mariner, `${ROOT}/importmap.js`)(),
   )
   return server
+}
+
+export type OctaneStack = {
+  octane: Server
+  workers: number
+  /** Laravel's own log (the skeleton copy's) */
+  laravelLog: () => string
+  stop: () => Promise<void>
+}
+
+/** Where Octane notes its server's pids (`storage/logs/octane-server-state.json` in the skeleton copy) */
+const octaneState = () => path.join(SKELETON, 'storage/logs/octane-server-state.json')
+
+/**
+ * Laravel under Octane with FrankenPHP on PHP_PORTS.octane (call preparePhpStack({ octane: true }) first): Octane's own
+ * command, `vendor/bin/testbench octane:frankenphp`, with its Caddyfile (which compresses every answer for a client
+ * that accepts it: `encode zstd br gzip`), `workers` FrankenPHP workers and the environment PHP-FPM's pool gets; Caddy's
+ * files in the temp dir. Ready once Laravel answers a page with no render call. Stopping it stops FrankenPHP too (Octane
+ * traps SIGTERM; its state file's pid is signalled after, in case)
+ */
+export const startOctaneStack = async ({
+  workers = 2,
+  marinerPort = PHP_PORTS.mariner,
+}: { workers?: number; marinerPort?: number } = {}): Promise<OctaneStack> => {
+  const binary = frankenPhp()!
+  const caddy = path.join(PHP_DIR, 'caddy')
+  fs.mkdirSync(caddy, { recursive: true })
+  fs.rmSync(octaneState(), { force: true })
+  const octane = start(
+    `Octane (FrankenPHP, ${workers} workers)`,
+    which('php')!,
+    [
+      path.join(WORK, 'vendor/bin/testbench'),
+      'octane:frankenphp',
+      '--host=127.0.0.1',
+      `--port=${PHP_PORTS.octane}`,
+      `--admin-port=${PHP_PORTS.octaneAdmin}`,
+      `--workers=${workers}`,
+      '--max-requests=1000',
+      '--log-level=WARN',
+    ],
+    {
+      cwd: WORK,
+      env: {
+        ...laravelEnv(marinerPort),
+        PATH: `${path.dirname(binary)}:${process.env.PATH}`,
+        HOME: caddy,
+        XDG_DATA_HOME: caddy,
+        XDG_CONFIG_HOME: caddy,
+      },
+    },
+  )
+  const stopFrankenPhp = () => {
+    try {
+      const { state } = JSON.parse(fs.readFileSync(octaneState(), 'utf8')) as { state?: { masterProcessId?: number } }
+      if (state?.masterProcessId) process.kill(state.masterProcessId, 'SIGTERM')
+    } catch {
+      // No state file, or FrankenPHP already gone
+    }
+  }
+  try {
+    await waitFor(octane, 'a Laravel page', answers(PHP_PORTS.octane, '/?ssr=0', '</html>'), 60_000)
+  } catch (error) {
+    await octane.stop()
+    stopFrankenPhp()
+    throw error
+  }
+  const laravelLog = path.join(SKELETON, 'storage/logs/laravel.log')
+  return {
+    octane,
+    workers,
+    laravelLog: () => (fs.existsSync(laravelLog) ? fs.readFileSync(laravelLog, 'utf8') : ''),
+    stop: async () => {
+      await octane.stop()
+      stopFrankenPhp()
+    },
+  }
 }

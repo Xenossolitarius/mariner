@@ -8,9 +8,17 @@ import { findInstalledPackage } from '../shared/packages'
  * the navigator's declarations can come from `.vue` files: the app's own Vue-aware declaration emit
  * (`content-mappers`: TypeScript 7.1+ with `@vue/content-mapper` in the tsconfig, `tsc --runExternalCode`;
  * `golar`: `golar tsc` on TypeScript 7; `vue-tsc` on TypeScript 5/6), else `compiler-sfc`: each component's
- * props read with the app's `vue/compiler-sfc` into a TypeScript sidecar
+ * props read with the app's `vue/compiler-sfc` into a TypeScript sidecar. `svelte-compiler`: a navigator whose
+ * declarations can come from `.svelte` files, each component's `$props()` read with the app's `svelte/compiler`
+ * into a sidecar (`svelte-declarations.ts`: TypeScript 7 has no Svelte-aware emit yet)
  */
-export type DeclarationTool = 'typescript' | 'content-mappers' | 'golar' | 'vue-tsc' | 'compiler-sfc'
+export type DeclarationTool =
+  | 'typescript'
+  | 'content-mappers'
+  | 'golar'
+  | 'vue-tsc'
+  | 'compiler-sfc'
+  | 'svelte-compiler'
 
 /** A package installed for the app: its dir, its version, and the file its `bin` names (when it has one) */
 export type InstalledTool = { dir: string; version: string; bin?: string }
@@ -36,8 +44,8 @@ export type EmitterFacts = {
   compilerSfc: string | null
 }
 
-export type EmitterChoice = {
-  tool: DeclarationTool
+export type EmitterChoice<Tool extends DeclarationTool = DeclarationTool> = {
+  tool: Tool
   /** Why a better tool did not run, and how to get it: what `sail generate` and `sail build --types` show */
   note?: string
 }
@@ -79,7 +87,7 @@ export const takesNoCheck = (version: string) => {
  * (`golar tsc --declaration`: `golar`, `@golar/vue` and a `golar.config.ts`), vue-tsc on TypeScript 5/6;
  * else `@vue/compiler-sfc`, with a note naming what to install. Without even that, the shim's types
  */
-export const chooseEmitter = (facts: EmitterFacts): EmitterChoice => {
+export const chooseEmitter = (facts: EmitterFacts): EmitterChoice<Exclude<DeclarationTool, 'svelte-compiler'>> => {
   if (!facts.vue) return { tool: 'typescript' }
   const version = facts.typescript?.version
   const native = version !== undefined && isNativeTypeScript(version)

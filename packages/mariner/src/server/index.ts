@@ -8,6 +8,7 @@ export { createMarinerHandler } from './serve/mariner-handler'
 export {
   CACHE_IMMUTABLE,
   CACHE_REVALIDATE,
+  PAGE_MAX_BODY,
   RENDER_MAX_BODY,
   RENDER_MAX_ISLANDS,
   VARY_RELEASE,
@@ -22,7 +23,20 @@ export {
   type WarmReport,
 } from './serve/handler'
 /** Mariner in front of the page (experimental): `createMarinerHandler({ proxy })`, `sail serve --proxy` */
-export { PROXY_MAX_BODY, PROXY_MODES, type MarinerProxyOptions, type ProxyMode } from './proxy/options'
+export {
+  PROXY_CACHE_SIZE,
+  PROXY_MAX_BODY,
+  PROXY_MODES,
+  type MarinerProxyOptions,
+  type ProxyCacheOptions,
+  type ProxyMode,
+} from './proxy/options'
+export type { PageCacheStats } from './proxy/page-cache'
+/**
+ * The page endpoint (experimental): `POST /{rootBase}/_mariner/page` with `render`, a backend's page posted whole and
+ * answered with its `ssr` islands rendered (the proxy's buffered page over the posted HTML)
+ */
+export type { PageAnswer, PageHeaders, PageInput, PageIslandReport } from './proxy/page-endpoint'
 export { bundledFiles, type BundledFile, type MarinerFileInfo, type MarinerFiles } from './serve/files'
 export { remoteFiles, type MarinerOrigin, type RemoteFilesOptions } from './serve/remote-files'
 export type { CargoLoader, CargoModule } from './serve/cargo-cache'
@@ -32,6 +46,7 @@ export type { CanaryConfig } from './releases/types'
 export type { IndexedApp, IndexedManifest, ReleaseIndexAnswer } from './serve/release-index'
 /** Server rendering (experimental): the page view an app's server module renders (`server-[hash].mjs`) */
 export {
+  provideNavigator,
   renderIsland,
   renderScope,
   runRender,
@@ -63,9 +78,15 @@ export { inOrderMarkup, type InOrderIsland, streamedMarkup } from './render/page
  * islands of an app it gives cargo (cargo mode `page`, or an `ssr` app): the browser reads it before anything else
  */
 export { embeddedCargo } from './render/page'
-export type { RenderedApp } from './render/call'
+export type { RenderedApp, RenderedRest } from './render/call'
 /** Server rendering (experimental): a streamed call's parts (`renderIslandsStream`, the endpoint's NDJSON lines) */
-export type { RenderStreamApp, RenderStreamEnd, RenderStreamPart, RenderStreamStart } from './render/stream'
+export type {
+  RenderStreamApp,
+  RenderStreamEnd,
+  RenderStreamPart,
+  RenderStreamRest,
+  RenderStreamStart,
+} from './render/stream'
 export {
   RENDER_SERVICE_TIMEOUT,
   type RenderedIsland,

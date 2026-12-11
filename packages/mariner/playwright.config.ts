@@ -156,6 +156,26 @@ export default defineConfig({
       testMatch: 'proxy.e2e.ts',
     },
     {
+      // mariner-fe/express: an Express app (e2e/express-entry.ts, port 4913) rendering its EJS views' islands in its
+      // own process over the ssr project's build, which it serves too: buffered, a strict CSP, in order, in any order
+      name: 'express',
+      testMatch: 'express.e2e.ts',
+    },
+    {
+      // mariner-fe/next: a Next.js app (e2e/next-entry.ts, port 4914) rendering islands in its Server Components and a
+      // Pages Router page, in its own process over the ssr project's build: the head hoisted, streamed through
+      // Suspense, a strict CSP, client navigations, the seed cookie from its proxy
+      name: 'next',
+      testMatch: 'next.e2e.ts',
+    },
+    {
+      // mariner-fe/nuxt: a Nuxt 4 app (e2e/nuxt-entry.ts, port 4915) rendering islands with <MarinerIsland> in its own
+      // process over the ssr project's build, and serving that build: hydrated with no mismatch, the head through
+      // useHead, a canary's seed cookie, client-side navigations, client-only islands
+      name: 'nuxt',
+      testMatch: 'nuxt.e2e.ts',
+    },
+    {
       // sail dev --proxy (e2e/proxy-dev-entry.ts, port 4931) on a workspace of its own, in front of a site of its own
       // (port 4932): the site's islands rendered through the apps' Vite servers, buffered and streamed both ways,
       // hydrated with no mismatch, the embedded cargo, HMR on the site's page
@@ -205,6 +225,13 @@ export default defineConfig({
       // dir, served as GitHub Pages serves the docs); the page's screenshot
       name: 'harbor',
       testMatch: 'harbor.e2e.ts',
+    },
+    {
+      // Harbor rendered on the server (playground/client/harbor/ssr.mjs, `pnpm client:harbor:ssr`): Mariner in front
+      // of Harbor's page, a build behind sail serve --proxy (4941) and the sources behind sail dev --proxy (4943);
+      // every island hydrated with no mismatch, the cart and placed orders the tab's, chaos breaking and relaunched
+      name: 'harbor-ssr',
+      testMatch: 'harbor-ssr.e2e.ts',
     },
     ...otherBrowsers,
   ],
@@ -287,6 +314,33 @@ export default defineConfig({
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {
+      // mariner-fe/express over the ssr build above (4913): after it, as it waits for 4901
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/express-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4913,
+      reuseExistingServer: true,
+      timeout: 240000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // mariner-fe/next over the ssr build above (4914): a Next.js app built in the temp dir once 4901 answers
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/next-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4914,
+      reuseExistingServer: true,
+      timeout: 300000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // mariner-fe/nuxt over the ssr build above (4915): a Nuxt app built in the temp dir once 4901 answers
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/nuxt-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4915,
+      reuseExistingServer: true,
+      timeout: 300000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
       // sail dev --proxy on a workspace of its own (4931) in front of a site of its own: ready once a page rendered
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/proxy-dev-entry.ts')}`,
       cwd: monorepoRoot,
@@ -328,6 +382,25 @@ export default defineConfig({
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/showcase-entry.ts')}`,
       cwd: monorepoRoot,
       port: 4801,
+      reuseExistingServer: true,
+      timeout: 120000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Harbor's fleet built into playground/dist/harbor, sail serve --proxy on 4941 in front of Harbor's page (the
+      // site on 4942); SIGTERM stops both
+      command: `node ${path.join(monorepoRoot, 'playground/client/harbor/ssr.mjs')} --port 4941 --site-port 4942`,
+      cwd: monorepoRoot,
+      url: 'http://localhost:4941/harbor/_mariner/ready',
+      reuseExistingServer: true,
+      timeout: 180000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Harbor's sources: sail dev --proxy on 4943 in front of Harbor's page (the site on 4944); SIGTERM stops both
+      command: `node ${path.join(monorepoRoot, 'playground/client/harbor/ssr.mjs')} --dev --port 4943 --site-port 4944`,
+      cwd: monorepoRoot,
+      url: 'http://localhost:4943/harbor/importmap.js',
       reuseExistingServer: true,
       timeout: 120000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },

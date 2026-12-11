@@ -8,7 +8,7 @@ import type { LighthouseDefinition, ModuleUsage } from './usage'
 // of an app without Lighthouse never loads it
 
 /** What a call of a function Lighthouse exports does */
-type CallKind = 'define' | 'beacon' | 'use' | 'emit' | 'on' | 'app'
+type CallKind = 'define' | 'beacon' | 'use' | 'emit' | 'on' | 'app' | 'use-host' | 'on-host'
 
 /** The functions whose calls name beacons and events, by the module that exports them */
 const CORE_CALLS: Record<string, CallKind> = {
@@ -19,15 +19,20 @@ const CORE_CALLS: Record<string, CallKind> = {
   forApp: 'app',
 }
 const BINDING_CALLS: Record<string, CallKind> = { useLighthouse: 'use', useLighthouseEvent: 'on' }
+/** Lit's bindings: controllers, their host first (`useLighthouse(this, 'cart')`) */
+const HOST_CALLS: Record<string, CallKind> = { useLighthouse: 'use-host', useLighthouseEvent: 'on-host' }
+const LIT_BINDING = `${LIGHTHOUSE_SPECIFIER}/lit`
 
 const MEMBERS: readonly string[] = BEACON_MEMBERS
 
 const callsOf = (source: string) =>
   source === LIGHTHOUSE_SPECIFIER
     ? CORE_CALLS
-    : (LIGHTHOUSE_BINDINGS as readonly string[]).includes(source)
-      ? BINDING_CALLS
-      : null
+    : source === LIT_BINDING
+      ? HOST_CALLS
+      : (LIGHTHOUSE_BINDINGS as readonly string[]).includes(source)
+        ? BINDING_CALLS
+        : null
 
 type Node = { type: string; [key: string]: unknown }
 
@@ -255,7 +260,8 @@ type ImportedName = { source: string; name: string }
 
 /**
  * What one module does with Lighthouse: the calls of `defineBeacon`, `lighthouse`, `emit`, `on` (`forApp(…)`'s
- * too) of `mariner-fe/lighthouse` and of `useLighthouse`, `useLighthouseEvent` (`/vue`, `/react`), by the names it
+ * too) of `mariner-fe/lighthouse` and of `useLighthouse`, `useLighthouseEvent` (`/vue`, `/react`, …; Lit's with the
+ * host first: `useLighthouse(this, 'cart')`), by the names it
  * imports them as (renamed too) or through a namespace (`lh.lighthouse(…)`); the actions it calls on a beacon
  * (`lighthouse('cart').clear()`, a `const` holding one, `_unref(cart)`/`$setup.cart` as Vue's templates compile
  * them) and on a name it imports (joined by the plugin to the module that exports that beacon); the beacons it
@@ -316,9 +322,9 @@ export const moduleUsage = (parser: Parser, id: string, code: string): ModuleUsa
           : undefined
     return calls && Object.hasOwn(calls, member) ? calls[member] : undefined
   }
-  const keyOf = (call: Node) => {
-    const [first] = call.arguments as Node[]
-    return first?.type === 'SpreadElement' ? null : stringOf(first, constants)
+  const keyOf = (call: Node, kind?: CallKind) => {
+    const key = (call.arguments as Node[])[kind === 'use-host' || kind === 'on-host' ? 1 : 0]
+    return key?.type === 'SpreadElement' ? null : stringOf(key, constants)
   }
 
   // The locals holding a beacon (`const cart = defineBeacon('cart', …)`, `const c = lighthouse('cart')`), by name
@@ -406,13 +412,13 @@ export const moduleUsage = (parser: Parser, id: string, code: string): ModuleUsa
     if (node.type !== 'CallExpression') return
     const kind = kindOf(node.callee)
     if (!kind || kind === 'app') return
-    const key = keyOf(node)
+    const key = keyOf(node, kind)
     if (key === null) {
       usage.dynamic = true
       return
     }
     if (kind === 'emit') usage.emits.add(key)
-    else if (kind === 'on') usage.listens.add(key)
+    else if (kind === 'on' || kind === 'on-host') usage.listens.add(key)
     else if (kind === 'define') {
       const args = node.arguments as Node[]
       if (args[1]?.type === 'SpreadElement') usage.dynamic = true

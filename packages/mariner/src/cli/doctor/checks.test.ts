@@ -636,33 +636,70 @@ describe('build', () => {
       title: 'tides renders on the server (ssr: true, experimental): dist has its server module',
     })
 
-    // What the server build refuses: an import of another app (reached by relative imports, import() of a string
-    // too), an ssr that is no boolean
-    write('apps/tides/src/tide.ts', "export { cart } from 'navigator:shop'\nexport const tideOf = () => 'high'\n")
+    // Its imports of other apps (reached by relative imports, import() of a string too): one with ssr: true loaded
+    // with it at render time, one of its shared fleet bundled, one this workspace does not have a warning
+    write(
+      'apps/tides/src/tide.ts',
+      "export { cart } from 'navigator:shop'\nimport { bell } from 'navigator:buoy'\nexport const tideOf = () => bell\n",
+    )
     write('apps/tides/src/lazy.ts', "export const lazy = () => import('navigator:later')\n")
     write(
       'apps/tides/navigator.ts',
       "import App from './src/App.vue'\nimport './src/lazy'\nexport const navigator = App\n",
     )
+    write('apps/shop/navigator.ts', 'export const navigator = {}\n')
+    const shop = source('shop', { mariner: 'shop', ssr: true })
+    const buoy = source('buoy', { mariner: 'buoy' })
+    const fleets = { coast: { apps: ['tides', 'buoy'], mode: 'shared' as const } }
+    expect(await ssrCheck(context({ apps: [tides, shop, buoy], fleets }))).toMatchObject({
+      status: 'warn',
+      title:
+        'tides imports navigator:later, not in this workspace: the dist dir the render service reads needs its server module',
+      details: [
+        'tides imports shop (its server module loaded with it) and buoy (in its shared fleet: bundled into its server module)',
+      ],
+    })
+    expect(
+      await ssrCheck(context({ apps: [tides, shop, buoy, source('later', { mariner: 'later', ssr: true })], fleets })),
+    ).toMatchObject({
+      status: 'ok',
+      title: 'tides, shop, later render on the server (ssr: true, experimental): dist has 1 of their server modules',
+      details: [
+        'tides imports later, shop (their server modules loaded with it) and buoy (in its shared fleet: bundled into its server module)',
+      ],
+    })
+
+    // What fails: an import of an app without ssr: true outside its shared fleet (its renders load that app's server
+    // module, never built), export * from another app (its server build refuses it), an ssr that is no boolean
+    const later = source('later', { mariner: 'later' })
+    write('apps/tides/src/all.ts', "export * from 'navigator:shop'\n")
+    write(
+      'apps/tides/navigator.ts',
+      "import App from './src/App.vue'\nimport './src/lazy'\nexport * from './src/all'\nexport const navigator = App\n",
+    )
     const vite = source('vite-ssr', { mariner: 'vite-ssr', ssr: { noExternal: true } as never })
-    const failed = await ssrCheck(context({ apps: [tides, vite] }))
+    const failed = await ssrCheck(context({ apps: [tides, shop, later, vite] }))
     expect(failed).toMatchObject({
       status: 'fail',
       title: 'Apps with ssr: true whose server module cannot be built',
-      fix: "Set ssr to true, false or { cache }; drop the import of the other app, or the app's ssr: true",
+      fix: 'Set ssr to true, false or { cache }; give later ssr: true, or drop its import from the apps with ssr: true; export { a, b } from "navigator:…" in place of export * from it',
     })
     expect(failed.details).toEqual([
       "apps/vite-ssr/mariner.config.ts: ssr has no option noExternal: true, false or { cache } (server rendering). Vite's ssr options go in environments.ssr",
-      'tides: apps/tides/src/lazy.ts imports "navigator:later", which a server module cannot do yet (sail build fails it)',
-      'tides: apps/tides/src/tide.ts imports "navigator:shop", which a server module cannot do yet (sail build fails it)',
+      'tides: apps/tides/src/all.ts has export * from "navigator:shop", which a server module cannot have (sail build fails it): re-export the names one by one',
+      'tides: apps/tides/src/lazy.ts imports "navigator:later", and later has no ssr: true: its renders load later\'s server module, which is not built (they fail, the islands mount in the browser)',
     ])
 
     // A failure still names an app built before its ssr: true, and only the fixes for what failed
+    write(
+      'apps/tides/navigator.ts',
+      "import App from './src/App.vue'\nimport './src/lazy'\nexport const navigator = App\n",
+    )
     write('dist/tides/mariner-manifest.json', { name: 'tides', entry: 'navigator.js', files: [] })
-    const both = await ssrCheck(context({ apps: [tides] }))
+    const both = await ssrCheck(context({ apps: [tides, later] }))
     expect(both).toMatchObject({
       status: 'fail',
-      fix: "Drop the import of the other app, or the app's ssr: true; sail build -n tides",
+      fix: 'Give later ssr: true, or drop its import from the apps with ssr: true; sail build -n tides',
     })
     expect(both.details.at(-1)).toBe(
       'dist has tides built without its server module: built before ssr: true (sail serve --render cannot render it)',
@@ -718,6 +755,128 @@ describe('build', () => {
         'dist has buoy built with another ssr.cache than its config says (the render service keeps its renders as built)',
       fix: 'sail build -n buoy',
     })
+  })
+
+  it("fails a Preact app with ssr: true without preact-render-to-string, its server entry's renderer", async () => {
+    const glow: DoctorApp = {
+      name: 'glow',
+      folder: 'apps/glow',
+      root: at('apps', 'glow'),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config: { mariner: 'glow', ssr: true },
+    }
+    write('apps/glow/navigator.ts', 'export const navigator = {}\n')
+    write('apps/glow/node_modules/preact/package.json', { name: 'preact', version: '11.3.0' })
+    const failed = await ssrCheck(context({ apps: [glow] }))
+    expect(failed).toMatchObject({
+      status: 'fail',
+      title: 'Apps with ssr: true whose server module cannot be built',
+      details: [
+        'glow (apps/glow): a Preact app with ssr: true, and preact-render-to-string is not installed: its server module renders with it (sail build cannot resolve it)',
+      ],
+      fix: expect.stringMatching(
+        /^Install preact-render-to-string in apps\/glow \(\w+ (?:add|install) preact-render-to-string\)$/,
+      ),
+    })
+    // Installed (here or further up): renders; an app without Preact needs none
+    write('apps/glow/node_modules/preact-render-to-string/package.json', {
+      name: 'preact-render-to-string',
+      version: '6.8.4',
+    })
+    expect(await ssrCheck(context({ apps: [glow] }))).toMatchObject({ status: 'ok' })
+    fs.rmSync(at('apps/glow/node_modules'), { recursive: true })
+    expect(await ssrCheck(context({ apps: [glow] }))).toMatchObject({ status: 'ok' })
+  })
+
+  it('fails a Svelte app with ssr: true on a Svelte without idPrefix (before 5.20)', async () => {
+    const tide: DoctorApp = {
+      name: 'tide',
+      folder: 'apps/tide',
+      root: at('apps', 'tide'),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config: { mariner: 'tide', ssr: true },
+    }
+    write('apps/tide/navigator.ts', 'export const navigator = {}\n')
+    write('apps/tide/node_modules/svelte/package.json', { name: 'svelte', version: '5.19.4' })
+    expect(await ssrCheck(context({ apps: [tide] }))).toMatchObject({
+      status: 'fail',
+      details: [
+        "tide (apps/tide): a Svelte app with ssr: true on svelte 5.19.4: its server render and hydration need 5.20.0 or later ($props.id() and render()'s idPrefix: the ids hydration finds)",
+      ],
+      fix: expect.stringMatching(/^Upgrade svelte in apps\/tide \(\w+ (?:add|install) svelte@\^5\.20\.0\)$/),
+    })
+    write('apps/tide/node_modules/svelte/package.json', { name: 'svelte', version: '5.60.2' })
+    expect(await ssrCheck(context({ apps: [tide] }))).toMatchObject({ status: 'ok' })
+  })
+
+  it('fails a Solid app with ssr: true before Solid 2 or without @solidjs/web; warns about its plugin without ssr', async () => {
+    const lamp: DoctorApp = {
+      name: 'lamp',
+      folder: 'apps/lamp',
+      root: at('apps', 'lamp'),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config: { mariner: 'lamp', ssr: true },
+    }
+    write('apps/lamp/navigator.ts', 'export const navigator = {}\n')
+    write('apps/lamp/node_modules/solid-js/package.json', { name: 'solid-js', version: '1.9.9' })
+    expect(await ssrCheck(context({ apps: [lamp] }))).toMatchObject({
+      status: 'fail',
+      details: [
+        'lamp (apps/lamp): a Solid app with ssr: true on solid-js 1.9.9: mariner-fe/navigator/solid is for Solid 2 (solid-js and @solidjs/web 2)',
+      ],
+      fix: expect.stringMatching(
+        /^Upgrade Solid in apps\/lamp \(\w+ (?:add|install) solid-js@\^2\.0\.0 @solidjs\/web@\^2\.0\.0\)$/,
+      ),
+    })
+    write('apps/lamp/node_modules/solid-js/package.json', { name: 'solid-js', version: '2.0.5' })
+    expect(await ssrCheck(context({ apps: [lamp] }))).toMatchObject({
+      status: 'fail',
+      details: [
+        'lamp (apps/lamp): a Solid app with ssr: true, and @solidjs/web is not installed: its server module renders with it (sail build cannot resolve it)',
+      ],
+      fix: expect.stringMatching(/^Install @solidjs\/web in apps\/lamp \(\w+ (?:add|install) @solidjs\/web\)$/),
+    })
+    write('apps/lamp/node_modules/@solidjs/web/package.json', { name: '@solidjs/web', version: '2.0.5' })
+    expect(await ssrCheck(context({ apps: [lamp] }))).toMatchObject({ status: 'ok' })
+
+    // The plugin made without ssr: true (its main plugin, not the one ssr: true adds)
+    const plugins = (ssr: boolean) => [
+      [{ name: 'solid:boundary-modules' }, { name: 'solid' }, ...(ssr ? [{ name: 'solid:client-build-first' }] : [])],
+    ]
+    const plain = { ...lamp, config: { ...lamp.config, plugins: plugins(false) } } as DoctorApp
+    expect(await ssrCheck(context({ apps: [plain] }))).toMatchObject({
+      status: 'warn',
+      title:
+        'lamp (apps/lamp): a Solid app with ssr: true whose @solidjs/vite-plugin is made without { ssr: true }: its components compile without hydration keys, so every island is rendered again in the browser',
+      fix: 'solid({ ssr: true }) in its mariner.config',
+    })
+    const made = { ...lamp, config: { ...lamp.config, plugins: plugins(true) } } as DoctorApp
+    expect(await ssrCheck(context({ apps: [made] }))).toMatchObject({ status: 'ok' })
+  })
+
+  it('fails a Lit app with ssr: true without @lit-labs/ssr (its server renderer, experimental)', async () => {
+    const glow: DoctorApp = {
+      name: 'glow',
+      folder: 'apps/glow',
+      root: at('apps', 'glow'),
+      configFile: 'mariner.config.ts',
+      navigator: 'navigator.ts',
+      config: { mariner: 'glow', ssr: true },
+    }
+    write('apps/glow/navigator.ts', 'export const navigator = {}\n')
+    write('apps/glow/node_modules/lit/package.json', { name: 'lit', version: '3.3.3' })
+    expect(await ssrCheck(context({ apps: [glow] }))).toMatchObject({
+      status: 'fail',
+      details: [
+        'glow (apps/glow): a Lit app with ssr: true, and @lit-labs/ssr is not installed: its server module renders with it (sail build cannot resolve it)',
+      ],
+      fix: expect.stringMatching(/^Install @lit-labs\/ssr in apps\/glow \(\w+ (?:add|install) @lit-labs\/ssr\)$/),
+    })
+    write('apps/glow/node_modules/@lit-labs/ssr/package.json', { name: '@lit-labs/ssr', version: '4.1.0' })
+    expect(await ssrCheck(context({ apps: [glow] }))).toMatchObject({ status: 'ok' })
   })
 
   it('checks the releases: each can go live, the live ones are recorded, the index and canaries match', async () => {

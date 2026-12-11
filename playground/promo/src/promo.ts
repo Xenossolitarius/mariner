@@ -1,4 +1,5 @@
 import { href } from 'mariner-fe/helm'
+import { escapeHtml } from 'mariner-fe/navigator'
 import './promo.css'
 
 /** The campaign, as the build's env set it (`.env`; `.env.v2` with `sail build --mode v2`) */
@@ -9,6 +10,37 @@ export const PROMO = {
     ? (import.meta.env.MARINER_PROMO_TONE as string)
     : 'brass',
 }
+
+/** The catalog's list by its route name, under the page's base; none while no table names it */
+const shopUrl = () => {
+  try {
+    return href('catalog:list')
+  } catch {
+    // No route table on the page: the banner without its link
+    return null
+  }
+}
+
+/**
+ * The banner's HTML, as a string: what `render` gives on the server, where there is no DOM. The same nodes
+ * `renderPromo` makes in the browser
+ */
+export const promoHtml = () => {
+  const url = shopUrl()
+  return [
+    `<aside class="harbor-promo" data-tone="${escapeHtml(PROMO.tone)}" data-promo-version="${escapeHtml(PROMO.version)}" aria-label="Promotion">`,
+    `<p class="harbor-promo-inner"><span class="harbor-promo-tag">promo ${escapeHtml(PROMO.version)}</span>`,
+    `<span class="harbor-promo-text">${escapeHtml(PROMO.text)}</span>`,
+    url === null ? '' : `<a class="harbor-promo-link" href="${escapeHtml(url)}">Shop now</a>`,
+    '</p></aside>',
+  ].join('')
+}
+
+/** The banner, mounted: nothing to follow (the campaign is the build's), its nodes removed on unmount */
+const mounted = (target: Element) => ({
+  update() {},
+  unmount: () => target.replaceChildren(),
+})
 
 /** Renders the banner into `target`: the campaign's text in its colour, its version as a tag, a link to the catalog */
 export const renderPromo = (target: Element) => {
@@ -29,21 +61,18 @@ export const renderPromo = (target: Element) => {
   const inner = document.createElement('p')
   inner.className = 'harbor-promo-inner'
   inner.append(tag, text)
-  // The catalog's list by its route name, under the page's base (none while no table names it)
-  try {
+  const url = shopUrl()
+  if (url !== null) {
     const link = document.createElement('a')
     link.className = 'harbor-promo-link'
-    link.href = href('catalog:list')
+    link.href = url
     link.textContent = 'Shop now'
     inner.append(link)
-  } catch {
-    // No route table on the page: the banner without its link
   }
   banner.append(inner)
   target.replaceChildren(banner)
-
-  return {
-    update() {},
-    unmount: () => target.replaceChildren(),
-  }
+  return mounted(target)
 }
+
+/** The banner the server rendered into `target`, kept as it is: a static banner has nothing to wire up */
+export const hydratePromo = (target: Element) => mounted(target)

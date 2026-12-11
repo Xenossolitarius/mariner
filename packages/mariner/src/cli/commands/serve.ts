@@ -6,6 +6,7 @@ import {
   ENV,
   hostnameOption,
   portOption,
+  proxyCacheOption,
   proxyOptions,
   renderOptions,
   rootBaseDefaultOption,
@@ -32,12 +33,16 @@ export type ServeCommandOptions = {
   renderTimeout?: number
   /** `--render-cache <size|off>`: the render service's cache of islands' renders, in bytes, or none (default 64 MiB) */
   renderCache?: number | false
+  /** `--render-threads <n>`: the render service in n worker threads in each process */
+  renderThreads?: number
   /** `--proxy <origin>`: Mariner in front of the site (server rendering, experimental; off by default) */
   proxy?: string
   /** `--proxy-mode <mode>`: a page's mode when its `Mariner-Stream` header says nothing (default `buffered`) */
   proxyMode?: ProxyMode
   /** `--proxy-base <path>`: the pages' Helm base when their `Mariner-Base` header says nothing */
   proxyBase?: string
+  /** `--proxy-cache <size|off>`: the proxy's cache of whole pages in each process (default 64 MiB) */
+  proxyCache?: number | false
   /** `--workers <n|auto>`: processes serving the port (node:cluster); none or 1: this process alone */
   workers?: number | 'auto'
   /** `--warm <level>`: what the server imports before `/_mariner/ready` says ready (default `modules`) */
@@ -69,6 +74,7 @@ command.option(
 )
 renderOptions(command)
 proxyOptions(command)
+proxyCacheOption(command)
 workersOption(command)
 warmOption(command)
 yesOption(command)

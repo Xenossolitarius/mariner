@@ -44,14 +44,17 @@ export type NavigatorOutputOptions = {
   links?: LinkMode
   /**
    * Server rendering (experimental): each `ssr` app's server module, built before this build (`server-[hash].mjs`,
-   * relative to its dir), for the manifest's `ssr`
+   * relative to its dir, and the apps it imports and bundles), for the manifest's `ssr`
    */
-  serverModules?: Record<string, string>
+  serverModules?: Record<string, ServerModuleOutput>
   /** The `ssr` apps' cache policies (`ssr: { cache }`): the manifest's `ssr.cache` */
   ssrCache?: Record<string, SsrCachePolicy>
   /** The `ssr` apps' CSS files (`cssFiles`' api): the manifest's `ssr.css`; another app's is not in an app's `files` */
   cssFiles?: CssFileApi
 }
+
+/** An `ssr` app's server module as the manifest records it (`AppSsr`'s `server`, `imports`, `bundles`) */
+export type ServerModuleOutput = { file: string; imports?: string[]; bundles?: string[] }
 
 const HASH_LENGTH = 8
 const SOURCEMAP_COMMENT = /\n?\/\/# sourceMappingURL=[^\n]*\s*$/
@@ -273,7 +276,8 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
             (file) => file.type === 'asset' && !file.fileName.startsWith('.vite/') && !otherCss.has(file.fileName),
           )
           .map((file) => relative(file.fileName))
-        const server = options.serverModules?.[name]
+        const serverModule = options.serverModules?.[name]
+        const server = serverModule?.file
 
         const navigators = [...externals.map((id) => ownNavigator.exec(id)?.[1]), ...inBuild].filter(
           (other): other is string => !!other && other !== name,
@@ -318,6 +322,8 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
               server,
               css: ownCss.map(relative),
               ...(options.ssrCache?.[name] && { cache: options.ssrCache[name] }),
+              ...(serverModule?.imports?.length && { imports: serverModule.imports }),
+              ...(serverModule?.bundles?.length && { bundles: serverModule.bundles }),
             },
           }),
           links,

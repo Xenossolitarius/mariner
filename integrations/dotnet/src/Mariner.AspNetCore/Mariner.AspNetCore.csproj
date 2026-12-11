@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Mariner.AspNetCore</RootNamespace>
+    <PackageId>Mariner.AspNetCore</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Mariner islands in ASP.NET Core pages: a middleware rendering them through Mariner's page endpoint, a Tag Helper for Razor views and pages, a MarinerIsland component for Blazor's static server rendering (server rendering, experimental)</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="Mariner.AspNetCore.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -6,9 +6,11 @@ import { parseNames, yesOption } from './options'
 
 const command = program
   .command('create')
-  .description('Create an app from a template: Vue, React or plain JavaScript, in TypeScript or JavaScript')
+  .description(
+    'Create an app from a template: Vue, React, Preact, Svelte, Solid or plain JavaScript, in TypeScript or JavaScript',
+  )
   .argument('[name]', 'the app name: its folder, package name and URL (/{name}/navigator.js)')
-  .addOption(new Option('--framework <framework>', 'Vue, React, or none').choices(FRAMEWORKS))
+  .addOption(new Option('--framework <framework>', 'Vue, React, Preact, Svelte, Solid, or none').choices(FRAMEWORKS))
   .addOption(new Option('--language <language>', 'TypeScript or JavaScript (default: ts)').choices(LANGUAGES))
   .addOption(new Option('--ts', 'TypeScript (--language ts)').conflicts(['js', 'language']))
   .addOption(new Option('--js', 'JavaScript (--language js)').conflicts(['language']))

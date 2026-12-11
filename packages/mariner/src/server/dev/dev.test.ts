@@ -19,6 +19,7 @@ import type { MarinerProject } from '../../setup'
 import { Readable } from 'node:stream'
 import type { RenderIslandsInput, RenderIslandsResult } from '../render/call'
 import { createRenderEndpoint } from '../render/endpoint'
+import { createPageEndpoint } from '../proxy/page-endpoint'
 
 vi.mock('vite', async (importOriginal) => {
   const { EventEmitter } = await import('node:events')
@@ -501,6 +502,32 @@ describe('createHandler', () => {
       handler(mockReq('/cdn/_mariner/rendered', 'POST'), res)
       expect(res.writeHead).toHaveBeenCalledWith(404)
       expect(render).not.toHaveBeenCalled()
+    })
+
+    it('answers the page endpoint at its path as it answers the render endpoint: before CORS, any method', async () => {
+      const render = vi.fn(async (input: RenderIslandsInput) => ({
+        ...RESULT,
+        islands: input.islands.map(({ app }) => ({ app, html: '<b>rendered</b>', attributes: { ssr: '' }, ms: 1 })),
+        head: '<link data-head>',
+      }))
+      const handler = createHandler([mockRoute('/cdn/app1')], {
+        page: { path: '/cdn/_mariner/page', fetch: createPageEndpoint({ render }) },
+      })
+      const html = '<head></head><body><mariner-island ssr name="app1">fallback</mariner-island></body>'
+      const { res, mock, done, body } = nodeRes()
+      handler(nodeReq('/cdn/_mariner/page', 'POST', JSON.stringify({ html, request: {} })), res)
+      await done
+      expect(JSON.parse(body())).toMatchObject({
+        html: '<head><link data-head></head><body><mariner-island ssr name="app1"><b>rendered</b></mariner-island></body>',
+        headers: { 'cache-control': 'no-store' },
+        rendered: true,
+      })
+      expect(mock.setHeader).not.toHaveBeenCalled()
+      const other = nodeRes()
+      handler(nodeReq('/cdn/_mariner/page', 'OPTIONS'), other.res)
+      await other.done
+      expect(other.mock.writeHead).toHaveBeenCalledWith(405, ['Allow', 'POST'])
+      expect(other.mock.setHeader).not.toHaveBeenCalled()
     })
 
     it("with --proxy: every path outside the root is the site's (before CORS), the root's are Mariner's", async () => {

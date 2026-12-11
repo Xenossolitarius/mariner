@@ -124,6 +124,16 @@ export type AppSsr = {
    * inputs that gave it, and its renders see only the request parts `vary` names. Absent: never kept
    */
   cache?: SsrCachePolicy
+  /**
+   * The other apps its server module imports (`navigator:{app}`, outside its shared fleet): a renderer loads each one's
+   * server module of the release the page view runs for it, and runs its cargo. Absent: none
+   */
+  imports?: string[]
+  /**
+   * The apps of its shared fleet whose code its server module bundles (`navigator:{app}` in the fleet): a renderer runs
+   * their cargo for the page view. Absent: none
+   */
+  bundles?: string[]
 }
 
 /** What `sail build --types` records of an app's declarations (paths relative to its dir, as `files`) */

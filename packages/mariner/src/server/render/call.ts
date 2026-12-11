@@ -68,6 +68,14 @@ export type RenderIslandsInput = {
    * the apps' renders see the whole request. Default: the apps whose release keeps its renders (`ssr: { cache }`) use it
    */
   cache?: boolean
+  /**
+   * A streamed call (NDJSON, `renderIslandsStream`) for a page written in order: an island's HTML may come in parts. An
+   * app that streams its HTML (React: its shell first, each Suspense part as it resolves) gives the island its first
+   * part in its app part, marked `rest: true`, then a `rest` part per piece (`RenderStreamRest`), the last one `last:
+   * true`; write each piece right after the island, in order, before what follows it. Ignored by a call answered whole
+   * (JSON, `renderIslands`); never for an app whose release keeps its renders (`ssr: { cache }`)
+   */
+  inOrder?: boolean
 }
 
 export type RenderedIsland = {
@@ -92,7 +100,17 @@ export type RenderedIsland = {
   redirect?: string
   /** Its HTML is a render the service kept (its app's `ssr: { cache }`), replayed for the same inputs */
   cached?: true
+  /** A streamed call in order (`inOrder`): `html` is its first part, the rest follows in `rest` parts */
+  rest?: true
 }
+
+/**
+ * A piece of an island's HTML after its first part (a streamed call in order, `inOrder`): React's Suspense parts and
+ * the inline scripts putting them in place (with the call's nonce). Write it right after the island (after its marker),
+ * in order, before what follows the island on the page. The island's last piece is `last: true` (its `html` may be
+ * empty), with `error` when a part failed after the first (React hands that part to the browser)
+ */
+export type RenderedRest = { app: string; id: string; html: string; last?: true; error?: string }
 
 /**
  * One microfrontend's part of a page view (server rendering, experimental): its islands as rendered (a streamed island
@@ -238,7 +256,7 @@ const isStringMap = (value: unknown) => {
 export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   if (!isRecord(input))
     throw new TypeError(
-      'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base?, cache? }',
+      'the render input is an object: { islands, request?, context?, seed?, cargo?, embedded?, nonce?, base?, cache?, inOrder? }',
     )
   if (!Array.isArray(input.islands)) throw new TypeError('islands: an array of { app, props?, id? }')
   const given = input.islands as unknown[]
@@ -284,6 +302,7 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   }
   if (input.nonce !== undefined && typeof input.nonce !== 'string') throw new TypeError('nonce: a string')
   if (input.cache !== undefined && typeof input.cache !== 'boolean') throw new TypeError('cache: a boolean')
+  if (input.inOrder !== undefined && typeof input.inOrder !== 'boolean') throw new TypeError('inOrder: a boolean')
   const base = input.base
   if (base !== undefined && (typeof base !== 'string' || (base !== '' && !BASE_PATH.test(base)))) {
     throw new TypeError("base: a path starting with / (no query or hash), or ''")

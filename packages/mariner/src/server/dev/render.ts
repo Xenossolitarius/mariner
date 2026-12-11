@@ -13,6 +13,7 @@ import {
   narrowedRequest,
   type PageViewContext,
   type RenderedApp,
+  type RenderedRest,
   type RenderedIsland,
   type RenderIslandsInput,
   type RenderIslandsResult,
@@ -26,6 +27,7 @@ import {
   cssLink,
   describeError as describe,
   embeddedCargo,
+  IMPORT_FAILED,
   lighthouseParts,
   modulePreload,
   NO_RENDER,
@@ -47,8 +49,8 @@ import {
   renderRedirect,
   usesRoutes,
 } from '../render/runtimes'
-import { renderIsland, type RenderScope, runRender } from '../render/scope'
-import { checkStreamInput, type RenderStreamPart, streamParts } from '../render/stream'
+import { provideNavigator, renderIsland, type RenderScope, runRender } from '../render/scope'
+import { checkStreamInput, drainRest, type RenderStreamPart, streamParts } from '../render/stream'
 
 export { embeddedCargo, NO_RENDER, REDIRECTED, RENDER_TIMED_OUT } from '../render/page'
 
@@ -118,7 +120,47 @@ export type DevRendererOptions = {
    * show the earlier one). `sail dev` keeps no render
    */
   cachePolicy?: (app: string) => SsrCachePolicy | undefined
+  /**
+   * The other apps the app's code imports (`navigator:{app}`; `server-imports.ts` `importedApps`): a page view of it
+   * loads each one's navigator from that app's own Vite server (its `ssr: true` needed) and runs its cargo, which its
+   * code on the server reads; one in the app's shared fleet (the same Vite server) is in the app's own module graph,
+   * its cargo run. None given: the apps import none
+   */
+  needs?: (app: string) => Promise<string[]>
 }
+
+/**
+ * An app a page view's app needs: one it imports (its navigator module, from its own Vite server) or one of its shared
+ * fleet whose code its graph holds (`bundle`), with its cargo for the page view
+ */
+type DevNeeded = {
+  app: string
+  kind: 'import' | 'bundle'
+  target: DevRenderTarget
+  module?: Record<string, unknown>
+  cargo?: { data: unknown }
+}
+
+/**
+ * What a page view loads once for every app of it: each app's cargo (`carried`: the call's or the context's value,
+ * else a run) and navigator module (the modules it imports first), and the apps each app needs
+ */
+type PageNeeds = {
+  cargoOf: (app: string, target: DevRenderTarget) => Promise<{ data: unknown } | undefined>
+  moduleOf: (app: string, target: DevRenderTarget) => Promise<Record<string, unknown>>
+  neededOf: (app: string) => Promise<{ needed: DevNeeded[] } | { error: string }>
+  /**
+   * Which app of the page view gives each app the others need its head part (its CSS when imported, its cargo): the
+   * first in the page's order that needs it, unless it is an app of the page view itself (its own part gives them)
+   */
+  owners: (apps: string[]) => Promise<Map<string, NeedOwner>>
+}
+
+/** An app a page view's app needs, and through which app (the one importing it) */
+type Need = { app: string; kind: DevNeeded['kind']; via: string }
+
+/** The app of a page view giving a needed app's head part, and whether any app of it imports that app */
+type NeedOwner = { by: string; kind: DevNeeded['kind'] }
 
 type ServerNavigator = { render?: (props: AnyProps, context: RenderContext) => Promise<RenderResult> }
 
@@ -169,7 +211,15 @@ export const cssLinks = (app: string, vite: DevRenderVite, modules: DevRenderMod
 
 /** An app's part of a page view: its target, its cargo, its navigator that renders (or why there is none) */
 type Prepared =
-  | { app: string; ok: true; target: DevRenderTarget; navigator: ServerNavigator; cargo?: { data: unknown } }
+  | {
+      app: string
+      ok: true
+      target: DevRenderTarget
+      navigator: ServerNavigator
+      cargo?: { data: unknown }
+      /** The apps its code needs, loaded for the page view */
+      needed: DevNeeded[]
+    }
   | {
       app: string
       ok: false
@@ -188,7 +238,16 @@ type ViewIsland = { app: string; props: AnyProps; id?: string }
  * One island's render: its HTML (else why not, and where it navigated), what it gives the head, how long it took, and
  * for an app whose renders a build keeps, why a kept one would not stand for it (`varies`)
  */
-type ViewRender = { html?: string; head?: string; error?: string; redirect?: string; ms: number; varies?: string }
+type ViewRender = {
+  html?: string
+  head?: string
+  error?: string
+  redirect?: string
+  ms: number
+  varies?: string
+  /** A call in order: what follows its first part (React's Suspense parts) */
+  rest?: AsyncIterable<string>
+}
 
 /**
  * An island of an app whose renders a build keeps (`ssr: { cache }`) rendered other HTML or state than an earlier page
@@ -265,41 +324,175 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
   }
 
   /**
-   * The app's target, cargo and navigator for the page view. `carried`: the page view's cargo value from an earlier
-   * call (no run; null: the call's context lists the app without one), else its cargo runs now
+   * A page view's loads, each once: every app's cargo (`carried(app)`: the call's or the context's value, `null` for
+   * none; undefined: it runs), every navigator module (after the modules it imports, unless they import it back: its
+   * code at module scope may read them), and the apps each app needs (`options.needs`, followed through the apps it
+   * imports and its shared fleet's apps it holds)
+   */
+  const pageNeeds = (carried: (app: string) => { data: unknown } | null | undefined = () => undefined) => {
+    const cargos = new Map<string, Promise<{ data: unknown } | undefined>>()
+    const modules = new Map<string, Promise<Record<string, unknown>>>()
+    const neededs = new Map<string, Promise<{ needed: DevNeeded[] } | { error: string }>>()
+    const importsOf = (app: string) => options.needs?.(app).catch(() => []) ?? Promise.resolve([])
+    const reaches = async (from: string, to: string, seen = new Set<string>()): Promise<boolean> => {
+      if (from === to) return true
+      if (seen.has(from)) return false
+      seen.add(from)
+      for (const other of await importsOf(from)) if (await reaches(other, to, seen)) return true
+      return false
+    }
+    const closures = new Map<string, Promise<{ needs: Need[] } | { error: string }>>()
+    /**
+     * The apps an app's code needs, followed through the apps it imports and its shared fleet's apps its graph holds:
+     * `import` (another Vite server: its navigator from there, its `ssr: true` needed) once any of them imports it,
+     * else `bundle`; or why one cannot be (not running, no `ssr: true`)
+     */
+    const needsFor = (app: string) => {
+      let found = closures.get(app)
+      if (!found) {
+        found = (async () => {
+          const kinds = new Map<string, { kind: DevNeeded['kind']; via: string }>()
+          const queue = [app]
+          for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+            const from = options.target(at)
+            for (const other of await importsOf(at)) {
+              if (other === app) continue
+              const target = options.target(other)
+              if (!target) return { error: IMPORT_FAILED(at, other, NOT_RUNNING(other)) }
+              // In the importer's shared fleet (its Vite server): in its module graph, as a fleet's build bundles it
+              const kind = from && target.vite === from.vite ? 'bundle' : 'import'
+              if (kind === 'import' && !options.renders(other))
+                return { error: IMPORT_FAILED(at, other, NOT_SSR(other)) }
+              const before = kinds.get(other)
+              if (before && (before.kind === 'import' || kind === 'bundle')) continue
+              kinds.set(other, { kind, via: at })
+              queue.push(other)
+            }
+          }
+          return { needs: [...kinds].map(([other, { kind, via }]) => ({ app: other, kind, via })) }
+        })()
+        closures.set(app, found)
+      }
+      return found
+    }
+    const needs: PageNeeds = {
+      cargoOf: (app, target) => {
+        let found = cargos.get(app)
+        if (!found) {
+          const value = carried(app)
+          found =
+            value !== undefined
+              ? Promise.resolve(value ?? undefined)
+              : target.cargo?.hasCargo(app)
+                ? target.cargo.run(app).then((run) => run && { data: run.data })
+                : Promise.resolve(undefined)
+          cargos.set(app, found)
+        }
+        return found
+      },
+      moduleOf: (app, target) => {
+        let found = modules.get(app)
+        if (!found) {
+          found = (async () => {
+            const runner = target.vite.environments.ssr.runner
+            if (!runner) throw new Error(`${app}'s Vite server has no module runner for its SSR environment`)
+            const first = await importsOf(app)
+            await Promise.allSettled(
+              first.map(async (other) => {
+                const at = options.target(other)
+                if (!at || at.vite === target.vite || (await reaches(other, app))) return
+                await needs.moduleOf(other, at)
+              }),
+            )
+            const module = await runner.import(target.navigator)
+            provideNavigator(app, module)
+            return module
+          })()
+          modules.set(app, found)
+        }
+        return found
+      },
+      neededOf: (app) => {
+        let found = neededs.get(app)
+        if (!found) {
+          found = (async () => {
+            const closure = await needsFor(app)
+            if ('error' in closure) return closure
+            const loaded = await Promise.all(
+              closure.needs.map(async ({ app: other, kind, via }): Promise<DevNeeded | { error: string }> => {
+                const target = options.target(other)!
+                try {
+                  const [module, cargo] = await Promise.all([
+                    kind === 'import' ? needs.moduleOf(other, target) : undefined,
+                    needs.cargoOf(other, target),
+                  ])
+                  return { app: other, kind, target, ...(module && { module }), ...(cargo && { cargo }) }
+                } catch (error) {
+                  return { error: IMPORT_FAILED(via, other, describe(error)) }
+                }
+              }),
+            )
+            const failed = loaded.find((one): one is { error: string } => 'error' in one)
+            return failed ?? { needed: loaded as DevNeeded[] }
+          })()
+          neededs.set(app, found)
+        }
+        return found
+      },
+      owners: async (apps) => {
+        const own = new Set(apps)
+        const owner = new Map<string, NeedOwner>()
+        for (const [app, closure] of await Promise.all(apps.map(async (app) => [app, await needsFor(app)] as const))) {
+          if ('error' in closure) continue
+          for (const need of closure.needs) {
+            if (own.has(need.app)) continue
+            const before = owner.get(need.app)
+            if (!before) owner.set(need.app, { by: app, kind: need.kind })
+            // Its CSS once an app imports it (a bundled app's CSS modules are in the graph of the app bundling it)
+            else if (need.kind === 'import') before.kind = 'import'
+          }
+        }
+        return owner
+      },
+    }
+    return needs
+  }
+
+  /**
+   * The app's target, cargo, navigator and the apps it needs for the page view (`needs`: the page view's loads; its
+   * cargo the context's or the call's value when it gives one, else a run)
    */
   const prepare = async (
     app: string,
     signal: AbortSignal,
-    carried?: { data: unknown } | null,
-    imported?: (ok: boolean) => void,
+    needs: PageNeeds,
+    imported?: (ok: boolean, needed?: DevNeeded[]) => void,
   ): Promise<Prepared> => {
     const started = performance.now()
     const target = options.target(app)
     if (!target) return { app, ok: false, error: NOT_RUNNING(app), ms: 0 }
     // Its cargo once for the page view, while the navigator loads
-    const cargo =
-      carried !== undefined
-        ? carried && Promise.resolve(carried)
-        : target.cargo?.hasCargo(app)
-          ? target.cargo.run(app)
-          : undefined
+    const cargo = needs.cargoOf(app, target)
+    const needing = needs.neededOf(app)
     try {
-      const runner = target.vite.environments.ssr.runner
-      if (!runner) throw new Error(`${app}'s Vite server has no module runner for its SSR environment`)
-      const importing = runner.import(target.navigator)
+      const importing = needs.moduleOf(app, target)
       // A streamed call's start part waits for the navigators, not the cargo
-      void importing.then(
-        (module) => imported?.(typeof (module.navigator as ServerNavigator | undefined)?.render === 'function'),
+      void Promise.all([importing, needing]).then(
+        ([module, found]) =>
+          imported?.(
+            typeof (module.navigator as ServerNavigator | undefined)?.render === 'function' && 'needed' in found,
+            'needed' in found ? found.needed : undefined,
+          ),
         () => imported?.(false),
       )
-      const [module, run] = await within(signal, Promise.all([importing, cargo]))
+      const [module, run, found] = await within(signal, Promise.all([importing, cargo, needing]))
       const navigator = module.navigator as ServerNavigator | undefined
       if (typeof navigator?.render !== 'function') throw new Error(NO_RENDER(app))
-      return { app, ok: true, target, navigator, ...(run && { cargo: { data: run.data } }) }
+      if ('error' in found) throw new Error(found.error)
+      return { app, ok: true, target, navigator, ...(run && { cargo: { data: run.data } }), needed: found.needed }
     } catch (error) {
       imported?.(false)
-      const run = cargo && (await within(signal, cargo).catch(() => undefined))
+      const run = await within(signal, cargo).catch(() => undefined)
       return {
         app,
         ok: false,
@@ -307,7 +500,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         error: describe(error),
         ms: Math.round(performance.now() - started),
         ...(run && { cargo: { data: run.data } }),
-        ...(cargo && !run && { cargoMissing: true as const }),
+        ...(!run && target.cargo?.hasCargo(app) && signal.aborted && { cargoMissing: true as const }),
       }
     }
   }
@@ -329,14 +522,17 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       timeout?: number
       /** `false`: the call says `cache: false` (its renders see the whole request) */
       cache?: boolean
+      /** A streamed call in order: the renders may give their HTML in parts (not an app keeping its renders) */
+      parts?: { nonce?: string }
     } = {},
-    done?: (part: AppDone) => void,
+    done?: (part: AppDone) => void | Promise<void>,
   ): Promise<{ renders: ViewRender[]; state: PageState; prepared: Map<string, Prepared> }> => {
     const { request, url, base, state } = page
     const timedOut = () => (signal.aborted ? RENDER_TIMED_OUT(page.timeout ?? timeout) : undefined)
     // Each app's cargo as its preparation gives it (the object made up front: the scoped runtimes hold it)
     const scope: RenderScope = {
       cargo: {},
+      navigators: {},
       ...(state && { state }),
       ...(url && { url }),
       ...(base !== undefined && { base }),
@@ -410,6 +606,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           signal,
           ...(island.id !== undefined && { id: island.id }),
           ...(seen && { request: seen }),
+          ...(page.parts && !policy && { stream: true, ...(page.parts.nonce && { nonce: page.parts.nonce }) }),
         }
         const info = { index, app: island.app, ...(island.id !== undefined && { id: island.id }) }
         // A redirect (a navigation while it rendered) leaves the island to the browser
@@ -435,9 +632,20 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           }),
         )
         const ms = Math.round(performance.now() - started)
+        const rest = result?.rest
+        if (rest && (redirect || !context.stream)) {
+          // Not asked for (or no use): stopped
+          void Promise.resolve(rest[Symbol.asyncIterator]().return?.()).catch(() => {})
+        }
         if (redirect) return { error: REDIRECTED(redirect), redirect, ms }
         const varies = made && checked(one, island, made)
-        return { html: result!.html, head: result!.head, ms, ...(varies && { varies }) }
+        return {
+          html: result!.html,
+          head: result!.head,
+          ms,
+          ...(varies && { varies }),
+          ...(rest && context.stream && { rest }),
+        }
       } catch (error) {
         return { ms: Math.round(performance.now() - started), error: timedOut() ?? describe(error) }
       }
@@ -452,6 +660,11 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         [...positions].map(async ([app, indexes]) => {
           const one = await preparing.get(app)!
           if (one.cargo) scope.cargo![app] = one.cargo.data
+          // The apps its code needs: their cargo and modules, which its code reads while it renders
+          for (const need of one.ok ? one.needed : []) {
+            if (need.cargo) scope.cargo![need.app] = need.cargo.data
+            if (need.module) scope.navigators![need.app] = need.module
+          }
           // Its routes: its loaders for the URL
           if (one.ok) {
             await within(signal, prepareRoutes({ apps: [app], signal, ...(request && { request }) })).catch(() => {})
@@ -459,7 +672,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           await Promise.all(
             indexes.map(async (index) => (renders[index] = await renderOne(one, islands[index]!, index))),
           )
-          done?.({
+          await done?.({
             app,
             one,
             indexes,
@@ -488,11 +701,25 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     }
   }
 
+  /** The apps an app of the page view needs whose head part it gives (`owner`), and whether one imports each */
+  const ownedNeeds = (one: Prepared, owner: Map<string, NeedOwner>) =>
+    one.ok ? one.needed.flatMap((need) => (owner.get(need.app)?.by === one.app ? [need] : [])) : []
+  /**
+   * An app's CSS modules on its Vite server when an app of the page view imports it (a bundled app's are in the graph
+   * of the app bundling it), linked under the name of the app giving them: the dev client removes them once that app
+   * mounts (the imported app's styles are then its Vite's own, which the importer's code loaded)
+   */
+  const neededCss = (app: string, need: DevNeeded, owner: Map<string, NeedOwner>, nonce: string | undefined) =>
+    owner.get(need.app)?.kind === 'import'
+      ? cssLinks(app, need.target.vite, reachedModules(need.target.vite, need.target.navigator), options.origin, nonce)
+      : []
+
   const render: PreviewRenderer['render'] = async (islands, { nonce, request, base }) => {
     const signal = AbortSignal.timeout(timeout)
     const apps = [...new Set(islands.map((island) => island.name))]
     // Each app's cargo and navigator, started at once outside the page view's scope
-    const preparing = new Map(apps.map((app) => [app, prepare(app, signal)]))
+    const needs = pageNeeds()
+    const preparing = new Map(apps.map((app) => [app, prepare(app, signal, needs)]))
     await note()
     // The preview page's URL under its base (`/_preview/app1/shop/42`) is the route its islands render
     const {
@@ -512,12 +739,18 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
 
     const rendered = new Set(islands.filter((_, i) => results[i].html !== undefined).map((island) => island.name))
     const head: string[] = []
+    const owner = await needs.owners(apps)
     for (const one of prepared.values()) {
       const modules = one.target ? reachedModules(one.target.vite, one.target.navigator) : []
       // Styled before any JS runs: the CSS the server render's modules import
       if (rendered.has(one.app)) head.push(...cssLinks(one.app, one.target!.vite, modules, options.origin, nonce))
       // The page view's cargo, once per app: the browser reads it instead of running the cargo again
       if (one.cargo) head.push(embeddedCargo(one.app, one.cargo.data))
+      // The apps its code needs: the CSS of those it imports (its HTML holds theirs), their cargo
+      for (const need of ownedNeeds(one, owner)) {
+        if (rendered.has(one.app)) head.push(...neededCss(one.app, need, owner, nonce))
+        if (need.cargo) head.push(embeddedCargo(need.app, need.cargo.data))
+      }
     }
     // Each app's Lighthouse state: the page's Lighthouse starts from what they wrote
     head.push(...lighthouseParts(state, apps, nonce).head)
@@ -538,9 +771,14 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     {
       onStart,
       onApp,
+      onRest,
       signal: outer,
       timeout: ms = timeout,
-    }: DevCallOptions & { onStart?: (head: string) => void; onApp?: (part: RenderedApp) => void } = {},
+    }: DevCallOptions & {
+      onStart?: (head: string) => void
+      onApp?: (part: RenderedApp) => void
+      onRest?: (part: RenderedRest) => void
+    } = {},
   ): Promise<RenderIslandsResult> => {
     const input = checkRenderInput(call)
     const previous = decodeContexts(input.context)
@@ -549,8 +787,24 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     const apps = [...new Set(input.islands.map((island) => island.app))]
     const nonce = input.nonce ?? ''
     const base = `${options.origin}${options.root ?? ''}`
-    /** Each app's navigator imported (with a render), for a streamed call's start part; false past the timeout */
-    const imports = new Map<string, Promise<boolean>>()
+    /**
+     * Each app's cargo for the page view: the call's, for an app whose code reads the page view's (an app the call
+     * renders that cannot take it is refused below; one only needed runs its own); else, for an app the context lists,
+     * its value as the page embedded it (`null`: none), no run; undefined: it runs
+     */
+    const carriedOf = (app: string) => {
+      const sent = sentCargo(input, app)
+      if (sent && (!options.cargoMode || takesCallCargo(options.cargoMode(app)))) return { data: sent.value }
+      if (!listed.has(app)) return undefined
+      return previous && Object.hasOwn(previous.cargo, app) ? { data: previous.cargo[app] } : null
+    }
+    const needs = pageNeeds(carriedOf)
+    const owners = needs.owners(apps)
+    /**
+     * Each app's navigator imported (with a render) and the apps it needs, for a streamed call's start part; false
+     * past the timeout or when it cannot render
+     */
+    const imports = new Map<string, Promise<DevNeeded[] | false>>()
     // Each app's cargo and navigator, started at once outside the page view's scope
     const preparing = new Map(
       apps.map((app): [string, Promise<Prepared>] => {
@@ -563,43 +817,41 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           const target = options.target(app)!
           return [app, Promise.resolve({ app, ok: false, target, error: CARGO_NOT_TAKEN(app, mode), ms: 0 })]
         }
-        // The call's cargo, else (an app the context lists) its value as the page embedded it: no run
-        const carried = sent
-          ? { data: sent.value }
-          : !listed.has(app)
-            ? undefined
-            : previous && Object.hasOwn(previous.cargo, app)
-              ? { data: previous.cargo[app] }
-              : null
-        let imported: ((ok: boolean) => void) | undefined
+        let imported: ((ok: boolean, needed?: DevNeeded[]) => void) | undefined
         if (onStart && !listed.has(app)) {
           imports.set(
             app,
-            new Promise<boolean>((resolve) => {
-              imported = resolve
+            new Promise<DevNeeded[] | false>((resolve) => {
+              imported = (ok, needed) => resolve(ok ? (needed ?? []) : false)
               signal.addEventListener('abort', () => resolve(false), { once: true })
             }),
           )
         }
-        return [app, prepare(app, signal, carried, imported)]
+        return [app, prepare(app, signal, needs, imported)]
       }),
     )
     // Streamed: the start part once the navigators are imported (no cargo, no render): each app's CSS modules and its
-    // navigator.js, in first-island order, for the running ssr apps the context does not list
+    // navigator.js, in first-island order, for the running ssr apps the context does not list, and the CSS modules of
+    // the apps it imports whose head part it gives
     if (onStart) {
-      void Promise.all(apps.map(async (app) => ((await imports.get(app)) ? app : null))).then((ready) =>
-        onStart(
-          ready
-            .flatMap((app) => {
-              const target = app === null ? undefined : options.target(app)
-              if (!app || !target) return []
-              return [
-                ...cssLinks(app, target.vite, reachedModules(target.vite, target.navigator), options.origin, nonce),
-                modulePreload(`${base}/${app}/${FILES.navigator}.js`, nonce),
-              ]
-            })
-            .join('\n'),
-        ),
+      void Promise.all([Promise.all(apps.map(async (app) => [app, await imports.get(app)] as const)), owners]).then(
+        ([ready, owner]) => {
+          const early: string[] = []
+          for (const [app, needed] of ready) {
+            const target = options.target(app)
+            if (!needed || !target) continue
+            early.push(
+              ...cssLinks(app, target.vite, reachedModules(target.vite, target.navigator), options.origin, nonce),
+              modulePreload(`${base}/${app}/${FILES.navigator}.js`, nonce),
+            )
+            for (const need of needed) {
+              if (owner.get(need.app)?.by === app && !listed.has(need.app))
+                early.push(...neededCss(app, need, owner, nonce))
+            }
+          }
+          onStart(early.join('\n'))
+        },
+        () => {},
       )
     }
     await note()
@@ -618,8 +870,13 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
      * An app's part: new to the page view (its cargo came in time), the CSS its server modules import, on its Vite
      * server, and its cargo; its Lighthouse state; then what its renders gave. Its islands with their attributes
      */
-    const parts = new Map<string, RenderedApp & { given: boolean; head: string; cargo?: { data: unknown } }>()
-    const partOf = ({ app, one, indexes, renders, state }: AppDone) => {
+    /** In order: the islands' rests being given; the call ends once they did */
+    const rests: Promise<void>[] = []
+    const parts = new Map<
+      string,
+      RenderedApp & { given: boolean; head: string; cargo?: { data: unknown }; gave: DevNeeded[] }
+    >()
+    const partOf = async ({ app, one, indexes, renders, state }: AppDone) => {
       const head: string[] = []
       const given = !!one.target && !listed.has(app) && (one.ok || !one.cargoMissing)
       if (given) {
@@ -636,6 +893,19 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           )
         // The page's own cargo script (`embedded`): not a second one
         if (one.cargo && !input.embedded?.includes(app)) head.push(embeddedCargo(app, one.cargo.data, nonce))
+      }
+      // The apps its code needs whose head part no other app of the call gives: the CSS of those it imports (its HTML
+      // holds theirs; streamed, the start part's) and their cargo, which their code in the browser reads
+      const gave: DevNeeded[] = []
+      if (one.ok && one.needed.length > 0) {
+        const owner = await owners
+        for (const need of ownedNeeds(one, owner)) {
+          gave.push(need)
+          if (listed.has(need.app)) continue
+          if (!onStart) head.push(...neededCss(app, need, owner, nonce))
+          if (need.cargo && !input.embedded?.includes(need.app))
+            head.push(embeddedCargo(need.app, need.cargo.data, nonce))
+        }
       }
       head.push(...lighthouseParts(Object.hasOwn(state, app) ? { [app]: state[app]! } : {}, [app], nonce).head)
       for (const render of renders) if (render.head) head.push(render.head)
@@ -654,11 +924,30 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           ms: result.ms,
           ...(result.error !== undefined && { error: note ? `${result.error}; ${note}` : result.error }),
           ...(result.redirect !== undefined && { redirect: result.redirect }),
+          ...(result.rest && island.id !== undefined && { rest: true as const }),
         }
       })
-      const part = { app, islands, head: head.join('\n'), given, ...(given && one.cargo && { cargo: one.cargo }) }
+      const part = {
+        app,
+        islands,
+        head: head.join('\n'),
+        given,
+        gave,
+        ...(given && one.cargo && { cargo: one.cargo }),
+      }
       parts.set(app, part)
       onApp?.({ app, islands, head: part.head })
+      // In order: each island's rest after it, piece by piece (the call ends once every rest did)
+      indexes.forEach((index, i) => {
+        const { rest } = renders[i]!
+        const id = input.islands[index]!.id
+        if (!rest || id === undefined) return
+        rests.push(
+          drainRest(rest, signal, (html) => onRest?.({ app, id, html })).then((error) =>
+            onRest?.({ app, id, html: '', last: true, ...(error !== undefined && { error }) }),
+          ),
+        )
+      })
     }
 
     const { state } = await renderView(
@@ -672,9 +961,12 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         ...(previous?.state && { state: previous.state }),
         timeout: ms,
         ...(input.cache === false && { cache: false }),
+        ...(onApp && input.inOrder === true && { parts: { nonce } }),
       },
       partOf,
     )
+    // In order: the islands' rests, within the call's timeout
+    if (rests.length > 0) await Promise.all(rests)
 
     // In the page's app order: one call per app, joined in that order, gives the same head
     const ordered = apps.map((app) => parts.get(app)!)
@@ -686,11 +978,22 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     const context: PageViewContext = {
       v: 1,
       releases: {},
+      // The apps the call's apps needed too: the next call gives their head part no more, and takes their cargo
       cargo: {
         ...previous?.cargo,
-        ...Object.fromEntries(ordered.flatMap((part) => (part.cargo ? [[part.app, part.cargo.data]] : []))),
+        ...Object.fromEntries(
+          ordered.flatMap((part) => [
+            ...(part.cargo ? [[part.app, part.cargo.data] as const] : []),
+            ...part.gave.flatMap((need) => (need.cargo ? [[need.app, need.cargo.data] as const] : [])),
+          ]),
+        ),
       },
-      apps: [...new Set([...listed, ...ordered.filter((part) => part.given).map((part) => part.app)])],
+      apps: [
+        ...new Set([
+          ...listed,
+          ...ordered.flatMap((part) => [...(part.given ? [part.app] : []), ...part.gave.map((need) => need.app)]),
+        ]),
+      ],
       ...(Object.keys(lighthouse.state).length > 0 && { state: lighthouse.state }),
     }
     return {

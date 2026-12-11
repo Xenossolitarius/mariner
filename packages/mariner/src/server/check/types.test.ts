@@ -114,12 +114,14 @@ describe('synthesizeTypeCheck', () => {
       "import type * as A0 from 'mariner-check:0-shared/against-0'",
     ])
     expect(check).toContain('export const c0_0: (typeof A0)["greet"] = v0_0')
+    // Its methods compared strictly too
+    expect(check).toContain('export const t0_0: __MarinerStrict<(typeof A0)["greet"]> = s0_0')
     expect(check).toContain('export const c1_1: (typeof A0)["greet"] = v1_1')
     // Every statement is where its line says
     for (const [where, statement] of project.statements) {
       const line = check[Number(where.split(':')[1]) - 1]
       expect(line, where).toContain(
-        `${statement.kind === 'against' ? 'type a' : statement.kind === 'now' ? 'type n' : statement.kind === 'value' ? 'export const c' : 'export const q'}${statement.pair}_`,
+        `${{ against: 'type a', now: 'type n', value: 'export const c', props: 'export const q', methods: 'export const t' }[statement.kind]}${statement.pair}_`,
       )
       expect(line).toContain(JSON.stringify(statement.name))
     }
@@ -269,6 +271,43 @@ describe('checkTypes, with the TypeScript of the workspace', () => {
     expect(report.skipped).toEqual([
       { app: 'app1', version: 'live', origin: 'dist', reason: 'not-declared', provider: 'shared', name: 'extra' },
     ])
+  })
+
+  it("compares methods' parameters strictly: a narrower one is a problem, a wider one is not, a type both keep passes", async () => {
+    const item = '{ id: string }'
+    const declarations = [
+      "import type { Ref } from 'vue'",
+      `export declare const cart: { add(item: ${item} & { size: number }): void; remove(item: ${item} | string): void; total(): number; nested: { clear(reason: 'user'): void } };`,
+      `export declare const helpers: { format(value: number): string; parse<T>(text: string): T };`,
+      'export declare const count: Ref<number>;',
+      'export declare class Store { put(key: string): void }',
+    ].join('\n')
+    const against = block(
+      'shared',
+      [
+        "import type { Ref } from 'vue'",
+        `  export const cart: { add(item: ${item}): void; remove(item: ${item}): void; total(): number; nested: { clear(reason: 'user' | 'timeout'): void } };`,
+        '  export const helpers: { format(value: number): string; parse<T>(text: string): T };',
+        '  export const count: Ref<number>;',
+        '  export class Store { put(key: string | number): void }',
+      ].join('\n'),
+    )
+    const names = ['cart', 'helpers', 'count', 'Store']
+    const report = await checkTypes(
+      [
+        version('shared', names, {}, { declarations, against: {} }),
+        version('app1', [], { shared: names }, { declarations: '', against: { shared: against } }),
+      ],
+      { typescript, appRoot },
+    )
+    // cart's add and nested.clear, and Store's put (its prototype's), take less than app1 was built to pass (the
+    // plain assignment lets a method's parameters through both ways); remove takes more: fine. The same generic method
+    // and Vue's Ref on both sides pass
+    expect(report.problems.map((problem) => [problem.name, problem.methods])).toEqual([
+      ['Store', true],
+      ['cart', true],
+    ])
+    expect(report.problems[1]!.message).toContain('add')
   })
 
   it('nothing to compare: no TypeScript run', async () => {

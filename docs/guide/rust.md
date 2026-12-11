@@ -1,0 +1,256 @@
+# Axum
+
+::: warning Experimental
+The Rust crate is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Rust 1.100, Axum 0.8, minijinja 3.1 and askama 0.16, and declares Rust 1.88 and later.
+:::
+
+`mariner-fe` puts server-rendered Mariner islands in Axum pages, and in any tower service's. Helpers write the islands (in minijinja and askama templates too), and a tower layer sends each finished page to Mariner's page endpoint in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When Mariner is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+
+```jinja
+<head>
+  <script type="module" src="https://cdn.example.com/cdn/mariner-island.js"></script>
+</head>
+<body>
+  {{ mariner_island("catalog", {"category": category}, id="catalog-1", fallback="Loading…") }}
+</body>
+```
+
+```html
+<head>
+  <script type="module" src="https://cdn.example.com/cdn/mariner-island.js"></script>
+  <link rel="stylesheet" href="https://cdn.example.com/cdn/catalog/style-Vb2kq0sT.css" data-mariner-css="catalog" />
+</head>
+<body>
+  <mariner-island ssr name="catalog" props='{"category":"boots"}' id="catalog-1" src="…/catalog/navigator-Hk3xQ9aB.js">
+    <ul class="products">
+      …
+    </ul>
+  </mariner-island>
+</body>
+```
+
+## What you need
+
+- Rust 1.88 or later and Tokio. The layer is tower's (`tower::Layer` over `http` types), so it fits Axum 0.8 and any tower-based server. The call goes through hyper's client over HTTP/1.1.
+- Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), served by `sail serve --render` (or `createMarinerHandler({ render })`, the Nitro module with `render`), with `SAIL_RENDER_SECRET` set, on an `http://` address: the crate calls over plain HTTP, so the render service sits on an internal address (or TLS ends in front of it). `--render-origin` is the origin the browser loads the build from.
+- The island runtime on the page (`mariner-island.js` from the build, [Islands](./islands)).
+
+## Install
+
+The crate lives in the Mariner repository, in `integrations/rust/`, and is not on crates.io yet. Until it is, take it from the repository (or a checkout with `path`):
+
+```toml
+# Cargo.toml
+[dependencies]
+mariner-fe = { git = "https://github.com/Xenossolitarius/mariner", features = ["minijinja"] }
+```
+
+The library is `mariner`. The features: `minijinja` (its functions) and `askama` (its helpers); the layer and the plain helpers need none.
+
+## Configuration
+
+`Config::from_env()` reads the environment's variables; change its fields after it:
+
+```rust
+let mut config = mariner::Config::from_env();
+config.base = "/shop".into();
+config.forward_cookies = Some(vec!["mariner_seed".into(), "mariner_release".into()]);
+```
+
+| Environment              | `mariner::Config` | Default                                                            |
+| ------------------------ | ----------------- | ------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`     | `url`             | none: nothing rendered, the islands mount in the browser           |
+| `MARINER_RENDER_SECRET`  | `secret`          | none (`Authorization: Bearer …` when set)                          |
+| `MARINER_RENDER_TIMEOUT` | `timeout`         | `1.5` seconds                                                      |
+| `MARINER_BASE`           | `base`            | none: the page base of the apps' routes                            |
+| `MARINER_PROXY`          | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request |
+|                          | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
+|                          | `forward_cookies` | `None`: every cookie of the `Cookie` header                        |
+
+`MARINER_RENDER_URL` is the render endpoint, `http://mariner.internal:3000/cdn/_mariner/render`; the crate calls its sibling, the page endpoint `…/_mariner/page`.
+
+## The helpers
+
+```rust
+use mariner::{IslandOptions, cargo, island};
+
+let options = IslandOptions {
+    id: Some("cart".into()),
+    loading: Some("visible".into()),
+    fallback: "<p>Loading your cart…</p>".into(),
+    attributes: vec![("class".into(), "wide".into())],
+    ..Default::default()
+};
+let cart_island = island("cart", &cart, &options)?;
+let cart_cargo = cargo("cart", &cart_data, Some(&nonce))?;
+```
+
+`island(name, props, options)` writes the island's tag with `ssr` first, then `name`, `props`, `id`, `src`, `loading`, `timeout` and `attributes` in order (`true` or `""` writes the name alone, `false` nothing). The props are anything `Serialize` that serializes to a JSON object (`&()` or `None` for none), HTML-escaped in the attribute with U+2028 and U+2029 as JSON escapes ([From a Server Template](./islands#from-a-server-template)). `fallback` is HTML written as it is. `client_only: true` writes a client-only island. `island_start` writes the start tag only: the template writes the fallback and `</mariner-island>`.
+
+`cargo(app, data, nonce)` writes an app's [cargo from the backend](./server-rendering#cargo-from-the-backend) for this page view, `<script type="application/json" data-mariner="cargo" data-app="cart">`, its JSON not HTML-escaped and `<` written as a JSON escape. Mariner sends it to the app's render, and the browser's code reads the same script.
+
+### minijinja
+
+```rust
+let mut env = minijinja::Environment::new();
+mariner::minijinja::add_to_environment(&mut env);
+```
+
+```jinja
+{{ mariner_cargo("cart", cart_cargo, nonce) }}
+
+{{ mariner_island("cart", cart, id="cart", loading="visible", class="wide", fallback="Loading your cart…") }}
+{{ mariner_island_start("cart", cart, attributes={"data-track": "cart"}) }}<p>Loading your cart…</p></mariner-island>
+{{ mariner_island("reviews", none, ssr=false) }}
+```
+
+The keyword arguments are the options; `fallback` is escaped unless it is safe (`|safe`, markup), `ssr=false` writes a client-only island, `attributes` takes a map (for names like `data-track`), and any other keyword is an extra attribute. The functions return safe strings, written as they are.
+
+### askama
+
+```rust
+#[derive(askama::Template)]
+#[template(path = "cart.html")]
+struct CartPage {
+    cart: Cart,
+    cart_options: mariner::IslandOptions,
+    cart_cargo: CartCargo,
+    nonce: String,
+}
+```
+
+```jinja
+{{ mariner::askama::cargo("cart", cart_cargo, Some(nonce.as_str()))? }}
+
+{{ mariner::askama::island_with("cart", cart, cart_options)? }}
+{{ mariner::askama::island_start("cart", cart)? }}<p>Loading your cart…</p></mariner-island>
+```
+
+`island`, `island_with`, `island_start`, `island_start_with` and `cargo` return `askama::filters::Safe`, so askama writes them as they are; `?` turns a helper's error (props that are not a JSON object) into the template's.
+
+## The layer
+
+```rust
+use axum::{Router, routing::get};
+
+let app = Router::new()
+    .route("/product/{id}", get(product))
+    .layer(mariner::MarinerLayer::from_env());
+```
+
+Add it inside any compression layer (tower-http's `CompressionLayer` goes after it in `.layer()` calls, so it wraps Mariner's). The layer looks at each response. A `200` HTML response (`text/html`, or no type) to a request that is not `HEAD`, not compressed, not an attachment and not a file, whose body is whole (its size known: `Html<String>`, a template rendered to a `String`), up to 8 MiB, is the page. When it holds `<mariner-island`, the layer posts it to the page endpoint in one call, within the timeout, and sends what the endpoint answers:
+
+- the page with its islands rendered and the head part (the apps' CSS, cargo, state) before `</head>`, its `Content-Length` set;
+- `Cache-Control`: the answer's, in place of the page's (the strictest of the two; see [Caching](#caching));
+- `Vary`: the answer's names added to the page's;
+- `Set-Cookie`: the answer's cookies (a drawn canary seed) after the page's own.
+
+What is not a page goes out as the handler made it: another status or type, tower-http's `ServeDir` and `ServeFile` (they send `Accept-Ranges`), a streamed body (`Body::from_stream`, `Sse`), and a page past 8 MiB (the endpoint's own limit).
+
+The page's URL is `http://`, the `Host` header and the path and query. Behind a load balancer that terminates TLS, give the URL the visitor asked for:
+
+```rust
+let layer = mariner::MarinerLayer::from_env().request_url(|parts| format!("https://shop.example{}", parts.uri));
+```
+
+`MarinerLayer::with_pages(mariner::Pages::new(config).with_warn(|line| …))` takes a core of your own: its config, and where its warnings go.
+
+## Apps with routes
+
+An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Helm on the server](./server-rendering#helm-on-the-server)) renders the route of the page's URL. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls: `MARINER_BASE` (`Config::base`). A base that is not a path starting with `/` fails the call: the page's islands mount in the browser, with one warning.
+
+## What is forwarded
+
+Each call sends the page's full URL and the request headers in `forward_headers`:
+
+| Header            | Why                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `cookie`          | The canary seed (`mariner_seed`) and the override cookie (`mariner_release`) choose each app's release |
+| `mariner-release` | An override by header (`sail serve --overrides`)                                                       |
+| `accept-language` | What the apps' `render()` may render by (its `request` has these headers)                              |
+| `user-agent`      | The same                                                                                               |
+
+The `Cookie` header goes as the browser sent it, your session cookie included. To send only Mariner's, set `forward_cookies` to `Some(vec!["mariner_seed".into(), "mariner_release".into()])`. Never add `authorization`.
+
+## Failures
+
+A missing or wrong `MARINER_RENDER_URL` (one that is not `http://` too), a connection failure, the timeout, an error status (`401` for a wrong secret, `400`, `413`, `5xx`), or an answer that is not JSON of the right shape: the page goes out with its content as it was, and one warning is logged (`tracing::warn!`). The only change is that its islands lose `ssr`: every `<mariner-island ssr ` (the helper's exact form) becomes `<mariner-island `, so each island mounts its app over its fallback, as without server rendering, instead of hydrating a fallback as if it were the app's HTML. The page keeps its own `Cache-Control` and sets no cookie.
+
+An island that fails alone (an app that throws on the server, one without `ssr`, a render past `--render-timeout`) is not a failure of the call: it keeps its fallback and mounts in the browser, the others are rendered, and one warning lists those left to the browser.
+
+The timeout bounds the whole call: connecting, sending the page and reading the answer. Pages are read in UTF-8 (or US-ASCII) and ISO-8859-1; a page in another charset is a failure, its islands left to the browser.
+
+## CSP nonce
+
+A `Content-Security-Policy` header on the response is sent with the call, and everything Mariner adds to the page (the stylesheet links, the cargo and state scripts) carries its nonce. Set the header in the handler, or in a layer inside Mariner's (added before it in `.layer()` calls), so it is on the response the layer sees. Mariner's own scripts read the nonce from the page as described in [Content Security Policy](./csp). Give `cargo` the same nonce.
+
+## Caching
+
+The page is never made more cacheable than it was. The answer's `Cache-Control` is `no-store, private` when the page view depends on the visitor (per-request cargo, cargo from the backend, a canary, an override); otherwise `no-cache`, with the page's own `private` kept. Each island's `src` pins the release that rendered it, so a cached page loads the code that matches its HTML: keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). An `ETag` a handler sets is the page's before Mariner rendered it; compute one in a layer outside Mariner's.
+
+## Proxy mode
+
+With [Mariner in front of the site](./proxy) (`sail serve --proxy http://axum.internal:8080 --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the crate renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the layer makes no call, the page keeps its `ssr` islands as the template wrote them, and an HTML response gets `Mariner-Base` (from `MARINER_BASE`) unless it has one. `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner still renders through the endpoint.
+
+## In development
+
+`sail dev` answers the page endpoint too ([The endpoint in `sail dev`](./server-rendering#the-endpoint-in-sail-dev)): point the crate at it, and your pages render the apps from their sources.
+
+```bash
+MARINER_RENDER_URL=http://localhost:3000/cdn/_mariner/render MARINER_RENDER_TIMEOUT=6 cargo run
+```
+
+The timeout is longer because `sail dev` takes up to 5 seconds, an app's first render the longest. In the layout, load `sail dev`'s `importmap.js` before the island runtime ([the dev import map](./dev-server#the-dev-import-map)):
+
+```jinja
+{% if dev %}
+  <script src="http://localhost:3000/cdn/importmap.js"></script>
+  <script type="module" src="http://localhost:3000/cdn/mariner-island.js"></script>
+{% else %}
+  <script type="module" src="https://cdn.example.com/cdn/mariner-island.js"></script>
+{% endif %}
+```
+
+In `sail dev` each island's `src` is the app's dev `navigator.js`, the answer is always `no-store`, and no secret is checked.
+
+## The page endpoint
+
+The crate is a helper and one call, the same in every language; this is the call.
+
+`POST /{rootBase}/_mariner/page`, JSON in and out, answered where the render endpoint is (`sail serve --render`, `createMarinerHandler({ render })`, the Nitro module with `render`, `sail dev`), with its checks: `404` when off, `405`, `401` without the secret (`Authorization: Bearer …`), `413` past 8 MiB, `400` for a bad field, errors as `{ "error": "…" }`.
+
+```json
+{
+  "html": "<!doctype html>…",
+  "request": { "url": "https://shop.example/product/1", "headers": { "cookie": "…", "accept-language": "hr" } },
+  "headers": { "cache-control": "private, max-age=60", "content-security-policy": "…", "vary": "Accept-Encoding" },
+  "base": "/shop"
+}
+```
+
+`html` is the page, `request` the visitor's request (header names lower case), `headers` the page's own response headers the answer depends on, `base` the page base. Mariner renders the page as the [proxy](./proxy) renders a buffered page: every `ssr` island (not `stream`, not `data-mariner-rendered`) in one render with the request, the base and the nonce, the page's cargo scripts as the call's cargo.
+
+```json
+{
+  "html": "<!doctype html>… (the islands rendered, the head part in) …",
+  "headers": { "cache-control": "no-store, private", "vary": "Cookie" },
+  "cookies": ["mariner_seed=…; Path=/; SameSite=Lax; HttpOnly"],
+  "islands": [{ "app": "cart", "id": "cart", "error": "…" }],
+  "rendered": true
+}
+```
+
+The crate sends `html`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `mariner::PageClient::post` makes the call alone.
+
+## Testing your app
+
+Leave `MARINER_RENDER_URL` unset in tests: the layer then calls nothing and only takes `ssr` off the islands (with a warning), so pages render as they would with Mariner down. To test against a real endpoint, run `sail dev` and set the URL.
+
+## Limits
+
+- Buffered: the page waits for the call, and a streamed body is not rendered; [Mariner in front](./proxy) streams.
+- Islands do not nest: an island's content is its fallback or its HTML.
+- A redirect while an app renders does not redirect the page: the island is left to the browser.
+- The render service is called over `http://` only.
+- UTF-8 and ISO-8859-1 pages only ([Failures](#failures)).
+- The crate is not on crates.io yet ([Install](#install)).

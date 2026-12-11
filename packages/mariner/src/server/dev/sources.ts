@@ -3,11 +3,17 @@ import path from 'node:path'
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']
 
-/** Script files and Vue components: what a navigator's declarations can come from (`.vue` props: type generation reads them) */
-const SCRIPT_FILE = /\.(?:[cm]?tsx?|[cm]?jsx?|vue)$/
+/**
+ * Script files and Vue and Svelte components: what a navigator's declarations can come from (`.vue` and `.svelte`
+ * props: type generation reads them)
+ */
+const SCRIPT_FILE = /\.(?:[cm]?tsx?|[cm]?jsx?|vue|svelte)$/
 
 /** A Vue single-file component */
 export const isVueFile = (file: string) => file.endsWith('.vue')
+
+/** A Svelte component */
+export const isSvelteFile = (file: string) => file.endsWith('.svelte')
 
 /** The source file a relative import names (`./src` → `./src/index.ts`), or undefined */
 export const resolveSource = (from: string, specifier: string) => {

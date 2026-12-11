@@ -11,7 +11,14 @@ export const HELM_SUBPATH = 'helm'
 export const HELM_SPECIFIER = `${HELM_PACKAGE}/${HELM_SUBPATH}`
 
 /** The bindings' specifiers (each imports the core by its bare name) */
-export const HELM_BINDINGS = [`${HELM_SPECIFIER}/vue`, `${HELM_SPECIFIER}/react`] as const
+export const HELM_BINDINGS = [
+  `${HELM_SPECIFIER}/vue`,
+  `${HELM_SPECIFIER}/react`,
+  `${HELM_SPECIFIER}/preact`,
+  `${HELM_SPECIFIER}/svelte`,
+  `${HELM_SPECIFIER}/solid`,
+  `${HELM_SPECIFIER}/lit`,
+] as const
 
 /**
  * The histories' specifiers: vue-router's and React Router's on Helm (each imports its router and the core

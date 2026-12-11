@@ -46,18 +46,43 @@ const PLACED = 'harbor:orders'
 
 const later = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
-/** The orders placed in this tab, oldest first (none when storage is off) */
-const placed = (): Order[] => {
+/** What this tab keeps of its orders (null: none, or no storage: a server has no tab) */
+const storedText = () => {
   try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(PLACED) ?? '[]')
+    return sessionStorage.getItem(PLACED)
+  } catch {
+    return null
+  }
+}
+
+/** The orders placed in this tab, oldest first (none when storage is off) */
+const placed = (text = storedText()): Order[] => {
+  try {
+    const stored: unknown = JSON.parse(text ?? '[]')
     return Array.isArray(stored) ? (stored as Order[]) : []
   } catch {
     return []
   }
 }
 
+/** The orders every visitor has, as one array: what a server lists (it cannot see a tab's orders) */
+const EVERYONES: Order[] = [...ORDERS]
+
+/** The list as last read: the same array while the tab keeps the same orders (a store's snapshot for React) */
+let read = { text: null as string | null, orders: EVERYONES }
+
 /** Every order, for the list: the ones placed here first, newest first */
-export const allOrders = (): Order[] => [...placed().reverse(), ...ORDERS]
+export const allOrders = (): Order[] => {
+  const text = storedText()
+  if (text !== read.text) read = { text, orders: [...placed(text).reverse(), ...ORDERS] }
+  return read.orders
+}
+
+/** The orders every visitor has: the list as the server renders it, and as it hydrates */
+export const everyonesOrders = () => EVERYONES
+
+/** Whether this tab placed the order: the server could not see it */
+export const placedHere = (id: string) => placed().some((order) => order.id === id)
 
 /** What shipping costs for a subtotal */
 export const shippingFor = (subtotal: number, shipping: Shipping) => (subtotal >= shipping.freeOver ? 0 : shipping.cost)

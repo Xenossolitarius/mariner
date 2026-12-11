@@ -1,5 +1,8 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import type { APIRequestContext, Page } from '@playwright/test'
 import type { RenderIslandsResult } from '../src/server/render/call'
+import type { PageAnswer } from '../src/server/proxy/page-endpoint'
 import { SSR_E2E } from './ssr-workspace'
 import { test, expect } from './setup'
 
@@ -10,6 +13,7 @@ import { test, expect } from './setup'
 const DEV = `http://localhost:${SSR_E2E.dev}/${SSR_E2E.rootBase}`
 const PREVIEW = `${DEV}/_preview`
 const RENDER = `${DEV}/_mariner/render`
+const PAGE = `${DEV}/_mariner/page`
 /** A backend's page, on an origin of its own (routed: no server answers it) */
 const HOST = 'http://localhost:4905'
 
@@ -29,6 +33,14 @@ test.beforeAll(async ({ request, browser }) => {
     await expect(page.locator('#mariner-preview-vue-shop-1 .shop')).toBeVisible({ timeout: 5000 })
     await expect(page.locator('#mariner-preview-react-app-1 .react-box')).toBeVisible({ timeout: 5000 })
     await expect(page.locator('#mariner-preview-vue-broken-1 .broken')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-preact-ssr-1 .preact-ssr')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-preact-lamp-1 .preact-lamp')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-svelte-ssr-1 .svelte-ssr')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-svelte-lantern-1 .svelte-lantern')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-solid-ssr-1 .solid-ssr')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-solid-lamp-1 .solid-lamp')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-lit-ssr-1 .lit-ssr')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('#mariner-preview-lit-lamp-1 .lit-lamp')).toBeVisible({ timeout: 5000 })
   }).toPass({ timeout: 60000 })
   await page.close()
 })
@@ -79,6 +91,225 @@ const mounted = async (page: Page, count: number) => {
 
 /** The panel's error list (its shadow root is open) */
 const panelErrors = (page: Page) => page.locator('mariner-preview-panel ol.errors li')
+
+/** Replaces text in a workspace file; returns its first content, to put back */
+const edit = (file: string, from: string, to: string) => {
+  const full = path.join(SSR_E2E.workspace, file)
+  const before = fs.readFileSync(full, 'utf-8')
+  if (!before.includes(from)) throw new Error(`${file} has no ${from}`)
+  fs.writeFileSync(full, before.replace(from, to))
+  return () => fs.writeFileSync(full, before)
+}
+
+test.describe('server rendering in sail dev — a Preact app', () => {
+  test("hydrates Preact's HTML with the island's ids; two apps' Preact updates in place, each keeping its state", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.goto(`${PREVIEW}/preact-ssr,preact-lamp`)
+    await mounted(page, 2)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'mariner-preview-preact-ssr-1', hydrated: true },
+        { island: 'mariner-preview-preact-lamp-1', hydrated: undefined },
+      ]),
+    )
+    const ssr = page.locator('#mariner-preview-preact-ssr-1')
+    const lamp = page.locator('#mariner-preview-preact-lamp-1')
+    // useId with the island's id, as the server rendered it
+    await expect(ssr.locator('input')).toHaveAttribute('id', 'P-mariner-preview-preact-ssr-1-0')
+    await expect(page.locator('mariner-preview-panel .state').first()).toContainText('hydrated')
+
+    await ssr.locator('.count').click()
+    await lamp.locator('.count').click()
+    await lamp.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lamp.locator('.count')).toHaveText('count 2')
+    // No page load from here on: each edit is a hot update of its app's component, its state kept
+    await page.evaluate(() => ((window as unknown as { stayed: boolean }).stayed = true))
+    const putBack = [
+      edit('preact-ssr/App.tsx', 'count {count}', 'counted {count}'),
+      edit('preact-lamp/Lamp.tsx', 'count {count}', 'lit {count}'),
+    ]
+    try {
+      await expect(ssr.locator('.count')).toHaveText('counted 1', { timeout: 15000 })
+      await expect(lamp.locator('.count')).toHaveText('lit 2', { timeout: 15000 })
+      expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+    } finally {
+      for (const put of putBack) put()
+    }
+    await expect(ssr.locator('.count')).toHaveText('count 1', { timeout: 15000 })
+    await expect(lamp.locator('.count')).toHaveText('count 2', { timeout: 15000 })
+    expect(pageErrors).toEqual([])
+  })
+})
+
+test.describe('server rendering in sail dev — a Svelte app', () => {
+  test("hydrates Svelte's HTML with the island's ids; two apps' Svelte updates in place, with no page load", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.goto(`${PREVIEW}/svelte-ssr,svelte-lantern`)
+    await mounted(page, 2)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'mariner-preview-svelte-ssr-1', hydrated: true },
+        { island: 'mariner-preview-svelte-lantern-1', hydrated: undefined },
+      ]),
+    )
+    const ssr = page.locator('#mariner-preview-svelte-ssr-1')
+    const lantern = page.locator('#mariner-preview-svelte-lantern-1')
+    // $props.id() with the island's id, as the server rendered it; the scoped style from the app's Vite server
+    await expect(ssr.locator('input')).toHaveAttribute('id', 'S-mariner-preview-svelte-ssr-1-s1')
+    await expect(ssr.locator('section')).toHaveCSS('color', 'rgb(13, 14, 15)')
+    await expect(page.locator('mariner-preview-panel .state').first()).toContainText('hydrated')
+
+    await ssr.locator('.count').click()
+    await lantern.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lantern.locator('.count')).toHaveText('count 1')
+    // No page load from here on: each edit is a hot update of its app's component. Svelte 5's makes the component
+    // again: its own state starts over (Preact's and React's keep it), the props the adapter gives it stay
+    await page.evaluate(() => ((window as unknown as { stayed: boolean }).stayed = true))
+    const putBack = [
+      edit('svelte-ssr/App.svelte', 'count {count}', 'counted {count}'),
+      edit('svelte-lantern/Lantern.svelte', 'count {count}', 'lit {count}'),
+    ]
+    try {
+      await expect(ssr.locator('.count')).toHaveText('counted 0', { timeout: 15000 })
+      await expect(lantern.locator('.count')).toHaveText('lit 0', { timeout: 15000 })
+      // The preview's props ({}): the default title
+      await expect(ssr.locator('label')).toHaveText('Svelte')
+      expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+    } finally {
+      for (const put of putBack) put()
+    }
+    await expect(ssr.locator('.count')).toHaveText('count 0', { timeout: 15000 })
+    await expect(lantern.locator('.count')).toHaveText('count 0', { timeout: 15000 })
+    // Interactive after the updates, each app on its own
+    await ssr.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lantern.locator('.count')).toHaveText('count 0')
+    expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+    expect(pageErrors).toEqual([])
+  })
+})
+
+test.describe('server rendering in sail dev — a Solid app', () => {
+  test("hydrates Solid's HTML with the island's keys; two apps' Solid, each its own clicks, updated in place", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.goto(`${PREVIEW}/solid-ssr,solid-lamp`)
+    await mounted(page, 2)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'mariner-preview-solid-ssr-1', hydrated: true },
+        { island: 'mariner-preview-solid-lamp-1', hydrated: undefined },
+      ]),
+    )
+    const ssr = page.locator('#mariner-preview-solid-ssr-1')
+    const lamp = page.locator('#mariner-preview-solid-lamp-1')
+    // Its keys and createUniqueId() with the island's id, as the server rendered them; the CSS from its Vite server
+    await expect(ssr.locator('input')).toHaveAttribute('id', /^solid-mariner-preview-solid-ssr-1-\d+$/)
+    await expect(ssr.locator('section')).toHaveCSS('color', 'rgb(16, 17, 18)')
+    await expect(page.locator('mariner-preview-panel .state').first()).toContainText('hydrated')
+
+    // Two copies of Solid on the page (each app's own): each click handled once, by its own
+    await ssr.locator('.count').click()
+    await lamp.locator('.count').click()
+    await lamp.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lamp.locator('.count')).toHaveText('count 2')
+    // No page load from here on: each edit is a hot update of its app's component
+    await page.evaluate(() => ((window as unknown as { stayed: boolean }).stayed = true))
+    const putBack = [
+      edit('solid-ssr/App.tsx', 'count {count()}', 'counted {count()}'),
+      edit('solid-lamp/Lamp.tsx', 'count {count()}', 'lit {count()}'),
+    ]
+    try {
+      // solid-refresh runs the edited component again: its own signals start again, the island is not mounted again
+      await expect(ssr.locator('.count')).toHaveText('counted 0', { timeout: 15000 })
+      await expect(lamp.locator('.count')).toHaveText('lit 0', { timeout: 15000 })
+      expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+    } finally {
+      for (const put of putBack) put()
+    }
+    await expect(ssr.locator('.count')).toHaveText('count 0', { timeout: 15000 })
+    await expect(lamp.locator('.count')).toHaveText('count 0', { timeout: 15000 })
+    // Each app's component still its own: a click handled once, by its own
+    await ssr.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lamp.locator('.count')).toHaveText('count 0')
+    expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true)
+    expect((await events(page)).filter((event) => event.type === 'mariner-island:mount')).toHaveLength(2)
+    expect(pageErrors).toEqual([])
+  })
+})
+
+test.describe('server rendering in sail dev — a Lit app', () => {
+  test("hydrates Lit's HTML; two apps' Lit, each its own element and clicks; an edit loads the page again", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.goto(`${PREVIEW}/lit-ssr,lit-lamp`)
+    await mounted(page, 2)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'mariner-preview-lit-ssr-1', hydrated: true },
+        { island: 'mariner-preview-lit-lamp-1', hydrated: undefined },
+      ]),
+    )
+    const ssr = page.locator('#mariner-preview-lit-ssr-1')
+    const lamp = page.locator('#mariner-preview-lit-lamp-1')
+    // The element under the app's tag, its styles in its shadow root; its cargo, run once for the page view
+    await expect(ssr.locator('mariner-lit-ssr')).toHaveCount(1)
+    await expect(lamp.locator('mariner-lit-lamp')).toHaveCount(1)
+    await expect(ssr.locator('section')).toHaveCSS('color', 'rgb(19, 20, 21)')
+    await expect(ssr.locator('.cargo')).toHaveText(/^lit cargo run \d+$/)
+    await expect(page.locator('mariner-preview-panel .state').first()).toContainText('hydrated')
+
+    // Two copies of Lit on the page (each app's Vite server its own): each element defined by its own, each click
+    // handled once
+    await ssr.locator('.count').click()
+    await lamp.locator('.count').click()
+    await lamp.locator('.count').click()
+    await expect(ssr.locator('.count')).toHaveText('count 1')
+    await expect(lamp.locator('.count')).toHaveText('count 2')
+
+    // Lit has no hot update: an edit loads the page again, rendered on the server with the new code and hydrated
+    const putBack = edit('lit-ssr/App.ts', 'count ${this.count}', 'counted ${this.count}')
+    try {
+      await expect(ssr.locator('.count')).toHaveText('counted 0', { timeout: 15000 })
+      await mounted(page, 2)
+      const again = await events(page)
+      expect(again.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+      expect(again.find((event) => event.island === 'mariner-preview-lit-ssr-1')?.hydrated).toBe(true)
+      await ssr.locator('.count').click()
+      await expect(ssr.locator('.count')).toHaveText('counted 1')
+    } finally {
+      putBack()
+    }
+    await expect(ssr.locator('.count')).toHaveText('count 0', { timeout: 15000 })
+    expect(pageErrors).toEqual([])
+  })
+})
 
 test.describe('server rendering in sail dev — preview pages', () => {
   test('the first response holds the server HTML in the islands, the CSS and the cargo in the head', async ({
@@ -529,5 +760,84 @@ test.describe('server rendering in sail dev — the render endpoint', () => {
     expect(nameless.status()).toBe(400)
     expect(nameless.headers()['content-type']).toContain('application/json')
     expect(((await nameless.json()) as { error: string }).error).toMatch(/^islands\[0\]\.id: a streamed call needs/)
+  })
+})
+
+test.describe('server rendering in sail dev — the page endpoint', () => {
+  /** A backend's page as its template writes it: the islands with `ssr`, their props, a fallback */
+  const POSTED = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <script src="${DEV}/importmap.js"></script>
+    <script type="module" src="${DEV}/mariner-island.js"></script>
+  </head>
+  <body>
+    <mariner-island ssr id="shop-p" name="vue-shop" props='{"name":"Posted"}'><p>Loading vue-shop…</p></mariner-island>
+    <mariner-island ssr id="box-p" name="react-app" props='{"title":"Box"}'><p>Loading react-app…</p></mariner-island>
+    <mariner-island ssr id="broken-p" name="vue-broken"><p class="fallback">Loading vue-broken…</p></mariner-island>
+  </body>
+</html>`
+
+  test('answers a posted page rendered whole, as sail serve --render does: it hydrates, the broken island mounts', async ({
+    page,
+    request,
+  }) => {
+    const response = await request.post(PAGE, {
+      data: { html: POSTED, request: { url: `${HOST}/posted`, headers: {} }, headers: { vary: 'Accept-Encoding' } },
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    expect(response.headers()['cache-control']).toBe('no-store')
+    expect(response.headers()['access-control-allow-origin']).toBeUndefined()
+    const answer = (await response.json()) as PageAnswer
+    // Runtime cargo: no-store, nothing to vary by
+    expect(answer.headers).toEqual({ 'cache-control': 'no-store' })
+    expect(answer.cookies).toEqual([])
+    expect(answer.rendered).toBe(true)
+    expect(answer.islands).toEqual([
+      { app: 'vue-shop', id: 'shop-p' },
+      { app: 'react-app', id: 'box-p' },
+      { app: 'vue-broken', id: 'broken-p', error: 'vue-broken does not render on a server' },
+    ])
+    expect(answer.html).toContain(
+      `<mariner-island ssr id="shop-p" name="vue-shop" props='{"name":"Posted"}' src="${DEV}/vue-shop/navigator.js"><div class="shop"`,
+    )
+    expect(answer.html).toContain(
+      `<mariner-island id="broken-p" name="vue-broken" src="${DEV}/vue-broken/navigator.js"><p class="fallback">`,
+    )
+    expect(answer.html.indexOf('data-mariner-css="vue-shop" data-mariner-dev')).toBeLessThan(
+      answer.html.indexOf('</head>'),
+    )
+
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.context().grantPermissions(['local-network-access'])
+    await page.route(`${HOST}/posted`, (route) => route.fulfill({ contentType: 'text/html', body: answer.html }))
+    await page.goto(`${HOST}/posted`)
+    await mounted(page, 3)
+    const recorded = await events(page)
+    expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(recorded.map(({ island, hydrated }) => ({ island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { island: 'shop-p', hydrated: true },
+        { island: 'box-p', hydrated: true },
+        { island: 'broken-p', hydrated: undefined },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    await expect(page.locator('#shop-p .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+    await expect(page.locator('#broken-p .broken')).toBeVisible()
+    await page.locator('#shop-p button').click()
+    await expect(page.locator('#shop-p button')).toHaveText('clicked 1')
+  })
+
+  test('its checks: 405 for another method, 400 for a page without a request', async ({ request }) => {
+    const get = await request.get(PAGE)
+    expect(get.status()).toBe(405)
+    expect(get.headers().allow).toBe('POST')
+    const bad = await request.post(PAGE, { data: { html: '<p></p>' } })
+    expect(bad.status()).toBe(400)
+    expect(((await bad.json()) as { error: string }).error).toMatch(/^request/)
   })
 })

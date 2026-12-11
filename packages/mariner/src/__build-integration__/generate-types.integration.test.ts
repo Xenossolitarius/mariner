@@ -237,6 +237,284 @@ describe('.vue props without a Vue-aware emitter: the compiler-sfc fallback', ()
   })
 })
 
+describe('.svelte props: the svelte/compiler sidecars', () => {
+  // An app of its own: svelte, TypeScript and mariner-fe (built) linked from the package's installs
+  const root = path.join(monorepoRoot, '.mariner-test-svelte-types')
+  const app = path.join(root, 'svelte-app')
+  const packageDir = path.join(monorepoRoot, 'packages/mariner')
+  const write = async (file: string, content: string) => {
+    await fs.mkdir(path.dirname(path.join(app, file)), { recursive: true })
+    await fs.writeFile(path.join(app, file), content)
+  }
+  let content = ''
+  let choice: Awaited<ReturnType<typeof generateTypes>>
+
+  beforeAll(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+    await write('package.json', JSON.stringify({ name: 'svelte-app', private: true, type: 'module' }))
+    await write('mariner.config.js', "export default { mariner: 'svelte-app' }\n")
+    await write(
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+          types: ['svelte'],
+        },
+        include: ['navigator.ts', 'src/**/*.ts'],
+      }),
+    )
+    await write('src/theme.ts', "export type Theme = 'light' | 'dark'\n")
+    await write(
+      'src/Card.svelte',
+      "<script module lang=\"ts\">\n  export type Size = 'sm' | 'lg'\n</script>\n<script lang=\"ts\">\n  import type { Theme } from './theme'\n  import Badge from './Badge.svelte'\n  interface Props { title: string; theme?: Theme; size?: Size }\n  let { title, theme = 'light' }: Props = $props()\n</script>\n<p class={theme}>{title}</p><Badge />\n",
+    )
+    await write('src/Badge.svelte', '<b>new</b>\n')
+    await write('src/Loose.svelte', '<script>\n  let { anything } = $props()\n</script>\n<p>{anything}</p>\n')
+    await write(
+      'navigator.ts',
+      [
+        "import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'",
+        "import Card from './src/Card.svelte'",
+        "import Badge from './src/Badge.svelte'",
+        "import Loose from './src/Loose.svelte'",
+        'export const navigator = createSvelteNavigator(Card)',
+        'export const badge = createSvelteNavigator(Badge)',
+        'export const loose = createSvelteNavigator(Loose)',
+        '',
+      ].join('\n'),
+    )
+    const modules = path.join(app, 'node_modules')
+    await fs.mkdir(modules)
+    for (const name of ['svelte', 'typescript']) {
+      await fs.symlink(path.join(packageDir, 'node_modules', name), path.join(modules, name), 'junction')
+    }
+    await fs.symlink(packageDir, path.join(modules, 'mariner-fe'), 'junction')
+    const project = {
+      mariner: 'svelte-app',
+      root: app,
+      navigator: 'navigator.ts',
+      isJs: false,
+      isValid: true,
+    } as MarinerProject
+    const options = { ...makeServerOptions([project]), typesDir: path.join(root, 'types') }
+    choice = await generateTypes(options, project)
+    content = await fs.readFile(path.join(root, 'types/svelte-app/index.d.ts'), 'utf-8')
+  }, 120000)
+
+  afterAll(() => fs.rm(root, { recursive: true, force: true }))
+
+  it('is the tool', () => {
+    expect(choice).toEqual({ tool: 'svelte-compiler' })
+  })
+
+  it("types each navigator's props from its component's $props(): the type, none, any", () => {
+    expect(content).toContain("type Theme = 'light' | 'dark';")
+    expect(content).toContain("type Size = 'sm' | 'lg';")
+    expect(content).toMatch(/interface Props \{\s+title: string;\s+theme\?: Theme;\s+size\?: Size;\s+\}/)
+    expect(content).toMatch(/navigator: import\("mariner-fe\/navigator"\)\.Navigator<Props>/)
+    expect(content).toContain('badge: import("mariner-fe/navigator").Navigator<Record<string, never>>')
+    expect(content).toContain('loose: import("mariner-fe/navigator").Navigator<Record<string, any>>')
+  })
+
+  it("writes nothing next to the app's sources", async () => {
+    expect((await fs.readdir(path.join(app, 'src'))).sort()).toEqual([
+      'Badge.svelte',
+      'Card.svelte',
+      'Loose.svelte',
+      'theme.ts',
+    ])
+  })
+})
+
+describe("Solid props: the component's props through TypeScript (JSX kept, typed by @solidjs/web)", () => {
+  // An app of its own: solid-js, @solidjs/web, TypeScript and mariner-fe (built) linked from the package's installs
+  const root = path.join(monorepoRoot, '.mariner-test-solid-types')
+  const app = path.join(root, 'solid-app')
+  const packageDir = path.join(monorepoRoot, 'packages/mariner')
+  const write = async (file: string, content: string) => {
+    await fs.mkdir(path.dirname(path.join(app, file)), { recursive: true })
+    await fs.writeFile(path.join(app, file), content)
+  }
+  let content = ''
+
+  beforeAll(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+    await write('package.json', JSON.stringify({ name: 'solid-app', private: true, type: 'module' }))
+    await write('mariner.config.js', "export default { mariner: 'solid-app' }\n")
+    await write(
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+          jsx: 'preserve',
+          jsxImportSource: '@solidjs/web',
+        },
+        include: ['navigator.ts', 'src'],
+      }),
+    )
+    await write('src/theme.ts', "export type Theme = 'light' | 'dark'\n")
+    await write(
+      'src/Card.tsx',
+      [
+        "import { createSignal } from 'solid-js'",
+        "import type { Theme } from './theme'",
+        '',
+        'export function Card(props: { title: string; theme?: Theme }) {',
+        '  const [count, setCount] = createSignal(0)',
+        '  return (',
+        "    <p class={props.theme ?? 'light'} onClick={() => setCount(count() + 1)}>",
+        '      {props.title} {count()}',
+        '    </p>',
+        '  )',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    await write(
+      'navigator.ts',
+      [
+        "import { createSolidNavigator } from 'mariner-fe/navigator/solid'",
+        "import { Card } from './src/Card'",
+        'export const navigator = createSolidNavigator(Card)',
+        '',
+      ].join('\n'),
+    )
+    const modules = path.join(app, 'node_modules')
+    await fs.mkdir(path.join(modules, '@solidjs'), { recursive: true })
+    for (const name of ['solid-js', '@solidjs/web', 'typescript']) {
+      await fs.symlink(
+        await fs.realpath(path.join(packageDir, 'node_modules', name)),
+        path.join(modules, name),
+        'junction',
+      )
+    }
+    await fs.symlink(packageDir, path.join(modules, 'mariner-fe'), 'junction')
+    const project = {
+      mariner: 'solid-app',
+      root: app,
+      navigator: 'navigator.ts',
+      isJs: false,
+      isValid: true,
+    } as MarinerProject
+    const options = { ...makeServerOptions([project]), typesDir: path.join(root, 'types') }
+    await generateTypes(options, project)
+    content = await fs.readFile(path.join(root, 'types/solid-app/index.d.ts'), 'utf-8')
+  }, 120000)
+
+  afterAll(() => fs.rm(root, { recursive: true, force: true }))
+
+  it("types the navigator's props from its component's (the adapter's types, which it re-exports)", () => {
+    expect(content).toContain("type Theme = 'light' | 'dark';")
+    expect(content).toMatch(
+      /navigator: import\("mariner-fe\/navigator\/solid"\)\.Navigator<\{\s*title: string;\s*theme\?: Theme;\s*\}>/,
+    )
+  })
+})
+
+describe("Lit props: the element's reactive properties (`static properties`) through TypeScript", () => {
+  // An app of its own: lit, @lit-labs/ssr-client, TypeScript and mariner-fe (built) linked from the package's installs
+  const root = path.join(monorepoRoot, '.mariner-test-lit-types')
+  const app = path.join(root, 'lit-app')
+  const packageDir = path.join(monorepoRoot, 'packages/mariner')
+  const write = async (file: string, content: string) => {
+    await fs.mkdir(path.dirname(path.join(app, file)), { recursive: true })
+    await fs.writeFile(path.join(app, file), content)
+  }
+  let content = ''
+
+  beforeAll(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+    await write('package.json', JSON.stringify({ name: 'lit-app', private: true, type: 'module' }))
+    await write('mariner.config.js', "export default { mariner: 'lit-app' }\n")
+    await write(
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+          useDefineForClassFields: false,
+        },
+        include: ['navigator.ts', 'src'],
+      }),
+    )
+    await write('src/theme.ts', "export type Theme = 'light' | 'dark'\n")
+    await write(
+      'src/Card.ts',
+      [
+        "import { html, LitElement } from 'lit'",
+        "import type { Theme } from './theme'",
+        '',
+        'export class Card extends LitElement {',
+        '  static properties = { title: {}, theme: {}, count: { state: true } }',
+        '  declare title: string',
+        '  declare theme: Theme',
+        '  declare private count: number',
+        '',
+        '  render() {',
+        '    return html`<p class=${this.theme}>${this.title} ${this.count}</p>`',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    await write(
+      'navigator.ts',
+      [
+        "import { createLitNavigator } from 'mariner-fe/navigator/lit'",
+        "import { Card } from './src/Card'",
+        'export const navigator = createLitNavigator(Card)',
+        '',
+      ].join('\n'),
+    )
+    const modules = path.join(app, 'node_modules')
+    await fs.mkdir(path.join(modules, '@lit-labs'), { recursive: true })
+    for (const name of ['lit', '@lit-labs/ssr-client', 'typescript']) {
+      await fs.symlink(
+        await fs.realpath(path.join(packageDir, 'node_modules', name)),
+        path.join(modules, name),
+        'junction',
+      )
+    }
+    await fs.symlink(packageDir, path.join(modules, 'mariner-fe'), 'junction')
+    const project = {
+      mariner: 'lit-app',
+      root: app,
+      navigator: 'navigator.ts',
+      isJs: false,
+      isValid: true,
+    } as MarinerProject
+    const options = { ...makeServerOptions([project]), typesDir: path.join(root, 'types') }
+    await generateTypes(options, project)
+    content = await fs.readFile(path.join(root, 'types/lit-app/index.d.ts'), 'utf-8')
+  }, 120000)
+
+  afterAll(() => fs.rm(root, { recursive: true, force: true }))
+
+  it("types the navigator's props from its element's reactive properties (each property's type), its state left out", () => {
+    expect(content).toContain("type Theme = 'light' | 'dark';")
+    // Each property's own type (`LitProps` maps over the keys: a mapped type over the declarations' keys with `as`
+    // made TypeScript's declaration emit print `{}`, the type of the entry in `static properties`)
+    expect(content).toMatch(
+      /navigator: import\("mariner-fe\/navigator\/lit"\)\.Navigator<\{\s*theme\?: Theme \| undefined;\s*title\?: string \| undefined;\s*\}>/,
+    )
+    expect(content).not.toContain('count')
+  })
+})
+
 describe("an app's declare global (Lighthouse's MarinerState and MarinerEvents) reaches .mariner/mariner.d.ts", () => {
   // Two apps of their own (playground app1's install linked in): plain TypeScript, and Vue through Golar. Each
   // defines a beacon and declares it, and an event, in a module whose types the navigator never names: global-ts

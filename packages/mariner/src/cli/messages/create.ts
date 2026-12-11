@@ -18,6 +18,10 @@ export const FRAMEWORK_QUESTION = 'Framework?'
 export const FRAMEWORK_OPTIONS = [
   { value: 'vue', label: 'Vue', hint: 'createVueNavigator' },
   { value: 'react', label: 'React', hint: 'createReactNavigator' },
+  { value: 'preact', label: 'Preact', hint: 'createPreactNavigator' },
+  { value: 'svelte', label: 'Svelte', hint: 'createSvelteNavigator' },
+  { value: 'solid', label: 'Solid', hint: 'createSolidNavigator (Solid 2)' },
+  { value: 'lit', label: 'Lit', hint: 'createLitNavigator (web components)' },
   { value: 'vanilla', label: 'Vanilla', hint: 'no framework: defineNavigator' },
 ] as const
 
@@ -80,7 +84,7 @@ export const NAME_REQUIRED = 'Name the app'
 export const FRAMEWORK_REQUIRED = 'Pick a framework'
 
 export const CREATE_HINT =
-  'Run sail create <name> --framework vue|react|vanilla (in a terminal, plain sail create asks)'
+  'Run sail create <name> --framework vue|react|preact|svelte|solid|lit|vanilla (in a terminal, plain sail create asks)'
 
 export const NAME_HINT = 'Pass another name: sail create <name>'
 
@@ -103,7 +107,15 @@ export const CREATE_FAILED_HINT = 'Nothing was left behind: every file it wrote 
 
 // Done
 
-const FRAMEWORK_NAMES = { vue: 'Vue', react: 'React', vanilla: 'Vanilla' } as const
+const FRAMEWORK_NAMES = {
+  vue: 'Vue',
+  react: 'React',
+  preact: 'Preact',
+  svelte: 'Svelte',
+  solid: 'Solid',
+  lit: 'Lit',
+  vanilla: 'Vanilla',
+} as const
 const LANGUAGE_NAMES = { ts: 'TypeScript', js: 'JavaScript' } as const
 
 /** `Vue · TypeScript`, `· server-rendered` with `ssr: true` */

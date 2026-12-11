@@ -196,6 +196,116 @@ describe('createReactNavigator: render (server entry) and hydrate', () => {
     }
   })
 
+  describe('in parts (context.stream: a page written in order)', () => {
+    /** A lazy port that loads when `open()` is called, in a Suspense boundary after a heading */
+    const gated = (fail = false) => {
+      let open!: () => void
+      const gate = new Promise<void>((resolve) => (open = resolve))
+      const Port = lazy(async () => {
+        await gate
+        if (fail) throw new Error('no harbour')
+        return { default: () => createElement('p', null, 'Valletta') }
+      })
+      function Ports() {
+        return createElement(
+          'div',
+          null,
+          createElement('h2', null, 'Ports'),
+          createElement(Suspense, { fallback: createElement('p', null, 'loading') }, createElement(Port)),
+        )
+      }
+      return { Ports, open }
+    }
+    const all = async (rest: AsyncIterable<string>) => {
+      const parts: string[] = []
+      for await (const part of rest) parts.push(part)
+      return parts
+    }
+
+    it('the shell first (the fallback in place), then the part once it resolved, with the nonce and the island’s ids', async () => {
+      const { Ports, open } = gated()
+      const { html, rest } = await createServerNavigator(Ports, { root: { identifierPrefix: 'p-' } }).render!(
+        {},
+        { stream: true, nonce: 'n0nce', id: 'island' },
+      )
+      expect(html).toContain('<h2>Ports</h2>')
+      expect(html).toContain('loading')
+      expect(html).not.toContain('Valletta')
+      // React's own script at the shell's end (when the reveals start) carries the nonce too
+      for (const script of html.matchAll(/<script[^>]*>/g)) expect(script[0]).toContain('nonce="n0nce"')
+      expect(rest).toBeDefined()
+      open()
+      const parts = await all(rest!)
+      const after = parts.join('')
+      expect(after).toContain('<p>Valletta</p>')
+      expect(after).toContain('nonce="n0nce"')
+      // React's ids carry the island's prefix, as useId does: two islands on a page never share one
+      const ids = [...(html + after).matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!)
+      expect(ids.length).toBeGreaterThan(0)
+      for (const id of ids) expect(id.startsWith('p-island-')).toBe(true)
+    })
+
+    it('nothing waiting: the whole HTML and no rest, as without parts', async () => {
+      const { html, rest } = await createServerNavigator(Counter).render!({ title: 'Ropes' }, { stream: true })
+      expect(html).toBe((await createServerNavigator(Counter).render!({ title: 'Ropes' })).html)
+      expect(rest).toBeUndefined()
+    })
+
+    it('an error after the shell: React hands that part to the browser, and the rest throws it at its end', async () => {
+      const { Ports, open } = gated(true)
+      const { html, rest } = await createServerNavigator(Ports).render!({}, { stream: true })
+      expect(html).toContain('loading')
+      open()
+      const parts: string[] = []
+      await expect(
+        (async () => {
+          for await (const part of rest!) parts.push(part)
+        })(),
+      ).rejects.toThrow('no harbour')
+      // React's instruction rendering that boundary in the browser went out first
+      expect(parts.join('')).toContain('<script')
+    })
+
+    it('an error before the shell rejects as without parts', async () => {
+      function Broken(): null {
+        throw new Error('no rope')
+      }
+      function Wrapped() {
+        return createElement(Suspense, { fallback: null }, createElement(Broken))
+      }
+      await expect(createServerNavigator(Wrapped).render!({}, { stream: true })).rejects.toThrow('no rope')
+    })
+
+    it('aborted after the shell: the rest ends, React handing what waits to the browser, and throws the reason', async () => {
+      const { Ports } = gated()
+      const controller = new AbortController()
+      const { rest } = await createServerNavigator(Ports).render!({}, { stream: true, signal: controller.signal })
+      const iterator = rest![Symbol.asyncIterator]()
+      const next = iterator.next()
+      controller.abort(new Error('timed out'))
+      const parts: string[] = []
+      await expect(
+        (async () => {
+          let result = await next
+          while (!result.done) {
+            parts.push(result.value)
+            result = await iterator.next()
+          }
+        })(),
+      ).rejects.toThrow('timed out')
+      expect(parts.join('')).toContain('<script')
+    })
+
+    it('without stream the nonce is not used and the HTML is whole', async () => {
+      const { Ports, open } = gated()
+      open()
+      const { html, rest } = await createServerNavigator(Ports).render!({}, { nonce: 'n0nce' })
+      expect(html).toContain('Valletta')
+      expect(html).not.toContain('nonce')
+      expect(rest).toBeUndefined()
+    })
+  })
+
   it('a mismatch is a mariner:error (hydrate, mismatch): React renders over it, the app runs', async () => {
     const recoverable = vi.fn()
     const element = host('<button>Rope: 9</button><p>stray</p>')

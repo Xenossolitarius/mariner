@@ -1,0 +1,86 @@
+// `mariner-fe/lighthouse/svelte`: Lighthouse in Svelte 5 components. Imports svelte and the core by its package name
+// (kept external in the build, so the app's copy of the core, or the page's shared one, is the one used), and the
+// mount `createSvelteNavigator` puts in every mount's context: what a component does is attributed to that mount's app
+import { onMount } from 'svelte'
+import { createSubscriber } from 'svelte/reactivity'
+import {
+  type EventMeta,
+  forApp,
+  serverValue,
+  type StateBeacon,
+  type UndeclaredEvent,
+  type UndeclaredKey,
+  type ValueOf,
+} from 'mariner-fe/lighthouse'
+import { svelteMount } from '../navigator/svelte-app'
+
+/** A value a component reads reactively: `current` (in markup, a `$derived` or an `$effect`, Svelte tracks it) */
+export type LighthouseValue<T> = { readonly current: T }
+
+/**
+ * The value of the beacon `key`, shared by the whole page (`select`: what the component shows of it), as
+ * `.current`: Svelte updates what reads it when the beacon changes (`Object.is`). Call it while the component
+ * initialises (its `<script>`). Write through the beacon's actions (`lighthouse(key).add(item)`, from
+ * `mariner-fe/lighthouse`), or its `set` for its owners. Hydrating, it starts from what the app's server render read
+ * (`serverValue`), then shows the page's value once the component is mounted
+ */
+export function useLighthouse<K extends keyof MarinerState>(key: K): LighthouseValue<ValueOf<StateBeacon<K>>>
+export function useLighthouse<K extends keyof MarinerState, S>(
+  key: K,
+  select: (value: ValueOf<StateBeacon<K>>) => S,
+): LighthouseValue<S>
+export function useLighthouse<T = unknown, K extends string = string>(key: UndeclaredKey<K>): LighthouseValue<T>
+export function useLighthouse<T = unknown, S = T, K extends string = string>(
+  key: UndeclaredKey<K>,
+  select: (value: T) => S,
+): LighthouseValue<S>
+export function useLighthouse(key: string, select?: (value: unknown) => unknown): LighthouseValue<unknown> {
+  const mount = svelteMount()
+  const beacon = forApp(mount.app).lighthouse<unknown>(key)
+  // Hydrating: what the server render read, until the component is mounted
+  let server = mount.hydrating ? serverValue(mount.app, key) : undefined
+  let changed: (() => void) | undefined
+  // Subscribed while something reactive reads it (the beacon's first call is its value now: the one just read)
+  const track = createSubscriber((update) => {
+    changed = update
+    let first = true
+    const stop = beacon.subscribe(() => {
+      if (first) first = false
+      else update()
+    })
+    return () => {
+      changed = undefined
+      stop()
+    }
+  })
+  if (server) {
+    onMount(() => {
+      server = undefined
+      changed?.()
+    })
+  }
+  return {
+    get current() {
+      track()
+      const value = server ? server.value : beacon.peek()
+      return select ? select(value) : value
+    },
+  }
+}
+
+/**
+ * Calls `listener` for each `emit(name, …)` on the page while the component is mounted (from its mount on). Call it
+ * while the component initialises (its `<script>`)
+ */
+export function useLighthouseEvent<N extends keyof MarinerEvents>(
+  name: N,
+  listener: (payload: MarinerEvents[N], meta: EventMeta) => void,
+): void
+export function useLighthouseEvent<T = unknown, N extends string = string>(
+  name: UndeclaredEvent<N>,
+  listener: (payload: T, meta: EventMeta) => void,
+): void
+export function useLighthouseEvent(name: string, listener: (payload: unknown, meta: EventMeta) => void): void {
+  const { app } = svelteMount()
+  onMount(() => forApp(app).on(name, listener))
+}

@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { compile } from 'svelte/compiler'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { MarinerProject } from '../../setup/setup'
 import { callTransform, filteredOut } from '../plugins/__integration__/hooks'
@@ -212,6 +213,53 @@ describe('moduleUsage: what a module does with Lighthouse, from its source', () 
         react.useLighthouseEvent('user:login', () => {})
       `),
     ).toEqual({ ...none, reads: ['cart', 'count'], listens: ['cart:add', 'user:login'] })
+  })
+
+  it("Preact's and Svelte's bindings; a Svelte component as its plugin compiled it (the build reads it after)", () => {
+    expect(
+      usageOf(`
+        import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/preact'
+        const glow = useLighthouse('glow')
+        useLighthouseEvent('glow:on', () => {})
+      `),
+    ).toEqual({ ...none, reads: ['glow'], listens: ['glow:on'] })
+    const component = compile(
+      `<script lang="ts">
+  import { useLighthouse, useLighthouseEvent } from 'mariner-fe/lighthouse/svelte'
+  import { lighthouse } from 'mariner-fe/lighthouse'
+  const cart = useLighthouse<string[]>('cart', (items) => items.length)
+  useLighthouseEvent('cart:add', () => {})
+</script>
+
+<button onclick={() => lighthouse('cart').clear()}>{cart.current}</button>
+`,
+      { filename: 'Badge.svelte', generate: 'client' },
+    )
+    expect(usageOf(component.js.code, '/apps/app1/src/Badge.svelte')).toEqual({
+      ...none,
+      reads: ['cart'],
+      calls: [{ key: 'cart', action: 'clear' }],
+      listens: ['cart:add'],
+    })
+  })
+
+  it("Lit's bindings: the host first (useLighthouse(this, key), useLighthouseEvent(this, name)) in a class", () => {
+    expect(
+      usageOf(`
+        import { LitElement } from 'lit'
+        import { useLighthouse, useLighthouseEvent as listen } from 'mariner-fe/lighthouse/lit'
+        import * as bindings from 'mariner-fe/lighthouse/lit'
+        export class Badge extends LitElement {
+          #cart = useLighthouse(this, 'cart', (items) => items.length)
+          #user = bindings.useLighthouse(this, 'user')
+          constructor() {
+            super()
+            listen(this, 'cart:add', () => {})
+            bindings.useLighthouseEvent(this, \`user:login\`, () => {})
+          }
+        }
+      `),
+    ).toEqual({ ...none, reads: ['cart', 'user'], listens: ['cart:add', 'user:login'] })
   })
 
   it('TypeScript and JSX: casts, satisfies, generics and components', () => {

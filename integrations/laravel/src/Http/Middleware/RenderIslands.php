@@ -14,6 +14,7 @@ use Mariner\Laravel\RenderClient;
 use Mariner\Laravel\StreamOutput;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -134,8 +135,7 @@ final class RenderIslands
         if ($send === null) {
             return null;
         }
-        $streamed = new StreamedResponse($send, $response->getStatusCode());
-        $streamed->headers = clone $response->headers;
+        $streamed = self::streamedResponse($send, $response->getStatusCode(), clone $response->headers);
         $streamed->setProtocolVersion($response->getProtocolVersion());
         $streamed->headers->remove('Content-Length');
         $streamed->headers->set('Cache-Control', 'no-store, private');
@@ -144,6 +144,26 @@ final class RenderIslands
         if ($cookie !== null) {
             $streamed->headers->setCookie($cookie);
         }
+
+        return $streamed;
+    }
+
+    /**
+     * A streamed response with the page's header bag: given to the constructor where it takes one (Symfony 8.1+, which
+     * deprecates setting the property: Laravel 13), else set (Symfony 7: Laravel 12)
+     */
+    private static function streamedResponse(callable $send, int $status, ResponseHeaderBag $headers): StreamedResponse
+    {
+        static $takesBag = null;
+        $takesBag ??= str_contains(
+            (string) (new \ReflectionMethod(StreamedResponse::class, '__construct'))->getParameters()[2]->getType(),
+            'ResponseHeaderBag',
+        );
+        if ($takesBag) {
+            return new StreamedResponse($send, $status, $headers);
+        }
+        $streamed = new StreamedResponse($send, $status);
+        $streamed->headers = $headers;
 
         return $streamed;
     }

@@ -4,11 +4,15 @@
 // route hydrates with its data (seeded from its state script), no loader run
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
+import { h as preactH } from 'preact'
+import { act as preactAct } from 'preact/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
+import { createPreactNavigator } from '../navigator/preact'
 import { createReactNavigator } from '../navigator/react'
 import { createVueNavigator } from '../navigator/vue'
 import type { MountErrorDetail } from '../navigator/types'
 import { forApp } from './index'
+import { useHelm as usePreactHelm } from './preact'
 import { useHelm as useReactHelm } from './react'
 import { useHelm as useVueHelm } from './vue'
 
@@ -137,6 +141,47 @@ describe('useHelm (Vue) hydrates with what the server saw', () => {
     const renders: string[] = []
     keep(createVueNavigator(show(renders), { name: 'badge' }).mount(host('')))
     await nextTick()
+    expect(renders).toEqual(['Ropes 7'])
+  })
+})
+
+describe('useHelm (Preact) hydrates with what the server saw', () => {
+  const show = (renders: string[]) =>
+    function Topic() {
+      const shown = text(usePreactHelm<{ id: string }>('help:topic') as never)
+      renders.push(shown)
+      return preactH('p', null, shown)
+    }
+
+  it("another app's route: its match without the data, as the server rendered it, then the page's", async () => {
+    const renders: string[] = []
+    const element = host('<p>no data 7</p>')
+    const found = problems(element)
+    await preactAct(() => {
+      keep(createPreactNavigator(show(renders), { name: 'badge' }).hydrate!(element))
+    })
+    expect(found).toEqual([])
+    expect(renders).toEqual(['no data 7', 'Ropes 7'])
+    expect(element.textContent).toBe('Ropes 7')
+  })
+
+  it("the app's own route: with its data, as the server rendered it; no loader run", async () => {
+    const renders: string[] = []
+    const element = host('<p>Ropes 7</p>')
+    const found = problems(element)
+    await preactAct(() => {
+      keep(createPreactNavigator(show(renders), { name: 'help' }).hydrate!(element))
+    })
+    expect(found).toEqual([])
+    expect(renders).toEqual(['Ropes 7'])
+    expect(loader).not.toHaveBeenCalled()
+  })
+
+  it("a mount renders the page's match at once", async () => {
+    const renders: string[] = []
+    await preactAct(() => {
+      keep(createPreactNavigator(show(renders), { name: 'badge' }).mount(host('')))
+    })
     expect(renders).toEqual(['Ropes 7'])
   })
 })

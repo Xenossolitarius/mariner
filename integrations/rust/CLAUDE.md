@@ -1,0 +1,29 @@
+# integrations/rust (mariner-fe for Rust)
+
+The Rust crate that renders Mariner islands in Axum (any tower) pages through the page endpoint (`POST /{rootBase}/_mariner/page`, answered where the render endpoint is: `sail serve --render`, `createMarinerHandler({ render })`, the Nitro module, `sail dev`). Server rendering is **experimental**, and so is this crate. User guide: `docs/guide/rust.md`; the contract is the page endpoint's (the guide's "The page endpoint" section).
+
+Not a pnpm workspace and not on crates.io (`publish = false`; crate `mariner-fe`, library `mariner`). Edition 2024, Rust 1.88+ (`rust-version`: askama 0.16's), developed with Rust 1.100 from Homebrew. Dependencies: `http`, `http-body`, `http-body-util`, `bytes`, `hyper` + `hyper-util` (the client), `tokio` (`time`), `tower`, `serde`/`serde_json`, `tracing`, `pin-project-lite`; `minijinja` 3 (`serde`) and `askama` 0.16 (`std`) behind their features. Axum is a dev-dependency only: the layer is tower's. Cargo's home kept in the package in development (`export CARGO_HOME=$PWD/.cargo`, gitignored with `target/`); `Cargo.lock` is tracked. `cargo fmt` (`rustfmt.toml`: 120 columns), `cargo clippy --all-features --all-targets` clean; build with `-j 2` on the shared machine. CI: the `rust` job of `.github/workflows/integrations.yml`.
+
+## Files
+
+- `src/config.rs`: `Config` (`url`, `secret`, `timeout: Duration`, `base`, `proxy`, `forward_headers` lower case, `forward_cookies: Option` (`None`: all)), `from_env()`/`from_vars(fn)` with the Laravel package's names (`MARINER_RENDER_TIMEOUT`: a bad value `DEFAULT_TIMEOUT`; `MARINER_PROXY`: `1`, `true`, `on`, `yes`), `page_url()` (the trailing `/render` replaced with `/page`; `None` otherwise: a failure), `forwarded(&HeaderMap)` (several `cookie` fields joined with `; `), `seconds`
+- `src/html.rs`: `island`/`island_start(name, props, &IslandOptions)` (`ssr` first, `name`, `props` (`serde_json`, a JSON object or an `HtmlError`; `null` none; U+2028/U+2029 escaped) then HTML-escaped, `id`, `src`, `loading`, `timeout`, `attributes` (`AttributeValue::Text`/`Flag`; names checked, the helper's own skipped)), `cargo(app, data, nonce)` (as `embeddedCargo`), `escape`, `json`, `props_json`. The escape texts are `concat!("\\u", "2028")` in the source
+- `src/client.rs`: `PageClient::post(&PagePayload)` (hyper-util's legacy client over HTTP/1.1, `http://` only (an `https://` URL is a failure); `tokio::time::timeout` over the whole call, the answer read whole; `Authorization: Bearer`; a non-200 `Err` with the answer's `error`), `parse_answer` (`html` a string, `headers` strings, `cookies` strings, `islands` objects), `PageAnswer`, `IslandResult`
+- `src/pages.rs`: `Pages`, the core: `is_page` (not `HEAD`, `200`, HTML or no type, not an attachment, not compressed, no `Accept-Ranges` but `none`), `is_html`, `proxied`, `for_proxy`, `render(body, &mut headers, url, &request) -> Bytes` (async; no `<mariner-island` in any case: nothing sent; decoded with its charset: UTF-8/US-ASCII, ISO-8859-1, another a failure; the answer applied: `Cache-Control` replaced, `Vary` merged (`merged_vary`), `Set-Cookie` appended, `Content-Length`; written back in the page's charset, characters it lacks as references; the islands with an `error` one warning; any failure `without_ssr` and one warning through `with_warn`'s function, default `tracing::warn!`), `MAX_HELD`
+- `src/layer.rs`: `MarinerLayer` (`new`, `from_env`, `with_pages`, `request_url`) and `MarinerService`: the request's URL (default `http://` + `Host` + path and query), method and headers taken first; the response rendered when `is_page` and its body's `size_hint().exact()` is at most `MAX_HELD` (a whole body: `Html<String>`, `Full`; a stream has none), collected, given to `Pages::render`; proxy mode `for_proxy`
+- `src/body.rs`: `MarinerBody` (`Passed`, `Rendered` (`Full<Bytes>`), `Failed` (an app body's error collecting it)), `pin-project-lite`
+- `src/minijinja.rs`, `src/askama.rs`: the template helpers (minijinja functions with keyword arguments returning safe strings; askama functions returning `askama::filters::Safe<String>`, called by path with `?`)
+
+## Tests
+
+```bash
+cargo test -j 2 --all-features     # 27 tests and the integration test, which returns at once without MARINER_RENDER_URL
+```
+
+`tests/common/mod.rs` starts `integrations/fixtures/page-endpoint.mjs` once per test binary (`NODE`, else `node` on the `PATH`; `fixture_url!()` returns from a test without it), reads its echo, and makes a core whose warnings it keeps. `src/pages.rs` (1): the charsets. `tests/html.rs` (6): the tag and the script, quotes, `<`, `>`, `&`, `</script`, U+2028/U+2029, non-ASCII read back, extra attributes, props a JSON object. `tests/pages.rs` (13): the answer applied, what a call sends, configurable forwarding, props and cargo read back by the fake, the islands' warning, no call without an island, proxy mode, which responses are pages, `Vary`, ten failures in one test (no URL, a URL not ending `/render`, an `https://` URL, a closed port, a 500, bad JSON, an answer without `html`, a wrong secret, a bad base, a charset it cannot read), the timeout (within 1.2 s), a Latin-1 page, the config. `tests/layer.rs` (5): an Axum 0.8 router through `oneshot`: a page rendered, the visitor's URL given, what passes (a streamed body, `ServeDir`, a 404, JSON, a page past 8 MiB, `HEAD`), proxy mode, a failure. `tests/templates.rs` (2, with both features): minijinja's functions and askama's helpers. `tests/integration.rs`: against a real endpoint when `MARINER_RENDER_URL` is set (`MARINER_TEST_APP`, default `tides`).
+
+## Rules
+
+- Never take the page down: `Pages::render` never fails.
+- Escape as `docs/guide/islands.md` says; `tests/html.rs` checks the read-back.
+- A change to the page endpoint's JSON changes `parse_answer`, `Pages::render`, the fixture and every other package.

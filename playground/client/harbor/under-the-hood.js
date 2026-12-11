@@ -5,7 +5,8 @@
 // - Lighthouse (`mariner-fe/lighthouse`): the cart beacon (`lighthouse(key)`), `inspect()` for its owners, last writer
 //   and log, `on` for the cart's events
 // - the islands' events (`mariner-island:mount`, `mariner-island:error`), `mariner:error`, and the performance
-//   timeline (the `mariner:{app}:import|mount` measures, the shared packages' requests)
+//   timeline (the `mariner:{app}:import|mount|hydrate` measures, the shared packages' requests); an island the server
+//   rendered (`pnpm client:harbor:ssr`) says `hydrated`, its `:hydrate` measure in the Mount column
 // - the import map script for the "Try it" buttons: the overlay (`window.__MARINER__.dev`), the releases
 //   (`window.__MARINER__.releases`), and whether the map takes `?mariner=` overrides (its `// mariner-overrides: on` line)
 // It is served next to the host page ({base}/under-the-hood.js) and imported by it before the islands start
@@ -121,8 +122,10 @@ const state = {
   errors: [],
   /** Each island element's state, from its events */
   islands: new WeakMap(),
-  /** The latest `mariner:{app}:import` and `:mount` measures, by app */
+  /** The latest `mariner:{app}:import` and `:mount` (or `:hydrate`) measures, by app */
   measures: new Map(),
+  /** Whether an island hydrated the server's HTML: the note names `:hydrate` then */
+  hydrated: false,
   /** Each shared module requested, by URL: how many times */
   shared: new Map(),
 }
@@ -415,6 +418,7 @@ const drawLoads = () => {
       code('mariner:{app}:import'),
       ' by the island, ',
       code(':mount'),
+      state.hydrated ? [' (', code(':hydrate'), ' for the HTML the server rendered)'] : [],
       ' by the Vue and React adapters (header and promo are plain TypeScript).',
     ),
     h('h4', {}, 'Shared packages'),
@@ -460,7 +464,11 @@ const settle = (island, value) => {
   schedule(drawLoads)
 }
 
-document.addEventListener('mariner-island:mount', (event) => settle(event.target, { tone: 'mounted', text: 'mounted' }))
+document.addEventListener('mariner-island:mount', (event) => {
+  // `hydrated`: the island took over the HTML the server rendered (`pnpm client:harbor:ssr`) instead of building it
+  if (event.detail?.hydrated) state.hydrated = true
+  settle(event.target, { tone: 'mounted', text: event.detail?.hydrated ? 'hydrated' : 'mounted' })
+})
 document.addEventListener('mariner-island:error', (event) =>
   settle(event.target, { tone: 'failed', text: `failed (${event.detail?.phase ?? 'error'})` }),
 )
@@ -477,10 +485,11 @@ new MutationObserver((records) => {
 const timeline = new PerformanceObserver((list) => {
   for (const entry of list.getEntries()) {
     if (entry.entryType === 'measure') {
-      const found = /^mariner:(.+):(import|mount)$/.exec(entry.name)
+      const found = /^mariner:(.+):(import|mount|hydrate)$/.exec(entry.name)
       if (!found) continue
       const [, app, phase] = found
-      state.measures.set(app, { ...state.measures.get(app), [phase]: entry.duration })
+      // A hydration is the island's start, as a mount is: the same column
+      state.measures.set(app, { ...state.measures.get(app), [phase === 'import' ? 'import' : 'mount']: entry.duration })
     } else if (entry.entryType === 'resource' && entry.name.includes('/_shared/')) {
       state.shared.set(entry.name, (state.shared.get(entry.name) ?? 0) + 1)
     }

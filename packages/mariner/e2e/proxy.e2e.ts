@@ -175,6 +175,37 @@ test('Mariner-Stream: in-order streams the page: each island in place once rende
   await expect(page.locator('#shop .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
 })
 
+test("in order, React's HTML in parts: the shell hydrates, the Suspense part follows, then the rest of the page", async ({
+  page,
+}) => {
+  await page.goto(`${SITE}/parts`, { waitUntil: 'commit' })
+  const recorded = await mounted(page, ['react'])
+  await expect(page.locator('#react .later')).toHaveText('resolved later')
+  await expect(page.locator('#after')).toHaveText('after')
+  const parts = await page.evaluate(
+    () => (window as unknown as { parts: { fallback: number; part: number; after: number } }).parts,
+  )
+  // The shell first (the Suspense fallback in the island), hydrated at its marker before the part came 1.8 s later;
+  // what follows the island held until the part
+  const mount = recorded.find((event) => event.island === 'react')!
+  expect(mount.hydrated).toBe(true)
+  expect(parts.fallback).toBeLessThan(mount.at)
+  expect(mount.at).toBeLessThan(parts.part)
+  expect(parts.part - parts.fallback).toBeGreaterThan(1000)
+  expect(parts.after).toBeGreaterThanOrEqual(parts.part)
+  // No error or mismatch, no CSP violation (React's scripts carry the page's nonce), nothing left of the parts
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(await page.evaluate(() => (window as unknown as { violations: string[] }).violations)).toEqual([])
+  await expect(page.locator('mariner-swap')).toHaveCount(0)
+  await expect(page.locator('main > div[hidden]')).toHaveCount(0)
+  const children = await page.locator('main > :not(link, script)').evaluateAll((nodes) => nodes.map((node) => node.id))
+  expect(children).toEqual(['react', 'after'])
+  // Interactive, the part's content kept
+  await page.locator('#react button').click()
+  await expect(page.locator('#react button')).toHaveText('clicked 1')
+  await expect(page.locator('#react .later')).toHaveText('resolved later')
+})
+
 test('Mariner-Stream: any-order sends every island at once, each result before </body> as its render ends', async ({
   page,
   context,
@@ -229,6 +260,37 @@ test("Mariner-Base gives the page base: a routed app rendered at its route, Helm
   expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
   await expect(page.locator('#routes .item-id')).toHaveText('item 1')
   await expect(page.locator('#routes .stock')).toHaveText('stock 3')
+})
+
+test('a page the site lets shared caches keep, whose apps keep their renders, is kept whole: the site asked once', async ({
+  page,
+  request,
+}) => {
+  const hits = async () =>
+    ((await (await request.get(`http://localhost:${PROXY_E2E.site}/kept-hits`)).json()) as { hits: number }).hits
+  const before = await hits()
+  const first = (await page.goto(`${SITE}/kept`))!
+  const firstText = await first.text()
+  expect(first.headers().age).toBeUndefined()
+  expect(await hits()).toBe(before + 1)
+  const recorded = await mounted(page, ['kept'])
+  expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await expect(page.locator('#kept .kept-plain')).toHaveText('Kept <whole>')
+
+  // From the cache: the same page, its Age, the site not asked; hydrated again, interactive
+  const second = (await page.reload())!
+  expect(second.headers().age).toMatch(/^\d+$/)
+  expect(second.headers()['cache-control']).toBe(first.headers()['cache-control'])
+  expect(await second.text()).toBe(firstText)
+  expect(await hits()).toBe(before + 1)
+  const again = await mounted(page, ['kept'])
+  expect(again).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await page.locator('#kept button').click()
+  await expect(page.locator('#kept button')).toHaveText('kept 1')
+
+  // A request asking for a fresh page goes to the site
+  await request.get(`${SITE}/kept`, { headers: { 'Cache-Control': 'no-cache' } })
+  expect(await hits()).toBe(before + 2)
 })
 
 test('what is not a 200 HTML page passes through untouched: JSON, a redirect, a 404, a POST with its body', async ({

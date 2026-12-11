@@ -84,9 +84,11 @@ export type MarinerNitroOptions = {
   render?: boolean | MarinerRenderOptions
   /**
    * `sail serve --proxy` (Mariner in front of the page, server rendering, experimental): the site's origin
-   * (`http://localhost:8000`), or `{ origin, mode, base, timeout, maxBody }`. The handler is mounted on every path
-   * (a `rootBase` is needed): Nitro's own routes and public files first, then Mariner's URLs under `/{rootBase}/`, and
-   * every other path the site's, its HTML pages sent on with their `ssr` islands rendered
+   * (`http://localhost:8000`), or `{ origin, mode, base, timeout, maxBody, cache }`. The handler is mounted on every
+   * path (a `rootBase` is needed): Nitro's own routes and public files first, then Mariner's URLs under `/{rootBase}/`,
+   * and every other path the site's, its HTML pages sent on with their `ssr` islands rendered. Its `cache` of whole
+   * pages (`sail serve --proxy-cache`): 64 MiB by default on the presets whose server listens itself, 8 MiB elsewhere
+   * ({@link EDGE_RENDER_CACHE_SIZE})
    */
   proxy?: string | Omit<MarinerProxyOptions, 'fetch'>
   /**
@@ -115,8 +117,18 @@ export type MarinerNitroOptions = {
   renderCache?: RenderCacheOptions
 }
 
-/** The render cache's size by default on serverless and edge presets, in bytes: an isolate's memory is small */
+/**
+ * The render cache's size by default on serverless and edge presets, in bytes: an isolate's memory is small (the
+ * proxy's page cache's too)
+ */
 export const EDGE_RENDER_CACHE_SIZE = 8 * 1024 * 1024
+
+/** The proxy's options with the page cache's size an edge preset takes by default, when they name none */
+const edgeProxy = (proxy: NonNullable<MarinerNitroOptions['proxy']>, server: boolean) => {
+  if (server) return proxy
+  const options = typeof proxy === 'string' ? { origin: proxy } : proxy
+  return options.cache === undefined ? { ...options, cache: { maxSize: EDGE_RENDER_CACHE_SIZE } } : proxy
+}
 
 /**
  * A dist dir as the server build takes it: each file the handler reads (size, tag, and its content as text or
@@ -339,7 +351,7 @@ export const routeOptions = (
     }),
     ...(Object.keys(defaults).length > 0 && { cacheDefaults: defaults }),
     ...(options.render && { render: options.render }),
-    ...(options.proxy !== undefined && { proxy: options.proxy }),
+    ...(options.proxy !== undefined && { proxy: edgeProxy(options.proxy, server) }),
     ...(renders(options) && { serverModulesScope: options.serverModules ?? 'all' }),
     ...(renders(options) &&
       (options.renderCache !== undefined
@@ -560,11 +572,12 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         cacheDefaults,
       })
       // The preview pages' module only where they run (a Node preset): no other build has it. The render service's
-      // and the proxy's only where they are asked for
+      // and the proxy's only with `render` or `proxy`
       const loads = [
         ...(route.preview ? [`loadPreview: ${lazy('preview')}`] : []),
-        ...(rendering ? [`serverModules`, `loadRender: ${lazy('render')}`] : []),
-        ...(options.proxy !== undefined ? [`loadProxy: ${lazy('proxy')}`] : []),
+        // The proxy's part with either: the proxy, and with `render` the page endpoint (its buffered pages over a
+        // posted page)
+        ...(rendering ? [`serverModules`, `loadRender: ${lazy('render')}`, `loadProxy: ${lazy('proxy')}`] : []),
       ]
       return [
         `import { createMarinerRoute } from ${runtime}`,
@@ -579,7 +592,7 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
     const middleware = {
       cors: options.cors !== false,
       plainPaths: [
-        ...(options.render ? [`${base}/${MARINER_DIR}/render`] : []),
+        ...(options.render ? [`${base}/${MARINER_DIR}/render`, `${base}/${MARINER_DIR}/page`] : []),
         `${base}/${MARINER_DIR}/${HEALTH_PATH}`,
         `${base}/${MARINER_DIR}/${READY_PATH}`,
       ],

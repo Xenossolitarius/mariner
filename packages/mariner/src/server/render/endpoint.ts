@@ -15,6 +15,8 @@ import { checkStreamInput, type RenderStreamPart } from './stream'
 export const RENDER_MAX_ISLANDS = 64
 /** The largest body the render endpoint reads, in bytes (2 MiB) */
 export const RENDER_MAX_BODY = 2 * 1024 * 1024
+/** The largest body the page endpoint (`POST /{rootBase}/_mariner/page`) reads, in bytes (8 MiB: a page as JSON) */
+export const PAGE_MAX_BODY = 8 * 1024 * 1024
 
 /** What a caller asks for to get the call streamed: the start line, one JSON line per app as it finishes, the end line */
 export const RENDER_STREAM_TYPE = 'application/x-ndjson'
@@ -37,12 +39,40 @@ export type RenderEndpointOptions = {
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-/** A problem as the endpoint answers it: `{ error }`, never stored */
-const problem = (status: number, error: string, headers: Record<string, string> = {}) =>
+/** A problem as the endpoints answer it: `{ error }`, never stored */
+export const endpointProblem = (status: number, error: string, headers: Record<string, string> = {}) =>
   bytesResponse(JSON.stringify({ error }), {
     status,
     headers: { 'Content-Type': MIME_TYPES['.json'], 'Cache-Control': 'no-store', ...headers },
   })
+const problem = endpointProblem
+
+/**
+ * The checks every server-to-server endpoint makes first (the render endpoint's and the page endpoint's): `405` with
+ * `Allow: POST` for another method; with a `secret`, `401` and `WWW-Authenticate` without the right `Authorization:
+ * Bearer <secret>` (compared as hashes, in constant time). Undefined: the request may go on (its body unread)
+ */
+export const endpointGate = (secretText: string | undefined) => {
+  // A caller's secret is compared as a hash: the same length, whatever was sent
+  const secret = secretText ? base64url(sha256(secretText)) : null
+  const authorized = (header: string | null) => {
+    const token = /^Bearer +(\S+) *$/i.exec(header ?? '')?.[1]
+    return token !== undefined && constantTimeEqual(base64url(sha256(token)), secret!)
+  }
+  return async (request: Request): Promise<Response | undefined> => {
+    if (request.method !== 'POST') {
+      await request.body?.cancel().catch(() => {})
+      return new Response(null, { status: 405, headers: { Allow: 'POST' } })
+    }
+    if (secret && !authorized(request.headers.get('authorization'))) {
+      await request.body?.cancel().catch(() => {})
+      return problem(401, 'Authorization: Bearer <secret> (SAIL_RENDER_SECRET) is missing or wrong', {
+        'WWW-Authenticate': 'Bearer realm="mariner"',
+      })
+    }
+    return undefined
+  }
+}
 
 /**
  * The endpoint's answer to a request at its path (any method): `405` with `Allow: POST` for another method; with a
@@ -56,24 +86,11 @@ const problem = (status: number, error: string, headers: Record<string, string> 
  * the body without the end line, and a client that goes away cancels the renders
  */
 export const createRenderEndpoint = (options: RenderEndpointOptions) => {
-  // A caller's secret is compared as a hash: the same length, whatever was sent
-  const secret = options.secret ? base64url(sha256(options.secret)) : null
-  const authorized = (header: string | null) => {
-    const token = /^Bearer +(\S+) *$/i.exec(header ?? '')?.[1]
-    return token !== undefined && constantTimeEqual(base64url(sha256(token)), secret!)
-  }
+  const gate = endpointGate(options.secret)
 
   return async (request: Request): Promise<Response> => {
-    if (request.method !== 'POST') {
-      await request.body?.cancel().catch(() => {})
-      return new Response(null, { status: 405, headers: { Allow: 'POST' } })
-    }
-    if (secret && !authorized(request.headers.get('authorization'))) {
-      await request.body?.cancel().catch(() => {})
-      return problem(401, 'Authorization: Bearer <secret> (SAIL_RENDER_SECRET) is missing or wrong', {
-        'WWW-Authenticate': 'Bearer realm="mariner"',
-      })
-    }
+    const refused = await gate(request)
+    if (refused) return refused
     const text = await readBody(request, RENDER_MAX_BODY)
     if (text === null) return problem(413, `the body is larger than ${RENDER_MAX_BODY} bytes`)
     let input: unknown
