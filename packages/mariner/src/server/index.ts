@@ -41,6 +41,8 @@ export { bundledFiles, type BundledFile, type MarinerFileInfo, type MarinerFiles
 export { remoteFiles, type MarinerOrigin, type RemoteFilesOptions } from './serve/remote-files'
 export type { CargoLoader, CargoModule } from './serve/cargo-cache'
 export { toNodeListener, type FetchHandler } from './serve/node-adapter'
+/** Mariner in front of a site (experimental): its WebSockets on a `node:http` server */
+export { toNodeUpgrade, type NodeUpgrade } from './serve/node-upgrade'
 export type { CanaryConfig } from './releases/types'
 /** `releaseIndex: true`: what `/{rootBase}/_mariner/releases` answers */
 export type { IndexedApp, IndexedManifest, ReleaseIndexAnswer } from './serve/release-index'

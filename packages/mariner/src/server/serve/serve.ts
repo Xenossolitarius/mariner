@@ -12,6 +12,7 @@ import type { CacheStore } from '../render/store'
 import type { OpenedStore } from './cache-store'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
+import { type NodeUpgrade, toNodeUpgrade } from './node-upgrade'
 import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
 import { listenOnSocket, type ServeSocket } from './socket'
 
@@ -98,6 +99,9 @@ export type ServeOptions = {
 /** How long a graceful stop lets the requests being answered finish, in ms */
 export const STOP_DEADLINE = 10_000
 
+/** Each server's WebSocket upgrades (`--proxy`): a stop ends their tunnels */
+const upgrades = new WeakMap<http.Server, NodeUpgrade>()
+
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
 export const loadAppBundles = (distDir: string): AppBundle[] => {
   const entries = fs.readdirSync(distDir, { withFileTypes: true })
@@ -175,16 +179,25 @@ export const createServeServer = (
   const bundles = loadAppBundles(options.distDir)
   const handler: MarinerHandler = createMarinerHandler(serveHandlerOptions(options, store))
   const listener = toNodeListener(handler)
+  // In front of a site: its WebSockets go there (Node answers any other upgrade as the plain request it also is)
+  const upgrade = options.proxy ? toNodeUpgrade(handler) : undefined
+  const createServer = () => {
+    if (!upgrade) return http.createServer(listener)
+    const server = http.createServer({ shouldUpgradeCallback: upgrade.wants }, listener)
+    server.on('upgrade', upgrade)
+    upgrades.set(server, upgrade)
+    return server
+  }
   const listens: (() => void)[] = []
   const servers: http.Server[] = []
   if (options.port !== undefined) {
-    const server = http.createServer(listener)
+    const server = createServer()
     const port = options.port
     servers.push(server)
     listens.push(() => server.listen(port, options.hostname))
   }
   if (options.socket) {
-    const server = http.createServer(listener)
+    const server = createServer()
     const socket = options.socket
     servers.push(server)
     listens.push(() => listenOnSocket(server, socket))
@@ -193,6 +206,7 @@ export const createServeServer = (
   for (const server of servers) {
     server.once('close', () => {
       if (--open > 0) return
+      upgrade?.close()
       handler.close()
       void store?.dispose().catch(() => {})
     })
@@ -220,8 +234,9 @@ export const listening = (servers: readonly http.Server[]) =>
 
 /**
  * A graceful stop: `/ready` answers 503 `stopping` at once, the servers accept no more connections, close their idle
- * ones as they become idle (a keep-alive connection after its response) and every connection past `deadline` ms.
- * Resolves once every server closed (a socket's file removed by Node as its server closes)
+ * ones as they become idle (a keep-alive connection after its response) and every connection past `deadline` ms. A
+ * WebSocket's tunnel (`--proxy`) ends at once: it has no response to finish, and its client reconnects to a server
+ * that stays. Resolves once every server closed (a socket's file removed by Node as its server closes)
  */
 export const stopServer = (
   server: http.Server | readonly http.Server[],
@@ -238,6 +253,7 @@ export const stopServer = (
             resolve()
             return
           }
+          upgrades.get(one)?.close()
           const sweep = setInterval(() => one.closeIdleConnections(), 50)
           const force = setTimeout(() => one.closeAllConnections(), deadline)
           one.close(() => {

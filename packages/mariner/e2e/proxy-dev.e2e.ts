@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
+import { talk } from './site-websocket'
 import { PROXY_DEV_E2E } from './ssr-workspace'
 import { test, expect } from './setup'
 
@@ -145,4 +146,20 @@ test("what is not a page passes through; Mariner's own paths stay its own", asyn
   const apps = /var apps = (\[[^\]]*\])/.exec(await map.text())?.[1]
   expect(apps && (JSON.parse(apps) as string[]).toSorted()).toEqual(['dev-plain', 'dev-vue'])
   expect((await request.get(`${SITE}${ROOT}/dev-plain/navigator.js`)).ok()).toBe(true)
+})
+
+test("passes a WebSocket to a path of the site's on to the site, beside Vite's own on its HMR port", async ({
+  page,
+}) => {
+  await page.goto(`${SITE}/`)
+  await mounted(page)
+  const live = await talk(page, `ws://localhost:${PROXY_DEV_E2E.proxy}/live`)
+  expect(live.echo).toBe('ping')
+  expect(live.greeting).toMatchObject({
+    host: `localhost:${PROXY_DEV_E2E.site}`,
+    forwardedHost: `localhost:${PROXY_DEV_E2E.proxy}`,
+    proxy: '1',
+  })
+  expect(live.greeting!.cookie).toContain('site_session=abc')
+  expect(await talk(page, `ws://localhost:${PROXY_DEV_E2E.proxy}${ROOT}/live`)).toEqual({ closed: 1006 })
 })

@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { talk } from './site-websocket'
 import { PROXY_E2E, SSR_E2E } from './ssr-workspace'
 import { test, expect } from './setup'
 
@@ -330,4 +331,21 @@ test('what is not a 200 HTML page passes through untouched: JSON, a redirect, a 
   // Mariner's own root is Mariner's
   const runtime = await request.get(`${SITE}${ROOT}/mariner-island.js`)
   expect(runtime.headers()['content-type']).toContain('javascript')
+})
+
+test("passes a WebSocket to a path of the site's on to the site, both ways, with the page's cookie", async ({
+  page,
+}) => {
+  await page.goto(`${SITE}/`)
+  const live = await talk(page, `ws://localhost:${PROXY_E2E.proxy}/live`)
+  expect(live.echo).toBe('ping')
+  expect(live.greeting).toMatchObject({
+    host: `localhost:${PROXY_E2E.site}`,
+    forwardedHost: `localhost:${PROXY_E2E.proxy}`,
+    proxy: '1',
+  })
+  expect(live.greeting!.cookie).toContain('site_session=abc')
+  // Neither opens: the site refuses another path (its 404 passed on), and Mariner's root has no WebSocket
+  expect(await talk(page, `ws://localhost:${PROXY_E2E.proxy}/nowhere`)).toEqual({ closed: 1006 })
+  expect(await talk(page, `ws://localhost:${PROXY_E2E.proxy}${ROOT}/live`)).toEqual({ closed: 1006 })
 })

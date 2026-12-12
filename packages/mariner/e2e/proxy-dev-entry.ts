@@ -16,7 +16,8 @@
  * - `/`: buffered (no `Mariner-Stream`), the site's own cookie and `Cache-Control: private, max-age=60`;
  * - `/any`: `Mariner-Stream: any-order`; `/in-order`: `Mariner-Stream: in-order`;
  * - `/data.json` (JSON with an `ETag`); `/ready`: `503` until the first page went through the proxy rendered, then
- *   `204` (playwright.config.ts waits for it: sail dev's first server render of an app takes seconds).
+ *   `204` (playwright.config.ts waits for it: sail dev's first server render of an app takes seconds);
+ * - a WebSocket on `/live` (e2e/site-websocket.ts: a greeting with what the site saw of the handshake, then an echo).
  *
  * Every page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` with their time
  * (`window.events`). SIGTERM (playwright.config.ts) stops both servers and removes the workspace.
@@ -26,6 +27,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { siteWebSocket } from './site-websocket'
 import { PROXY_DEV_E2E } from './ssr-workspace'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
@@ -183,6 +185,7 @@ const site = http.createServer((request, response) => {
       response.end('not found')
   }
 })
+const live = siteWebSocket(site)
 await new Promise<void>((resolve) => site.listen(sitePort, 'localhost', resolve))
 
 // sail dev in front: the built CLI, as a user runs it
@@ -213,6 +216,7 @@ dev.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()))
 
 // The workspace goes once sail dev has exited (its Vite servers write into it until then), at most 3 s later
 const finish = () => {
+  live.close()
   site.close()
   remove()
   process.exit(0)

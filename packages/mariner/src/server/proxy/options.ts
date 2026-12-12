@@ -70,6 +70,29 @@ export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody
     cache: false | { maxSize: number; store?: CacheStore; storeTimeout?: number }
   }
 
+/** Headers that belong to one connection, never forwarded (and those its `Connection` names): the proxy's and the upgrades' */
+export const HOP_BY_HOP = [
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+] as const
+
+/**
+ * Where a handler in front of a site sends what fetch cannot carry: a WebSocket's upgrade (`toNodeUpgrade`, Node's
+ * `node:http`). `origin` the site's (`http://localhost:8000`) or `unix:{path}` with `socket`; `forSite(url)` whether a
+ * request's absolute URL is the site's (outside `/{rootBase}/`)
+ */
+export type SiteRoute = { origin: string; socket?: string; forSite: (url: string) => boolean }
+
+/** The handler's `SiteRoute`, when it is in front of a site (`proxy`) */
+export const SITE = Symbol.for('mariner.site')
+
 /** The request header the proxy sends the origin: the page is Mariner's to render (`1`) */
 export const PROXY_HEADER = 'mariner-proxy'
 /** The origin's answer: how this page goes out (`buffered`, `in-order`, `any-order`; `false`, `true` as Laravel's) */

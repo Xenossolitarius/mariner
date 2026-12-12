@@ -80,9 +80,12 @@ const getCertificate = async () => {
 export const startHTTPSServer = async (
   handler: http.RequestListener,
   { port, hostname }: { port: number; hostname: string },
+  /** What else the server is made with, and what it gets before it listens (`sail dev --proxy`'s WebSockets) */
+  { options, before }: { options?: https.ServerOptions; before?: (server: https.Server) => void } = {},
 ) => {
   const certificate = await getCertificate()
-  const server = https.createServer({ key: certificate, cert: certificate }, handler)
+  const server = https.createServer({ ...options, key: certificate, cert: certificate }, handler)
+  before?.(server)
   await listen(server, port, hostname)
   return server
 }

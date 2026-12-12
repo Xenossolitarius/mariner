@@ -1,6 +1,7 @@
 import type http from 'node:http'
 import { heldBody, WRITES_HELD, type WritesHeld } from './bytes-response'
 import { passFor, REAL } from './look-alike'
+import type { SiteRoute } from '../proxy/options'
 
 // node:http in front of a fetch handler, written out by hand (no dependency): what `sail serve` is. Only
 // types come from Node here, so the public `mariner-fe/server` entry imports nothing of it at run time
@@ -106,7 +107,7 @@ const methodOf = (req: http.IncomingMessage) => {
  * The request's URL: from the `Host` header (https on a TLS socket); an unreadable Host header or target, or one
  * with credentials (which fetch's Request refuses), gives the path on localhost
  */
-const urlOf = (req: http.IncomingMessage) => {
+export const urlOf = (req: http.IncomingMessage) => {
   const protocol = (req.socket as { encrypted?: boolean } | undefined)?.encrypted ? 'https' : 'http'
   const target = req.url || '/'
   try {
@@ -119,6 +120,17 @@ const urlOf = (req: http.IncomingMessage) => {
   }
   return new URL(target.startsWith('/') ? target : '/', `${protocol}://localhost`).href
 }
+
+/** Whether a request's `Upgrade` names `websocket` (any case; a list too) */
+const isWebSocket = (upgrade: string | undefined) =>
+  upgrade !== undefined && upgrade.split(',').some((token) => token.trim().toLowerCase() === 'websocket')
+
+/**
+ * A request with `Upgrade` that goes to the site as an upgrade: a WebSocket to a path of the site's (`toNodeUpgrade`).
+ * Any other (a path of Mariner's, h2c) is the plain request it also is
+ */
+export const upgradeWanted = (site: SiteRoute | undefined, req: http.IncomingMessage) =>
+  site !== undefined && isWebSocket(req.headers.upgrade) && site.forSite(urlOf(req))
 
 /** Node's headers as fetch's Headers: each name as Node joined it (one `Cookie`), a value Headers refuses left out */
 const headersFrom = (node: http.IncomingHttpHeaders) => {

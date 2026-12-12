@@ -40,6 +40,7 @@ vi.mock('node:http', () => ({
   default: {
     createServer: vi.fn(() => ({
       listen: vi.fn((_p: number, _h: string, cb: () => void) => cb()),
+      on: vi.fn(),
       once: vi.fn(),
       off: vi.fn(),
       close: vi.fn((cb: () => void) => cb()),
@@ -930,6 +931,42 @@ describe('createDevServer', () => {
     expect(startHTTPSServer).toHaveBeenCalledWith(expect.any(Function), { port: 3000, hostname: 'localhost' })
     expect(http.createServer).not.toHaveBeenCalled()
     expect(ready.url).toBe('https://localhost:3000')
+  })
+
+  it("with --proxy: a WebSocket to a path of the site's is the server's upgrade (shouldUpgradeCallback, 'upgrade'), https too", async () => {
+    type Wants = (request: { url: string; headers: Record<string, string>; socket: object }) => boolean
+    const asked = (url: string, upgrade = 'websocket') => ({
+      url,
+      headers: { host: 'localhost:3000', upgrade },
+      socket: {},
+    })
+    const proxied = { rootBase: 'cdn', proxy: 'http://localhost:8000' }
+    const ready = await createDevServer(makeOptions([makeProject('app1')], proxied))
+
+    const [options, listener] = vi.mocked(http.createServer).mock.calls[0] as unknown as [
+      { shouldUpgradeCallback: Wants },
+      unknown,
+    ]
+    expect(listener).toEqual(expect.any(Function))
+    const wants = options.shouldUpgradeCallback
+    expect(wants(asked('/live'))).toBe(true)
+    expect(wants(asked('/cdn-other/live'))).toBe(true)
+    // Mariner's own paths, and an upgrade that is no WebSocket: the plain requests they also are
+    expect(wants(asked('/cdn/app1/navigator.js'))).toBe(false)
+    expect(wants(asked('/cdn'))).toBe(false)
+    expect(wants(asked('/live', 'h2c'))).toBe(false)
+    const server = vi.mocked(http.createServer).mock.results[0].value as { on: ReturnType<typeof vi.fn> }
+    expect(server.on).toHaveBeenCalledWith('upgrade', expect.any(Function))
+    await ready.close()
+
+    vi.clearAllMocks()
+    const secure = await createDevServer(makeOptions([makeProject('app1')], { ...proxied, https: true }))
+    expect(startHTTPSServer).toHaveBeenCalledWith(
+      expect.any(Function),
+      { port: 3000, hostname: 'localhost' },
+      { options: { shouldUpgradeCallback: expect.any(Function) }, before: expect.any(Function) },
+    )
+    await secure.close()
   })
 
   it('creates a route for each project', async () => {

@@ -3,7 +3,7 @@ import { CARGO_PAGE_PARAMETER } from '../../constants/render'
 import { BUILT_CARGO_PATTERN } from '../../constants/built-cargo'
 import type { PanelCargo, PanelCargoRun } from '../../preview/shared'
 import { type AppManifest, codeAtNavigator, createPointerSource, SERVER_MODULE_FILE } from '../build/manifest'
-import { type MarinerProxyOptions, proxySettings } from '../proxy/options'
+import { type MarinerProxyOptions, proxySettings, SITE, type SiteRoute } from '../proxy/options'
 import type { PageCacheStats } from '../proxy/page-cache'
 import { createRenderEndpoint } from '../render/endpoint'
 import { renderOrigin } from '../render/page'
@@ -268,6 +268,11 @@ export type MarinerHandler = {
    * rendered to be kept (`misses`), pages and bytes; undefined until the proxy answered a request, or without a cache
    */
   pageCacheStats: () => PageCacheStats | undefined
+  /**
+   * In front of a site (`proxy`): where its WebSocket upgrades go, which fetch cannot carry (`toNodeUpgrade` reads it);
+   * undefined without a proxy
+   */
+  readonly [SITE]?: SiteRoute
 }
 
 /**
@@ -1204,6 +1209,19 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     },
     renderCacheStats: () => made?.cacheStats(),
     pageCacheStats: () => proxied?.cacheStats(),
+    [SITE]: proxy
+      ? {
+          origin: proxy.origin,
+          ...(proxy.socket !== undefined && { socket: proxy.socket }),
+          forSite: (url: string) => {
+            try {
+              return forSite(decodeURIComponent(new URL(url).pathname))
+            } catch {
+              return forSite(null)
+            }
+          },
+        }
+      : undefined,
   })
 }
 

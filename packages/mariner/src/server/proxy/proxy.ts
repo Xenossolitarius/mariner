@@ -31,7 +31,15 @@ import {
   withoutSsr,
 } from './buffered'
 import { attributeOf, createHtmlScanner, type HtmlStartTag, tagAttribute } from './html'
-import { BASE_HEADER, isPageBase, PROXY_HEADER, type ProxyMode, type ProxySettings, STREAM_HEADER } from './options'
+import {
+  BASE_HEADER,
+  HOP_BY_HOP,
+  isPageBase,
+  PROXY_HEADER,
+  type ProxyMode,
+  type ProxySettings,
+  STREAM_HEADER,
+} from './options'
 import {
   applyEdits,
   attributeText,
@@ -80,18 +88,6 @@ export type ProxyContext = {
   label?: string
 }
 
-/** Headers that belong to one connection, never forwarded (and those its `Connection` names) */
-const HOP_BY_HOP = [
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'proxy-connection',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]
 /** Encodings fetch decodes: the body it gives is no longer in them */
 const DECODED = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd'])
 /** Statuses whose responses have no body */
@@ -103,7 +99,7 @@ const connectionHeaders = (headers: Headers): ReadonlySet<string> => {
   const listed = headers.get('connection')
   // Nearly every message names none: the shared set, nothing made per request
   if (!listed) return HOP_BY_HOP_NAMES
-  const names = new Set(HOP_BY_HOP)
+  const names = new Set<string>(HOP_BY_HOP)
   for (const name of listed.split(',')) if (name.trim()) names.add(name.trim().toLowerCase())
   return names
 }

@@ -14,6 +14,7 @@ import type { ServerModule } from '../render/service'
 import { createNamesOnlyImportMapScript } from '../import-map/scripts'
 import { hasOverlay } from '../import-map/overlay'
 import { renderScope } from '../render/scope'
+import { SITE } from '../proxy/options'
 
 // The fetch handler alone, over a bundled table (what the Nitro module gives it): no file system, no Node
 
@@ -1259,5 +1260,31 @@ describe('createHandler: health and readiness (experimental)', () => {
     } finally {
       global.mockRestore()
     }
+  })
+
+  it("names its site for a server's WebSockets (toNodeUpgrade): its origin, socket and paths", () => {
+    const options = {
+      files: bundledFiles(table(DIST)),
+      cargo: held().cargo,
+      rootBase: 'mfe',
+      warm: 'none' as const,
+      serverModules: () => Promise.reject(new Error('none')),
+    }
+    const parts = { ...RENDER_PART, proxy: () => import('../proxy/handler-part') }
+    const site = createHandler({ ...options, proxy: 'http://site.test:8000' }, parts)[SITE]!
+    expect(site.origin).toBe('http://site.test:8000')
+    expect(site.socket).toBeUndefined()
+    expect(site.forSite('http://mariner.test/live')).toBe(true)
+    expect(site.forSite('http://mariner.test/mfe')).toBe(false)
+    expect(site.forSite('http://mariner.test/mfe/app1/navigator.js')).toBe(false)
+    expect(site.forSite('http://mariner.test/mfe%2Fapp1')).toBe(false)
+    expect(site.forSite('http://mariner.test/mfe-other/live')).toBe(true)
+    // A path that does not decode is the site's, as its requests are
+    expect(site.forSite('http://mariner.test/%E0')).toBe(true)
+
+    const onSocket = createHandler({ ...options, proxy: 'unix:/run/site.sock' }, parts)[SITE]!
+    expect(onSocket).toMatchObject({ origin: 'unix:/run/site.sock', socket: '/run/site.sock' })
+    // A handler in front of no site has none
+    expect(createHandler(options, parts)[SITE]).toBeUndefined()
   })
 })

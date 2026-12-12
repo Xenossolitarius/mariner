@@ -1,7 +1,7 @@
 # Mariner in Front of the Site
 
 ::: warning Experimental
-This is the roadmap's delivery 2 (step 7), and it may change in a minor release. Done: `sail serve --proxy`, `createMarinerHandler({ proxy })` and the Nitro module's `proxy`, buffered pages and pages streamed in order and in any order, `sail dev --proxy`, and the Laravel package's proxy mode. Not yet: caching.
+This is the roadmap's delivery 2 (step 7), and it may change in a minor release. Done: `sail serve --proxy`, `createMarinerHandler({ proxy })` and the Nitro module's `proxy`, buffered pages and pages streamed in order and in any order, whole pages kept, the site's WebSockets, `sail dev --proxy`, and the Laravel package's proxy mode.
 :::
 
 With the [render service](./server-rendering#the-render-service-over-http), your backend calls Mariner while it builds a page. With the proxy it does not call anything: Mariner stands in front of the site, passes every request on to it, and renders the `ssr` islands of the HTML pages that come back. The site writes island tags as it would for client-only islands, with `ssr`, and needs no helper, no secret and no second request.
@@ -33,6 +33,30 @@ Mariner forwards a request with its method, its body (streamed) and its headers,
 Redirects are not followed: a `302` goes to the browser as the site sent it. Mariner reads only a `200` answer to a `GET` whose type is `text/html` in UTF-8 (or with no charset). Everything else passes through untouched: JSON, files, a `404` page, a `HEAD`, a `POST`'s answer. A page with no `ssr` island goes out byte for byte as it came.
 
 Mariner reads a page as bytes and never decodes it whole: every byte the site sent goes out as it came, and only what Mariner writes in (an island's attributes and HTML, the head part) is new, in UTF-8. A page with no charset in its `Content-Type` that is in another encoding (its own `<meta charset>`) keeps its bytes.
+
+## WebSockets
+
+A WebSocket to a path of the site's goes to the site: its live reload, a socket.io server, a channel endpoint on the same host (experimental). `sail serve --proxy` and `sail dev --proxy` pass the handshake on with the headers above (the visitor's cookies, `X-Forwarded-*`, `Mariner-Proxy: 1`; `Host` the site's, or the visitor's for [a site on a socket](#a-site-on-a-unix-socket)). Once the site switches protocols, Mariner joins the two connections and passes the bytes both ways as they come. It reads no frame, so whatever the browser and the site agree on (`permessage-deflate`, a subprotocol) works as it would without Mariner. What the site answers instead of switching (a `401`, a `403`, a `404`) goes to the browser as it came.
+
+- **Only WebSockets, only the site's paths**: a request with `Upgrade` for another protocol (`h2c`), or for a path under `/{rootBase}/`, is answered as the plain request it also is
+- **When the site does not answer** (nothing listens, or no answer to the handshake within 30 s), the browser gets a `502`, and the log has `[mariner] proxy GET /live: http://localhost:8000 did not answer the WebSocket: …`
+- **Stopping**: a graceful stop (`SIGTERM`; Ctrl+C with `--workers`) ends the open WebSockets at once, since they have no response to finish, and the browser's code reconnects to a process that stays. A handshake after the stop began gets a `503` with `Retry-After: 1`
+- **With `--workers`**, a WebSocket stays on the worker its connection went to
+- **In `sail dev`**, Vite's HMR has ports of its own, so its WebSockets never meet the site's
+
+In your own `node:http` server, `toNodeUpgrade(handler)` from `mariner-fe/server` is the `upgrade` listener for a handler with `proxy`. Give its `wants` as the server's `shouldUpgradeCallback`, so that Node answers any other request with `Upgrade` as a plain one, and call `close()` when the server stops:
+
+```ts
+import http from 'node:http'
+import { createMarinerHandler, toNodeListener, toNodeUpgrade } from 'mariner-fe/server'
+
+const handler = createMarinerHandler({ dist: 'dist', rootBase: 'mfe', proxy: 'http://localhost:8000' })
+const upgrade = toNodeUpgrade(handler)
+const server = http.createServer({ shouldUpgradeCallback: upgrade.wants }, toNodeListener(handler))
+server.on('upgrade', upgrade)
+```
+
+The handshake goes to the site with Node's own client, so a `fetch` option in `proxy` is not used for it. The [Nitro module](#nitro) passes no WebSocket on: a Nitro server's WebSockets are its own routes' (crossws).
 
 ## What the site writes
 
@@ -227,7 +251,7 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 ## Limits
 
 - A page is kept whole only when buffered; without a store only in the process that rendered it, and requests that miss at once each render it ([whole pages kept](#whole-pages-kept))
-- WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
+- The Nitro module passes no WebSocket on to the site; `sail serve`, `sail dev` and a server with `toNodeUpgrade` do ([WebSockets](#websockets))
 - A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written
 - A buffered page is read whole: a page that streams on purpose should say `Mariner-Stream: in-order`

@@ -16,10 +16,11 @@ import { resolveCargo, type ResolveCargoApi } from '../plugins/resolve-cargo'
 import { resolveVirtualNavigators } from '../plugins/resolve-virtual-navigators'
 import { type AppSelection, type DevServerOptions, groupsOf, navigatorNames } from '../options'
 import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
-import { type ProxyMode, proxySettings } from '../proxy/options'
+import { type ProxyMode, proxySettings, type SiteRoute } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { type FetchHandler, toNodeListener } from '../serve/node-adapter'
 import type { ServeSocket } from '../serve/socket'
+import { createUpgradeListener } from '../serve/upgrade'
 import { readOverlay, readPreviewPanel } from '../preview/panel-file'
 import { previewBase } from '../preview/routes'
 import { hostTemplateFile } from '../preview/template'
@@ -816,11 +817,36 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     void restarting.then(run, run)
   }
 
+  // In front of a site (`--proxy`): a WebSocket to a path of the site's goes there (its own live reload, a socket.io);
+  // Node answers any other request with `Upgrade` as the plain request it also is (Vite's HMR has ports of its own)
+  const site: SiteRoute | undefined = proxy
+    ? {
+        origin: proxy.origin,
+        ...(proxy.socket !== undefined && { socket: proxy.socket }),
+        forSite: (href) => {
+          try {
+            const pathname = decodeURIComponent(new URL(href).pathname)
+            return pathname !== root && !pathname.startsWith(`${root}/`)
+          } catch {
+            return true
+          }
+        },
+      }
+    : undefined
+  const upgrade = site ? createUpgradeListener({ site, plain: listener, label: 'proxy' }) : undefined
+  // Without a site the server is made as it always was: no upgrade listener, no option
+  const upgrading = upgrade && {
+    options: { shouldUpgradeCallback: upgrade.wants },
+    before: (one: http.Server | https.Server) => void one.on('upgrade', upgrade),
+  }
   let server: http.Server | https.Server
   if (secure) {
-    server = await startHTTPSServer(listener, { port, hostname })
+    server = upgrading
+      ? await startHTTPSServer(listener, { port, hostname }, upgrading)
+      : await startHTTPSServer(listener, { port, hostname })
   } else {
-    server = http.createServer(listener)
+    server = upgrading ? http.createServer(upgrading.options, listener) : http.createServer(listener)
+    upgrading?.before(server)
     await listen(server, port, hostname)
   }
   // `--socket`: the render and page endpoints there too (plain HTTP: the socket file's mode is its access), any other
@@ -889,6 +915,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     generateTypes: (apps) => types.generate(apps),
     close: async () => {
       await restarting?.catch(() => {})
+      upgrade?.close()
       await types.close()
       preview.close()
       await closeSession(session)

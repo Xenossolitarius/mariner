@@ -234,6 +234,40 @@ function toNodeListener(handler: (request: Request) => Promise<Response>): http.
 - Mariner's handler gives this listener those answers as they are: objects that pass for a `Response` (`instanceof Response`) without being fetch's, which the listener writes from what they hold. Called any other way (Bun, Deno, Nitro, a test), the handler returns fetch's own `Response`.
 - A handler that throws is a `500` (logged), and so is a response whose body was read before it could be sent; a method fetch has no `Request` for (`TRACE`, `CONNECT`) is a `405`.
 
+## toNodeUpgrade
+
+```ts
+function toNodeUpgrade(handler: MarinerHandler): NodeUpgrade
+
+type NodeUpgrade = {
+  (request: http.IncomingMessage, socket: Duplex, head: Buffer): void // the server's 'upgrade' listener
+  wants: (request: http.IncomingMessage) => boolean // its shouldUpgradeCallback
+  close: () => void // ends every WebSocket open; a later handshake gets a 503
+}
+```
+
+The site's WebSockets on a `node:http` server, for a handler with [`proxy`](#the-proxy) (experimental): `sail serve --proxy` is `toNodeListener` with it. A WebSocket handshake for a path outside `/{rootBase}/` goes to the site with Node's own client (`node:http`, `node:https`, or the site's Unix socket; not the `proxy.fetch` option), with the headers a page's request gets. Once the site switches protocols, the two connections are joined both ways and Mariner reads none of the frames; what the site answers instead goes back as it came. No answer within 30 s, or none at all, is a `502` (logged).
+
+```ts
+import http from 'node:http'
+import { createMarinerHandler, toNodeListener, toNodeUpgrade } from 'mariner-fe/server'
+
+const handler = createMarinerHandler({ dist: 'dist', rootBase: 'mfe', proxy: 'http://localhost:8000' })
+const upgrade = toNodeUpgrade(handler)
+const server = http.createServer({ shouldUpgradeCallback: upgrade.wants }, toNodeListener(handler))
+server.on('upgrade', upgrade)
+
+process.once('SIGTERM', () => {
+  handler.stopping()
+  upgrade.close() // a WebSocket has no response to finish: server.close() would wait for it
+  server.close(() => handler.close())
+})
+```
+
+- `wants` takes only a WebSocket (`Upgrade: websocket`) for a path of the site's. As the server's `shouldUpgradeCallback`, it leaves every other request with `Upgrade` (a path of Mariner's, `h2c`) to Node, which answers it as the plain request it also is. Where Node has no such option, the listener answers those itself through the handler, its connection closed after (a `400` for one with a body).
+- A handler without `proxy` takes none: every request is a plain one.
+- The tunnel's code is imported on the first upgrade, so the module graph of `mariner-fe/server` stays free of Node modules until then.
+
 ## Bun and Deno
 
 Both take a fetch handler as it is:
@@ -604,6 +638,8 @@ type PageCacheStats = {
   store?: StoreStats
 }
 ```
+
+A WebSocket to a path of the site's goes to the site through [`toNodeUpgrade`](#tonodeupgrade), which `sail serve --proxy` and `sail dev --proxy` attach ([WebSockets](/guide/proxy#websockets)).
 
 A `unix:` origin is a site listening on a Unix domain socket of the same machine ([A site on a Unix socket](/guide/proxy#a-site-on-a-unix-socket)): each request goes there over Node's client (undici, plain HTTP/1.1, its connections kept), with the visitor's `Host` and the same `X-Forwarded-*` headers; `fetch` with it is refused, and so is the origin in the Nitro module. A bad option throws a `TypeError` when the handler is made; so does a `proxy` without a `rootBase`. `PROXY_MODES` lists the modes, `PROXY_MAX_BODY` is the default limit and `PROXY_CACHE_SIZE` the page cache's default size; all are exported.
 

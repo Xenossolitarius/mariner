@@ -24,7 +24,8 @@
  * - `/kept`: `Cache-Control: public, s-maxage=60`, kept-plain (its renders kept, no cargo): the proxy keeps the page
  *   whole; `/kept-hits` (JSON) how often the site was asked for it;
  * - `/data.json` (JSON with an `ETag`), `/old` (a 302 to `/`), `/missing` (a 404 page with an `ssr` island),
- *   `POST /echo` (the method, the body and the headers the origin got, as JSON).
+ *   `POST /echo` (the method, the body and the headers the origin got, as JSON);
+ * - a WebSocket on `/live` (e2e/site-websocket.ts: a greeting with what the site saw of the handshake, then an echo).
  *
  * Every page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` with their time
  * (`window.events`). SIGTERM (playwright.config.ts) stops both servers; the workspace is ssr-entry.ts's.
@@ -34,6 +35,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { siteWebSocket } from './site-websocket'
 import { PROXY_E2E, SSR_E2E } from './ssr-workspace'
 
 const monorepoRoot = path.resolve(import.meta.dirname, '../../..')
@@ -254,6 +256,7 @@ const site = http.createServer((request, response) => {
       response.end('not found')
   }
 })
+const live = siteWebSocket(site)
 await new Promise<void>((resolve) => site.listen(PROXY_E2E.site, 'localhost', resolve))
 
 // Mariner in front: the built CLI, as a user runs it
@@ -280,6 +283,7 @@ proxy.once('exit', (code) => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     proxy.kill('SIGTERM')
+    live.close()
     site.close()
     setTimeout(() => process.exit(0), 500).unref()
   })
