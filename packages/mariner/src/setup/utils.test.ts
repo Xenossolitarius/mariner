@@ -12,6 +12,11 @@ vi.mock('vite', async () => {
 
 import { loadConfigFromFile, loadEnv } from 'vite'
 
+// The folders below do not exist: their package.json is one of ES modules, so Vite's loader is asked
+vi.mock('node:fs', () => ({
+  default: { existsSync: () => true, readFileSync: () => '{ "type": "module" }' },
+}))
+
 describe('normalizeMode', () => {
   it('returns the explicit mode when provided', () => {
     expect(normalizeMode({ command: 'serve', mode: 'staging' })).toBe('staging')
