@@ -6,6 +6,70 @@ Lighthouse, the page's shared state, shipped in 3.0 too ([below](#lighthouse-sha
 
 Two principles from A + B carry forward: import maps stay **optional** (built apps always work by plain URL: by default `sail build` links them, so one script loads an app and everything it imports; `--import-map` is the opt-in layout with pointers and a map), and **bundling stays the default** for dependencies.
 
+## Next
+
+Added 2026-12-12, in this order. What each needs decided is under it, to settle before the work starts.
+
+### 1. Prerendering: an app's HTML, made by the build
+
+The last mode Mariner does not support yet. `sail build` already writes each app as static files: its code, its CSS and, with `ssr: true`, its server module. With `--prerender` it also runs that server module once and writes the HTML beside them. Any page can then have a server-rendered app with no Mariner server running: a static site, a CMS, a template that includes a file.
+
+```
+dist/cdn/catalog/
+  navigator.js
+  style-Vb2kq0sT.css
+  prerendered/
+    default.html     the island's tag with the app's HTML, its stylesheet and state before it
+    default.json     the same as data
+```
+
+- **The unit is the app, not the page** (the user's direction, 2026-12-12; the first plan was a command that fills in a folder of finished pages). It fits what a build is, and the page stays the host's.
+- **HTML is the main format.** The file is ready to include as it is: PHP's `readfile`, an nginx or CDN include (SSI, ESI), Hugo, Astro, a CMS block. Nothing has to parse it.
+- **JSON is the same render as data,** in the render endpoint's answer: for a backend that puts the stylesheets in the `<head>` itself, and for Mariner's own servers, which can take it in place of a render. So a page can mix prerendered apps with apps rendered for the visitor.
+- **No streaming of its own.** A stream sends what is ready while the rest still renders, and here everything is ready. On a streamed page a prerendered app goes out at once, and the others follow as they do today.
+- **More than one render of an app.** With no list, the app is rendered once without props. An app that has several (a product each, a route each) lists them in its config, each with a name, its props and its URL.
+- **Releases.** The HTML names the release's own code, so the two always match. The files belong to the release: a rollback or a promote puts that release's HTML back. A page that copied the HTML at its own build keeps what it copied until it is built again.
+- **Tried** (2026-12-12) on Harbor's build with `createMarinerRenderer` and no change to Mariner: header, promo and two routes of catalog written as such files (0.5 to 5 kB each), included in two pages on a plain static file server. Every island hydrated with no error, the cart and a page navigation worked, and the text is there without JavaScript.
+- **First user: the showcase,** which runs in the browser only today, because a static host renders nothing.
+- **Also:** a sixth way in "Ways to Use Mariner", `sail create`, `sail doctor`, `sail link --prune`, and E2E on a plain static server.
+
+Decided: a flag of `sail build`, not a command of its own.
+
+To decide:
+
+- **How an app lists its renders:** in its config (`ssr: { prerender: [{ name, props, url }] }`), or a file beside it that can fetch the list, such as `prerender.ts`, as `cargo.ts` does.
+- **Cargo meant to run per request** (`runtime`, `inline`). The proposal: the build runs it once, as it runs `build` cargo, and embeds the value with the HTML. The browser reads the embedded value first, so the app hydrates with what was rendered and never asks for `cargo-data.js`. The data is then as old as the build, so `sail build` names these apps. The cargo runs with the build's environment, so its URLs and secrets have to be there. `page` cargo has no function to run: its value goes in the list of renders.
+- **Whether filling in a folder of finished pages is still wanted** on top of this. The proposal: no, until someone's site cannot include a file.
+
+### 2. A fleet config that configures everything
+
+`fleet.config.json` holds two things per fleet: its apps and its mode. Everything else about a workspace is a CLI flag or a `SAIL_*` variable, repeated in scripts and CI, and everything else about an app is in its own `mariner.config`, repeated in each app. The fleet config should be the one place for what a workspace or a fleet has in common.
+
+- **The workspace:** what the flags of `sail dev`, `sail build` and `sail serve` set today: the root base, ports and hostname, the public URL, the dist dir, the default cargo mode, the import map, overrides, the overlay, types, releases, and the render, proxy and cache settings.
+- **A fleet's defaults for its apps:** `shared`, `cargo`, `ssr`, and Vite options. In a shared fleet this closes a real gap: one Vite builds every app, so `define` or `css.preprocessorOptions` in an app's config has no effect there today, which only the docs say. The fleet is the place to set them.
+- **Who wins:** a flag, then a `SAIL_*` variable, then the fleet config, then Mariner's default. For an app, its own `mariner.config` over the fleet's defaults. Secrets stay in the environment only.
+- **Today's files keep working**, the short form (`"name": ["app1"]`) too.
+- **Also:** `sail doctor` shows where each value comes from and warns about an app option a shared fleet ignores, `sail create` still adds an app to the config, <kbd>r</kbd> in `sail dev` reads it again, and the docs get one page with every key.
+
+To decide:
+
+- The file: a `fleet.config.ts` with `defineFleetConfig()` beside the JSON one (Vite plugins and functions cannot be JSON), or JSON only, with a schema for editors.
+- The shape: fleet names are the top-level keys today, so workspace settings need a place of their own, such as `{ "fleets": { … }, "dev": { … }, "build": { … }, "serve": { … } }`, with the old shape still read.
+
+### 3. The docs: simple first, with pictures, then advanced
+
+The docs now start from the five ways to use Mariner, but a page is still mostly dense text: about 180,000 words in all and not one diagram.
+
+- **Every guide in the same three parts.** First what it is and when you need it, in plain words, with one picture and the smallest example that works. Then the common tasks. Then an "Advanced" part with the edge cases, the numbers and how it works inside.
+- **Easy diagrams:** the five ways side by side, what happens on a page view, how an app finds its release, the two orders of a streamed page, what a fleet is, how Lighthouse and Helm connect apps. Readable in the light and dark themes and on a phone, with a text description each.
+- **A nicer look:** a home page that shows what Mariner does, cards to pick a way from, examples to switch by framework or backend, and the live demo used inside the guides.
+- **The longest pages first:** the CLI reference (15,000 words), the Server API (11,000), then Laravel, Islands, Helm and Lighthouse (7,000 each).
+- **After 1 and 2**, so their pages are written once, in the new shape.
+
+To decide:
+
+- How the diagrams are made: drawn as small SVG components in the site's own style, or generated from text (Mermaid). Drawn ones look better and add no library to the site; generated ones are quicker to change.
+
 ## A + B follow-ups
 
 - **Safari and integrity.** [WebKit bug 326340](https://bugs.webkit.org/show_bug.cgi?id=326340) ("importmap integrity key is broken in Safari"): with an `Integrity-Policy: blocked-destinations=(script)` header, modules whose integrity only the import map gives are refused. Checked 2026-12-06: still NEW (reported 2026-10-05, reproduced in Safari Technology Preview 253, last changed 2026-10-26), no fix in the Safari 26.x/27.x or Technology Preview notes. The opt-in browsers run (`pnpm test:e2e:browsers`) records it with Playwright's WebKit 27.2 (`by-map:refused`; Chromium and Firefox load the module), which is WebKit, not Safari. The Import Maps guide advises the map's integrity without the header for Safari; recheck the bug, and Safari itself, before recommending the header there.
