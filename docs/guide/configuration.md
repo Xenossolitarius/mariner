@@ -212,6 +212,8 @@ export default defineMarinerConfig({
 })
 ```
 
+In a shared fleet each app keeps its own `@`: see [Which Config Options Apply](./fleets#which-config-options-apply).
+
 ## File Format
 
 | File                 | Supported | Notes                                      |

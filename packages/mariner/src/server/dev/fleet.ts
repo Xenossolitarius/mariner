@@ -10,6 +10,7 @@ import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-naviga
 import type { DevRoutes } from '../helm/dev-routes'
 import { helmModules } from '../helm/plugin'
 import { appAdapters } from '../plugins/app-adapters'
+import { fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import type { SharedDev } from '../shared/dev-shared'
 import { mergeShared } from '../shared/packages'
@@ -41,7 +42,9 @@ export const createFleetNavServers = async (
 ): Promise<AppRoute[]> => {
   const { origin, secure } = getServerUrl(options)
   const commonRoot = findCommonRoot(group.projects.map((p) => p.root))
-  const configs = await loadFleetConfigs(options.env, group.projects)
+  const loaded = await loadFleetConfigs(options.env, group.projects)
+  const configs = loaded.map((app) => app.config)
+  const fleet = fleetResolve(loaded.map(({ root, config }) => ({ root, resolve: config.resolve })))
   const postcssDir = findPostcssConfigDir(group.projects)
   const fleetBase = fleetDevBase(options.rootBase, group.name)
   const emit = options.onEvent
@@ -74,7 +77,9 @@ export const createFleetNavServers = async (
     clearScreen: false,
     customLogger: emit && createDevLogger(source, emit),
     css: postcssDir ? { postcss: postcssDir } : undefined,
+    resolve: fleet.resolve,
     plugins: [
+      ...fleet.plugins,
       ...mergeFleetPlugins(configs),
       // Each app's navigators named after it
       appAdapters(group.projects),

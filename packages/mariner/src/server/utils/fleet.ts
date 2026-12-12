@@ -5,14 +5,14 @@ import type { MarinerUserConfig } from '../../config/mariner'
 import type { MarinerProject } from '../../setup/setup'
 import { loadMarinerConfigFile } from '../../setup/utils'
 
-/** The config of every app in a shared fleet, in order (apps without one are skipped) */
+/** Every app in a shared fleet with its config, in order (apps without one are skipped) */
 export const loadFleetConfigs = async (configEnv: ConfigEnv, projects: MarinerProject[]) => {
-  const configs: MarinerUserConfig[] = []
-  for (const project of projects) {
-    const configFile = await loadMarinerConfigFile(configEnv, project.root)
-    if (configFile) configs.push(configFile.config)
+  const apps: { root: string; config: MarinerUserConfig }[] = []
+  for (const { root } of projects) {
+    const configFile = await loadMarinerConfigFile(configEnv, root)
+    if (configFile) apps.push({ root, config: configFile.config })
   }
-  return configs
+  return apps
 }
 
 const hasName = (plugin: PluginOption): plugin is Plugin => typeof plugin === 'object' && !!plugin && 'name' in plugin

@@ -163,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sail check --types` says so when a provider exports a name its declarations lack (`not-declared`), where it stopped with "TypeScript reported what sail check did not ask"
 - Type generation in a project whose `tsconfig.json` only lists `references` (as create-vue and create-vite write it) uses the referenced config that includes the navigator; before, the app's `paths` and strictness were not seen, or generation failed
 - Type generation of a Vue or Svelte app no longer reads or overwrites the project's own build information (`.tsbuildinfo`) when its tsconfig is `incremental` or `composite`
+- An app's `resolve.alias` works in a shared fleet, in `sail dev` and `sail build`, server modules included: the fleet's one Vite never read it, so `@/…` failed the build and answered a 404 in dev. Apps that each have their own `@` keep it, in scripts and stylesheets: an alias the apps do not agree on applies by the file that imports; one only one app has, or all set alike, is the whole fleet's. `resolve.tsconfigPaths` is taken too. The other Vite options of an app's config (`define`, `css`, …) still have no effect in a shared fleet, which the Fleets guide now says
 
 ### Tests
 

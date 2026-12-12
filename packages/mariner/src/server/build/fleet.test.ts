@@ -4,9 +4,7 @@ import type { BuildServerOptions } from '../options'
 import type { ResolvedFleetGroup } from '../../setup/types'
 import type { MarinerProject } from '../../setup/setup'
 
-vi.mock('vite', () => ({
-  build: vi.fn(),
-}))
+vi.mock('vite', async (importOriginal) => ({ ...(await importOriginal<typeof import('vite')>()), build: vi.fn() }))
 
 vi.mock('../../setup/utils', () => ({
   loadMarinerConfigFile: vi.fn().mockResolvedValue({
@@ -330,6 +328,26 @@ describe('buildFleet', () => {
     const buildConfig = callArgs.build as Record<string, unknown>
     const rolldownOptions = buildConfig.rolldownOptions as Record<string, unknown>
     expect(rolldownOptions.external).toEqual([])
+  })
+
+  it("takes the apps' aliases: one for both Vite's, each app's own the plugin's, first", async () => {
+    vi.mocked(loadMarinerConfigFile).mockImplementation(async (_env, root) => ({
+      path: '/p',
+      config: {
+        mariner: 'app',
+        plugins: [{ name: 'user-plugin' }],
+        resolve: { alias: { '@': `${root}/src`, '@ui': '/ui' }, tsconfigPaths: true },
+        build: {},
+      } as never,
+      dependencies: [],
+    }))
+
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1'), makeProject('app2')]))
+
+    const config = vi.mocked(build).mock.calls[0][0]!
+    expect(config.resolve).toEqual({ alias: [{ find: '@ui', replacement: '/ui' }], tsconfigPaths: true })
+    const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
+    expect(names.slice(0, 2)).toEqual(['mariner-fleet-aliases', 'user-plugin'])
   })
 
   it('skips falsy and boolean plugins', async () => {

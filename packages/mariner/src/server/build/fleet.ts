@@ -20,6 +20,7 @@ import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
 import { helmModules } from '../helm/plugin'
 import { appAdapters } from '../plugins/app-adapters'
+import { type FleetAppResolve, fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
@@ -52,6 +53,7 @@ export const buildFleet = async (
 ) => {
   // Each app's config, and the cargo mode it sets (else the build's)
   const configs = []
+  const resolves: FleetAppResolve[] = []
   const cargo: Record<string, CargoMode> = {}
   // Server rendering (experimental): the apps with `ssr: true`
   const rendered: MarinerProject[] = []
@@ -61,6 +63,7 @@ export const buildFleet = async (
     const config = (await loadMarinerConfigFile(options.env, project.root))?.config
     if (!config) continue
     configs.push(config)
+    resolves.push({ root: project.root, resolve: config.resolve })
     cargo[project.mariner!] = appCargoMode(config.cargo, options.cargo)
     if (rendersOnServer(config)) {
       rendered.push(project)
@@ -69,6 +72,7 @@ export const buildFleet = async (
     }
   }
   const postcssDir = findPostcssConfigDir(group.projects)
+  const fleet = fleetResolve(resolves)
 
   // { 'app1/navigator': '/abs/path/to/app1/navigator.ts', ... }
   const input = Object.fromEntries(
@@ -125,7 +129,9 @@ export const buildFleet = async (
     configFile: false,
     root: findCommonRoot(group.projects.map((p) => p.root)),
     css: postcssDir ? { postcss: postcssDir } : undefined,
+    resolve: fleet.resolve,
     plugins: [
+      ...fleet.plugins,
       ...fleetPlugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       appAdapters(group.projects),

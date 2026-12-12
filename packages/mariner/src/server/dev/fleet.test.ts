@@ -6,7 +6,7 @@ import type { MarinerProject } from '../../setup/setup'
 import type { DevEvent } from './events'
 
 vi.mock('vite', async (importOriginal) => ({
-  createLogger: (await importOriginal<typeof import('vite')>()).createLogger,
+  ...(await importOriginal<typeof import('vite')>()),
   createServer: vi.fn().mockResolvedValue({
     middlewares: vi.fn(),
     config: { base: '/test' },
@@ -230,6 +230,27 @@ describe('createFleetNavServers', () => {
     const pluginNames = plugins.map((p) => p.name)
     expect(pluginNames.filter((n) => n === 'shared-plugin')).toHaveLength(1)
     expect(pluginNames).toContain('unique-plugin')
+  })
+
+  it("takes the apps' aliases: one for both Vite's, each app's own the plugin's, first", async () => {
+    for (const app of ['app1', 'app2']) {
+      vi.mocked(loadMarinerConfigFile).mockResolvedValueOnce({
+        path: '/p',
+        config: {
+          mariner: app,
+          plugins: [{ name: 'user-plugin' }],
+          resolve: { alias: { '@': `/projects/${app}/src`, '@ui': '/ui' }, tsconfigPaths: true },
+        } as never,
+        dependencies: [],
+      })
+    }
+
+    await createFleetNavServers(makeOptions(), makeGroup([makeProject('app1'), makeProject('app2')]), 10001)
+
+    const config = vi.mocked(createViteServer).mock.calls[0][0]!
+    expect(config.resolve).toEqual({ alias: [{ find: '@ui', replacement: '/ui' }], tsconfigPaths: true })
+    const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
+    expect(names.slice(0, 2)).toEqual(['mariner-fleet-aliases', 'user-plugin'])
   })
 
   it('handles configs with no plugins', async () => {

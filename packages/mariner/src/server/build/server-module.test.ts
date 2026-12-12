@@ -356,6 +356,7 @@ describe('buildServerModule', () => {
       config: {
         mariner: root === '/ws/shop' ? 'shop' : 'cart',
         plugins: [{ name: 'vue' }, { name: `only-${root}` }],
+        resolve: { alias: { '@': `${root}/src`, '@ui': '/ui' } },
         define: { FLAG: 'true' },
         build: { sourcemap: true },
       } as never,
@@ -367,6 +368,7 @@ describe('buildServerModule', () => {
     // Vue's scoped style ids hash the path from the root: the fleet's, as its browser build has
     expect(config.root).toBe('/ws')
     expect((config.plugins as { name: string }[]).map((plugin) => plugin.name)).toEqual([
+      'mariner-fleet-aliases',
       'vue',
       'only-/ws/shop',
       'only-/ws/cart',
@@ -378,6 +380,7 @@ describe('buildServerModule', () => {
       'mariner-server-module-source',
       'mariner-resolve-cargo',
     ])
+    expect(config.resolve).toEqual({ alias: [{ find: '@ui', replacement: '/ui' }] })
     expect(config).not.toHaveProperty('define')
     expect(config.build).not.toHaveProperty('sourcemap')
     expect(config.build!.ssr).toBe('/ws/shop/navigator.ts')

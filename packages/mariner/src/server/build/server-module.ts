@@ -18,6 +18,7 @@ import type { BuildServerOptions } from '../options'
 import { appAdapters } from '../plugins/app-adapters'
 import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
+import { fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import { serverAssetUrl } from '../render/code'
 import { findCommonRoot } from '../utils/common-root'
@@ -389,14 +390,16 @@ const browserOptions = async (
   const { options, project } = module
   const app = project.mariner!
   if (module.fleet) {
-    const configs = await loadFleetConfigs(options.env, module.fleet)
+    const loaded = await loadFleetConfigs(options.env, module.fleet)
+    const configs = loaded.map((one) => one.config)
     if (!configs.some((config) => config.mariner === app)) {
       throw new Error(`${app}: its mariner.config could not be loaded for the server build`)
     }
     const postcss = findPostcssConfigDir(module.fleet)
+    const fleet = fleetResolve(loaded.map(({ root, config }) => ({ root, resolve: config.resolve })))
     return {
-      vite: postcss ? { css: { postcss } } : {},
-      plugins: [...mergeFleetPlugins(configs), resolveFleetPublicAssets(module.fleet)],
+      vite: { resolve: fleet.resolve, ...(postcss && { css: { postcss } }) },
+      plugins: [...fleet.plugins, ...mergeFleetPlugins(configs), resolveFleetPublicAssets(module.fleet)],
       root: findCommonRoot(module.fleet.map((one) => one.root)),
       build: {},
     }

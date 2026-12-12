@@ -117,6 +117,21 @@ dist/
     pinia-Bx7mK1a3.js    # shared Pinia code
 ```
 
+#### Which Config Options Apply
+
+One Vite serves and builds every app of a shared fleet, so it takes only these from each app's `mariner.config`:
+
+- `plugins`, merged (one per plugin name)
+- `resolve.alias` and `resolve.tsconfigPaths`
+- `build.rolldownOptions.external`, merged (names and patterns; a function is ignored)
+- Mariner's own: `shared`, `cargo` and `ssr`
+
+A PostCSS config file in an app's folder is found too, one for the fleet. Every other Vite option, such as `define` or `css.preprocessorOptions`, has no effect in a shared fleet: an app that needs one belongs in an isolated fleet.
+
+**Path aliases** follow the app that imports. When two apps each have their own `@`, `@/utils` is `app1/src/utils` in app1's files and `app2/src/utils` in app2's, in scripts and in stylesheets. An alias that only one app has, or that all of them set the same way, works in every file of the fleet. Files outside the apps, such as a folder they all import from, get only those.
+
+`resolve.tsconfigPaths` is on for the whole fleet when one app turns it on. Each file uses the `paths` of its nearest `tsconfig.json`.
+
 ::: info
 An app can appear in multiple fleets. This is useful when the same app needs to be tested both in isolation and as part of a shared group.
 :::
