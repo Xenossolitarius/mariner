@@ -1,6 +1,5 @@
 import { createElement, type ReactElement } from 'react'
 import { escapeHtml } from '../navigator/escape'
-import { islandAttributes, type IslandTagOptions } from '../navigator/island-tag'
 import type { HeadTag } from './head'
 
 // `mariner-fe/next` (server rendering, experimental): what React writes for an island. Only React: the Pages Router's
@@ -10,7 +9,15 @@ import type { HeadTag } from './head'
 // the HTML's hash, so a new render (another page's props, a refresh) is a new element the runtime hydrates, never
 // HTML React writes over a running app. Beside it, its head: the stylesheets with `precedence` (React hoists them into
 // `<head>` and reveals a streamed boundary once they loaded), the JSON scripts (cargo, Lighthouse and Pinia state)
-// where they are, read by the apps' browser code
+// where they are, read by the apps' browser code.
+//
+// Under Trusted Types (`require-trusted-types-for 'script'`), what React creates in the browser (a client navigation:
+// Next's router builds the page from the server's payload) never goes through `innerHTML`, a sink the page's policy
+// refuses: React writes `dangerouslySetInnerHTML` with it, and creates every `<script>` with it. Such a view
+// (`trustedTypes`, `views.ts` `trustedView`) has no server HTML (the island mounts in the browser, its fallback a text child) and
+// no script: the cargo in a `<template>` (`data-json`), which the apps' browser code reads as it reads the script; the
+// Lighthouse and Pinia state, for a hydration, left out. A document's first load is the server's HTML, which React
+// hydrates without writing it: the views as they are
 
 /** One island as the page writes it: JSON-safe (a Pages Router page gets it through `getServerSideProps`) */
 export type IslandView = {
@@ -27,6 +34,11 @@ export type IslandView = {
   fallback?: string
   /** The head part written before it: its app's first island of a call */
   head: HeadTag[]
+  /**
+   * Made for React to create in the browser under Trusted Types (`views.ts` `trustedView`): no `innerHTML` (the fallback a text
+   * child, no server HTML) and no script (the cargo in a `<template>`)
+   */
+  trustedTypes?: true
 }
 
 /** The precedence of Mariner's stylesheets (React hoists each group in the order it first met them) */
@@ -61,8 +73,8 @@ const hash = (text: string) => {
   return (value >>> 0).toString(36)
 }
 
-/** A head part's element as React writes it */
-const headElement = ({ tag, attributes, text }: HeadTag, key: string): ReactElement => {
+/** A head part's element as React writes it (`text`: what it holds as a text child, not as HTML) */
+const headElement = ({ tag, attributes, text }: HeadTag, key: string, asText: boolean): ReactElement => {
   const props: Record<string, unknown> = { key }
   for (const name in attributes) props[REACT_NAMES[name] ?? name] = BOOLEANS.has(name) ? true : attributes[name]
   if (tag === 'link' && attributes.rel === 'stylesheet' && attributes.href) {
@@ -74,33 +86,19 @@ const headElement = ({ tag, attributes, text }: HeadTag, key: string): ReactElem
     delete props.nonce
     props.suppressHydrationWarning = true
   }
-  if (tag === 'title') return createElement(tag, props, text ?? '')
+  if (tag === 'title' || (asText && text !== undefined && !VOID.has(tag))) return createElement(tag, props, text ?? '')
   if (text !== undefined && !VOID.has(tag)) props.dangerouslySetInnerHTML = { __html: text }
   return createElement(tag, props)
 }
 
-/** A head part's elements, keyed */
-export const headElements = (head: readonly HeadTag[], prefix = 'h') =>
-  head.map((tag, index) => headElement(tag, `${prefix}${index}`))
-
-/** The island's options as a view without a render (a client-only island: it mounts in the browser) */
-export const clientView = (options: IslandTagOptions & { name: string; className?: string }): IslandView => {
-  const { id, name, props, fallback } = options
-  const attributes = islandAttributes({ ...options, id: undefined, name: undefined, props: undefined })
-  if (options.className) attributes.class = options.className
-  return {
-    name,
-    ...(id !== undefined && { id }),
-    ...(props !== undefined && { props: props as Record<string, unknown> }),
-    attributes,
-    ...(fallback !== undefined && { fallback }),
-    head: [],
-  }
-}
+/** A head part's elements, keyed (`asText`: under Trusted Types, what an element holds as a text child) */
+export const headElements = (head: readonly HeadTag[], prefix = 'h', asText = false) =>
+  head.map((tag, index) => headElement(tag, `${prefix}${index}`, asText))
 
 /** The island and the head part before it */
 export const islandElements = (view: IslandView): ReactElement[] => {
-  const inner = view.html ?? escapeHtml(view.fallback ?? '')
+  const trusted = view.trustedTypes === true
+  const inner = trusted ? (view.fallback ?? '') : (view.html ?? escapeHtml(view.fallback ?? ''))
   const attributes: Record<string, string> = {
     ...(view.id !== undefined && { id: view.id }),
     name: view.name,
@@ -109,20 +107,27 @@ export const islandElements = (view: IslandView): ReactElement[] => {
   }
   const props: Record<string, unknown> = {}
   for (const name in attributes) props[name === 'class' ? 'className' : name] = attributes[name]
+  props.key = `${view.id ?? view.name}:${hash(`${inner}\u0000${attributes.src ?? ''}`)}`
+  props.suppressHydrationWarning = true
   return [
-    ...headElements(view.head, `${view.id ?? view.name}:h`),
-    createElement('mariner-island', {
-      ...props,
-      key: `${view.id ?? view.name}:${hash(`${inner}\u0000${attributes.src ?? ''}`)}`,
-      dangerouslySetInnerHTML: { __html: inner },
-      suppressHydrationWarning: true,
-    }),
+    ...headElements(view.head, `${view.id ?? view.name}:h`, trusted),
+    // Under Trusted Types the fallback a text child: React creates text nodes, never through `innerHTML`
+    trusted
+      ? createElement('mariner-island', props, inner || undefined)
+      : createElement('mariner-island', { ...props, dangerouslySetInnerHTML: { __html: inner } }),
   ]
 }
 
 /**
  * The island runtime's script: a module, `async` (a streamed page's islands begin as they arrive), which React hoists
- * into `<head>` once
+ * into `<head>` once. `classic`: a running `sail dev`'s `importmap.js` (development), a classic script that loads the
+ * runtime after its map and React's refresh preamble
  */
-export const runtimeElement = (src: string, nonce?: string) =>
-  createElement('script', { type: 'module', async: true, src, ...(nonce && { nonce }), suppressHydrationWarning: true })
+export const runtimeElement = (src: string, nonce?: string, classic?: boolean) =>
+  createElement('script', {
+    ...(!classic && { type: 'module' }),
+    async: true,
+    src,
+    ...(nonce && { nonce }),
+    suppressHydrationWarning: true,
+  })

@@ -14,9 +14,19 @@
  * - `/canary`: canary-app, v1 or v2 by the visitor's seed;
  * - `/client`: client-only islands (`:ssr="false"`): page-ssr with its cargo given, react-app.
  *
+ * A Nuxt 5 app on 4919 (`NUXT_E2E.five`), built beside it, is the first app again on Nuxt 5 (its nightly, from the
+ * fixture project `e2e/nuxt5/`, where `nuxt` is the nightly as a Nuxt 5 app installs it: Nitro 3, h3 2), with the same
+ * pages.
+ *
  * A second app on 4916 (`NUXT_E2E.http`), built beside it, renders over HTTP: `mariner: { rootBase, origin }` with no
  * `dist`, the endpoint and its secret from `MARINER_RENDER_URL` and `MARINER_RENDER_SECRET` at run time (the ssr
  * project's `sail serve --render` on 4901, which serves the build's files too); its `/` and `/canary` the first app's.
+ *
+ * `nuxt dev` on 4918 (`NUXT_E2E.dev`) runs a third app, `mariner: { dist, rootBase }`, with pages of its own: `/dev` and
+ * `/dev/next` (vue-shop and react-app, their cargo given by the page: no run in `sail dev`, whose runs the ssr project
+ * counts; `#to-dev-next`, `#to-dev`): in development the islands render through the `sail dev` running on 4903
+ * (ssr-entry.ts's, root base `e2e-ssr`), found by its note, from the apps' sources; no `MARINER_RENDER_URL` in its
+ * environment. Started with the builds; the servers once it answered `/dev`.
  *
  * SIGTERM (playwright.config.ts) stops the servers and removes the apps; the workspace is ssr-entry.ts's.
  */
@@ -30,6 +40,8 @@ import { NUXT_E2E, RENDER_SECRET, SSR_E2E } from './ssr-workspace'
 
 const { workspace, rootBase, port } = SSR_E2E
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
+/** Where Nuxt 5 is installed: the fixture project's `node_modules` (`nuxt` the nightly, Vue, vue-router) */
+const nuxt5Dir = path.join(packageDir, 'e2e/nuxt5')
 
 // The build is the ssr project's: its server opens its port once the build is done
 for (let tries = 0; ; tries++) {
@@ -46,6 +58,9 @@ if (!fs.existsSync(path.join(dist, rootBase))) throw new Error(`no build in ${wo
 if (!fs.existsSync(path.join(packageDir, 'dist/nuxt/index.mjs'))) {
   throw new Error('mariner-fe is not built: pnpm build in packages/mariner')
 }
+if (!fs.existsSync(path.join(nuxt5Dir, 'node_modules/nuxt/package.json'))) {
+  throw new Error(`Nuxt 5 is not installed in ${nuxt5Dir}: pnpm install`)
+}
 
 const own = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8')) as {
   dependencies: Record<string, string>
@@ -57,9 +72,10 @@ for (const name of fs.readdirSync(os.tmpdir())) {
   if (name.startsWith('mariner-e2e-nuxt-')) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true })
 }
 
-/** An app in the temp dir: its node_modules (the repo's Nuxt and Vue, mariner-fe as installed: its files copied, its
- * dependencies linked), its config's `mariner` options and its pages */
-const makeApp = (mariner: Record<string, unknown>, pages: Record<string, string>) => {
+/** An app in the temp dir: its node_modules (the repo's Nuxt and Vue, or with `five` the fixture's Nuxt 5, Vue and
+ * vue-router; mariner-fe as installed: its files copied, its dependencies linked), its config's `mariner` options and
+ * its pages */
+const makeApp = (mariner: Record<string, unknown>, pages: Record<string, string>, five = false) => {
   const app = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-e2e-nuxt-'))
   apps.push(app)
   const write = (file: string, text: string) => {
@@ -72,7 +88,7 @@ const makeApp = (mariner: Record<string, unknown>, pages: Record<string, string>
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.symlinkSync(fs.realpathSync(path.join(from, 'node_modules', name)), target, 'dir')
   }
-  for (const name of ['nuxt', 'vue']) link(name, packageDir)
+  for (const name of five ? ['nuxt', 'vue', 'vue-router'] : ['nuxt', 'vue']) link(name, five ? nuxt5Dir : packageDir)
   fs.mkdirSync(path.join(modules, 'mariner-fe'), { recursive: true })
   fs.cpSync(path.join(packageDir, 'dist'), path.join(modules, 'mariner-fe/dist'), { recursive: true })
   fs.copyFileSync(path.join(packageDir, 'package.json'), path.join(modules, 'mariner-fe/package.json'))
@@ -113,27 +129,27 @@ const INDEX = `<template>
   </main>
 </template>
 `
-const app = makeApp(
-  { dist, rootBase, serve: true, releaseTtl: 0 },
-  {
-    'index.vue': INDEX,
-    'other.vue': `<template>
+const PAGES = {
+  'index.vue': INDEX,
+  'other.vue': `<template>
   <main><MarinerIsland name="vue-shop" id="shop-other" :props="{ name: 'Bea' }" fallback="loading the shop" /></main>
 </template>
 `,
-    'canary.vue': `<template>
+  'canary.vue': `<template>
   <main><MarinerIsland name="canary-app" id="canary" /></main>
 </template>
 `,
-    'client.vue': `<template>
+  'client.vue': `<template>
   <main>
     <MarinerIsland name="page-ssr" id="who" :ssr="false" :cargo="{ user: 'Bea' }" fallback="loading who" />
     <MarinerIsland name="react-app" id="react" :ssr="false" :props="{ title: 'Hello' }" fallback="loading react" />
   </main>
 </template>
 `,
-  },
-)
+}
+const app = makeApp({ dist, rootBase, serve: true, releaseTtl: 0 }, PAGES)
+// The same on Nuxt 5
+const fiveApp = makeApp({ dist, rootBase, serve: true, releaseTtl: 0 }, PAGES, true)
 // Over HTTP: no dir, the runtime from the Mariner server's origin
 const httpApp = makeApp(
   { rootBase, origin: `http://localhost:${port}` },
@@ -146,10 +162,37 @@ const httpApp = makeApp(
   },
 )
 
+// nuxt dev: the islands from the apps' sources
+const devPage = (suffix: string, name: string, title: string, link: string) => `<template>
+  <main>
+    <NuxtLink id="${link}" to="${suffix ? '/dev' : '/dev/next'}">${suffix ? 'dev' : 'next'}</NuxtLink>
+    <MarinerIsland name="vue-shop" id="shop${suffix}" :props="{ name: '${name}' }" :cargo="{ greeting: 'dev cargo', run: 1 }" fallback="loading the shop" />
+    <MarinerIsland name="react-app" id="react${suffix}" :props="{ title: '${title}' }" :cargo="{ greeting: 'dev cargo', run: 1 }" fallback="loading react" />
+  </main>
+</template>
+`
+const devApp = makeApp(
+  { dist, rootBase },
+  {
+    'dev/index.vue': devPage('', 'Ada', 'Hello', 'to-dev-next'),
+    'dev/next.vue': devPage('-2', 'Bea', 'Hi', 'to-dev'),
+  },
+)
+
 const remove = () => {
   for (const one of apps) fs.rmSync(one, { recursive: true, force: true })
 }
 const env = { ...process.env, NUXT_TELEMETRY_DISABLED: '1' }
+// In development without an endpoint of its own: the running sail dev's
+const devServer = spawn(
+  process.execPath,
+  [path.join(devApp, 'node_modules/nuxt/bin/nuxt.mjs'), 'dev', '--port', String(NUXT_E2E.dev), '--host', 'localhost'],
+  {
+    cwd: devApp,
+    env: { ...env, NODE_ENV: undefined, MARINER_RENDER_URL: undefined, MARINER_RENDER_SECRET: undefined },
+    stdio: 'inherit',
+  },
+)
 const build = (dir: string) =>
   new Promise<void>((resolve, reject) => {
     const nuxt = path.join(dir, 'node_modules/nuxt/bin/nuxt.mjs')
@@ -162,10 +205,29 @@ const build = (dir: string) =>
     )
   })
 try {
-  await Promise.all([build(app), build(httpApp)])
+  await Promise.all([build(app), build(httpApp), build(fiveApp)])
 } catch (error) {
+  devServer.kill('SIGTERM')
   remove()
   throw error
+}
+// nuxt dev answers a loading page until it is ready: /dev with its islands
+for (let tries = 0; ; tries++) {
+  if (devServer.exitCode !== null) {
+    remove()
+    throw new Error('nuxt dev exited')
+  }
+  const text = await fetch(`http://localhost:${NUXT_E2E.dev}/dev`).then(
+    (response) => (response.ok ? response.text() : ''),
+    () => '',
+  )
+  if (text.includes('<mariner-island')) break
+  if (tries > 600) {
+    devServer.kill('SIGTERM')
+    remove()
+    throw new Error(`nuxt dev does not answer /dev on ${NUXT_E2E.dev}`)
+  }
+  await sleep(250)
 }
 const serve = (dir: string, listen: number, extra: Record<string, string> = {}) =>
   spawn(process.execPath, [path.join(dir, '.output/server/index.mjs')], {
@@ -174,13 +236,17 @@ const serve = (dir: string, listen: number, extra: Record<string, string> = {}) 
     stdio: 'inherit',
   })
 const servers: ChildProcess[] = [
+  devServer,
   serve(httpApp, NUXT_E2E.http, {
     MARINER_RENDER_URL: `http://localhost:${port}/${rootBase}/_mariner/render`,
     MARINER_RENDER_SECRET: RENDER_SECRET,
   }),
   serve(app, NUXT_E2E.port),
+  serve(fiveApp, NUXT_E2E.five),
 ]
-console.log(`[nuxt-entry] http://localhost:${NUXT_E2E.port} (${app}), over HTTP http://localhost:${NUXT_E2E.http}`)
+console.log(
+  `[nuxt-entry] http://localhost:${NUXT_E2E.port} (${app}), Nuxt 5 http://localhost:${NUXT_E2E.five}, over HTTP http://localhost:${NUXT_E2E.http}, nuxt dev http://localhost:${NUXT_E2E.dev}`,
+)
 
 const stop = () => {
   for (const server of servers) server.kill('SIGTERM')

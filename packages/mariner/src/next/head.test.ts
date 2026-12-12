@@ -2,8 +2,9 @@ import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { cssLink, embeddedCargo, embeddedState } from '../server/render/page'
-import { clientView, islandElements, runtimeElement, STYLE_PRECEDENCE } from './elements'
+import { islandElements, runtimeElement, STYLE_PRECEDENCE } from './elements'
 import { headTags } from './head'
+import { clientView } from './views'
 
 const markup = (elements: ReturnType<typeof islandElements>) =>
   renderToStaticMarkup(createElement(Fragment, null, ...elements))

@@ -898,6 +898,8 @@ The checks and answers are `sail serve --render`'s: `405` with `Allow: POST` for
 
 [The page endpoint](#a-whole-page-the-page-endpoint) is answered alike, at `POST /{rootBase}/_mariner/page`: a page posted whole (as JSON or piped, streamed too), its islands rendered from the sources with the dev URLs and links above, no secret, at most 5 seconds, no seed cookie.
 
+`next dev` and `nuxt dev` find it by themselves: each `sail dev` notes its origin, root base and working directory in a file of the user's temp dir (`mariner-dev-{uid}/{pid}.json`, removed when it stops), and [`mariner-fe/next`](./next#in-development) and [`mariner-fe/nuxt`](./nuxt#in-development) in development render through the one nearest their own directory, with `importmap.js?island` as the page's runtime: the map, the preambles, then the island runtime.
+
 ## In the dev preview pages
 
 `sail dev` renders the islands of `ssr` apps on the server in its [preview pages](./preview): the page arrives with each island holding the app's HTML, the island hydrates it, and the panel lists what rendered differently. The quickest loop for finding hydration mismatches: save, reload, read the panel.

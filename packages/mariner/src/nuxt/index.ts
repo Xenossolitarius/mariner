@@ -93,6 +93,12 @@ export type MarinerNuxtOptions = {
   cache?: false | { maxSize?: number; store?: string; storeTimeout?: number }
   /** Render threads (`createMarinerRenderer`'s `threads`) */
   threads?: number
+  /**
+   * In `nuxt dev`, without `url` (`MARINER_RENDER_URL`): the islands render through a `sail dev` running on this
+   * machine (found by itself; its sources, no build), which also gives each page the island runtime and its import map;
+   * `dist` only while none runs. Default on; `false`: the options as in production
+   */
+  dev?: boolean
 }
 
 /** What Nuxt gives a module: the parts it reads and changes (a structural view of Nuxt 4's instance) */
@@ -114,11 +120,16 @@ type NuxtTemplateLike = { filename: string; getContents: () => string; write?: b
 /** What Nuxt's `components:extend` hook gets: the components it registers (the fields Nuxt reads) */
 type ComponentLike = Record<string, unknown> & { pascalName: string }
 
-/** What Nuxt's `nitro:config` hook gets: the parts of Nitro's config the module adds to */
-type NitroConfigLike = {
+/**
+ * What Nuxt's `nitro:config` hook gets: the parts of Nitro's config the module adds to (Nitro 2's `externals`, Nuxt 4;
+ * Nitro 3's `noExternals` and `traceDeps`, Nuxt 5)
+ */
+export type NitroConfigLike = {
   plugins?: string[]
   handlers?: { route: string; handler: string; method?: string }[]
   externals?: { external?: (string | RegExp | ((id: string) => boolean))[] }
+  noExternals?: boolean | (string | RegExp)[]
+  traceDeps?: (string | RegExp)[]
 }
 
 /** The custom elements Vue's compiler must leave to the browser */
@@ -210,6 +221,30 @@ export const marinerExternal = (root: string) => {
   return Object.assign(external, { score: 1e5 })
 }
 
+/**
+ * mariner-fe left to Node in Nitro 3's server build (Nuxt 5): Nitro 3 bundles every dependency `traceDeps` does not
+ * name, and Nuxt 5 makes each `build.transpile` entry a `noExternals` one, the module's own package among them
+ * (`mariner-fe`, which Nitro finds anywhere in an id: every file of the package). The entries that would take the
+ * server entry are dropped, and the package is named in `traceDeps` (traced into the output with what it imports; in
+ * `nuxt dev` imported from where it is)
+ */
+export const traceMariner = (config: NitroConfigLike, root: string) => {
+  const entries = ['mariner-fe/nuxt/server', `${root.replace(/\\/g, '/')}/dist/nuxt/server.mjs`]
+  const takes = (rule: string | RegExp) =>
+    entries.some((entry) => {
+      if (typeof rule === 'string') return entry.includes(rule.replace(/\\/g, '/'))
+      rule.lastIndex = 0
+      return rule.test(entry)
+    })
+  if (Array.isArray(config.noExternals)) config.noExternals = config.noExternals.filter((rule) => !takes(rule))
+  config.traceDeps ??= []
+  if (!config.traceDeps.includes('mariner-fe')) config.traceDeps.push('mariner-fe')
+}
+
+/** Nitro 3's config (Nuxt 5): no `externals`, its rules in `noExternals` and `traceDeps` */
+const onNitro3 = (config: NitroConfigLike) =>
+  config.externals === undefined && (config.traceDeps !== undefined || config.noExternals !== undefined)
+
 /** The Nuxt module: `modules: ['mariner-fe/nuxt']`, `mariner: { dist, rootBase, origin }` */
 const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
   const options: MarinerNuxtOptions = { ...nuxt.options.mariner, ...inline }
@@ -253,9 +288,12 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
   const previous = compiler.isCustomElement
   compiler.isCustomElement = (tag) => ELEMENTS.has(tag) || !!previous?.(tag)
 
-  if (options.runtime !== false) {
+  // `nuxt dev`: the plugin writes the runtime's script into each page (a sail dev found then, or not)
+  const development = !!nuxt.options.dev && options.dev !== false
+  const runtime = `${origin}${root}/mariner-island.js`
+  if (options.runtime !== false && !development) {
     const script = (nuxt.options.app.head.script ??= [])
-    script.push({ type: 'module', async: true, src: `${origin}${root}/mariner-island.js`, key: 'mariner-island' })
+    script.push({ type: 'module', async: true, src: runtime, key: 'mariner-island' })
   }
 
   const server: NuxtServerOptions = {
@@ -275,6 +313,7 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
     ...(options.timeout !== undefined && { timeout: options.timeout }),
     ...(options.cache !== undefined && { cache: options.cache }),
     ...(options.threads !== undefined && { threads: options.threads }),
+    ...(development && { dev: true, ...(options.runtime !== false && { runtime }) }),
   }
   // By its export: Nitro leaves it to Node (traced into the output with what it imports)
   const serverFile = 'mariner-fe/nuxt/server'
@@ -303,9 +342,13 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
   nuxt.hook('nitro:config', (config: NitroConfigLike) => {
     config.plugins ??= []
     config.plugins.push(path.join(nuxt.options.buildDir, SERVER_PLUGIN))
-    config.externals ??= {}
-    config.externals.external ??= []
-    config.externals.external.push(marinerExternal(marinerPackage().root))
+    if (onNitro3(config)) {
+      traceMariner(config, marinerPackage().root)
+    } else {
+      config.externals ??= {}
+      config.externals.external ??= []
+      config.externals.external.push(marinerExternal(marinerPackage().root))
+    }
     if (!serve) return
     config.handlers ??= []
     config.handlers.push({ route: `${root}/**`, handler: path.join(nuxt.options.buildDir, SERVE_HANDLER) })

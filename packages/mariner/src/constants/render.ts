@@ -4,9 +4,11 @@
 /**
  * Server rendering (experimental): what a page carries for an app the server rendered. Its cargo, once per app in the
  * head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`), which the app's browser build of an
- * `ssr` app reads before its mode's delivery
+ * `ssr` app reads before its mode's delivery. Or, where React makes it in the browser under Trusted Types (a client
+ * navigation of `mariner-fe/next`: React creates a script through `innerHTML`, a sink the page's policy refuses), a
+ * `<template data-mariner="cargo" data-app="{app}" data-json="…">`, its JSON in an attribute
  */
-export const EMBEDDED_CARGO = { attribute: 'data-mariner', value: 'cargo', app: 'data-app' } as const
+export const EMBEDDED_CARGO = { attribute: 'data-mariner', value: 'cargo', app: 'data-app', json: 'data-json' } as const
 
 /**
  * Server rendering (experimental): an app's Lighthouse state, in the head (`<script type="application/json"

@@ -12,6 +12,9 @@
  * - `/streamed`: vue-shop in the shell, then a Suspense boundary held 1.2 s with react-app and a second vue-shop (its
  *   app's second call, with the first's context);
  * - `/csp`: the home page's islands under a strict CSP with the nonce `e2e-next` (the proxy sets it, as Next's recipe);
+ * - `/trusted` and `/trusted/next`: islands of the three apps under that CSP with Trusted Types
+ *   (`require-trusted-types-for 'script'`), linked by their own layout (`#to-trusted`, `#to-trusted-next`): a client
+ *   navigation's islands as React creates them in the browser under Trusted Types;
  * - `/legacy`: the Pages Router, `pageIslands` in `getServerSideProps`: vue-shop, page-ssr (its cargo) and a
  *   client-only react-app;
  * - `/http`: the home page's islands rendered over HTTP (`app/mariner-http.js`: `createMariner()` with no `dist`, the
@@ -19,8 +22,15 @@
  *   project's `sail serve --render` on 4901), and `/edge` the same in Next's edge runtime (`mariner-fe/next`'s
  *   `edge-light` entry). `app/mariner.js` gives `dist` itself: it renders in process, the variables aside.
  *
- * `proxy.js` is `marinerProxy` (the seed cookie, the page's URL), composed with the CSP for `/csp`. SIGTERM
- * (playwright.config.ts) stops Next and removes the app; the workspace is ssr-entry.ts's.
+ * `proxy.js` is `marinerProxy` (the seed cookie, the page's URL), composed with the CSP for `/csp`.
+ *
+ * `next dev` on 4917 (`NEXT_E2E.dev`) runs a copy of the app with two pages of its own, `/dev` and `/dev/next` (vue-shop
+ * and react-app, their cargo given by the page: no run in `sail dev`, whose runs the ssr project counts; linked by their
+ * layout, `#to-dev`, `#to-dev-next`): in development `app/mariner.js` renders through the `sail dev` running on 4903
+ * (ssr-entry.ts's, root base `e2e-ssr`), found by its note, from the apps' sources; no `MARINER_RENDER_URL` in its
+ * environment. Started before the build; `next start` once it answered `/dev`.
+ *
+ * SIGTERM (playwright.config.ts) stops Next and removes the apps; the workspace is ssr-entry.ts's.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -50,10 +60,11 @@ if (!fs.existsSync(path.join(packageDir, 'dist/next/index.mjs'))) {
 }
 
 const app = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-e2e-next-'))
-const write = (file: string, text: string) => {
-  fs.mkdirSync(path.dirname(path.join(app, file)), { recursive: true })
-  fs.writeFileSync(path.join(app, file), text)
+const writeIn = (dir: string, file: string, text: string) => {
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+  fs.writeFileSync(path.join(dir, file), text)
 }
+const write = (file: string, text: string) => writeIn(app, file, text)
 
 // node_modules: the repo's Next and React, mariner-fe as installed (its files copied, its dependencies linked)
 const modules = path.join(app, 'node_modules')
@@ -84,15 +95,21 @@ write(
 import { marinerProxy, marinerRequest } from 'mariner-fe/next/proxy'
 
 const POLICY = "script-src 'nonce-e2e-next' 'strict-dynamic'; style-src 'nonce-e2e-next'"
+// Trusted Types: Mariner's policy, Vue's, and Next's own
+const TRUSTED = \`\${POLICY}; require-trusted-types-for 'script'; trusted-types mariner vue nextjs nextjs#bundler 'allow-duplicates'\`
 
 export function proxy(request) {
-  if (request.nextUrl.pathname !== '/csp') return marinerProxy(request)
-  // Next's recipe: the policy on the request (Next reads its nonce) and the response
+  const { pathname } = request.nextUrl
+  const trusted = pathname === '/trusted' || pathname.startsWith('/trusted/')
+  if (pathname !== '/csp' && !trusted) return marinerProxy(request)
+  // Next's recipe: the policy on the request (Next reads its nonce, Mariner whether it requires Trusted Types) and the
+  // response
   const { headers, cookie } = marinerRequest(request)
-  headers.set('content-security-policy', POLICY)
+  const policy = trusted ? TRUSTED : POLICY
+  headers.set('content-security-policy', policy)
   headers.set('x-nonce', 'e2e-next')
   const response = NextResponse.next({ request: { headers } })
-  response.headers.set('content-security-policy', POLICY)
+  response.headers.set('content-security-policy', policy)
   if (cookie) response.headers.append('set-cookie', cookie)
   return response
 }
@@ -139,6 +156,36 @@ export default function Home() {
 `
 write('app/page.jsx', HOME)
 write('app/csp/page.jsx', HOME.replace("'./mariner'", "'../mariner'"))
+write(
+  'app/trusted/layout.jsx',
+  `import Link from 'next/link'
+
+export default function Trusted({ children }) {
+  return (
+    <>
+      <nav><Link id="to-trusted" href="/trusted">trusted</Link> <Link id="to-trusted-next" href="/trusted/next">next</Link></nav>
+      {children}
+    </>
+  )
+}
+`,
+)
+write('app/trusted/page.jsx', HOME.replace("'./mariner'", "'../mariner'"))
+write(
+  'app/trusted/next/page.jsx',
+  `import { MarinerIsland } from '../../mariner'
+
+export default function Next() {
+  return (
+    <>
+      <MarinerIsland name="vue-shop" id="shop-2" props={{ name: 'Bea' }} fallback="loading <the shop>" />
+      <MarinerIsland name="react-app" id="react-2" props={{ title: 'Hi' }} fallback="loading react" />
+      <MarinerIsland name="page-ssr" id="who-2" cargo={{ user: 'Bea <the next>' }} />
+    </>
+  )
+}
+`,
+)
 // Over HTTP: no options, the environment's endpoint
 write(
   'app/mariner-http.js',
@@ -207,6 +254,43 @@ export default function Legacy({ mariner }) {
 `,
 )
 
+// next dev: a copy of the app (its node_modules' links kept) with pages of its own
+const devApp = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-e2e-next-dev-'))
+fs.cpSync(app, devApp, { recursive: true, verbatimSymlinks: true })
+writeIn(
+  devApp,
+  'app/dev/layout.jsx',
+  `import Link from 'next/link'
+
+export default function Dev({ children }) {
+  return (
+    <>
+      <nav><Link id="to-dev" href="/dev">dev</Link> <Link id="to-dev-next" href="/dev/next">next</Link></nav>
+      {children}
+    </>
+  )
+}
+`,
+)
+const devPage = (suffix: string, name: string, title: string, run: number) => `import { MarinerIsland } from '${
+  suffix ? '../../mariner' : '../mariner'
+}'
+
+export default function Dev() {
+  return (
+    <>
+      <MarinerIsland name="vue-shop" id="shop${suffix}" props={{ name: '${name}' }} cargo={{ greeting: 'dev cargo', run: ${run} }} fallback="loading the shop" />
+      <MarinerIsland name="react-app" id="react${suffix}" props={{ title: '${title}' }} cargo={{ greeting: 'dev cargo', run: ${run} }} fallback="loading react" />
+    </>
+  )
+}
+`
+writeIn(devApp, 'app/dev/page.jsx', devPage('', 'Ada', 'Hello', 1))
+writeIn(devApp, 'app/dev/next/page.jsx', devPage('-2', 'Bea', 'Hi', 2))
+
+const remove = () => {
+  for (const dir of [app, devApp]) fs.rmSync(dir, { recursive: true, force: true })
+}
 const next = path.join(modules, 'next/dist/bin/next')
 const env = {
   ...process.env,
@@ -214,25 +298,52 @@ const env = {
   MARINER_RENDER_URL: `http://localhost:${port}/${rootBase}/_mariner/render`,
   MARINER_RENDER_SECRET: RENDER_SECRET,
 }
+// In development without an endpoint of its own: the running sail dev's
+const devServer = spawn(process.execPath, [next, 'dev', '-p', String(NEXT_E2E.dev)], {
+  cwd: devApp,
+  env: { ...env, NODE_ENV: undefined, MARINER_RENDER_URL: undefined, MARINER_RENDER_SECRET: undefined },
+  stdio: 'inherit',
+})
 const built = spawnSync(process.execPath, [next, 'build'], { cwd: app, env, encoding: 'utf8' })
 if (built.status !== 0) {
-  fs.rmSync(app, { recursive: true, force: true })
+  devServer.kill('SIGTERM')
+  remove()
   throw new Error(`next build failed:\n${built.stdout}\n${built.stderr}`)
+}
+// next dev compiles a page on its first request: /dev answered with its islands
+for (let tries = 0; ; tries++) {
+  if (devServer.exitCode !== null) {
+    remove()
+    throw new Error('next dev exited')
+  }
+  const text = await fetch(`http://localhost:${NEXT_E2E.dev}/dev`).then(
+    (response) => (response.ok ? response.text() : ''),
+    () => '',
+  )
+  if (text.includes('<mariner-island')) break
+  if (tries > 600) {
+    devServer.kill('SIGTERM')
+    remove()
+    throw new Error(`next dev does not answer /dev on ${NEXT_E2E.dev}`)
+  }
+  await sleep(250)
 }
 const server = spawn(process.execPath, [next, 'start', '-p', String(NEXT_E2E.port)], {
   cwd: app,
   env,
   stdio: 'inherit',
 })
-console.log(`[next-entry] http://localhost:${NEXT_E2E.port} (${app})`)
+console.log(`[next-entry] http://localhost:${NEXT_E2E.port} (${app}), next dev http://localhost:${NEXT_E2E.dev}`)
 
 const stop = () => {
   server.kill('SIGTERM')
-  fs.rmSync(app, { recursive: true, force: true })
+  devServer.kill('SIGTERM')
+  remove()
   process.exit(0)
 }
 server.once('exit', (code) => {
-  fs.rmSync(app, { recursive: true, force: true })
+  devServer.kill('SIGTERM')
+  remove()
   process.exit(code ?? 1)
 })
 process.on('SIGTERM', stop)

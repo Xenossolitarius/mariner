@@ -15,7 +15,7 @@ import { findCommonRoot } from '../utils/common-root'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { urlBase } from '../utils/paths'
 import { devCargoModes, getServerUrl, type AppRoute } from './dev'
-import { usesReactRefresh } from './dev-client'
+import { usesReactRefresh, usesVue } from './dev-client'
 import { createDevLogger, fleetSource } from './logger'
 import { litReloads } from './lit-reloads'
 import { scopedPrefresh } from './prefresh'
@@ -100,6 +100,7 @@ export const createFleetNavServers = async (
   })
 
   const reactRefresh = usesReactRefresh(vite.config?.plugins)
+  const vue = usesVue(vite.config?.plugins)
   return group.projects.map((project) => {
     const relativeRoot = path.relative(commonRoot, project.root).split(path.sep).join('/')
     return {
@@ -112,6 +113,7 @@ export const createFleetNavServers = async (
       viteBase: relativeRoot ? `${fleetBase}/${relativeRoot}` : fleetBase,
       fleetBase,
       reactRefresh,
+      vue,
       cargo: cargo.api,
     }
   })

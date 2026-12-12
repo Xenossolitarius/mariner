@@ -7,14 +7,10 @@ import marinerNuxt, {
   islandTemplate,
   marinerExternal,
   type MarinerNuxtOptions,
+  type NitroConfigLike as NitroConfig,
   type NuxtLike,
+  traceMariner,
 } from './index'
-
-type NitroConfig = {
-  plugins?: string[]
-  handlers?: { route: string; handler: string }[]
-  externals?: { external?: unknown[] }
-}
 
 /** A Nuxt instance as the module sees it: its options and its hooks, run by hand */
 const fakeNuxt = (mariner?: MarinerNuxtOptions, isCustomElement?: (tag: string) => boolean) => {
@@ -162,6 +158,39 @@ describe('the Nuxt module', () => {
     )
   })
 
+  it('in nuxt dev: no runtime script in app.head, the plugin told dev and the runtime’s URL (it writes the script)', () => {
+    const { nuxt, template } = fakeNuxt({ dist: 'dist', rootBase: 'mfe', origin: 'https://cdn.test' })
+    nuxt.options.dev = true
+    marinerNuxt({}, nuxt)
+    expect(nuxt.options.app.head.script).toBeUndefined()
+    expect(template('mariner/nitro-plugin.mjs')!.getContents()).toContain(
+      `marinerNitroPlugin(${JSON.stringify({
+        dist: path.resolve('/app', 'dist'),
+        rootBase: 'mfe',
+        origin: 'https://cdn.test',
+        dev: true,
+        runtime: 'https://cdn.test/mfe/mariner-island.js',
+      })})`,
+    )
+    // runtime: false: no URL for the plugin either
+    const bare = fakeNuxt({ rootBase: 'mfe', runtime: false })
+    bare.nuxt.options.dev = true
+    marinerNuxt({}, bare.nuxt)
+    expect(bare.template('mariner/nitro-plugin.mjs')!.getContents()).toContain(
+      `marinerNitroPlugin(${JSON.stringify({ rootBase: 'mfe', dev: true })})`,
+    )
+    // dev: false: as in production
+    const off = fakeNuxt({ rootBase: 'mfe', dev: false })
+    off.nuxt.options.dev = true
+    marinerNuxt({}, off.nuxt)
+    expect(off.nuxt.options.app.head.script).toEqual([
+      { type: 'module', async: true, src: '/mfe/mariner-island.js', key: 'mariner-island' },
+    ])
+    expect(off.template('mariner/nitro-plugin.mjs')!.getContents()).toContain(
+      `marinerNitroPlugin(${JSON.stringify({ rootBase: 'mfe' })})`,
+    )
+  })
+
   it('checks its options', () => {
     expect(() => marinerNuxt({}, fakeNuxt().nuxt)).not.toThrow()
     expect(() => checkNuxtOptions({ dist: 'dist', url: 'https://m.test/_mariner/render' })).toThrow(
@@ -183,6 +212,37 @@ describe('the Nuxt module', () => {
     expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: 'redis://cache:6379' } })).not.toThrow()
     expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: {} as never } })).toThrow(/cache.store is a spec/)
     expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: ' ' } })).toThrow(/cache.store is a spec/)
+  })
+})
+
+describe('on Nitro 3 (Nuxt 5)', () => {
+  it('names mariner-fe in traceDeps and drops the noExternals rules that would bundle its server entry', () => {
+    const { nuxt, call } = fakeNuxt()
+    marinerNuxt({ dist: '/srv/dist', rootBase: 'mfe', serve: true }, nuxt)
+    // As Nuxt 5 writes them: its own dirs, then each build.transpile entry (the module's package as `mariner-fe`,
+    // which Nitro finds anywhere in an id; the component's dir as an anchored rule)
+    const runtime = new RegExp(`^${runtimeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\\\/]|$)`)
+    const config: NitroConfig = {
+      plugins: [],
+      noExternals: ['@nuxt/', '/app/.nuxt', 'mariner-fe', runtime, /mariner-fe[/\\]nuxt/, /^nuxt(?:-nightly)?$/],
+      traceDeps: [],
+    }
+    call('nitro:config', config)
+    expect(config.noExternals).toEqual(['@nuxt/', '/app/.nuxt', runtime, /^nuxt(?:-nightly)?$/])
+    expect(config.traceDeps).toEqual(['mariner-fe'])
+    expect(config.externals).toBeUndefined()
+    expect(config.plugins).toEqual(['/app/.nuxt/mariner/nitro-plugin.mjs'])
+    expect(config.handlers).toEqual([{ route: '/mfe/**', handler: '/app/.nuxt/mariner/serve.mjs' }])
+  })
+
+  it('takes a server entry found by its path, keeps noExternals: true and names the package once', () => {
+    const config: NitroConfig = { noExternals: [/packages[/\\]mariner[/\\]dist/], traceDeps: ['sharp', 'mariner-fe'] }
+    traceMariner(config, '/repo/packages/mariner')
+    expect(config.noExternals).toEqual([])
+    expect(config.traceDeps).toEqual(['sharp', 'mariner-fe'])
+    const bundled: NitroConfig = { noExternals: true }
+    traceMariner(bundled, '/repo/packages/mariner')
+    expect(bundled).toEqual({ noExternals: true, traceDeps: ['mariner-fe'] })
   })
 })
 

@@ -8,6 +8,7 @@ import {
   devHelmPath,
   refreshRuntimes,
   usesReactRefresh,
+  usesVue,
 } from './dev-client'
 
 type Renderer = { setRefreshHandler: (handler: unknown) => void; scheduleRefresh: () => void }
@@ -56,7 +57,51 @@ afterEach(() => {
   delete globals.$RefreshSig$
   delete globals.__vite_plugin_react_preamble_installed__
   delete globals.__REACT_DEVTOOLS_GLOBAL_HOOK__
+  delete (window as { __VUE_HMR_RUNTIME__?: unknown }).__VUE_HMR_RUNTIME__
 })
+
+type VueHmr = {
+  createRecord: (id: string, definition: object) => boolean
+  rerender: (id: string, render: () => string) => void
+  reload: (id: string, definition: object) => void
+}
+
+/** A Vue copy as its runtime-core is in development: its own records, its global set as it loads (the last one wins) */
+const vueCopy = () => {
+  const records = new Map<string, { definition: { render?: () => string }; instances: Set<{ html: string }> }>()
+  const runtime: VueHmr = {
+    createRecord: (id, definition) => {
+      if (records.has(id)) return false
+      records.set(id, { definition, instances: new Set() })
+      return true
+    },
+    rerender: (id, render) => {
+      const record = records.get(id)
+      if (!record) return
+      record.definition.render = render
+      for (const instance of record.instances) instance.html = render()
+    },
+    reload: (id, definition) => {
+      const record = records.get(id)
+      if (!record) return
+      Object.assign(record.definition, definition)
+      for (const instance of record.instances) instance.html = record.definition.render!()
+    },
+  }
+  ;(window as { __VUE_HMR_RUNTIME__?: VueHmr }).__VUE_HMR_RUNTIME__ = runtime
+  return {
+    runtime,
+    /** A component instance this copy renders (its own record, made when missing: Vue's registerHMR) */
+    mount: (id: string, definition: { render: () => string }) => {
+      if (!records.has(id)) records.set(id, { definition, instances: new Set() })
+      const instance = { html: definition.render() }
+      records.get(id)!.instances.add(instance)
+      return instance
+    },
+  }
+}
+
+const vueGlobal = () => (window as { __VUE_HMR_RUNTIME__?: VueHmr }).__VUE_HMR_RUNTIME__
 
 describe('createDevClientScript', () => {
   it('adds an import map after itself naming every app, on the origin and base it was loaded from', () => {
@@ -186,6 +231,44 @@ describe('createDevClientScript', () => {
         '',
       ].join('\n'),
     )
+  })
+
+  it("reaches every Vue copy's hot updates (the apps', the page's own: Nuxt's), whichever loaded last", () => {
+    // The page's Vue loaded before the script (its runtime kept), an app's after; then the page's own again (Nuxt)
+    const page = vueCopy()
+    const source = createDevClientScript({
+      apps: ['tides'],
+      refresh: [],
+      vue: true,
+      url: 'http://localhost:3000/importmap.js',
+    })
+    run(source, 'http://localhost:3000/importmap.js')
+    const app = vueCopy()
+    const late = vueCopy()
+    expect(vueGlobal()).not.toBe(late.runtime)
+    // An app's component: its module makes the record through the global, its Vue renders it
+    const chart = { render: () => 'calm' }
+    expect(vueGlobal()!.createRecord('chart', chart)).toBe(true)
+    const shown = app.mount('chart', chart)
+    const header = page.mount('header', { render: () => 'header' })
+    vueGlobal()!.rerender('chart', () => 'rising')
+    expect(shown.html).toBe('rising')
+    vueGlobal()!.reload('chart', { render: () => 'ebbing' })
+    expect(shown.html).toBe('ebbing')
+    expect(header.html).toBe('header')
+    // Run again: not wrapped twice
+    run(source, 'http://localhost:3000/importmap.js')
+    vueGlobal()!.rerender('chart', () => 'slack')
+    expect(shown.html).toBe('slack')
+    expect(usesVue([{ name: 'vite:react-refresh' }, { name: 'vite:vue' }])).toBe(true)
+    expect(usesVue([{ name: 'vite:vue-jsx' }])).toBe(true)
+    expect(usesVue([{ name: 'vite:react-refresh' }])).toBe(false)
+  })
+
+  it("leaves Vue's global alone without a Vue app", () => {
+    run(createDevClientScript({ apps: ['logbook'], refresh: [], url: 'http://localhost:3000/importmap.js' }))
+    const only = vueCopy()
+    expect(vueGlobal()).toBe(only.runtime)
   })
 
   it('records each renderer in its hook, for a runtime injected after react-dom loaded', () => {
@@ -333,6 +416,29 @@ describe('createDevClientScript', () => {
       url: 'http://192.168.1.20:3000/mfe/mariner-island.js',
       version: '3.0.0',
     })
+    delete page.__MARINER__
+  })
+
+  it('with ?island (next dev, nuxt dev) loads the island runtime too: a module after the map and the preamble', () => {
+    const page = window as unknown as { __MARINER__?: unknown }
+    const source = createDevClientScript({
+      apps: ['app3'],
+      refresh: ['app3/@react-refresh'],
+      url: 'http://localhost:3000/mfe/importmap.js',
+    })
+    run(source, 'http://localhost:3000/mfe/importmap.js?island')
+    const modules = [...document.querySelectorAll('script[type="module"]')].map((script) => script.textContent)
+    expect(modules).toEqual([
+      expect.stringContaining(
+        'import { injectIntoGlobalHook as inject0 } from "http://localhost:3000/mfe/app3/@react-refresh"',
+      ),
+      'import "http://localhost:3000/mfe/mariner-island.js"',
+    ])
+    expect(globals.__vite_plugin_react_preamble_installed__).toBe(true)
+    // Without it (a host page loads the runtime with a tag of its own): none
+    document.head.replaceChildren()
+    run(source, 'http://localhost:3000/mfe/importmap.js?islands=no')
+    expect(document.querySelectorAll('script[type="module"]')).toHaveLength(1)
     delete page.__MARINER__
   })
 

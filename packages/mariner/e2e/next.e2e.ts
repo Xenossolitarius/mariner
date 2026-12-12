@@ -5,7 +5,7 @@ import { test, expect } from './setup'
 // `mariner-fe/next` (server rendering, experimental) in Chromium: a Next.js app (e2e/next-entry.ts, port 4914) whose
 // Server Components and Pages Router page render islands of the ssr project's build in Next's own process, with the
 // built package (the build served on 4901): the head hoisted, a page streamed through Suspense, a strict CSP, client
-// navigations, the Pages Router, the seed cookie from the app's proxy; and the same page over HTTP, through 4901's
+// navigations (under Trusted Types too), the Pages Router, the seed cookie from the app's proxy; and the same page over HTTP, through 4901's
 // render endpoint, in Node's runtime and in the edge runtime
 
 const APP = `http://localhost:${NEXT_E2E.port}`
@@ -203,12 +203,63 @@ test('a client navigation renders the next page’s islands too: each starts in 
   await expect(page.locator('#shop button')).toHaveText('clicked 1')
   // No page load: the same document
   expect(await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument)).toBe(true)
-  // The browser's apps keep the first page view's cargo (vue-shop's and react-app's count their runs): a hydration
-  // finding the new render's other count is a mismatch the app recovers from, never another failure
-  const failures = (await events(page)).filter(
-    (event) => event.type !== 'mariner-island:mount' && !(event.phase === 'hydrate' && event.info === 'mismatch'),
+  // Each page view's cargo (vue-shop's and react-app's count their runs) is the one its render had: the apps read the
+  // newest script, so every island hydrates with no mismatch
+  expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  await expect(page.locator('#shop .run')).toHaveText(
+    (await page.locator('script[data-mariner="cargo"][data-app="vue-shop"]').last().textContent())!.replace(
+      /^.*"run":(\d+).*$/,
+      'run $1',
+    ),
   )
-  expect(failures).toEqual([])
+})
+
+test('under Trusted Types, a client navigation’s islands mount in the browser: no innerHTML, the cargo from a template', async ({
+  page,
+}) => {
+  const cargoData = requestsEnding(page, '/cargo-data.js')
+  const response = (await page.goto(`${APP}/trusted`))!
+  expect((await response.allHeaders())['content-security-policy']).toContain("require-trusted-types-for 'script'")
+  // The first load is the server's HTML, hydrated
+  const first = await mounted(page, ['shop', 'react', 'who'])
+  expect(first.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(first.filter((event) => event.island !== 'who').every((event) => event.hydrated === true)).toBe(true)
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }))
+
+  // React creates the next page's elements: the islands with their fallbacks, no server HTML, the cargo in templates
+  await page.locator('#to-trusted-next').click()
+  await expect(page).toHaveURL(`${APP}/trusted/next`)
+  const next = await mounted(page, ['shop-2', 'react-2', 'who-2'])
+  const theirs = next.filter((event) => ['shop-2', 'react-2', 'who-2'].includes(event.island!))
+  const byIsland = theirs.toSorted((a, b) => a.island!.localeCompare(b.island!))
+  expect(byIsland.map((event) => [event.island, event.type, Boolean(event.hydrated)])).toEqual([
+    ['react-2', 'mariner-island:mount', false],
+    ['shop-2', 'mariner-island:mount', false],
+    ['who-2', 'mariner-island:mount', false],
+  ])
+  await expect(page.locator('#shop-2 .greeting')).toHaveText('runtime cargo Bea')
+  await expect(page.locator('#react-2 label')).toContainText('Hi inline cargo')
+  // The page's cargo, from its template: no run, no request
+  await expect(page.locator('#who-2 .who')).toHaveText('Bea <the next>')
+  for (const app of ['vue-shop', 'react-app', 'page-ssr']) {
+    await expect(page.locator(`main template[data-mariner="cargo"][data-app="${app}"]`)).toHaveCount(1)
+  }
+  await expect(page.locator('#shop-2')).not.toHaveAttribute('ssr')
+  await expect(page.locator('#shop-2 .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await page.locator('#shop-2 button').click()
+  await expect(page.locator('#shop-2 button')).toHaveText('clicked 1')
+
+  // And back: the first page's islands made again, mounted
+  await page.locator('#to-trusted').click()
+  await expect(page).toHaveURL(`${APP}/trusted`)
+  await expect(page.locator('#who .who')).toHaveText('Ada <the app>', { timeout: 15000 })
+  await page.locator('#shop button').click()
+  await expect(page.locator('#shop button')).toHaveText('clicked 1')
+
+  expect(await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument)).toBe(true)
+  expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(await page.evaluate(() => (window as unknown as { violations: string[] }).violations)).toEqual([])
+  expect(cargoData).toEqual([])
 })
 
 test('renders a Pages Router page in getServerSideProps: hydrated, the cargo given, a client-only island mounted', async ({
@@ -265,5 +316,68 @@ test('renders over HTTP through a Mariner server’s render endpoint, in Node’
     await page.locator('#shop button').click()
     await expect(page.locator('#shop button')).toHaveText('clicked 1')
   }
+  expect(cargoData).toEqual([])
+})
+
+const DEV = `http://localhost:${NEXT_E2E.dev}`
+const SAIL_DEV = `http://localhost:${SSR_E2E.dev}/${SSR_E2E.rootBase}`
+
+/**
+ * Both dev pages loaded once in a page of their own until their islands mount: a dev server may compile or optimize
+ * more on a first load and reload the page (Next's, or the apps' Vite servers in sail dev), which must not come during
+ * the checked client navigation
+ */
+const warmDev = async (page: Page) => {
+  const warm = await page.context().newPage()
+  await expect(async () => {
+    await warm.goto(`${DEV}/dev`)
+    await expect(warm.locator('#shop .greeting')).toBeVisible({ timeout: 5000 })
+    await expect(warm.locator('#react label')).toBeVisible({ timeout: 5000 })
+    await warm.goto(`${DEV}/dev/next`)
+    await expect(warm.locator('#shop-2 .greeting')).toBeVisible({ timeout: 5000 })
+    await expect(warm.locator('#react-2 label')).toBeVisible({ timeout: 5000 })
+  }).toPass({ timeout: 60000 })
+  await warm.close()
+}
+
+test('in next dev, the islands render from the apps’ sources through the running sail dev: hydrated, and again after a client navigation with its page view’s cargo', async ({
+  page,
+}) => {
+  // A cold dev server: the warm-up may take a while
+  test.slow()
+  await warmDev(page)
+  const cargoData = requestsEnding(page, '/cargo-data.js')
+  await page.goto(`${DEV}/dev`)
+  const recorded = await mounted(page, ['shop', 'react'])
+  expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(recorded.every((event) => event.hydrated === true)).toBe(true)
+  // sail dev's code (the apps' navigator.js, no release) and its importmap.js, which loads the island runtime after
+  // its map and React's refresh preamble
+  expect(await page.locator('#shop').getAttribute('src')).toBe(`${SAIL_DEV}/vue-shop/navigator.js`)
+  expect(await page.locator('#react').getAttribute('src')).toBe(`${SAIL_DEV}/react-app/navigator.js`)
+  await expect(page.locator(`script[src="${SAIL_DEV}/importmap.js?island"]`)).toHaveCount(1)
+  await expect(page.locator(`script[src$="/mariner-island.js"]`)).toHaveCount(0)
+  // The cargo the page gave: no run in sail dev
+  await expect(page.locator('#shop .greeting')).toHaveText('dev cargo Ada')
+  await expect(page.locator('#shop .run')).toHaveText('run 1')
+  await expect(page.locator('#react label')).toContainText('Hello dev cargo')
+  await expect(page.locator('#shop .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await page.locator('#shop button').click()
+  await expect(page.locator('#shop button')).toHaveText('clicked 1')
+
+  // A client navigation: the next page view's islands, hydrated with its own cargo (no mismatch)
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }))
+  await page.locator('#to-dev-next').click()
+  await expect(page).toHaveURL(`${DEV}/dev/next`)
+  const next = (await mounted(page, ['shop-2', 'react-2'])).filter((event) => event.island?.endsWith('-2'))
+  expect(next.every((event) => event.type === 'mariner-island:mount' && event.hydrated === true)).toBe(true)
+  await expect(page.locator('#shop-2 .greeting')).toHaveText('dev cargo Bea')
+  await expect(page.locator('#shop-2 .run')).toHaveText('run 2')
+  await expect(page.locator('#react-2 label')).toContainText('Hi dev cargo')
+  expect(await page.locator('#shop-2').getAttribute('src')).toBe(`${SAIL_DEV}/vue-shop/navigator.js`)
+  await page.locator('#shop-2 button').click()
+  await expect(page.locator('#shop-2 button')).toHaveText('clicked 1')
+  expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  expect(await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument)).toBe(true)
   expect(cargoData).toEqual([])
 })

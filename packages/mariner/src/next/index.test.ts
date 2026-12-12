@@ -5,10 +5,11 @@ import path from 'node:path'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DevServerNote } from '../server/dev/registry'
 import type { RenderIslandsInput, RenderIslandsResult } from '../server/render/call'
 import { type EndpointDouble, startEndpointDouble } from '../server/render/endpoint-double'
 import type { RenderCallOptions } from '../server/render/service'
-import { cssLink, embeddedCargo } from '../server/render/page'
+import { cssLink, embeddedCargo, embeddedState } from '../server/render/page'
 
 // `next/headers.js` as a Server Component sees it: one object per request
 let current = new Headers()
@@ -234,6 +235,105 @@ describe('MarinerIsland', () => {
     expect(renderToStaticMarkup(await MarinerRuntime())).toBe(
       '<script type="module" async="" src="https://cdn.test/mfe/mariner-island.js" nonce="n0nce"></script>',
     )
+  })
+})
+
+describe('under Trusted Types (require-trusted-types-for)', () => {
+  const POLICY = "script-src 'nonce-abc' 'strict-dynamic'; require-trusted-types-for 'script'; trusted-types mariner"
+
+  /** A renderer whose head adds each app's Lighthouse state script after its cargo */
+  const stateRenderer = () => {
+    const renderer = fakeRenderer()
+    const plain = renderer.renderIslands.getMockImplementation()!
+    renderer.renderIslands.mockImplementation(async (input, options) => {
+      const result = await plain(input, options)
+      const apps = [...new Set(input.islands.map((island) => island.app))]
+      return { ...result, head: result.head + apps.map((app) => embeddedState(app, { [`${app}:n`]: 1 })).join('') }
+    })
+    return renderer
+  }
+
+  it('gives a client navigation’s islands no innerHTML: mounted in the browser, the cargo in a template', async () => {
+    current.set('content-security-policy', POLICY)
+    current.set('sec-fetch-mode', 'cors')
+    const renderer = stateRenderer()
+    const { MarinerIsland } = createMariner({ renderer })
+    const [shop, client] = await Promise.all([
+      MarinerIsland({ name: 'shop', props: { a: 1 }, fallback: 'the <shop>', cargo: { n: 2 } }),
+      MarinerIsland({ name: 'cart', ssr: false, cargo: { c: 3 }, fallback: 'cart' }),
+    ])
+    // Rendered all the same (the seed, the release, the cargo): only the elements differ
+    expect(renderer.calls).toHaveLength(1)
+    expect(markup(shop)).toBe(
+      '<link rel="stylesheet" href="https://cdn.test/mfe/shop/style.css" data-mariner-css="shop" nonce="abc" data-precedence="mariner"/>' +
+        '<template data-mariner="cargo" data-app="shop" data-json="{&quot;n&quot;:2}"></template>' +
+        '<mariner-island id="mariner-1" name="shop" props="{&quot;a&quot;:1}" src="https://cdn.test/mfe/shop/navigator-a.js">the &lt;shop&gt;</mariner-island>',
+    )
+    expect(markup(client)).toBe(
+      '<template data-mariner="cargo" data-app="cart" data-json="{&quot;c&quot;:3}"></template>' +
+        '<mariner-island id="mariner-2" name="cart">cart</mariner-island>',
+    )
+    // No element React would write through innerHTML
+    for (const element of [...shop, ...client]) {
+      expect(element.type).not.toBe('script')
+      expect((element.props as Record<string, unknown>).dangerouslySetInnerHTML).toBeUndefined()
+    }
+  })
+
+  it('keeps a first load’s HTML (React hydrates it), and follows the option over the request’s policy', async () => {
+    current.set('content-security-policy', POLICY)
+    current.set('sec-fetch-mode', 'navigate')
+    const first = createMariner({ renderer: stateRenderer() })
+    const loaded = markup(await first.MarinerIsland({ name: 'shop', cargo: { n: 2 } }))
+    expect(loaded).toContain('ssr=""><p>shop {}</p></mariner-island>')
+    expect(loaded).toContain('<script type="application/json" data-mariner="cargo" data-app="shop">{"n":2}</script>')
+    expect(loaded).toContain('data-mariner="lighthouse"')
+
+    // A client navigation with trustedTypes: false: as it was
+    current = new Headers({ 'content-security-policy': POLICY, 'sec-fetch-mode': 'cors' })
+    const off = createMariner({ renderer: stateRenderer(), trustedTypes: false })
+    expect(markup(await off.MarinerIsland({ name: 'shop' }))).toContain('ssr=""><p>shop {}</p>')
+
+    // A policy the request does not carry (a header of next.config's): trustedTypes: true
+    current = new Headers({ 'sec-fetch-mode': 'cors' })
+    expect(markup(await createMariner({ renderer: stateRenderer() }).MarinerIsland({ name: 'shop' }))).toContain(
+      'ssr=""><p>shop {}</p>',
+    )
+    current = new Headers({ 'sec-fetch-mode': 'same-origin' })
+    const on = markup(
+      await createMariner({ renderer: stateRenderer(), trustedTypes: true }).MarinerIsland({ name: 'shop' }),
+    )
+    expect(on).toContain(
+      '<mariner-island id="mariner-1" name="shop" src="https://cdn.test/mfe/shop/navigator-a.js"></mariner-island>',
+    )
+    expect(on).not.toContain('<script')
+
+    // No Fetch Metadata (no browser): the document's HTML
+    current = new Headers({ 'content-security-policy': POLICY })
+    expect(markup(await createMariner({ renderer: stateRenderer() }).MarinerIsland({ name: 'shop' }))).toContain(
+      'ssr=""><p>shop {}</p>',
+    )
+  })
+
+  it('gives a Pages Router client navigation’s data the same views', async () => {
+    const renderer = stateRenderer()
+    const res = { getHeader: () => undefined, setHeader: () => {} } as unknown as http.ServerResponse
+    const req = (mode: string) =>
+      ({
+        url: '/_next/data/b/legacy.json',
+        headers: { host: 'shop.test', 'content-security-policy': POLICY, 'sec-fetch-mode': mode },
+      }) as unknown as http.IncomingMessage
+    const { pageIslands } = createMariner({ renderer })
+    const islands = [{ name: 'shop', cargo: { n: 2 }, fallback: 'shop' }]
+    const navigated = await pageIslands({ req: req('cors'), res, resolvedUrl: '/legacy' }, islands)
+    expect(navigated.islands[0]).toMatchObject({ trustedTypes: true, fallback: 'shop' })
+    expect(navigated.islands[0]!.html).toBeUndefined()
+    expect(navigated.islands[0]!.attributes.ssr).toBeUndefined()
+    expect(navigated.islands[0]!.head.map((tag) => tag.tag)).toEqual(['link', 'template'])
+    expect(JSON.parse(JSON.stringify(navigated))).toEqual(navigated)
+    const loaded = await pageIslands({ req: req('navigate'), res, resolvedUrl: '/legacy' }, islands)
+    expect(loaded.islands[0]!.html).toBe('<p>shop {}</p>')
+    expect(loaded.islands[0]!.head.map((tag) => tag.tag)).toEqual(['link', 'script', 'script'])
   })
 })
 
@@ -541,5 +641,137 @@ describe('in the edge runtime (edge.ts: the edge-light condition)', () => {
       /dist and url are both given/,
     )
     expect(renderers.made).toHaveLength(made)
+  })
+})
+
+describe('in development (next dev): a running sail dev', () => {
+  let endpoint: EndpointDouble
+  beforeAll(async () => {
+    endpoint = await startEndpointDouble({ rootBase: 'mfe', origin: 'http://localhost:3000' })
+  })
+  afterAll(() => endpoint.close())
+  beforeEach(() => {
+    endpoint.calls.length = 0
+  })
+
+  /** The double as a noted sail dev: its origin and root base */
+  const noted = (): DevServerNote => ({
+    v: 1,
+    pid: process.pid,
+    url: new URL(endpoint.url).origin,
+    rootBase: 'mfe',
+    cwd: process.cwd(),
+    started: 1,
+  })
+
+  it('renders through it (no secret), and the runtime is its importmap.js, which loads the island runtime', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('MARINER_RENDER_SECRET', 'not for sail dev')
+    current.set('x-nonce', 'abc')
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { createMarinerWith } = await import('./create')
+    const found = vi.fn((_rootBase?: string) => noted())
+    const { MarinerIsland, MarinerRuntime, pageIslands } = createMarinerWith({}, undefined, undefined, found)
+    expect(markup(await MarinerIsland({ name: 'shop', props: { a: 1 } }))).toContain(
+      '<mariner-island id="mariner-1" name="shop" props="{&quot;a&quot;:1}" src="http://localhost:3000/mfe/shop/navigator-a.js" ssr=""><p>shop {"a":1}</p></mariner-island>',
+    )
+    expect(endpoint.calls).toHaveLength(1)
+    expect(endpoint.calls[0]!.headers.authorization).toBeUndefined()
+    expect(found).toHaveBeenCalledWith(undefined)
+    // A classic script, async (React hoists it once): the map and React's preamble before the runtime it loads
+    const origin = new URL(endpoint.url).origin
+    expect(renderToStaticMarkup(await MarinerRuntime())).toBe(
+      `<script async="" src="${origin}/mfe/importmap.js?island" nonce="abc"></script>`,
+    )
+    expect(log.mock.calls).toEqual([
+      [`[mariner] next: the islands render with sail dev at ${origin}/mfe (its sources)`],
+    ])
+    const req = { url: '/legacy', headers: { host: 'shop.test' } } as unknown as http.IncomingMessage
+    const res = { getHeader: () => undefined, setHeader: () => {} } as unknown as http.ServerResponse
+    const data = await pageIslands({ req, res }, [{ name: 'shop' }])
+    expect(data).toMatchObject({ runtime: `${origin}/mfe/importmap.js?island`, dev: true })
+    const pages = await import('./pages')
+    expect(renderToStaticMarkup(pages.MarinerRuntime({ data }))).toBe(
+      `<script async="" src="${origin}/mfe/importmap.js?island"></script>`,
+    )
+  })
+
+  it('with none running: dist in process, else nothing with one warning; found later, used', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { createMarinerWith } = await import('./create')
+    const running: { note?: DevServerNote } = {}
+    const find = (rootBase?: string) => (rootBase === 'mfe' ? running.note : undefined)
+    const inProcess = fakeRenderer()
+    const withDist = createMarinerWith(
+      { dist: '/work/mfe/dist', rootBase: 'mfe' },
+      () => Promise.resolve({ createMarinerRenderer: () => inProcess as never }),
+      undefined,
+      find,
+    )
+    expect(markup(await withDist.MarinerIsland({ name: 'shop' }))).toContain('https://cdn.test/mfe/shop/navigator-a.js')
+    expect(renderToStaticMarkup(await withDist.MarinerRuntime())).toBe(
+      '<script type="module" async="" src="/mfe/mariner-island.js"></script>',
+    )
+    expect(warn).not.toHaveBeenCalled()
+    withDist.close()
+
+    const without = createMarinerWith({ rootBase: 'mfe' }, undefined, undefined, find)
+    for (const path of ['/one', '/two']) {
+      current = new Headers({ host: 'shop.test', 'mariner-url': `https://shop.test${path}` })
+      expect(markup(await without.MarinerIsland({ name: 'shop', fallback: 'shop…' }))).toBe(
+        '<mariner-island id="mariner-1" name="shop">shop…</mariner-island>',
+      )
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatch(/no sail dev runs on this machine/)
+    // Started now: the next request renders through it
+    running.note = noted()
+    current = new Headers({ host: 'shop.test', 'mariner-url': 'https://shop.test/three' })
+    expect(markup(await without.MarinerIsland({ name: 'shop' }))).toContain('<p>shop {}</p>')
+    expect(endpoint.calls).toHaveLength(1)
+  })
+
+  it('not with an endpoint of its own (url, MARINER_RENDER_URL), dev: false, or outside development', async () => {
+    const { createMarinerWith } = await import('./create')
+    const find = vi.fn(() => noted())
+    vi.stubEnv('NODE_ENV', 'development')
+    const elsewhere = await startEndpointDouble({ rootBase: 'other' })
+    try {
+      await createMarinerWith({ url: elsewhere.url }, undefined, undefined, find).MarinerIsland({ name: 'shop' })
+      vi.stubEnv('MARINER_RENDER_URL', elsewhere.url)
+      await createMarinerWith({}, undefined, undefined, find).MarinerIsland({ name: 'shop' })
+      vi.unstubAllEnvs()
+      vi.stubEnv('NODE_ENV', 'development')
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await createMarinerWith({ url: elsewhere.url, dev: false }, undefined, undefined, find).MarinerIsland({
+        name: 'shop',
+      })
+      vi.stubEnv('NODE_ENV', 'production')
+      await createMarinerWith({ url: elsewhere.url }, undefined, undefined, find).MarinerIsland({ name: 'shop' })
+      expect(elsewhere.calls).toHaveLength(4)
+    } finally {
+      await elsewhere.close()
+    }
+    expect(find).not.toHaveBeenCalled()
+    expect(endpoint.calls).toHaveLength(0)
+  })
+
+  it('finds it by its note (createMariner, Node’s entry)', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-next-dev-'))
+    vi.stubEnv('TMPDIR', tmp)
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { noteDevServer } = await import('../server/dev/registry')
+    const remove = noteDevServer({ url: new URL(endpoint.url).origin, rootBase: 'mfe', cwd: process.cwd() })
+    try {
+      const { MarinerIsland } = createMariner()
+      expect(markup(await MarinerIsland({ name: 'shop' }))).toContain('<p>shop {}</p>')
+      expect(endpoint.calls).toHaveLength(1)
+    } finally {
+      remove()
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

@@ -1,7 +1,7 @@
 # Nitro API
 
 ::: warning Experimental
-`mariner-fe/nitro` is experimental: its options and how it answers under route rules may change in a minor release. Tested with Nitro `3.0.261103-rc`; `nitro` is an optional peer (`^3.0.261103-rc`).
+`mariner-fe/nitro` is experimental: its options and how it answers under route rules may change in a minor release. Tested with Nitro `3.0.261211-rc`; `nitro` is an optional peer (`^3.0.261211-rc`).
 :::
 
 Imported from `mariner-fe/nitro`: a [Nitro](https://nitro.build) 3 module that serves a `sail build` dist dir with Mariner's [handler](/api/server), on any Nitro preset. The guide: [Nitro, Route Rules and Deploy](/guide/nitro).

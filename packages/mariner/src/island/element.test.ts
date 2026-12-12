@@ -1027,16 +1027,22 @@ describe('runtime cargo preload', () => {
   })
 
   it("preloads no cargo-data.js for an app whose cargo the page embeds (a server-rendered page's)", async () => {
-    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime', app2: 'runtime' } } })
+    Object.assign(globalThis, { __MARINER__: { cargo: { app1: 'runtime', app2: 'runtime', app3: 'runtime' } } })
     const embedded = document.createElement('script')
     embedded.type = 'application/json'
     embedded.dataset.mariner = 'cargo'
     embedded.dataset.app = 'app1'
     embedded.textContent = '{"from":"the page"}'
-    document.head.append(embedded)
+    // Next's under Trusted Types, made by React in the browser: a template with the JSON in data-json
+    const template = document.createElement('template')
+    template.dataset.mariner = 'cargo'
+    template.dataset.app = 'app3'
+    template.dataset.json = '{"from":"a client navigation"}'
+    document.head.append(embedded, template)
     imports.mockResolvedValue({ navigator: fakeNavigator().navigator })
     island(`<mariner-island name="app1"></mariner-island>`)
     island(`<mariner-island name="app2"></mariner-island>`)
+    island(`<mariner-island name="app3"></mariner-island>`)
     await settle()
     expect(preloads().map(({ href }) => href)).toEqual(['https://mfe.test/app2/cargo-data.js'])
   })

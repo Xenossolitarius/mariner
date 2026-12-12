@@ -12,5 +12,10 @@ export type { HeadTag } from './head'
 export const MarinerIsland = ({ island }: { island: IslandView }): ReactElement[] => islandElements(island)
 
 /** The island runtime's script (hoisted into `<head>`): `<MarinerRuntime data={mariner} />` */
-export const MarinerRuntime = ({ data, nonce }: { data: { runtime: string; nonce?: string }; nonce?: string }) =>
-  runtimeElement(data.runtime, nonce ?? data.nonce)
+export const MarinerRuntime = ({
+  data,
+  nonce,
+}: {
+  data: { runtime: string; dev?: boolean; nonce?: string }
+  nonce?: string
+}) => runtimeElement(data.runtime, nonce ?? data.nonce, data.dev)

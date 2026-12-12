@@ -28,6 +28,11 @@ export type DevClientOptions = {
    */
   refresh: string[]
   /**
+   * A running app's Vite server compiles Vue components (`@vitejs/plugin-vue`): Vue's hot updates reach every Vue copy
+   * on the page (the apps' and the page's own, Nuxt's), not only the last one loaded
+   */
+  vue?: boolean
+  /**
    * The script's own URL (`http://localhost:3000/importmap.js`), used only where `document.currentScript`
    * is not there (the script loaded as a module, or run by hand)
    */
@@ -69,6 +74,47 @@ const REACT_REFRESH_PLUGINS = new Set(['vite:react-refresh', 'vite:react-swc'])
 /** The Vite server runs React Fast Refresh: a plugin of `@vitejs/plugin-react` (or its SWC twin) is in its resolved config */
 export const usesReactRefresh = (plugins: readonly { name?: string }[] | undefined) =>
   !!plugins?.some((plugin) => plugin?.name !== undefined && REACT_REFRESH_PLUGINS.has(plugin.name))
+
+/** The Vite plugins whose components carry Vue's hot-update ids: `@vitejs/plugin-vue` and `-jsx` */
+const VUE_PLUGINS = new Set(['vite:vue', 'vite:vue-jsx'])
+
+/** The Vite server compiles Vue components: `@vitejs/plugin-vue` (or its JSX twin) is in its resolved config */
+export const usesVue = (plugins: readonly { name?: string }[] | undefined) =>
+  !!plugins?.some((plugin) => plugin?.name !== undefined && VUE_PLUGINS.has(plugin.name))
+
+/**
+ * Vue's hot updates with several Vue copies on one page: an app's own, the shared one, the page's (Nuxt's). Each copy
+ * sets `window.__VUE_HMR_RUNTIME__` as it loads (the last one wins) and keeps its own records (components and their
+ * instances), so an update reached only the copy loaded last: a Vue app on a Nuxt page never changed. The global
+ * becomes an accessor: each copy's runtime is kept (a runtime set before this script too), and the one it gives calls
+ * them all: a copy without the component's record does nothing, the others update the same definition alike
+ */
+const VUE_HMR_LINES = [
+  "  var vueHmr = Object.getOwnPropertyDescriptor(window, '__VUE_HMR_RUNTIME__')",
+  '  if (!(vueHmr && vueHmr.get && vueHmr.get.__mariner) && !(vueHmr && vueHmr.configurable === false)) {',
+  '    var vueRuntimes = []',
+  '    var everyVue = {',
+  '      createRecord: function (id, definition) {',
+  '        var made = false',
+  '        for (var i = 0; i < vueRuntimes.length; i++) if (vueRuntimes[i].createRecord(id, definition)) made = true',
+  '        return made',
+  '      },',
+  '      rerender: function (id, render) {',
+  '        for (var i = 0; i < vueRuntimes.length; i++) vueRuntimes[i].rerender(id, render)',
+  '      },',
+  '      reload: function (id, definition) {',
+  '        for (var i = 0; i < vueRuntimes.length; i++) vueRuntimes[i].reload(id, definition)',
+  '      },',
+  '    }',
+  '    var addVue = function (runtime) {',
+  '      if (runtime && runtime !== everyVue && vueRuntimes.indexOf(runtime) === -1) vueRuntimes.push(runtime)',
+  '    }',
+  '    var getVue = function () { return vueRuntimes.length > 0 ? everyVue : undefined }',
+  '    getVue.__mariner = true',
+  "    if (vueHmr && 'value' in vueHmr) addVue(vueHmr.value)",
+  "    Object.defineProperty(window, '__VUE_HMR_RUNTIME__', { configurable: true, get: getVue, set: addVue })",
+  '  }',
+]
 
 /**
  * React Fast Refresh in a page that is not Vite's own `index.html`. Each Vite server with plugin-react
@@ -168,10 +214,26 @@ const DEV_HELM_BASE_LINES = [
   '  })',
 ]
 
+/**
+ * `importmap.js?island` (`mariner-fe/next` and `mariner-fe/nuxt` in development, which load it `async`): the island
+ * runtime too, a module after the map and the refresh preamble, so a React app never starts before its preamble. Inline
+ * (an `import` of `mariner-island.js` through the policy): no script URL for Trusted Types
+ */
+const ISLAND_LINES = [
+  '  if (current && /[?&]island(?:[=&]|$)/.test(current.src)) {',
+  "    var islandRuntime = document.createElement('script')",
+  "    islandRuntime.type = 'module'",
+  "    if (nonce) islandRuntime.setAttribute('nonce', nonce)",
+  `    islandRuntime.textContent = trustedScript('import ' + JSON.stringify(new URL(${JSON.stringify(FILES.island)}, dir).href))`,
+  '    document.head.appendChild(islandRuntime)',
+  '  }',
+]
+
 /** The source of `/{rootBase}/importmap.js` in `sail dev` */
 export const createDevClientScript = ({
   apps,
   refresh,
+  vue,
   url,
   overlay,
   island,
@@ -230,6 +292,7 @@ export const createDevClientScript = ({
     // The apps' beacons: their initial values and actions before the apps that define them load
     ...noteBeacons(beacons, 'marinerPage'),
     ...(refresh.length > 0 ? [`  var refresh = ${JSON.stringify(refresh)}`, ...REFRESH_SETUP] : []),
+    ...(vue ? VUE_HMR_LINES : []),
     ...(island
       ? [
           `  marinerPage.island = { url: new URL(${JSON.stringify(FILES.island)}, dir).href, version: ${JSON.stringify(island.version)} }`,
@@ -238,6 +301,7 @@ export const createDevClientScript = ({
     ...DEV_CSS_LINES,
     ...DEV_HELM_BASE_LINES,
     ...(overlay ? overlaySetup({ mode: 'dev', ...overlay }) : []),
+    ...ISLAND_LINES,
     '})()',
     '',
   ].join('\n')

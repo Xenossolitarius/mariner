@@ -1,7 +1,10 @@
 import type http from 'node:http'
 import { headTags } from '../next/head'
 import { strictestCache, VARY_COOKIE, VARY_OVERRIDES, varyAdded } from '../server/proxy/buffered'
+import { escapeHtml } from '../navigator/escape'
+import type { DevServerFinder } from '../server/dev/registry'
 import { isPageBase } from '../server/proxy/options'
+import { devRenderer, devRuntimeSrc } from '../server/render/dev-renderer'
 import {
   createHttpRenderer,
   environment,
@@ -41,6 +44,14 @@ export type NuxtServerOptions = Omit<MarinerRendererOptions, 'files' | 'cargo' |
   Omit<HttpRenderOptions, 'fetch'> & {
     /** The pages' Helm base (`/shop`): an island's `base` wins */
     base?: string
+    /**
+     * `nuxt dev` (the module sets it): without `url` (`MARINER_RENDER_URL`), the islands render through a `sail dev`
+     * running on this machine (found by itself), `dist` only while none runs; each page gets the island runtime's
+     * script from the plugin (`render:html`): sail dev's `importmap.js` while one runs, else `runtime`
+     */
+    dev?: boolean
+    /** With `dev`: the island runtime's URL while no `sail dev` runs (none: no script, the module's `runtime: false`) */
+    runtime?: string
   }
 
 /** What Mariner reads of an h3 event: Nuxt 4's (`node`) or a fetch request's (`req`, `res`) */
@@ -112,8 +123,9 @@ export const createNuxtServerWith = (
   renderer?: PageViewRenderer,
   env: Record<string, string | undefined> = environment(),
   socketFetch?: SocketFetch,
+  findDevServer?: DevServerFinder,
 ) => {
-  const { base: defaultBase, url, secret, forwardHeaders, socket, socketBuffer, ...rendering } = options
+  const { base: defaultBase, url, secret, forwardHeaders, socket, socketBuffer, dev, runtime, ...rendering } = options
   checkBase(defaultBase)
   const inProcess = rendering.dist !== undefined
   if (inProcess && url !== undefined) throw new TypeError(BOTH)
@@ -150,6 +162,18 @@ export const createNuxtServerWith = (
           'nuxt',
           socketFetch,
         ))
+  // In development without an endpoint of its own: the running sail dev's, while one runs
+  const devFinder = dev && !renderer && url === undefined && !env.MARINER_RENDER_URL?.trim() ? findDevServer : undefined
+  const rootBase = rendering.rootBase?.replace(/^\/+|\/+$/g, '')
+  const calling = devFinder
+    ? devRenderer(devFinder, lazy, {
+        label: 'nuxt',
+        inProcess,
+        ...(rootBase !== undefined && { rootBase }),
+        ...(rendering.timeout !== undefined && { timeout: rendering.timeout }),
+        ...(forwardHeaders !== undefined && { forwardHeaders }),
+      })
+    : lazy
   // Over HTTP the server decides the overrides: the page varies on their header too
   const vary = rendering.overrides || (!inProcess && !renderer) ? VARY_OVERRIDES : VARY_COOKIE
 
@@ -167,7 +191,7 @@ export const createNuxtServerWith = (
     return view
   }
 
-  const calls = createPageViewCalls(lazy, {
+  const calls = createPageViewCalls(calling, {
     label: 'nuxt',
     answered: (view, result) => {
       const event = events.get(view)
@@ -205,8 +229,17 @@ export const createNuxtServerWith = (
     }
   }
 
-  const server: NuxtIslandServer & { close: () => void } = {
+  /** Development: the island runtime's script for a page, first in its `<head>` (sail dev's while one runs) */
+  const runtimeScript = () => {
+    const found = devFinder?.(rootBase)
+    // A classic script, before the page's modules: the map, React's refresh preamble, then the runtime
+    if (found) return `<script src="${escapeHtml(devRuntimeSrc(found))}"></script>`
+    return runtime === undefined ? '' : `<script type="module" async src="${escapeHtml(runtime)}"></script>`
+  }
+
+  const server: NuxtIslandServer & { close: () => void; runtimeScript: () => string } = {
     island,
+    runtimeScript,
     close: () => {
       made?.then((one) => one.close()).catch(() => {})
       made = undefined
@@ -226,11 +259,18 @@ export const runningDist = (dist: string | undefined) =>
 /** What Nitro calls a plugin with: its hooks */
 type NitroAppLike = { hooks: { hook: (name: string, run: (...args: never[]) => unknown) => unknown } }
 
-/** The Nitro plugin: the Mariner server on every request's `event.context` (Vue's component reads it there) */
+/** What Nuxt's `render:html` hook gets: the page's parts */
+type RenderedHtml = { head: string[] }
+
+/**
+ * The Nitro plugin: the Mariner server on every request's `event.context` (Vue's component reads it there); with
+ * `dev`, the island runtime's script first in each page's `<head>`
+ */
 export const marinerNitroPluginWith = (
   inProcessRenderer: InProcessRenderer | undefined,
   options: NuxtServerOptions,
   socketFetch?: SocketFetch,
+  findDevServer?: DevServerFinder,
 ) => {
   const dist = runningDist(options.dist)
   const server = createNuxtServerWith(
@@ -239,11 +279,18 @@ export const marinerNitroPluginWith = (
     undefined,
     environment(),
     socketFetch,
+    findDevServer,
   )
   return (nitroApp: NitroAppLike) => {
     nitroApp.hooks.hook('request', (event: EventLike) => {
       event.context[NUXT_CONTEXT] = server
     })
+    if (options.dev) {
+      nitroApp.hooks.hook('render:html', (html: RenderedHtml) => {
+        const script = server.runtimeScript()
+        if (script) html.head.unshift(script)
+      })
+    }
     nitroApp.hooks.hook('close', () => server.close())
   }
 }

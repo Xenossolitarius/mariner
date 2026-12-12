@@ -66,6 +66,12 @@ export type DevServerOptions = ServerOptions & {
    */
   socket?: ServeSocket
   /**
+   * Notes this server where `next dev` and `nuxt dev` on this machine find it (server rendering, experimental:
+   * `mariner-fe/next` and `mariner-fe/nuxt` in development render through its render endpoint; `dev/registry.ts`), the
+   * note removed when it closes. `sail dev` turns it on
+   */
+  note?: boolean
+  /**
    * Receives what the dev server reports: its Vite servers' lines (each server gets a `customLogger`),
    * requests, cargo runs, cross-app reloads, shared dependency builds and type generations, each with its
    * source (app, fleet, `_shared`, `mariner`). Without it, Vite logs as it does by default.

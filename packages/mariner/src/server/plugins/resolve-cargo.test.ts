@@ -447,11 +447,20 @@ describe('resolveCargo', () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', server: true })
       const result = transform(plugin, 'const a = useCargo()\nconst b = useCargo<T>()', path.join(dirs.runtime, 'a.ts'))
       expect(result.code).toContain('const a = __mariner_cargo__()\nconst b = __mariner_cargo__()')
-      // The browser build keeps the value
+      // The browser build of an app not rendered on the server keeps the value
       const browser = resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime' })
       expect(transform(browser, 'const a = useCargo()', path.join(dirs.runtime, 'a.ts')).code).toMatch(
         /\nconst a = __mariner_cargo__$/,
       )
+      // An ssr app's, or a page app's: a call, the newest page view's embedded cargo (a client navigation)
+      for (const plugin of [
+        resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: 'runtime', rendered: ['runtime'] }),
+        resolveCargo({ projects: [makeProject(dirs.runtime)], cargo: { runtime: 'page' } }),
+      ]) {
+        expect(transform(plugin, 'const a = useCargo()', path.join(dirs.runtime, 'a.ts')).code).toMatch(
+          /\nconst a = __mariner_cargo__\(\)$/,
+        )
+      }
     })
 
     it("reads the page view's cargo of the app (runRender's scope), null outside one, never running the cargo", async () => {
@@ -483,7 +492,10 @@ describe('resolveCargo', () => {
       // The browser build takes that run (a changed one shows it is not run again)
       runs.set('normal', { ...runs.get('normal')!, data: { the: 'same run' } })
       const browser = resolveCargo({ projects: [makeProject(dirs.normal)], runs, onRun, rendered: ['normal'] })
-      expect((await load(browser, moduleId(dirs.normal))).code).toBe('export default {"the":"same run"}')
+      // useCargo() a call there (an ssr app's): the data from a function
+      expect((await load(browser, moduleId(dirs.normal))).code).toBe(
+        'const data = {"the":"same run"}\nexport default () => data\n',
+      )
       expect(onRun).toHaveBeenCalledTimes(1)
     })
 
@@ -497,26 +509,27 @@ describe('resolveCargo', () => {
       const fetched = `data:text/javascript,export default ${encodeURIComponent('{"from":"cargo-data.js"}')}`
       const module = code.replace(`${CARGO_DATA_PREFIX}runtime`, fetched)
       const documentOf = (text: string | null) => ({
-        querySelector: (selector: string) =>
-          text !== null && selector.includes('"runtime"') ? { textContent: text } : null,
+        querySelectorAll: (selector: string) =>
+          text !== null && selector.includes('"runtime"') ? [{ textContent: text, getAttribute: () => null }] : [],
       })
       const page = globalThis as { document?: unknown }
+      const read = async (code: string) => ((await evaluate(code)).default as () => unknown)()
       try {
         page.document = documentOf('{"from":"the page"}')
-        expect((await evaluate(module)).default).toEqual({ from: 'the page' })
+        expect(await read(module)).toEqual({ from: 'the page' })
         page.document = documentOf(null)
-        expect((await evaluate(`${module}\n// again`)).default).toEqual({ from: 'cargo-data.js' })
+        expect(await read(`${module}\n// again`)).toEqual({ from: 'cargo-data.js' })
         // JSON that does not parse: null, as a failed cargo (said on the console)
         const error = vi.spyOn(console, 'error').mockImplementation(() => {})
         page.document = documentOf('{ not json')
-        expect((await evaluate(`${module}\n// broken`)).default).toBeNull()
+        expect(await read(`${module}\n// broken`)).toBeNull()
         expect(error).toHaveBeenCalledWith("[mariner] runtime: the page's cargo is not JSON", expect.any(SyntaxError))
         error.mockRestore()
       } finally {
         delete page.document
       }
       const inline = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline', rendered: ['inline'] })
-      expect((await load(inline, moduleId(dirs.inline))).code).toContain(`} else data = ${CARGO_INLINE_NAME}\n`)
+      expect((await load(inline, moduleId(dirs.inline))).code).toContain(`if (!look()) data = ${CARGO_INLINE_NAME}\n`)
       // An app that is not rendered on the server: as before
       const plain = resolveCargo({ projects: [makeProject(dirs.inline)], cargo: 'inline', rendered: ['other'] })
       expect((await load(plain, moduleId(dirs.inline))).code).toBe(`export default ${CARGO_INLINE_NAME}`)
@@ -595,7 +608,7 @@ describe('resolveCargo', () => {
         const { code } = await load(plugin, moduleId(dirs.runtime))
         expect(code).toContain('[data-app=\\"runtime\\"]')
         expect(code).not.toContain('import')
-        expect(code).not.toContain('else data')
+        expect(code).not.toContain('data = __MARINER')
       }
       const bare = resolveCargo({ projects: [makeProject(dirs.noCargo)], cargo: { 'no-cargo': 'page' } })
       expect((await load(bare, moduleId(dirs.noCargo))).code).toContain('[data-app=\\"no-cargo\\"]')

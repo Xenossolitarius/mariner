@@ -113,6 +113,8 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
       },
     }),
     ...(socket && { socket }),
+    // next dev and nuxt dev on this machine find it (mariner-fe/next and mariner-fe/nuxt in development)
+    note: true,
     onEvent: printer.event,
   })
   // With a socket, SIGTERM exits as Ctrl+C does (Node's default ends the process with no `exit` event): the file goes

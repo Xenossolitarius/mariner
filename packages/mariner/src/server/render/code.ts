@@ -76,16 +76,25 @@ export const devNavigatorModule = (app: string, exports: string) =>
     '',
   ].join('\n')
 
-/** The selector of an app's embedded cargo (`<script type="application/json" data-mariner="cargo" data-app>`) */
-export const embeddedCargoSelector = (app: string) =>
-  `script[type="application/json"][${EMBEDDED_CARGO.attribute}=${JSON.stringify(EMBEDDED_CARGO.value)}][${EMBEDDED_CARGO.app}=${JSON.stringify(app)}]`
+/**
+ * The selector of an app's embedded cargo: `<script type="application/json" data-mariner="cargo" data-app>`, or
+ * `<template data-mariner="cargo" data-app data-json>` (the JSON in an attribute: what `mariner-fe/next` sends for a
+ * render React makes in the browser under Trusted Types, where React may not create a script)
+ */
+export const embeddedCargoSelector = (app: string) => {
+  const marks = `[${EMBEDDED_CARGO.attribute}=${JSON.stringify(EMBEDDED_CARGO.value)}][${EMBEDDED_CARGO.app}=${JSON.stringify(app)}]`
+  return `script[type="application/json"]${marks},template${marks}`
+}
 
 /**
- * The cargo module of an `ssr` app's browser build, and of a `page` app's: the cargo the page embeds for the app, read
- * once, else the mode's delivery (`runtime`: `cargo-data.js`, imported only then, so a server-rendered page never
- * fetches it; `inline`: the constant `navigator.js` declares; `page`: none, `null`). JSON that does not parse is
- * `null`, as a failed cargo is. `source`: what `runtime` imports (default `cargo-data.js`'s specifier; `sail dev`: a
- * module running the cargo)
+ * The cargo module of an `ssr` app's browser build, and of a `page` app's: a function (`useCargo()` is a call there)
+ * giving the cargo the page embeds for the app, else the mode's delivery (`runtime`: `cargo-data.js`, imported only
+ * when the page had no script as the module loaded, so a server-rendered page never fetches it; `inline`: the constant
+ * `navigator.js` declares; `page`: none, `null`). The page is looked at again on a call (once per run of synchronous
+ * code: a microtask lets the next one look): a script added or changed since it was read is a newer page view's, as
+ * after a client navigation in Next or Nuxt, whose server rendered the islands with its own cargo, so the newest
+ * script wins; none new keeps the value. JSON that does not parse is `null`, as a failed cargo is. `source`: what
+ * `runtime` imports (default `cargo-data.js`'s specifier; `sail dev`: a module running the cargo)
  */
 export const embeddedFirstCargoModule = (
   app: string,
@@ -93,18 +102,42 @@ export const embeddedFirstCargoModule = (
   source = `${CARGO_DATA_PREFIX}${app}`,
 ) =>
   [
-    `const script = typeof document == "undefined" ? null : document.querySelector(${JSON.stringify(embeddedCargoSelector(app))})`,
+    `const selector = ${JSON.stringify(embeddedCargoSelector(app))}`,
+    'const seen = new WeakMap()',
     'let data = null',
-    'if (script) {',
+    'let looked = false',
+    'const look = () => {',
+    '  if (typeof document == "undefined") return false',
+    '  let fresh',
+    '  for (const node of document.querySelectorAll(selector)) {',
+    `    const text = (node.getAttribute(${JSON.stringify(EMBEDDED_CARGO.json)}) ?? node.textContent) || "null"`,
+    '    if (seen.get(node) !== text) {',
+    '      seen.set(node, text)',
+    '      fresh = text',
+    '    }',
+    '  }',
+    '  if (fresh === undefined) return false',
     '  try {',
-    '    data = JSON.parse(script.textContent || "null")',
+    '    data = JSON.parse(fresh)',
     '  } catch (error) {',
+    '    data = null',
     `    console.error(${JSON.stringify(`[mariner] ${app}: the page's cargo is not JSON`)}, error)`,
     '  }',
+    '  return true',
+    '}',
     mode === 'page'
-      ? '}'
-      : `} else data = ${mode === 'runtime' ? `(await import(${JSON.stringify(source)})).default` : CARGO_INLINE_NAME}`,
-    'export default data',
+      ? 'look()'
+      : `if (!look()) data = ${mode === 'runtime' ? `(await import(${JSON.stringify(source)})).default` : CARGO_INLINE_NAME}`,
+    'export default () => {',
+    '  if (!looked) {',
+    '    looked = true',
+    '    queueMicrotask(() => {',
+    '      looked = false',
+    '    })',
+    '    look()',
+    '  }',
+    '  return data',
+    '}',
     '',
   ].join('\n')
 

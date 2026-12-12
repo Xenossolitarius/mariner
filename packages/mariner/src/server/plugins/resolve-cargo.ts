@@ -253,7 +253,10 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
           for (const file of files) this.addWatchFile(file)
           ran = run
         }
-        return server ? (await renderCode()).serverCargoModule(app, 'build', ran.data) : buildCargoModule(ran.data)
+        // A function where useCargo() is a call: a server module, an ssr app's browser build (not the run module: data)
+        return server || (rendered.has(app) && !query.has(RUN_PARAM))
+          ? (await renderCode()).serverCargoModule(app, 'build', ran.data)
+          : buildCargoModule(ran.data)
       },
     },
 
@@ -330,8 +333,10 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
           }
         }
         const importId = `${CARGO_VIRTUAL_MODULE}?root=${encodeURIComponent(projectRoot)}`
-        // A server module: a call, so each render reads its own page view's value
-        const transformed = code.replace(CARGO_CALL, server ? `${CARGO_IMPORT_NAME}()` : CARGO_IMPORT_NAME)
+        // A call in a server module, so each render reads its own page view's value, and in the browser for an ssr or
+        // page app, which reads the newest page view's embedded cargo (a client navigation)
+        const call = server || delivery === 'page' || rendered.has(appByRoot.get(projectRoot) ?? '')
+        const transformed = code.replace(CARGO_CALL, call ? `${CARGO_IMPORT_NAME}()` : CARGO_IMPORT_NAME)
         return { code: `import ${CARGO_IMPORT_NAME} from "${importId}";\n${transformed}`, map: null }
       },
     },

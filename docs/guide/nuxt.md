@@ -1,7 +1,7 @@
 # Nuxt
 
 ::: warning Experimental
-`mariner-fe/nuxt` is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Nuxt 4.7 (Nitro 2.14, Vite 8.4, Vue 3.5; `nuxt build` with the `node-server` preset, and `nuxt dev`; over HTTP the `cloudflare-module` preset too), and declares Nuxt 4.
+`mariner-fe/nuxt` is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Nuxt 4.7 (Nitro 2.14, h3 1, Vite 8.4, Vue 3.5; `nuxt build` with the `node-server` preset, and `nuxt dev`; over HTTP the `cloudflare-module` preset too) and with a Nuxt 5 nightly (`5.0.0-2612120828-cd1eca1`: Nitro `3.0.261211-rc`, h3 2; `nuxt build` with the `node-server` preset, in process with `serve: true`), and declares Nuxt 4 and 5 (`^4.0.0 || ^5.0.0-0`, prereleases of 5 included).
 :::
 
 `mariner-fe/nuxt` is a Nuxt module that puts server-rendered Mariner islands in a Nuxt app's pages. `<MarinerIsland>` is a Vue component: on the server it renders its app through `useAsyncData`, and the browser [hydrates](./islands#server-rendered-html-ssr) what it finds. Nuxt renders the page; Mariner renders its islands, in one of [two ways](#two-ways-to-render): in Nuxt's own process with [`createMarinerRenderer`](../api/server#createmarinerrenderer) over the build (`dist`), or over HTTP by a Mariner server's [render endpoint](./server-rendering#the-render-service-over-http) (`url`).
@@ -82,12 +82,12 @@ Both give the same page: one page view per request (each app's calls chained by 
 
 ## What you need
 
-- Nuxt 4 on Node 22.19 or later. `nuxt` is an optional peer of `mariner-fe`.
+- Nuxt 4 or 5 on Node 22.19 or later. `nuxt` is an optional peer of `mariner-fe`. Nuxt 5 is not released yet: the module follows its nightlies, and a change in them may need a new `mariner-fe`.
 - Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), and the build served to the browser: by `sail serve` or a CDN (`origin` names it), or by Nuxt itself with `serve: true` (in process only).
 - In process: a Node preset (`node-server`, the default, or `node-cluster`): the renderer reads the build from disk and imports each app's server module and cargo with `import()`. The build's dist dir where the Nuxt server can read it: `dist` is resolved against Nuxt's `rootDir` when it builds and written into the server build as an absolute path. A server that runs elsewhere (a container, another machine) reads `SAIL_DIST` from its environment instead, as `sail serve --dist` does (a build over HTTP never reads it).
 - Over HTTP: a Mariner server with the render endpoint the Nuxt server can reach (`sail serve --render`, with `SAIL_RENDER_SECRET`), its URL and secret, and a `rootBase` (or a `url`) for the runtime's script.
 
-On a Node preset Nitro leaves `mariner-fe` to Node (an external, traced into `.output/server/node_modules` with what it imports), so the app's server bundle never holds the renderer (over HTTP Node never loads it either), and the component's file goes into the app's own bundle with its Vue.
+On a Node preset Nitro leaves `mariner-fe` to Node (an external, traced into `.output/server/node_modules` with what it imports), so the app's server bundle never holds the renderer (over HTTP Node never loads it either), and the component's file goes into the app's own bundle with its Vue. Nuxt 4's Nitro 2 is given an `externals` rule for it; Nuxt 5's Nitro 3 has no such option and would bundle the package Nuxt adds to `build.transpile`, so the module takes `mariner-fe`'s server entry out of Nitro's `noExternals` and adds `mariner-fe` to `traceDeps`. The render threads' script (`threads`) is not traced on either: without `dist/server/render/thread.mjs` in `.output/server/node_modules/mariner-fe` the main thread renders, with one warning (copy the package there whole to use them).
 
 ### Edge presets
 
@@ -104,6 +104,7 @@ Under `mariner` in `nuxt.config` (or the module's inline options: `modules: [['m
 | `origin`         | The origin the browser loads the build from (`https://cdn.example.com`, no path): the islands' `src`, the stylesheets and the runtime's script. None: root-relative                                                                                                                                                                                                                         |
 | `serve`          | Serve the build's files under `/{rootBase}/` from the Nuxt server, as `sail serve` does (needs a `rootBase`). Off by default                                                                                                                                                                                                                                                                |
 | `base`           | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                                                                                                                                                                                                                       |
+| `dev`            | In `nuxt dev`, without `url` or `MARINER_RENDER_URL`: render through the `sail dev` running on this machine ([below](#in-development)). On by default; `false`: as in production                                                                                                                                                                                                            |
 | `runtime`        | The island runtime's script on every page (`app.head`): on by default                                                                                                                                                                                                                                                                                                                       |
 | `overrides`      | [Overrides](./releases#overrides) from the forwarded `mariner-release` header and `mariner_release` cookie. Off by default                                                                                                                                                                                                                                                                  |
 | `overrideSecret` | With overrides, only signed values: written into the server build, so give `SAIL_OVERRIDE_SECRET` in the server's environment instead (read at run time)                                                                                                                                                                                                                                    |
@@ -177,7 +178,14 @@ A call that fails as a whole (in process the renderer; over HTTP the endpoint no
 
 ## In development
 
-In process, `nuxt dev` renders a build's server modules too: run `sail build` and point `dist` at it (with `serve: true`, or `origin` at `sail serve`). Over HTTP, `MARINER_RENDER_URL` may name [`sail dev`](./server-rendering#the-endpoint-in-sail-dev)'s render endpoint (`http://localhost:3000/{rootBase}/_mariner/render`, no secret), which renders the apps from their sources. Rendering from the sources in Nuxt's own process, as [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) does for other backends, is not there yet.
+In `nuxt dev`, without `url` or `MARINER_RENDER_URL`, the islands render through the [`sail dev`](./server-rendering#the-endpoint-in-sail-dev) running on this machine: the apps from their sources, no build. Start `sail dev` where the microfrontends are, and `nuxt dev` on another port (`nuxt dev --port 3001` beside `sail dev`'s 3000). Each `sail dev` notes itself in the user's temp dir (`mariner-dev-{uid}/`, removed when it stops); the server takes the one with its `rootBase` when the options name one, else the one whose working directory is nearest Nuxt's, else the newest, and looks again every two seconds, so a `sail dev` started or restarted later is used. Then:
+
+- each island's `src` is its app's dev `navigator.js`, its stylesheets the app's Vite server's (removed once the app ran: Vite's hot updates take over);
+- each page's `<head>` starts with `sail dev`'s `importmap.js?island` (in place of the runtime's script), a classic script with the apps' names, React's refresh preamble and Vue's hot updates for every Vue copy on the page (the apps' and Nuxt's own: a copy loaded later no longer takes them from the others), which then loads the island runtime;
+- an edit of an app updates it in place, as on `sail dev`'s preview pages;
+- a call may take 6 s (the dev renders' 5 s and a margin; `timeout` wins); no secret is sent.
+
+While none runs, `dist` renders in process (with `serve: true`, or `origin` at `sail serve`) and the page gets the runtime's script; without `dist` the islands mount in the browser, with one warning. `dev: false` keeps the production options in `nuxt dev`. An edge preset does not look.
 
 ## Underneath
 

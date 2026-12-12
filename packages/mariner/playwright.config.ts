@@ -135,10 +135,12 @@ export default defineConfig({
       // same apps; a mismatch. And sail dev's preview pages on the same workspace
       // (ssr-dev.e2e.ts): server-rendered islands, ?ssr=0 and the panel's toggle, one cargo run per page view, a
       // mismatch and a failed render in the panel. And Helm on the server (routed-ssr.e2e.ts): vue-router, React
-      // Router and defineRoutes apps rendered at their routes under a page base, hydrated with no mismatch and no
-      // loader run, navigating afterwards, a redirect falling back, a persisted beacon, in the service and sail dev
+      // Router, TanStack Router and defineRoutes apps rendered at their routes under a page base, hydrated with no
+      // mismatch and no loader run, navigating afterwards, a redirect falling back, a persisted beacon, in the service
+      // and sail dev. File names, not a pattern: a RegExp is tested against the whole path, and the one here before
+      // took harbor-ssr.e2e.ts too, whose servers this project never starts
       name: 'ssr',
-      testMatch: /(routed-)?ssr(-dev)?\.e2e\.ts/,
+      testMatch: ['ssr.e2e.ts', 'routed-ssr.e2e.ts', 'ssr-dev.e2e.ts'],
     },
     {
       // Streamed pages on the ssr project's pages server (port 4902): each microfrontend's result swapped in and
@@ -295,7 +297,7 @@ export default defineConfig({
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {
-      // Builds a workspace of seven ssr apps in the temp dir (one with a canary, three routed), serves it on 4901,
+      // Builds a workspace of eighteen ssr apps in the temp dir (one with a canary, four routed), serves it on 4901,
       // the test pages rendered by the render service on 4902 and sail dev on 4903; SIGTERM removes it
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/ssr-entry.ts')}`,
       cwd: monorepoRoot,

@@ -33,12 +33,23 @@ export type HeadInput = Record<string, Record<string, unknown>[]>
 
 const HEAD_TAGS = new Set(['link', 'script', 'style', 'meta', 'noscript'])
 
-/** A head part's elements as `useHead`'s input (`innerHTML` their text, as the render wrote it) */
+/**
+ * A head part's elements as `useHead`'s input (`innerHTML` their text, as the render wrote it). Mariner's JSON scripts
+ * (an app's cargo, Lighthouse and Pinia state: one each per app and page view) get a `key` of their kind and app:
+ * unhead keeps one tag per text when a tag has none, so two apps given the same cargo kept one script, and the other
+ * app's browser code ran its cargo again (hydrating with what that run gave)
+ */
 export const headInput = (tags: readonly HeadTag[]): HeadInput => {
   const input: HeadInput = {}
   for (const { tag, attributes, text } of tags) {
     if (!HEAD_TAGS.has(tag)) continue
-    ;(input[tag] ??= []).push({ ...attributes, ...(text !== undefined && { innerHTML: text }) })
+    const kind = attributes['data-mariner']
+    const app = attributes['data-app']
+    ;(input[tag] ??= []).push({
+      ...attributes,
+      ...(text !== undefined && { innerHTML: text }),
+      ...(tag === 'script' && kind !== undefined && app !== undefined && { key: `mariner:${kind}:${app}` }),
+    })
   }
   return input
 }

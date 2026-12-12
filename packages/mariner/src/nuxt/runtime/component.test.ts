@@ -226,4 +226,19 @@ describe('headInput', () => {
       style: [{ innerHTML: 'p{}' }],
     })
   })
+
+  it('keys an app’s JSON scripts by their kind and app: two apps with the same cargo keep a script each', () => {
+    const script = (kind: string, app: string): HeadTag => ({
+      tag: 'script',
+      attributes: { type: 'application/json', 'data-mariner': kind, 'data-app': app },
+      text: '{"greeting":"same"}',
+    })
+    const tags = [script('cargo', 'one'), script('cargo', 'two'), script('lighthouse', 'one'), script('pinia', 'two')]
+    expect(headInput(tags).script!.map((entry) => entry.key)).toEqual([
+      'mariner:cargo:one',
+      'mariner:cargo:two',
+      'mariner:lighthouse:one',
+      'mariner:pinia:two',
+    ])
+  })
 })

@@ -210,7 +210,7 @@ const pageNonce = (own: HTMLScriptElement | undefined) => {
 const preloadCargo = (app: string, url: string) => {
   const href = new URL('cargo-data.js', url).href
   if (page()?.cargo?.[app] !== 'runtime' || preloaded.has(href)) return
-  if (document.querySelector(`script[data-mariner=cargo][data-app="${app}"]`)) return
+  if (document.querySelector(`[data-mariner=cargo][data-app="${app}"]`)) return
   preloaded.add(href)
   const link = document.createElement('link')
   const script = [...document.scripts].find((one) => one.src === moduleUrl)

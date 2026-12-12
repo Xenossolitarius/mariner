@@ -18,6 +18,13 @@ afterEach(() => {
   delete (globalThis as { document?: unknown }).document
 })
 
+/** A cargo script as the module reads it, and a template carrying its JSON in `data-json` */
+const script = (textContent: string) => ({ textContent, getAttribute: (_name: string): string | null => null })
+const template = (json: string) => ({
+  textContent: '',
+  getAttribute: (name: string): string | null => (name === 'data-json' ? json : null),
+})
+
 /** Each evaluation its own module (a data: URL of the same code is evaluated once) */
 let evaluations = 0
 const evaluateData = async (code: string) =>
@@ -42,22 +49,72 @@ describe("the code of an ssr app's builds", () => {
   it("reads a page app's browser cargo from the page's script only: else null, never an import", async () => {
     const code = embeddedFirstCargoModule('app1', 'page')
     expect(code).not.toContain('import')
-    expect((await evaluateData(code)).default).toBeNull()
+    const read = async () => (await evaluateData(code)).default as () => unknown
+    expect((await read())()).toBeNull()
     const selectors: string[] = []
     ;(globalThis as { document?: unknown }).document = {
-      querySelector: (selector: string) => {
+      querySelectorAll: (selector: string) => {
         selectors.push(selector)
-        return { textContent: '{"user":"ada"}' }
+        return [script('{"user":"ada"}')]
       },
     }
-    expect((await evaluateData(code)).default).toEqual({ user: 'ada' })
-    expect(selectors).toEqual([embeddedCargoSelector('app1')])
-    ;(globalThis as { document?: unknown }).document = { querySelector: () => null }
-    expect((await evaluateData(code)).default).toBeNull()
+    expect((await read())()).toEqual({ user: 'ada' })
+    expect(selectors[0]).toBe(embeddedCargoSelector('app1'))
+    ;(globalThis as { document?: unknown }).document = { querySelectorAll: () => [] }
+    expect((await read())()).toBeNull()
   })
 
-  it('names the embedded cargo of an app', () => {
-    expect(embeddedCargoSelector('app1')).toBe('script[type="application/json"][data-mariner="cargo"][data-app="app1"]')
+  it('gives the newest page view’s cargo after a client navigation: a script added or changed since, else the same', async () => {
+    const scripts: ReturnType<typeof script>[] = [script('{"run":1}')]
+    let looks = 0
+    ;(globalThis as { document?: unknown }).document = {
+      querySelectorAll: () => {
+        looks++
+        return scripts
+      },
+    }
+    const useCargo = (
+      await evaluateData(embeddedFirstCargoModule('app1', 'runtime', 'data:text/javascript,export default 0'))
+    ).default as () => unknown
+    const first = useCargo()
+    expect(first).toEqual({ run: 1 })
+    // One look per run of synchronous code: the components of one render read it once
+    expect(useCargo()).toBe(first)
+    expect(looks).toBe(2)
+    await Promise.resolve()
+    // The next page view's script, added (Next: the old one goes in the same commit) or the same one changed (Nuxt's head)
+    scripts.push(script('{"run":2}'))
+    expect(useCargo()).toEqual({ run: 2 })
+    await Promise.resolve()
+    scripts.splice(0, 1)
+    expect(useCargo()).toEqual({ run: 2 })
+    await Promise.resolve()
+    scripts[0]!.textContent = '{"run":3}'
+    expect(useCargo()).toEqual({ run: 3 })
+    await Promise.resolve()
+    // Gone (a page without it): the last one's
+    scripts.length = 0
+    expect(useCargo()).toEqual({ run: 3 })
+  })
+
+  it('reads a template’s data-json as a script’s text (what Next writes in the browser under Trusted Types)', async () => {
+    const nodes = [script('{"run":1}')]
+    ;(globalThis as { document?: unknown }).document = { querySelectorAll: () => nodes }
+    const useCargo = (await evaluateData(embeddedFirstCargoModule('app1', 'page'))).default as () => unknown
+    expect(useCargo()).toEqual({ run: 1 })
+    await Promise.resolve()
+    // A client navigation's template: fresh, the newest
+    nodes.push(template('{"run":2}'))
+    expect(useCargo()).toEqual({ run: 2 })
+    await Promise.resolve()
+    nodes[1] = template('')
+    expect(useCargo()).toBeNull()
+  })
+
+  it('names the embedded cargo of an app: its script, or its template', () => {
+    expect(embeddedCargoSelector('app1')).toBe(
+      'script[type="application/json"][data-mariner="cargo"][data-app="app1"],template[data-mariner="cargo"][data-app="app1"]',
+    )
   })
 
   it("builds an asset URL on the render global's origin (read when evaluated), else the build's public URL", async () => {

@@ -4,14 +4,17 @@ import type { ReactElement } from 'react'
 import type { IslandTagOptions } from '../navigator/island-tag'
 import { isPageBase } from '../server/proxy/options'
 import type { RenderIslandInput } from '../server/render/call'
+import type { DevServerFinder } from '../server/dev/registry'
 import {
   createHttpRenderer,
+  environment,
   type HttpRenderOptions,
   httpRenderSettings,
   nodeOnlyRenderer,
   rootBaseOfUrl,
   type SocketFetch,
 } from '../server/render/http-renderer'
+import { devRenderer, devRuntimeSrc } from '../server/render/dev-renderer'
 import { embeddedCargo } from '../server/render/page'
 import {
   createPageView,
@@ -23,7 +26,8 @@ import {
 } from '../server/render/page-view'
 import type { MarinerRenderer, MarinerRendererOptions } from '../server/render/renderer'
 import { urlBase } from '../server/utils/url'
-import { clientView, islandElements, type IslandView, runtimeElement } from './elements'
+import { islandElements, type IslandView, runtimeElement } from './elements'
+import { clientView, trustedView } from './views'
 import { headTags } from './head'
 import { URL_HEADER } from './proxy-headers'
 
@@ -63,6 +67,20 @@ export type MarinerNextOptions = MarinerRendererOptions &
     renderer?: NextRenderer
     /** The pages' Helm base (`/shop`): the apps' routes match the page's path under it. An island's `base` wins */
     base?: string
+    /**
+     * In development (`next dev`; default: `NODE_ENV` is `development`), without `url` (`MARINER_RENDER_URL`) or
+     * `renderer`: the islands render through a `sail dev` running on this machine (found by itself; its sources, no
+     * build), which also gives the page the island runtime and its import map; `dist` only while none runs. `false`:
+     * never (the options as in production). Node's runtime only
+     */
+    dev?: boolean
+    /**
+     * Pages under Trusted Types (`require-trusted-types-for 'script'`): what React creates in the browser after a client
+     * navigation never goes through `innerHTML` (the islands mount in the browser, the cargo in a `<template>`). Default:
+     * when the request's `Content-Security-Policy` requires them (Next's CSP recipe sets it on the request too); `true`
+     * for a policy the request does not carry (a header from `next.config` or a CDN), `false` never
+     */
+    trustedTypes?: boolean
   }
 
 /** An island's props in a Server Component (or `pageIslands`'s islands) */
@@ -86,6 +104,8 @@ export type MarinerIslandProps<Name extends string = string> = Omit<IslandTagOpt
 export type MarinerPageData = {
   /** The island runtime's URL */
   runtime: string
+  /** `runtime` is a running `sail dev`'s `importmap.js` (development): a classic script that loads the runtime */
+  dev?: true
   /** The page's CSP nonce (the request's `Content-Security-Policy`, else `x-nonce`) */
   nonce?: string
   /** The islands, in the order asked (each app's head part before its first) */
@@ -155,6 +175,21 @@ const plainKey = (options: MarinerRendererOptions) => {
 
 let seedWarned = false
 
+/** A policy that requires Trusted Types for scripts (React's `innerHTML` is then refused) */
+const requiresTrustedTypes = (policy: string | undefined) =>
+  policy !== undefined && /(?:^|;)\s*require-trusted-types-for\s[^;]*'script'/i.test(policy)
+
+/**
+ * Whether React creates the request's elements in the browser: its Fetch Metadata says it is no navigation (a client
+ * navigation's payload, App Router or Pages Router, a prefetch, a server action's), where a document's first load is
+ * `navigate`. Next hides its own `RSC` header from `headers()`; every browser that enforces Trusted Types sends
+ * `Sec-Fetch-Mode`
+ */
+const createdInBrowser = (headers: Record<string, string>) => {
+  const mode = headers['sec-fetch-mode']
+  return mode !== undefined && mode !== 'navigate'
+}
+
 /** A failed call the renderer has warned about itself (no endpoint at all, `dist` on the edge): no warning per call */
 const quiet = (error: unknown) => (error as { quiet?: boolean } | undefined)?.quiet === true
 
@@ -164,13 +199,14 @@ export type InProcessRenderer = () => Promise<{
 }>
 
 /**
- * `createMariner` with the entry's way of loading the renderer in process and of calling over a socket (none: the edge
- * runtime's)
+ * `createMariner` with the entry's way of loading the renderer in process, of calling over a socket and of finding a
+ * running `sail dev` (none: the edge runtime's)
  */
 export const createMarinerWith = (
   options: MarinerNextOptions,
   inProcessRenderer?: InProcessRenderer,
   socketFetch?: SocketFetch,
+  findDevServer?: DevServerFinder,
 ): MarinerNext => {
   const {
     renderer: given,
@@ -181,6 +217,8 @@ export const createMarinerWith = (
     socket,
     socketBuffer,
     fetch: send,
+    dev,
+    trustedTypes,
     ...rendering
   } = options
   if (defaultBase !== undefined && !isPageBase(defaultBase)) {
@@ -227,9 +265,35 @@ export const createMarinerWith = (
     renderer = createHttpRenderer(settings, 'next', socketFetch)
   }
   const runtimeSrc = `${options.origin ?? ''}${urlBase(rootBase)}/mariner-island.js`
+  // In development without an endpoint of its own: the running sail dev's, while one runs
+  const env = environment()
+  const devFinder =
+    (dev ?? env.NODE_ENV === 'development') && !given && url === undefined && !env.MARINER_RENDER_URL?.trim()
+      ? findDevServer
+      : undefined
+  if (devFinder) {
+    renderer = devRenderer(devFinder, renderer, {
+      label: 'next',
+      inProcess,
+      ...(rendering.rootBase !== undefined && { rootBase: rootBase! }),
+      ...(rendering.timeout !== undefined && { timeout: rendering.timeout }),
+      ...(forwardHeaders !== undefined && { forwardHeaders }),
+    })
+  }
+  /** The runtime's script: the running sail dev's `importmap.js` in development, else the runtime */
+  const runtimeOf = () => {
+    const found = devFinder?.(rendering.rootBase === undefined ? undefined : rootBase)
+    return found ? { src: devRuntimeSrc(found), dev: true as const } : { src: runtimeSrc }
+  }
+
+  /** Whether React creates a request's elements in the browser under Trusted Types */
+  const trustedOf = (headers: Record<string, string>) =>
+    createdInBrowser(headers) && (trustedTypes ?? requiresTrustedTypes(headers['content-security-policy']))
 
   /** The request's page view, one per `headers()` object (Next's own per request) */
   const views = new WeakMap<object, PageView>()
+  /** The page views whose elements React creates in the browser under Trusted Types */
+  const trusted = new WeakSet<PageView>()
   const viewOf = async () => {
     const request = await requestHeaders()
     let view = views.get(request)
@@ -237,9 +301,13 @@ export const createMarinerWith = (
       const headers = plainHeaders(request.entries())
       view = createPageView(pageUrl(headers), headers)
       views.set(request, view)
+      if (trustedOf(headers)) trusted.add(view)
     }
     return view
   }
+  /** The island's elements, as React may create them in the browser under the page view's policy */
+  const elementsOf = (view: PageView, island: IslandView) =>
+    islandElements(trusted.has(view) ? trustedView(island) : island)
 
   const calls = createPageViewCalls(renderer, {
     label: 'next',
@@ -265,12 +333,12 @@ export const createMarinerWith = (
       // Its cargo for the browser, once: a later call of the app leaves its own out
       const script = calls.clientCargo(view, name, cargo)
       if (script !== undefined) client.head = headTags(script)
-      return islandElements(client)
+      return elementsOf(view, client)
     }
     const input: RenderIslandInput = { app: name, id, ...(props.props !== undefined && { props: props.props }) }
     const result = await calls.island(view, input, cargo, base)
     const island = result.rendered
-    return islandElements({
+    return elementsOf(view, {
       ...client,
       attributes: { ...client.attributes, ...island?.attributes },
       ...(island?.html !== undefined && { html: island.html }),
@@ -278,8 +346,10 @@ export const createMarinerWith = (
     })
   }
 
-  const MarinerRuntime = async ({ nonce }: { nonce?: string } = {}) =>
-    runtimeElement(runtimeSrc, nonce ?? (await viewOf()).nonce)
+  const MarinerRuntime = async ({ nonce }: { nonce?: string } = {}) => {
+    const { src, dev: classic } = runtimeOf()
+    return runtimeElement(src, nonce ?? (await viewOf()).nonce, classic)
+  }
 
   const pageIslands: MarinerNext['pageIslands'] = async (context, islands, { base = defaultBase } = {}) => {
     for (const island of islands) checkName(island.name)
@@ -287,6 +357,10 @@ export const createMarinerWith = (
     const url = pageUrl(headers, context.resolvedUrl ?? context.req.url ?? '/')
     const { seed } = seedOf(headers)
     const nonce = nonceOf(headers)
+    // A client navigation's data under Trusted Types: views React creates without innerHTML
+    const done = trustedOf(headers)
+      ? (data: MarinerPageData) => ({ ...data, islands: data.islands.map(trustedView) })
+      : (data: MarinerPageData) => data
     const views = islands.map((island, index) =>
       clientView({ ...island, id: island.id ?? `mariner-${index + 1}` } as IslandTagOptions & {
         name: string
@@ -307,8 +381,14 @@ export const createMarinerWith = (
       calling.add(island.name)
       views[index]!.head = headTags(embeddedCargo(island.name, cargo[island.name]))
     })
-    const data: MarinerPageData = { runtime: runtimeSrc, ...(nonce !== undefined && { nonce }), islands: views }
-    if (asked.length === 0) return data
+    const runtime = runtimeOf()
+    const data: MarinerPageData = {
+      runtime: runtime.src,
+      ...(runtime.dev && { dev: true }),
+      ...(nonce !== undefined && { nonce }),
+      islands: views,
+    }
+    if (asked.length === 0) return done(data)
     try {
       const result = await renderer.renderIslands(
         {
@@ -344,7 +424,7 @@ export const createMarinerWith = (
       if (!quiet(error))
         console.warn(`[mariner] next ${new URL(url).pathname}: every island left to the browser:`, error)
     }
-    return data
+    return done(data)
   }
 
   return {

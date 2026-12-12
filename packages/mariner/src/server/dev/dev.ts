@@ -41,6 +41,7 @@ import {
   devHelmPath,
   refreshRuntimes,
   usesReactRefresh,
+  usesVue,
 } from './dev-client'
 import { type DevEventListener, SERVER_SOURCE, SHARED_SOURCE } from './events'
 import { createFleetNavServers } from './fleet'
@@ -84,6 +85,8 @@ export type AppRoute = {
   fleetBase?: string
   /** Its Vite server runs React Fast Refresh (`@vitejs/plugin-react`): `importmap.js` installs the preamble */
   reactRefresh?: boolean
+  /** Its Vite server compiles Vue components (`@vitejs/plugin-vue`): `importmap.js` reaches every Vue copy's updates */
+  vue?: boolean
   /** The cargo plugin of its Vite server: the app's last cargo run, for the preview panel */
   cargo?: ResolveCargoApi
 }
@@ -189,6 +192,7 @@ export const createNavServer = async (
     vite,
     viteBase: '',
     reactRefresh: usesReactRefresh(vite.config?.plugins),
+    vue: usesVue(vite.config?.plugins),
     cargo: cargo.api,
   }
 }
@@ -795,6 +799,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
           createDevClientScript({
             apps: routes.map((route) => route.name),
             refresh: refreshRuntimes(routes, root),
+            vue: routes.some((route) => route.vue),
             url: `${url}${clientPath}`,
             overlay: { versions: appVersions(current), preview: PREVIEW_DIR },
             island: { version: marinerPackage().json.version },
@@ -866,6 +871,11 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       })
     : undefined
 
+  // `next dev` and `nuxt dev` on this machine find it by its note (`sail dev`'s)
+  const unnote = options.note
+    ? (await import('./registry')).noteDevServer({ url, rootBase: root.replace(/^\/+|\/+$/g, ''), cwd: process.cwd() })
+    : undefined
+
   const restart = (selection?: AppSelection) => {
     restarting ??= (async () => {
       const next: DevServerOptions = selection
@@ -914,6 +924,7 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
     restart,
     generateTypes: (apps) => types.generate(apps),
     close: async () => {
+      unnote?.()
       await restarting?.catch(() => {})
       upgrade?.close()
       await types.close()

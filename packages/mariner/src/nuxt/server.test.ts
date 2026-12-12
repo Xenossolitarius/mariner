@@ -3,11 +3,13 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DevServerNote } from '../server/dev/registry'
 import type { RenderIslandsInput, RenderIslandsResult } from '../server/render/call'
 import { type EndpointDouble, startEndpointDouble } from '../server/render/endpoint-double'
 import { cssLink, embeddedCargo } from '../server/render/page'
 import { NUXT_CONTEXT } from './context'
+import { createNuxtServerWith, marinerNitroPluginWith } from './create-server'
 import { createNuxtServer, marinerNitroPlugin, marinerServeHandler } from './server'
 
 const SRC = 'https://cdn.test/mfe'
@@ -418,5 +420,187 @@ describe('marinerServeHandler', () => {
       fs.rmSync(dist, { recursive: true, force: true })
     }
     await expect(handler({ context: {} })).rejects.toThrow(/needs a Node server/)
+  })
+
+  it('answers Nuxt 5’s fetch request (h3 2: event.req) with the handler’s response', async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-nuxt-serve-'))
+    fs.mkdirSync(path.join(dist, 'mfe'))
+    fs.writeFileSync(path.join(dist, 'mfe/hello.js'), 'export const hello = 1\n')
+    vi.stubEnv('SAIL_DIST', dist)
+    try {
+      const handler = marinerServeHandler({ dist: '/built/elsewhere', rootBase: 'mfe' })
+      const answer = (await handler({ req: new Request('http://nuxt.test/mfe/hello.js'), context: {} }))!
+      expect(answer).toBeInstanceOf(Response)
+      expect(answer.status).toBe(200)
+      expect(answer.headers.get('cache-control')).toBe('no-cache')
+      expect(await answer.text()).toBe('export const hello = 1\n')
+      const head = (await handler({
+        req: new Request('http://nuxt.test/mfe/hello.js', { method: 'HEAD' }),
+        context: {},
+      }))!
+      expect([head.status, await head.text()]).toEqual([200, ''])
+      expect((await handler({ req: new Request('http://nuxt.test/mfe/missing.js'), context: {} }))!.status).toBe(404)
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('in development (nuxt dev): a running sail dev', () => {
+  let endpoint: EndpointDouble
+  beforeAll(async () => {
+    endpoint = await startEndpointDouble({ rootBase: 'mfe', origin: 'http://localhost:3000' })
+  })
+  afterAll(() => endpoint.close())
+  beforeEach(() => {
+    endpoint.calls.length = 0
+  })
+
+  /** The double as a noted sail dev: its origin and root base */
+  const noted = (): DevServerNote => ({
+    v: 1,
+    pid: process.pid,
+    url: new URL(endpoint.url).origin,
+    rootBase: 'mfe',
+    cwd: process.cwd(),
+    started: 1,
+  })
+
+  it('renders through it (no secret); the runtime’s script is its importmap.js, first in the page’s head', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const found = vi.fn((_rootBase?: string) => noted())
+    const server = createNuxtServerWith(
+      undefined,
+      { rootBase: '/mfe/', dev: true, runtime: '/mfe/mariner-island.js' },
+      undefined,
+      { MARINER_RENDER_SECRET: 'not for sail dev' },
+      undefined,
+      found,
+    )
+    const { event } = nodeEvent({})
+    expect(await server.island(event, { name: 'shop', id: 'a', props: { a: 1 } })).toMatchObject({
+      attributes: { src: 'http://localhost:3000/mfe/shop/navigator-a.js', ssr: '' },
+      html: '<p>shop {"a":1}</p>',
+    })
+    expect(endpoint.calls).toHaveLength(1)
+    expect(endpoint.calls[0]!.headers.authorization).toBeUndefined()
+    expect(found).toHaveBeenCalledWith('mfe')
+    const origin = new URL(endpoint.url).origin
+    expect(log.mock.calls).toEqual([
+      [`[mariner] nuxt: the islands render with sail dev at ${origin}/mfe (its sources)`],
+    ])
+    // A classic script: the map and React's preamble before the page's modules, then the runtime it loads
+    expect(server.runtimeScript()).toBe(`<script src="${origin}/mfe/importmap.js?island"></script>`)
+
+    // The plugin: Nitro's render:html puts it first in each page's <head>
+    const hooks = new Map<string, (...args: never[]) => unknown>()
+    marinerNitroPluginWith(undefined, { rootBase: 'mfe', dev: true }, undefined, () => noted())({
+      hooks: { hook: (name, run) => hooks.set(name, run) },
+    })
+    const html = { head: ['<meta charset="utf-8">'] }
+    ;(hooks.get('render:html') as (html: { head: string[] }) => void)(html)
+    expect(html.head).toEqual([`<script src="${origin}/mfe/importmap.js?island"></script>`, '<meta charset="utf-8">'])
+  })
+
+  it('with none running: dist in process, else nothing with one warning; the runtime’s own script; found later, used', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const running: { note?: DevServerNote } = {}
+    const find = (rootBase?: string) => (rootBase === 'mfe' ? running.note : undefined)
+    const inProcess = fakeRenderer()
+    const withDist = createNuxtServerWith(
+      () => Promise.resolve({ createMarinerRenderer: () => inProcess as never }),
+      { dist: '/work/mfe/dist', rootBase: 'mfe', dev: true, runtime: '/mfe/mariner-island.js' },
+      undefined,
+      {},
+      undefined,
+      find,
+    )
+    expect((await withDist.island(nodeEvent({}).event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+    expect(inProcess.calls).toHaveLength(1)
+    expect(withDist.runtimeScript()).toBe('<script type="module" async src="/mfe/mariner-island.js"></script>')
+    expect(warn).not.toHaveBeenCalled()
+
+    const without = createNuxtServerWith(undefined, { rootBase: 'mfe', dev: true }, undefined, {}, undefined, find)
+    for (const page of ['/one', '/two']) {
+      expect(await without.island(nodeEvent({}, page).event, { name: 'shop', id: 'a' })).toEqual({
+        attributes: {},
+        head: [],
+      })
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatch(/nuxt: no sail dev runs on this machine/)
+    // runtime: false (none given): no script
+    expect(without.runtimeScript()).toBe('')
+    const hooks = new Map<string, (...args: never[]) => unknown>()
+    marinerNitroPluginWith(
+      undefined,
+      { rootBase: 'mfe', dev: true },
+      undefined,
+      find,
+    )({
+      hooks: { hook: (name, run) => hooks.set(name, run) },
+    })
+    const html = { head: ['<meta charset="utf-8">'] }
+    ;(hooks.get('render:html') as (html: { head: string[] }) => void)(html)
+    expect(html.head).toEqual(['<meta charset="utf-8">'])
+
+    // Started now: the next request renders through it
+    running.note = noted()
+    expect((await without.island(nodeEvent({}, '/three').event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+    expect(endpoint.calls).toHaveLength(1)
+  })
+
+  it('not with an endpoint of its own (url, MARINER_RENDER_URL), a renderer, or outside development', async () => {
+    const find = vi.fn(() => noted())
+    const elsewhere = await startEndpointDouble({ rootBase: 'other' })
+    try {
+      const own = (options: Parameters<typeof createNuxtServerWith>[1], env: Record<string, string> = {}) =>
+        createNuxtServerWith(undefined, options, undefined, env, undefined, find).island(nodeEvent({}).event, {
+          name: 'shop',
+          id: 'a',
+        })
+      await own({ url: elsewhere.url, dev: true })
+      await own({ dev: true }, { MARINER_RENDER_URL: elsewhere.url })
+      await own({ url: elsewhere.url })
+      expect(elsewhere.calls).toHaveLength(3)
+      const renderer = fakeRenderer()
+      await createNuxtServerWith(undefined, { dev: true }, renderer, {}, undefined, find).island(nodeEvent({}).event, {
+        name: 'shop',
+        id: 'a',
+      })
+      expect(renderer.calls).toHaveLength(1)
+      // No dev: no render:html hook
+      const hooks = new Map<string, unknown>()
+      marinerNitroPluginWith(
+        undefined,
+        { url: elsewhere.url },
+        undefined,
+        find,
+      )({
+        hooks: { hook: (name, run) => hooks.set(name, run) },
+      })
+      expect([...hooks.keys()]).toEqual(['request', 'close'])
+    } finally {
+      await elsewhere.close()
+    }
+    expect(find).not.toHaveBeenCalled()
+    expect(endpoint.calls).toHaveLength(0)
+  })
+
+  it('finds it by its note (createNuxtServer, Node’s entry)', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-nuxt-dev-'))
+    vi.stubEnv('TMPDIR', tmp)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { noteDevServer } = await import('../server/dev/registry')
+    const remove = noteDevServer({ url: new URL(endpoint.url).origin, rootBase: 'mfe', cwd: process.cwd() })
+    try {
+      const server = createNuxtServer({ rootBase: 'mfe', dev: true }, undefined, {})
+      expect((await server.island(nodeEvent({}).event, { name: 'shop', id: 'a' })).html).toBe('<p>shop {}</p>')
+      expect(endpoint.calls).toHaveLength(1)
+    } finally {
+      remove()
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

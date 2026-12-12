@@ -135,11 +135,13 @@ In a module of its own (`app/mariner.js`), so every page uses the same one. In p
 
 The options win over the variables, read when `createMariner` runs (a bad `MARINER_RENDER_TIMEOUT` is the default). In both ways:
 
-| Option     |                                                                                                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| `origin`   | Where the browser loads the build (the runtime's script; in process the islands' `src` too)                           |
-| `renderer` | A renderer of your own (`createMarinerRenderer`'s, or anything with its `renderIslands`), in place of one made here   |
-| `base`     | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins |
+| Option         |                                                                                                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `origin`       | Where the browser loads the build (the runtime's script; in process the islands' `src` too)                                                                                              |
+| `renderer`     | A renderer of your own (`createMarinerRenderer`'s, or anything with its `renderIslands`), in place of one made here                                                                      |
+| `base`         | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                    |
+| `dev`          | In development, without `url`, `MARINER_RENDER_URL` or `renderer`: render through the `sail dev` running on this machine ([below](#in-development)); `false`: as in production           |
+| `trustedTypes` | Pages under Trusted Types ([below](#trusted-types)): by default when the request's `Content-Security-Policy` requires them; `true` for a policy only the response carries, `false` never |
 
 It returns `MarinerIsland`, `MarinerRuntime`, `pageIslands`, `renderer` and `close()`. In process the renderer is imported on first use, and a process makes one per options: a module Next evaluates again (development, a route's chunk) uses the same one.
 
@@ -198,7 +200,7 @@ Wrap islands in `<Suspense>`: Next streams the page around them, as it streams a
 
 ### Client navigations
 
-A link to another page fetches its Server Components: their islands render on the server again and the new elements hydrate in place. The browser's apps keep the first page view's cargo and Lighthouse state (their modules are loaded once per document), so an app whose cargo changes between page views (a time, a count) hydrates with what it already has: a hydration mismatch it recovers from (`mariner-island:error` with `phase: 'hydrate'`, `info: 'mismatch'`). A new render of an island is a new element: React never writes new HTML into a running app.
+A link to another page fetches its Server Components: their islands render on the server again and the new elements hydrate in place. The render's cargo comes with them, and an app's `useCargo()` reads the newest on the page (a script added or changed since it last looked), so an app whose cargo changes between page views (a time, a count) hydrates with what the server rendered. Lighthouse's state stays the page's: one graph per document. A new render of an island is a new element: React never writes new HTML into a running app. Under Trusted Types the new islands mount instead ([below](#trusted-types)).
 
 ### The proxy: seed and URL
 
@@ -221,7 +223,23 @@ export function proxy(request) {
 
 ### Content Security Policy
 
-The islands take the nonce of the request's `Content-Security-Policy`, else `x-nonce`: [Next's recipe](https://nextjs.org/docs/app/guides/content-security-policy) sets both in the proxy. The runtime's script and the stylesheets carry it (`style-src` applies to stylesheet links); the JSON scripts need none. Trusted Types do not fit: React writes an island's HTML with `dangerouslySetInnerHTML`.
+The islands take the nonce of the request's `Content-Security-Policy`, else `x-nonce`: [Next's recipe](https://nextjs.org/docs/app/guides/content-security-policy) sets both in the proxy. The runtime's script and the stylesheets carry it (`style-src` applies to stylesheet links); the JSON scripts need none.
+
+### Trusted Types
+
+Under `require-trusted-types-for 'script'` a page's first load works as it is: React hydrates the server's HTML and writes none of it. On a client navigation (a prefetch, a server action) React creates the new elements in the browser, and what an island needs there, `dangerouslySetInnerHTML` and a `<script>`, both go through `innerHTML`, which the policy refuses. So for such a render, which `createMariner` tells by the request's Fetch Metadata (`Sec-Fetch-Mode` other than `navigate`: Next hides its own `RSC` header from `headers()`), the islands come without the server's HTML:
+
+- the island holds its fallback as text, without `ssr`: it mounts in the browser, its `src` still the release the server chose;
+- its app's cargo is a `<template data-mariner="cargo" data-app="…" data-json="…">`, which the app's code reads as it reads the script (no `cargo-data.js` request);
+- the Lighthouse and Pinia state scripts, there for a hydration, are left out.
+
+It applies when the request's `Content-Security-Policy` requires Trusted Types: Next's recipe sets the policy on the request in the proxy, as on the response. A policy only the response carries (`headers` in `next.config`, a CDN's) needs `trustedTypes: true`; `false` never applies it. Beside Mariner's own policy (`mariner`, see [Content Security Policy](./csp)) the page allows Vue's for Vue apps and Next's:
+
+```js
+const policy = `script-src 'nonce-${nonce}' 'strict-dynamic'; style-src 'nonce-${nonce}'; require-trusted-types-for 'script'; trusted-types mariner vue nextjs nextjs#bundler 'allow-duplicates'`
+```
+
+An island that mounts runs its app's own `mount` under the policy: an app that writes `innerHTML` itself (a plain JavaScript app's string) needs a policy of its own. `router.refresh()` mounts the page's islands again (a new element replaces the hydrated one). `next dev` itself evaluates code Trusted Types refuse: try the policy with `next build` and `next start`.
 
 ## The Pages Router
 
@@ -258,7 +276,14 @@ A call that fails as a whole (in process the renderer; over HTTP the endpoint no
 
 ## In development
 
-In process, `createMariner` renders a build's server modules: run `sail build` and point `dist` at it (and `origin` at `sail serve`, or `sail serve --preview` for the apps alone). Over HTTP, `MARINER_RENDER_URL` may name [`sail dev`](./server-rendering#the-endpoint-in-sail-dev)'s render endpoint (`http://localhost:3000/{rootBase}/_mariner/render`, no secret), which renders the apps from their sources (each island's `src` their dev `navigator.js`). Rendering from the sources in Next's own process, as [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) does for other backends, is not there yet.
+In `next dev` (`NODE_ENV` is `development`), without `url`, `MARINER_RENDER_URL` or `renderer`, `createMariner` renders through the [`sail dev`](./server-rendering#the-endpoint-in-sail-dev) running on this machine: the apps from their sources, no build. Start `sail dev` where the microfrontends are, and `next dev` on another port (`next dev -p 3001` beside `sail dev`'s 3000). Each `sail dev` notes itself in the user's temp dir (`mariner-dev-{uid}/`, removed when it stops); `createMariner` takes the one with its `rootBase` when the options name one, else the one whose working directory is nearest Next's, else the newest, and looks again every two seconds, so a `sail dev` started or restarted later is used. Then:
+
+- each island's `src` is its app's dev `navigator.js`, its stylesheets the app's Vite server's (removed once the app ran: Vite's hot updates take over);
+- `MarinerRuntime` writes `sail dev`'s `importmap.js?island`, a classic script with the apps' names, React's refresh preamble and Vue's hot updates for every Vue copy on the page, which then loads the island runtime;
+- an edit of an app updates it in place, as on `sail dev`'s preview pages;
+- a call may take 6 s (the dev renders' 5 s and a margin; `timeout` wins); no secret is sent.
+
+While none runs, `dist` renders in process (point it at `sail build`'s output and `origin` at `sail serve`); without `dist` the islands mount in the browser, with one warning. `dev: false` keeps the production options in development. The edge runtime does not look: there `MARINER_RENDER_URL` may name `sail dev`'s endpoint (`http://localhost:3000/{rootBase}/_mariner/render`).
 
 ## How it differs from Next's own
 

@@ -1,7 +1,7 @@
 # Nitro, Route Rules and Deploy
 
 ::: warning Experimental
-`mariner-fe/nitro` is experimental: its options and what it answers under route rules may change in a minor release. It is tested with Nitro `3.0.261103-rc` (a release candidate, which mariner-fe pins as a devDependency; the optional peer range is `^3.0.261103-rc`).
+`mariner-fe/nitro` is experimental: its options and what it answers under route rules may change in a minor release. It is tested with Nitro `3.0.261211-rc` (a release candidate, which mariner-fe pins as a devDependency; the optional peer range is `^3.0.261211-rc`).
 :::
 
 [`sail serve`](./serve-mode) is Mariner's own server for a build. `mariner-fe/nitro` puts the same handler in a [Nitro](https://nitro.build) 3 server, which adds two things `sail serve` does not have:
@@ -18,7 +18,7 @@ Everything else is what `sail serve` answers, from the same code: cache headers,
 ## Setup
 
 ```bash
-pnpm add -D nitro@3.0.261103-rc
+pnpm add -D nitro@3.0.261211-rc
 sail build --all --cargo runtime --rootBase cdn
 ```
 
