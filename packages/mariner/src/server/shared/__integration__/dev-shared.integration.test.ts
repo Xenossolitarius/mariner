@@ -208,7 +208,7 @@ describe('createSharedDev: two dev servers in one directory', () => {
 })
 
 describe("createSharedDev: Lighthouse's core, shared without listing it", () => {
-  // A fake mariner-fe 3.1.0: the core reads NODE_ENV (as the real one does: development's checks)
+  // A fake mariner-fe 3.1.0: the core reads NODE_ENV and __MARINER_DEV__ (as the real one does: development's checks)
   const lhRoot = path.join(root, 'lh-app')
   write(path.join(lhRoot, 'node_modules/mariner-fe/package.json'), {
     name: 'mariner-fe',
@@ -218,7 +218,7 @@ describe("createSharedDev: Lighthouse's core, shared without listing it", () => 
   })
   write(
     path.join(lhRoot, 'node_modules/mariner-fe/lighthouse.js'),
-    'export const mode = process.env.NODE_ENV\nexport const forApp = (app) => ({ app })\n',
+    'export const mode = process.env.NODE_ENV\nexport const checks = __MARINER_DEV__\nexport const forApp = (app) => ({ app })\n',
   )
   write(path.join(lhRoot, 'node_modules/mariner-fe/navigator.js'), 'export const defineNavigator = (n) => n\n')
   const app = { ...project, mariner: 'lh-app', root: lhRoot, configFile: null } as MarinerProject
@@ -244,6 +244,7 @@ describe("createSharedDev: Lighthouse's core, shared without listing it", () => 
     const hashed = /"\.\/(lighthouse-[\w-]+\.js)"/.exec(pointer.body)![1]
     const core = (await request(`/_shared/mariner-fe@3/${hashed}`)).body
     expect(core).toMatch(/\bmode = ["']development["']/)
+    expect(core).toMatch(/\bchecks = true/)
     expect(core).not.toContain('process.env')
     expect((await request('/_shared/mariner-fe@3/navigator.js')).status).toBe(404)
     expect(dev.packages()).toEqual(['mariner-fe@3'])

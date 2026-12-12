@@ -281,8 +281,10 @@ describe('package build — bundle sizes', () => {
     // which every build needs to see an app import Helm, and the shared cores generalized), and server rendering's
     // hooks (~51 KB with them: the `ssr` check, the manifest's `ssr`, the cargo's server branches; the server build,
     // the CSS file plugin, the render code and the shared fleet build are chunks loaded only when an app needs them),
-    // and the check for Solid's plugin (~0.4 KB: 53 KiB until then, ~54,240 bytes then; its wrapper is a chunk)
-    expect(buildWorker).toBeLessThan(54 * 1024)
+    // and the check for Solid's plugin (~0.4 KB: 53 KiB until then, ~54,240 bytes then; its wrapper is a chunk),
+    // and the adapters' per-app modules (the app's name from the build: ~1.6 KB, 54 KiB until then; every build with a
+    // framework needs them)
+    expect(buildWorker).toBeLessThan(56 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
     // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
     // module whose code names mariner-fe/lighthouse; so are Helm's reader (the app's routes and links:
@@ -687,28 +689,37 @@ describe('package build — externals', () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8')) as { version: string }
     expect(code).toContain(`const VERSION = ${JSON.stringify(version)}`)
     expect(code).not.toContain('__MARINER_VERSION__')
-    // Read in development (freeze, refused writes throw), replaced by the app's bundler or the shared build
+    // Read in development (freeze, refused writes throw), replaced by the app's bundler or the shared build, which
+    // writes in the other too (undefined anywhere else)
     expect(code).toContain('process.env.NODE_ENV')
+    expect(code).toContain('typeof __MARINER_DEV__')
   })
 
-  it('the Lighthouse core is small: under 11.5 KiB minified, 4.75 KiB gzipped (what a page downloads once)', () => {
+  it('the Lighthouse core is small: under 11.5 KiB minified, 5 KiB gzipped (what a page downloads once)', () => {
     const readable = fileContent('lighthouse/index.mjs')
-    // What an app's production build (or the shared build) makes of it: NODE_ENV replaced, minified
-    const production = readable.replaceAll('process.env.NODE_ENV', '"production"')
+    // What the shared build makes of it in production (`build-shared.ts` `coreDevelopment`), minified
+    const production = readable
+      .replaceAll('process.env.NODE_ENV', '"production"')
+      .replaceAll('__MARINER_DEV__', 'false')
     const minified = minifySync('index.mjs', production, { module: true, compress: true, mangle: { toplevel: true } })
     expect(minified.errors).toEqual([])
     const gzipped = gzipSync(minified.code).length
     console.log(
       `    📄 lighthouse/index.mjs: ${formatKB(minified.code.length)} minified (${formatKB(gzipped)} gzip; readable ${formatKB(readable.length)})`,
     )
-    // ~11.3 KB, ~4.7 KB gzipped (readable ~23.4 KB): alien-signals' system is ~1.8 KB of it. `restore` (a streamed
+    // ~11.8 KB, ~5 KB gzipped (readable ~26.6 KB): alien-signals' system is ~1.8 KB of it. `restore` (a streamed
     // result's state handed over late) replaced the startup's own reading of the server's state: 48 bytes smaller. Beacons raised it from
     // 10 KiB and 4 KiB (~9.3 and ~3.8 KB before): their actions (a method on every app's handle, learned from a
-    // definition or the map), owner lists and the second definition's checks, the map's initial values; and the
-    // development messages stay in a production build, as `dev()` must survive a page with no `process`
+    // definition or the map), owner lists and the second definition's checks, the map's initial values. Tasks (async
+    // actions: their calls, `pending`, the newest call aborting the one before) took the gzip limit from 4.75 KiB,
+    // after `__MARINER_DEV__` let the minifier drop the development messages (~700 bytes, ~220 gzipped)
     expect(minified.code.length).toBeLessThan(11.5 * 1024)
-    expect(gzipped).toBeLessThan(4.75 * 1024)
-    expect(readable.length).toBeLessThan(24 * 1024)
+    expect(gzipped).toBeLessThan(5 * 1024)
+    expect(readable.length).toBeLessThan(27 * 1024)
+    for (const message of ['did nothing', 'may not be named', 'wrote a promise']) {
+      expect(readable).toContain(message)
+      expect(minified.code).not.toContain(message)
+    }
   })
 
   it('the Lighthouse bindings import their framework and the core by its name, nothing else', () => {

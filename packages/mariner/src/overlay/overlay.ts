@@ -89,7 +89,7 @@ export const readersLine = (beacon: Pick<BeaconInfo, 'subscribers' | 'readers'>)
 export const logLine = (entry: LogEntry) =>
   entry.type === 'event'
     ? `event ${entry.name} · ${entry.app ?? 'page'}`
-    : `${entry.key} · ${entry.app ?? 'page'}${entry.action ? ` · ${entry.action}()` : ''}${entry.changed ? ` · ${entry.changed.join(', ')}` : ''}${entry.same ? ' · unchanged' : ''}${entry.source ? ` · ${entry.source}` : ''}`
+    : `${entry.key} · ${entry.app ?? 'page'}${entry.action ? ` · ${entry.action}()` : ''}${entry.ms === undefined ? '' : ` · ${entry.ms} ms`}${entry.changed ? ` · ${entry.changed.join(', ')}` : ''}${entry.same ? ' · unchanged' : ''}${entry.source ? ` · ${entry.source}` : ''}`
 
 /** Who last wrote a beacon (with the action), when, and who reads it */
 export const writerLine = (beacon: Pick<BeaconInfo, 'writer' | 'at' | 'action' | 'subscribers' | 'readers'>) => {
@@ -430,6 +430,11 @@ export const startOverlay = (doc: Document = document) => {
               ...(beacon.actions.length
                 ? [tag('data-actions', beacon.actions.map((name) => `${name}()`).join(' '))]
                 : []),
+              // The page's core may be an older copy's, which knows no tasks
+              ...(beacon.tasks?.length
+                ? [tag('data-tasks', beacon.tasks.map((name) => `async ${name}()`).join(' '))]
+                : []),
+              ...(beacon.pending ? [tag('data-pending', `${beacon.pending} running`)] : []),
             ),
             element(doc, 'pre', { 'data-value': '' }, valuePreview(beacon.value)),
             element(doc, 'div', { class: 'muted', 'data-writer': '' }, writerLine(beacon)),

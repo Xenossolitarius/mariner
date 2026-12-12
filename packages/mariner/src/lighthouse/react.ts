@@ -4,9 +4,11 @@
 // does is attributed to that app
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
   type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type UndeclaredEvent,
@@ -17,6 +19,79 @@ import { AppContext } from '../navigator/react-app'
 
 /** Lighthouse as the component's app: the one `createReactNavigator` names, else the page's */
 const useAttributed = (): Lighthouse => forApp(useContext(AppContext))
+
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/** The server's value for `pending`: no task runs while it renders */
+const notPending = () => ({ value: false })
+
+/**
+ * What `source` holds (`select`: of it), the component rendering again when that changes. `server`: what it hydrates
+ * with, if not the page's value. Each the same function until what it reads is another
+ */
+const useFollowed = (
+  source: Readable<unknown>,
+  server: () => { value: unknown } | undefined,
+  select?: (value: unknown) => unknown,
+): unknown => {
+  // React hears of a change a microtask later, once per microtask: a write during a render (another app's, an
+  // action called while React renders) never updates another component while React renders
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      let first = true
+      let live = true
+      let queued = false
+      const stop = source.subscribe(() => {
+        if (first) return void (first = false)
+        if (queued) return
+        queued = true
+        queueMicrotask(() => {
+          queued = false
+          if (live) changed()
+        })
+      })
+      return () => {
+        live = false
+        stop()
+      }
+    },
+    [source],
+  )
+
+  // The selected value, computed again only for another value: the same snapshot while the beacon holds the same one
+  const snapshot = useMemo(() => {
+    let read = false
+    let input: unknown
+    let output: unknown
+    return () => {
+      const value = source.peek()
+      if (!read || !Object.is(value, input)) {
+        read = true
+        input = value
+        output = select ? select(value) : value
+      }
+      return output
+    }
+  }, [source, select])
+
+  // Hydrating (and on the server): what the app's server render read (`serverValue`: its state script's), else the
+  // page's value. React hydrates with it, then renders the page's value; a mount never asks for it
+  const serverSnapshot = useMemo(() => {
+    let found: { value: unknown } | undefined | null = null
+    let output: unknown
+    return () => {
+      if (found === null) {
+        found = server()
+        if (found) output = select ? select(found.value) : found.value
+      }
+      return found ? output : snapshot()
+    }
+  }, [server, select, snapshot])
+
+  return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
+}
 
 /**
  * The value of the beacon `key`, shared by the whole page (`select`: what the component renders of it): the
@@ -36,62 +111,18 @@ export function useLighthouse(key: string, select?: (value: unknown) => unknown)
   const lighthouse = forApp(app)
   // Once per app and key, not each render
   const beacon = useMemo(() => lighthouse.lighthouse<unknown>(key), [lighthouse, key])
+  const server = useCallback(() => serverValue(app, key), [app, key])
+  return useFollowed(beacon, server, select)
+}
 
-  // React hears of a change a microtask later, once per microtask: a write during a render (another app's, an
-  // action called while React renders) never updates another component while React renders
-  const subscribe = useCallback(
-    (changed: () => void) => {
-      let first = true
-      let live = true
-      let queued = false
-      const stop = beacon.subscribe(() => {
-        if (first) return void (first = false)
-        if (queued) return
-        queued = true
-        queueMicrotask(() => {
-          queued = false
-          if (live) changed()
-        })
-      })
-      return () => {
-        live = false
-        stop()
-      }
-    },
-    [beacon],
-  )
-
-  // The selected value, computed again only for another value: the same snapshot while the beacon holds the same one
-  const snapshot = useMemo(() => {
-    let read = false
-    let input: unknown
-    let output: unknown
-    return () => {
-      const value = beacon.peek()
-      if (!read || !Object.is(value, input)) {
-        read = true
-        input = value
-        output = select ? select(value) : value
-      }
-      return output
-    }
-  }, [beacon, select])
-
-  // Hydrating (and on the server): what the app's server render read (`serverValue`: its state script's), else the
-  // page's value. React hydrates with it, then renders the page's value; a mount never asks for it
-  const serverSnapshot = useMemo(() => {
-    let found: { value: unknown } | undefined | null = null
-    let output: unknown
-    return () => {
-      if (found === null) {
-        found = serverValue(app, key)
-        if (found) output = select ? select(found.value) : found.value
-      }
-      return found ? output : snapshot()
-    }
-  }, [app, key, select, snapshot])
-
-  return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`): for a spinner or a
+ * disabled button. Never while the server renders
+ */
+export function useLighthousePending(key: keyof MarinerState | (string & {})): boolean {
+  const lighthouse = useAttributed()
+  const pending = useMemo(() => pendingOf(lighthouse, key), [lighthouse, key])
+  return useFollowed(pending, notPending) === true
 }
 
 /**

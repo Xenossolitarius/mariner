@@ -111,7 +111,7 @@ describe('beacons', () => {
     const handle = page.lighthouse('cart')
     expect(Object.keys(handle).sort()).toEqual(Object.keys(app1.lighthouse('cart')).sort())
     expect(Object.keys(handle).sort()).toEqual(
-      ['add', 'clear', 'get', 'key', 'owners', 'peek', 'set', 'subscribe', 'update'].sort(),
+      ['add', 'clear', 'get', 'key', 'owners', 'peek', 'pending', 'set', 'subscribe', 'update'].sort(),
     )
     expect(handle.key).toBe('cart')
     expect(handle.owners).toEqual(['app1'])
@@ -739,6 +739,8 @@ describe('inspect', () => {
       definer: 'app1',
       owners: ['app1'],
       actions: ['add'],
+      tasks: [],
+      pending: 0,
       value: { items: 0 },
       writer: 'app1',
       at: expect.any(Number),
@@ -753,6 +755,8 @@ describe('inspect', () => {
       defined: false,
       owners: null,
       actions: ['ping'],
+      tasks: [],
+      pending: 0,
       value: undefined,
       subscribers: [],
       readers: [],

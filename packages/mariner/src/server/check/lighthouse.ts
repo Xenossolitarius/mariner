@@ -5,15 +5,16 @@ import { type AppVersion, type CheckOrigin, type CheckReport, together, versionN
  * `sail check`'s Lighthouse section and `sail build`'s `lighthouse-owner`/`lighthouse-action` warnings: what the apps
  * do with the page's beacons, from each version's manifest (`lighthouse`), over the versions `sail check` compares.
  * Problems: definitions a page refuses (two apps listing other owners, or none; a definer its own owners leave out)
- * and an action called that a definer's version a page may run with the caller does not have. Warnings: a beacon used
- * that no app defines, an event listened to that no app emits (the host page may), definers with other actions
+ * and an action or a task called that a definer's version a page may run with the caller does not have. Warnings: a
+ * beacon used that no app defines, an event listened to that no app emits (the host page may), definers with other
+ * actions or tasks
  */
 
 /** A version of an app, as the section names it */
 export type LighthouseVersion = { app: string; version: string; origin: CheckOrigin }
 
-/** A version that defines a beacon, with the owners and actions of its definition */
-export type LighthouseDefiner = LighthouseVersion & { owners: string[] | null; actions: string[] }
+/** A version that defines a beacon, with the owners, the actions and the tasks (when there is one) of its definition */
+export type LighthouseDefiner = LighthouseVersion & { owners: string[] | null; actions: string[]; tasks?: string[] }
 
 /**
  * Two versions of different apps a page may run together define a beacon with other owner lists (`owners-differ`), or
@@ -31,7 +32,7 @@ export type LighthouseOwnerProblem = {
  */
 export type LighthouseDefinerProblem = LighthouseDefiner & { kind: 'outside-owners' | 'owners-absent'; key: string }
 
-/** A version calls an action that a definer's version a page may run with it does not define (the call does nothing) */
+/** A version calls an action (or a task) that a definer's version a page may run with it lacks (the call does nothing) */
 export type LighthouseActionProblem = {
   kind: 'unknown-action'
   key: string
@@ -45,7 +46,7 @@ export type LighthouseProblem = LighthouseOwnerProblem | LighthouseDefinerProble
 /**
  * A beacon read or called (`actions`: the actions called) that no app defines (`not-defined`), an event listened to
  * that no app emits (`not-emitted`): fine when the host page does; two definers a page may run together with other
- * actions (`actions-differ`: a call runs the definition loaded first)
+ * actions or tasks (`actions-differ`: a call runs the definition loaded first)
  */
 export type LighthouseWarning =
   | (LighthouseVersion & { kind: 'not-defined'; key: string; actions: string[] })
@@ -77,6 +78,13 @@ const sameList = (a: readonly string[] | null, b: readonly string[] | null) =>
 
 /** Two versions a page may run together: one version of an app with itself, or {@link together} */
 const onOnePage = (a: AppVersion, b: AppVersion) => a === b || together(a, b)
+
+/** Both definitions give a page the same methods: their actions, and their tasks (whose calls give a promise) */
+const sameMethods = (a: LighthouseDefiner, b: LighthouseDefiner) =>
+  sameList(a.actions, b.actions) && sameList(a.tasks ?? [], b.tasks ?? [])
+
+/** What a definition gives each handle to call */
+const methodsOf = ({ actions, tasks = [] }: LighthouseDefiner) => [...actions, ...tasks]
 
 const pair = (a: LighthouseDefiner, b: LighthouseDefiner) =>
   [a, b].sort(byVersion) as [LighthouseDefiner, LighthouseDefiner]
@@ -112,7 +120,8 @@ export const checkLighthouse = (versions: AppVersion[]): LighthouseReport | null
   const definitions = new Map<string, { version: AppVersion; definer: LighthouseDefiner; dynamic: boolean }[]>()
   for (const version of using) {
     for (const definition of version.lighthouse!.defines) {
-      const definer = { ...named(version), owners: definition.owners, actions: definition.actions }
+      const { owners, actions, tasks } = definition
+      const definer = { ...named(version), owners, actions, ...(tasks?.length && { tasks }) }
       const list = definitions.get(definition.key) ?? []
       list.push({ version, definer, dynamic: !!definition.dynamic })
       definitions.set(definition.key, list)
@@ -136,18 +145,18 @@ export const checkLighthouse = (versions: AppVersion[]): LighthouseReport | null
           problems.push({ kind: 'owners-differ', key, definers: pair(a.definer, b.definer) })
         } else if (!a.definer.owners) {
           problems.push({ kind: 'unowned', key, definers: pair(a.definer, b.definer) })
-        } else if (!sameList(a.definer.actions, b.definer.actions)) {
+        } else if (!sameMethods(a.definer, b.definer)) {
           warnings.push({ kind: 'actions-differ', key, definers: pair(a.definer, b.definer) })
         }
       }
     })
   }
 
-  // Each action called, against every definer's version a page may run with the caller
+  // Each action or task called, against every definer's version a page may run with the caller
   for (const caller of using) {
     for (const { key, action } of caller.lighthouse!.calls) {
       for (const { version, definer, dynamic } of definitions.get(key) ?? []) {
-        if (dynamic || !onOnePage(caller, version) || definer.actions.includes(action)) continue
+        if (dynamic || !onOnePage(caller, version) || methodsOf(definer).includes(action)) continue
         problems.push({ kind: 'unknown-action', key, action, caller: named(caller), definer })
       }
     }
@@ -196,7 +205,9 @@ const versionOf = ({ app, version, origin }: LighthouseVersion) => versionName(a
 /** An owner list as the messages say it: `the owners (app1, app2)`, `no owners` */
 const ownersOf = (owners: string[] | null) => (owners ? `the owners (${owners.join(', ')})` : 'no owners')
 
-const actionsOf = (actions: string[]) => (actions.length ? actions.map((action) => `${action}()`).join(', ') : 'none')
+/** A definition's actions as the messages say them, its tasks as `async`: `add(), clear(), async addById()` */
+const actionsOf = ({ actions, tasks = [] }: Pick<LighthouseDefiner, 'actions' | 'tasks'>) =>
+  [...actions.map((action) => `${action}()`), ...tasks.map((task) => `async ${task}()`)].join(', ') || 'none'
 
 /** `sail check`: a problem */
 export const LIGHTHOUSE_PROBLEM = (problem: LighthouseProblem) => {
@@ -215,7 +226,7 @@ export const LIGHTHOUSE_PROBLEM = (problem: LighthouseProblem) => {
     case 'owners-absent':
       return `${versionOf(problem)} defines ${beacon} with ${ownersOf(problem.owners)}, which leave ${problem.app} out, and none of them defines it: no page ever has it defined`
     case 'unknown-action':
-      return `${versionOf(problem.caller)} calls ${problem.action}() of ${beacon}, which ${versionOf(problem.definer)} defines without it (its actions: ${actionsOf(problem.definer.actions)}): on a page with both the call does nothing`
+      return `${versionOf(problem.caller)} calls ${problem.action}() of ${beacon}, which ${versionOf(problem.definer)} defines without it (its actions: ${actionsOf(problem.definer)}): on a page with both the call does nothing`
   }
 }
 
@@ -223,12 +234,12 @@ export const LIGHTHOUSE_PROBLEM = (problem: LighthouseProblem) => {
 export const LIGHTHOUSE_WARNING = (warning: LighthouseWarning) => {
   if (warning.kind === 'actions-differ') {
     const [a, b] = warning.definers
-    return `${versionOf(a)} and ${versionOf(b)} define the Lighthouse beacon "${warning.key}" with other actions (${actionsOf(a.actions)}; ${actionsOf(b.actions)}): an action runs the definition loaded first, so a call one of them lacks may do nothing`
+    return `${versionOf(a)} and ${versionOf(b)} define the Lighthouse beacon "${warning.key}" with other actions (${actionsOf(a)}; ${actionsOf(b)}): an action runs the definition loaded first, so a call one of them lacks may do nothing`
   }
   if (warning.kind === 'not-emitted') {
     return `${versionOf(warning)} listens to the Lighthouse event "${warning.key}", which no app emits (fine if the host page emits it)`
   }
-  const uses = warning.actions.length ? `calls ${actionsOf(warning.actions)} of` : 'reads'
+  const uses = warning.actions.length ? `calls ${actionsOf(warning)} of` : 'reads'
   return `${versionOf(warning)} ${uses} the Lighthouse beacon "${warning.key}", which no app defines (fine if the host page defines it)`
 }
 

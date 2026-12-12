@@ -4,8 +4,8 @@ import { act, createElement, StrictMode, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { MountedNavigator } from '../navigator/types'
 import { createReactNavigator } from '../navigator/react'
-import { defineBeacon, emit, forApp, inspect, lighthouse } from './index'
-import { useLighthouse, useLighthouseEvent } from './react'
+import { defineBeacon, emit, forApp, inspect, lighthouse, type TaskUpdate } from './index'
+import { useLighthouse, useLighthouseEvent, useLighthousePending } from './react'
 
 const host = () => {
   const element = document.createElement('div')
@@ -58,6 +58,83 @@ const mount = async <Props extends object>(navigator: { mount(target: Element): 
   })
   return { element, mounted }
 }
+
+/** A beacon with a task `load` that adds one when `end` is called */
+const defineSlow = (key: string) => {
+  let end!: () => void
+  const beacon = defineBeacon(key, {
+    initial: 0,
+    tasks: {
+      load: () =>
+        new Promise<TaskUpdate<number>>((resolve) => {
+          end = () => resolve((n) => n + 1)
+        }),
+    },
+  })
+  return { beacon, end: () => end() }
+}
+
+/** The app's handle of the beacon as an older copy of Lighthouse hands it out: it knows no tasks */
+const asOlder = (app: string, key: string) => {
+  delete (forApp(app).lighthouse(key) as { pending?: unknown }).pending
+}
+
+describe('useLighthousePending (React)', () => {
+  const busy = (key: string, renders: string[] = []) =>
+    function Busy() {
+      const pending = useLighthousePending(key)
+      expectTypeOf(pending).toEqualTypeOf<boolean>()
+      renders.push(pending ? 'busy' : 'idle')
+      return createElement('p', null, pending ? 'busy' : 'idle')
+    }
+
+  it('is true while a call of a task runs, whichever app made it', async () => {
+    const { beacon, end } = defineSlow('react:slow')
+    const renders: string[] = []
+    const { element } = await mount(createReactNavigator(busy('react:slow', renders), { name: 'app1' }))
+    let call!: Promise<boolean>
+    await act(async () => {
+      call = beacon.load()
+    })
+    expect(element.textContent).toBe('busy')
+    await act(async () => {
+      end()
+      await call
+    })
+    expect(element.textContent).toBe('idle')
+    expect(renders).toEqual(['idle', 'busy', 'idle'])
+  })
+
+  it("hydrates as the server rendered it (no task runs there), then shows the page's", async () => {
+    const { beacon, end } = defineSlow('react:slow-hydrate')
+    const call = beacon.load()
+    const element = host()
+    element.innerHTML = '<p>idle</p>'
+    const server = element.firstElementChild
+    const errors: unknown[] = []
+    element.addEventListener('mariner:error', (event) => errors.push(event.detail))
+    const renders: string[] = []
+    await act(async () => {
+      createReactNavigator(busy('react:slow-hydrate', renders)).hydrate!(element)
+    })
+    expect(renders).toEqual(['idle', 'busy'])
+    expect(element.firstElementChild).toBe(server)
+    expect(errors).toEqual([])
+    await act(async () => {
+      end()
+      await call
+    })
+    expect(element.textContent).toBe('idle')
+  })
+
+  it("is never true with an older copy's Lighthouse on the page", async () => {
+    const { beacon } = defineSlow('react:older')
+    asOlder('app-older', 'react:older')
+    const { element } = await mount(createReactNavigator(busy('react:older'), { name: 'app-older' }))
+    await act(async () => void beacon.load())
+    expect(element.textContent).toBe('idle')
+  })
+})
 
 describe('useLighthouse (React)', () => {
   it("is the beacon's value: a change re-renders; writes go through the beacon", async () => {

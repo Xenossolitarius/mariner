@@ -6,14 +6,16 @@ import path from 'node:path'
 import type { BuildReport } from '../server/build/events'
 import type { AppManifest } from '../server/build/manifest'
 import type { CheckReport } from '../server/check/compare'
+import type { PageBeacons } from '../server/lighthouse/page-beacons'
 import type { ReleaseRecord } from '../server/releases/types'
 import type { SharedPackageManifest } from '../server/shared/types'
 
 // Lighthouse through the built CLI (`pnpm build` first), in a workspace of its own in a temp dir (the package and
 // the repo's TypeScript linked in): cart-app and shop-app both define the beacon "cart" as its owners (one list, the
 // actions add and clear), cart-app emits "cart:add"; badge-app reads "cart" and "user" and listens to "cart:add" with
-// the Vue binding; a shared fleet whose apps use the core (fleet-a defines "count" and "started", whose initial is no
-// literal; fleet-b calls cart's add); plain-app (JavaScript) uses none. A linked build with --types, an --import-map
+// the Vue binding; a shared fleet whose apps use the core (fleet-a defines "count", "started", whose initial is no
+// literal, and "tide", whose one change is a task, `read`; fleet-b calls cart's add and tide's read); plain-app
+// (JavaScript) uses none. A linked build with --types, an --import-map
 // build, then badge-app calling an action no definer has, then shop-app defining "cart" with other owners and
 // another type. Removed after
 
@@ -152,7 +154,7 @@ export const navigator = {
 /** What a map script notes for the page's Lighthouse (`var beacons = …`), null when nothing */
 const beaconsOf = (script: string) => {
   const line = /^\s*var beacons = (.*)$/m.exec(script)
-  return line ? (JSON.parse(line[1]) as { initial: Record<string, unknown>; actions: Record<string, string[]> }) : null
+  return line ? (JSON.parse(line[1]) as PageBeacons) : null
 }
 
 beforeAll(() => {
@@ -207,6 +209,22 @@ export const navigator = {
 const count = defineBeacon('count', { initial: 0 })
 // Not a literal: the maps cannot carry it (a build note)
 defineBeacon('started', { initial: Date.now() })
+const tide = defineBeacon('tide', {
+  initial: 0,
+  tasks: {
+    read: async ({ signal }, port: string) => {
+      const answer = await fetch('/tide/' + port, { signal })
+      const level = (await answer.json()) as number
+      return () => level
+    },
+  },
+})
+
+declare global {
+  interface MarinerState {
+    tide: typeof tide
+  }
+}
 
 export const navigator = {
   mount(target: Element) {
@@ -232,6 +250,10 @@ export const navigator = {
     target.addEventListener('click', () =>
       lh.lighthouse<Cart, { add: (cart: Cart, item: string) => Cart }>('cart').add('fleet'),
     )
+    target.addEventListener('keydown', async () => {
+      const read: boolean = await lh.lighthouse('tide').read('north')
+      target.textContent = read ? 'read' : 'not read'
+    })
     return { update() {}, unmount: stop }
   },
 }
@@ -262,8 +284,10 @@ describe('Lighthouse in a build', () => {
     expect(file).toMatch(new RegExp(`^${CORE}/lighthouse-[\\w-]{8}\\.js$`))
     const core = read(`_shared/${file}`)
     expect(core).not.toContain('process.env')
-    // Development's checks (deep freezing, a refused write thrown) left out: dev() is false
-    expect(core).toMatch(/\{try\{return!1\}catch/)
+    // Development's checks (deep freezing, a refused write thrown, the warnings) left out
+    expect(core).not.toContain('__MARINER_DEV__')
+    expect(core).not.toContain('did nothing')
+    expect(core).not.toContain('Object.freeze')
     expect(core).toContain('Symbol.for(`mariner.lighthouse`)')
     // Pinned: no pointer, and each app's code imports the hashed module
     expect(fs.existsSync(path.join(dist(), `_shared/${CORE}/lighthouse.js`))).toBe(false)
@@ -276,12 +300,17 @@ describe('Lighthouse in a build', () => {
     expect(fs.readdirSync(path.join(dist(), '_shared')).filter((dir) => !dir.endsWith('.json'))).toEqual([CORE])
   })
 
-  it("importmap.js (names only) maps mariner-fe/lighthouse to the pinned core and notes the beacons' literal initial values and actions; sail link keeps both", () => {
+  it("importmap.js (names only) maps mariner-fe/lighthouse to the pinned core and notes the beacons' literal initial values, actions and tasks; sail link keeps both", () => {
     const [file] = Object.values(
       (JSON.parse(read(`_shared/${CORE}/mariner-package.json`)) as SharedPackageManifest).entries,
     )
     const entry = `imports["mariner-fe/lighthouse"] = new URL(${JSON.stringify(`_shared/${file}`)}, dir).href`
-    const beacons = { initial: { cart: { items: [] }, count: 0 }, actions: { cart: ['add', 'clear'] } }
+    const beacons = {
+      initial: { cart: { items: [] }, count: 0, tide: 0 },
+      actions: { cart: ['add', 'clear'] },
+      // Another app's handle has the task before fleet-a loaded: a call gives a promise, never undefined
+      tasks: { tide: ['read'] },
+    }
     expect(read('importmap.js')).toContain(entry)
     expect(beaconsOf(read('importmap.js'))).toEqual(beacons)
     const linked = sail(['link', '--rootBase', ROOT_BASE])
@@ -328,11 +357,15 @@ describe('Lighthouse in a build', () => {
       defines: [
         { key: 'count', owners: null, actions: [], literal: true, initial: 0 },
         { key: 'started', owners: null, actions: [], literal: false },
+        { key: 'tide', owners: null, actions: [], tasks: ['read'], literal: true, initial: 0 },
       ],
     })
     expect(manifestOf('fleet-b').lighthouse).toEqual({
       ...none,
-      calls: [{ key: 'cart', action: 'add' }],
+      calls: [
+        { key: 'cart', action: 'add' },
+        { key: 'tide', action: 'read' },
+      ],
       listens: ['cart:add'],
     })
     expect(manifestOf('plain-app')).not.toHaveProperty('lighthouse')
@@ -355,7 +388,7 @@ describe('Lighthouse in a build', () => {
   it('sail check: two owners defining a beacon with one list pass; a beacon no app defines is a warning that the host page may', () => {
     const { status, report, stderr } = check()
     expect(status, stderr).toBe(0)
-    expect(report.lighthouse).toMatchObject({ beacons: 4, events: 1, problems: [], dynamic: [] })
+    expect(report.lighthouse).toMatchObject({ beacons: 5, events: 1, problems: [], dynamic: [] })
     expect(report.lighthouse!.warnings).toEqual([
       { kind: 'not-defined', key: 'user', actions: [], app: 'badge-app', version: 'live', origin: 'dist' },
     ])
@@ -364,7 +397,7 @@ describe('Lighthouse in a build', () => {
     )
     const run = sail(['check', '--rootBase', ROOT_BASE])
     expect(`${run.stdout}${run.stderr}`).toContain(
-      'Lighthouse: 4 beacons and 1 event of 5 apps, their definitions and action calls in agreement',
+      'Lighthouse: 5 beacons and 1 event of 5 apps, their definitions and action calls in agreement',
     )
   })
 

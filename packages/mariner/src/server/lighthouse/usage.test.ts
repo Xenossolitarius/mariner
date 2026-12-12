@@ -69,6 +69,55 @@ describe('moduleUsage: what a module does with Lighthouse, from its source', () 
     })
   })
 
+  it('tasks: their names apart from the actions, in each of their forms; their calls; pending is a read', () => {
+    expect(
+      usageOf(`
+        import { defineBeacon, lighthouse } from 'mariner-fe/lighthouse'
+        import { useLighthousePending } from 'mariner-fe/lighthouse/react'
+        const cart = defineBeacon('cart', {
+          initial: [],
+          actions: { clear: () => [] },
+          tasks: {
+            async refresh({ signal }) { const items = await load(signal); return () => items },
+            addById: async ({ signal }, id) => (items) => [...items, id],
+            search: { latest: true, run: async ({ signal }, text) => () => [] },
+          },
+        })
+        cart.addById('42')
+        lighthouse('orders').place()
+        lighthouse('stock').pending.get()
+        const { pending, reserve } = lighthouse('seats')
+        useLighthousePending('prices')
+        defineBeacon('a', { initial: 0, tasks: makeTasks() })
+      `),
+    ).toEqual({
+      ...none,
+      defines: [
+        { key: 'a', owners: null, actions: [], literal: true, initial: 0, dynamic: true },
+        {
+          key: 'cart',
+          owners: null,
+          actions: ['clear'],
+          tasks: ['addById', 'refresh', 'search'],
+          literal: true,
+          initial: [],
+        },
+      ],
+      reads: ['prices', 'seats', 'stock'],
+      calls: [
+        { key: 'cart', action: 'addById' },
+        { key: 'orders', action: 'place' },
+        { key: 'seats', action: 'reserve' },
+      ],
+    })
+    expect(
+      usageOf(`
+        import { useLighthousePending } from 'mariner-fe/lighthouse/lit'
+        class Badge { busy = useLighthousePending(this, 'cart') }
+      `)?.reads,
+    ).toEqual(['cart'])
+  })
+
   it('an initial that is no JSON literal is recorded as such (the maps cannot carry it); module constants are followed', () => {
     const usage = usageOf(`
       import { defineBeacon } from 'mariner-fe/lighthouse'

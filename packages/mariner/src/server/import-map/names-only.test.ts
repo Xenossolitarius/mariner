@@ -51,7 +51,12 @@ const run = (
       releases?: Record<string, string>
       cargo?: Record<string, string>
       helm?: { base?: string; routes?: Record<string, Record<string, string>> }
-      lighthouse?: { record?: boolean; initial?: Record<string, unknown>; actions?: Record<string, string[]> }
+      lighthouse?: {
+        record?: boolean
+        initial?: Record<string, unknown>
+        actions?: Record<string, string[]>
+        tasks?: Record<string, string[]>
+      }
       island?: unknown
       dev?: Record<string, unknown>
     }
@@ -220,6 +225,10 @@ describe('the names-only importmap.js', () => {
     })
     const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, {}, { beacons })
     expect(run(full, { src: SRC }).page?.lighthouse).toEqual(beacons)
+    // The tasks' names, when an app has one
+    const tasks = { ...beacons, tasks: { cart: ['addById'] } }
+    const withTasks = createNamesOnlyImportMapScript({ apps: ['app1'], beacons: tasks, fallback: '/cdn/' })
+    expect(run(withTasks, { src: SRC }).page?.lighthouse).toEqual(tasks)
     // No app defines a beacon: nothing written
     expect(closed()).not.toContain('page.lighthouse')
   })

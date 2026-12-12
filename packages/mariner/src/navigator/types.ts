@@ -224,10 +224,15 @@ export type MarinerPage = {
    * Lighthouse (`mariner-fe/lighthouse`), read when it starts. `record: true` starts its inspection log with the
    * page (otherwise it starts when `inspect()` is first called). `initial`: each beacon's `initial` (a JSON literal in
    * its definition), set by the import map from the apps' manifests (`sail dev`: from their source), so an app reads
-   * it before the app defining the beacon loads; `actions`: each beacon's action names, so they can be called (and
-   * do nothing) before then
+   * it before the app defining the beacon loads; `actions` and `tasks`: each beacon's action and task names, so they
+   * can be called (and do nothing: a task gives a promise of `false`) before then
    */
-  lighthouse?: { record?: boolean; initial?: Record<string, unknown>; actions?: Record<string, string[]> }
+  lighthouse?: {
+    record?: boolean
+    initial?: Record<string, unknown>
+    actions?: Record<string, string[]>
+    tasks?: Record<string, string[]>
+  }
   /**
    * Helm (`mariner-fe/helm`), read when it starts. `base`: the path every app's routes are under on this page (a
    * host mounting the apps under `/app`, the preview pages' `/_preview/{app}`; `setHelmBase()` changes it later).

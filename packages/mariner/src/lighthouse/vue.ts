@@ -13,9 +13,11 @@ import {
   shallowRef,
 } from 'vue'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
   type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type Stop,
@@ -32,6 +34,39 @@ const appOf = () => (hasInjectionContext() ? inject<string | null>(APP, null) : 
 
 /** Lighthouse as the component's app (see {@link appOf}) */
 const attributed = (): Lighthouse => forApp(appOf())
+
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/**
+ * Whether the component is hydrating: Vue adopted a server node for it (its vnode has one before it mounts), so it
+ * starts from what the app's server render read, until it mounted
+ */
+const hydrating = () => !!getCurrentInstance()?.vnode.el
+
+/**
+ * What `source` holds, as a ref, until the component (or the effect scope) is gone. `server`: what it starts from
+ * until the component mounted, then the page's value
+ */
+const follow = (source: Readable<unknown>, server: { value: unknown } | undefined) => {
+  // A shallow ref: the value as the beacon holds it (never made reactive), set again for each change
+  const value = shallowRef(server ? server.value : source.peek())
+  // A server render (no document) renders the value once: no subscription, which nothing would end there
+  if (typeof document !== 'undefined') {
+    let held = !!server
+    const stop = source.subscribe((next) => {
+      if (!held) value.value = next
+    })
+    if (held)
+      onMounted(() => {
+        held = false
+        value.value = source.peek()
+      })
+    if (getCurrentScope()) onScopeDispose(stop)
+  }
+  return value
+}
 
 /**
  * The value of the beacon `key` as a read-only ref (`select`: what the component uses of it, computed again only for
@@ -51,26 +86,17 @@ export function useLighthouse<T = unknown, S = T, K extends string = string>(
 ): ComputedRef<S>
 export function useLighthouse(key: string, select?: (value: unknown) => unknown): ComputedRef<unknown> {
   const app = appOf()
-  const beacon = forApp(app).lighthouse<unknown>(key)
-  // Hydrating (Vue adopted a server node for the component: its vnode has one before it mounts): what the app's
-  // server render read (`serverValue`: its state script's) until it mounted, then the page's value
-  const server = getCurrentInstance()?.vnode.el ? serverValue(app, key) : undefined
-  // A shallow ref: the value as the beacon holds it (never made reactive), set again for each change
-  const value = shallowRef(server ? server.value : beacon.peek())
-  // A server render (no document) renders the value once: no subscription, which nothing would end there
-  if (typeof document !== 'undefined') {
-    let held = !!server
-    const stop = beacon.subscribe((next) => {
-      if (!held) value.value = next
-    })
-    if (held)
-      onMounted(() => {
-        held = false
-        value.value = beacon.peek()
-      })
-    if (getCurrentScope()) onScopeDispose(stop)
-  }
+  const value = follow(forApp(app).lighthouse<unknown>(key), hydrating() ? serverValue(app, key) : undefined)
   return computed(() => (select ? select(value.value) : value.value))
+}
+
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`), as a read-only ref: for
+ * a spinner or a disabled button. Never while the server renders
+ */
+export function useLighthousePending(key: keyof MarinerState | (string & {})): ComputedRef<boolean> {
+  const value = follow(pendingOf(attributed(), key), hydrating() ? { value: false } : undefined)
+  return computed(() => value.value === true)
 }
 
 /**

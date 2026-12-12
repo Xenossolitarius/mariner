@@ -12,10 +12,10 @@ Import `createLitNavigator` from `mariner-fe/navigator/lit` and give it your com
 import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { App } from './src/App'
 
-export const navigator = createLitNavigator(App, { name: 'my-lit-app' })
+export const navigator = createLitNavigator(App)
 ```
 
-Do not define the component yourself (no `customElements.define`, no `@customElement`): the adapter defines it, as a subclass that takes the props, under a tag of Mariner's, `mariner-{name}` (`mariner-my-lit-app`). Each `mount` renders that element into its target, so a page can mount the app several times, each element with its own state. Lit updates asynchronously: the handle's `ready` resolves once the element's first update ended, and an island waits for it.
+Do not define the component yourself (no `customElements.define`, no `@customElement`): the adapter defines it, as a subclass that takes the props, under a tag of Mariner's, `mariner-{app}` (`mariner-my-lit-app`). Each `mount` renders that element into its target, so a page can mount the app several times, each element with its own state. Lit updates asynchronously: the handle's `ready` resolves once the element's first update ended, and an island waits for it.
 
 `mariner-fe/navigator/lit` imports `lit` and `@lit-labs/ssr-client`, which your app has installed: both are optional peer dependencies of `mariner-fe`, needed only by Lit apps. `sail create --framework lit` writes such an app.
 
@@ -32,7 +32,7 @@ export default defineMarinerConfig({
 
 A tag names one class in a page's registry (`customElements`), for good: a definition can be neither replaced nor removed. Mariner works with it:
 
-- **Give the navigator a `name`.** Without one the tag comes from the island's `name` in the browser and is `mariner-lit` on the server; the browser hydrates under the server's tag.
+- **The tag is the app's name**, which the build gives the adapter: `mariner-my-lit-app`, in the browser and on the server.
 - **Another app or release with the same name** (or one app's module evaluated again) takes the next tag, `mariner-{name}-2`, then `-3`. On the server the registry is the process's, so a second release of an app rendered in the same process renders under `-2`; the browser hydrates under the tag the server wrote.
 - **Your own elements inside the app** (a badge, a card) are yours to define, once: `customElements.define` throws for a tag that is taken. Guard it, and give them tags of the app's own (`my-lit-app-badge`), as two apps' `x-badge` would clash:
 
@@ -91,7 +91,7 @@ export class App extends LitElement {
 
 The navigator's props are the element's declared properties, `state: true` ones and private or protected ones left out (`Navigator<{ title?: string }>` here). A component whose type does not say its properties (decorators) gets its public fields that are not methods. Give them explicitly with `createLitNavigator<{ title?: string }>(App)`. Other apps get them in `.mariner/mariner.d.ts` through [type generation](./type-generation).
 
-The adapter's option is `name`, the app's name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings, and in its element's tag (inside a `<mariner-island>`, the island's `name` when you leave it out).
+The adapter's option is `name`, for another name in errors, measures, [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings and the element's tag than [the app's own](./navigators#the-app-s-name), which the build gives.
 
 ## Styles: the Shadow DOM
 
@@ -111,7 +111,7 @@ Leave Lit out of `shared`: each app bundles its own. The hydration support patch
 
 ## Lighthouse and Helm
 
-`mariner-fe/lighthouse/lit` and `mariner-fe/helm/lit` are the bindings, as reactive controllers of the element: `useLighthouse(host, key, select?)` and `useLighthouseEvent(host, name, listener)`; `useHelm(host, key | routes, select?)`, `useHelmNavigate(host)`, `useLeaveGuard(host, guard)` and `helmLink(host, to, options?)`. Make them as the element is made (a field or the constructor), and read `.value` in `render`: the element updates when the value changes (`Object.is`; with `select`, its result). They take the app's name from the element's mount, in the adapter's element or any element inside it.
+`mariner-fe/lighthouse/lit` and `mariner-fe/helm/lit` are the bindings, as reactive controllers of the element: `useLighthouse(host, key, select?)`, `useLighthousePending(host, key)` and `useLighthouseEvent(host, name, listener)`; `useHelm(host, key | routes, select?)`, `useHelmNavigate(host)`, `useLeaveGuard(host, guard)` and `helmLink(host, to, options?)`. Make them as the element is made (a field or the constructor), and read `.value` in `render`: the element updates when the value changes (`Object.is`; with `select`, its result). They take the app's name from the element's mount, in the adapter's element or any element inside it.
 
 ```ts
 import { html, LitElement } from 'lit'
@@ -193,7 +193,7 @@ export class App extends LitElement {
 import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { App } from './src/App'
 
-export const navigator = createLitNavigator(App, { name: 'my-lit-app' })
+export const navigator = createLitNavigator(App)
 ```
 
 ```html

@@ -10,7 +10,8 @@ import path from 'node:path'
  * another origin that loads the server's `importmap.js` and listens to `cart:add` by importing
  * `mariner-fe/lighthouse` (no bundler: the map names the apps' one copy of the core). Against `sail dev`
  * (development: refused writes throw, values are frozen, the overlay can edit a beacon), the linked build `dist/`
- * (names-only map) and the `--import-map` build `dist/live` (the full map, with integrity): production
+ * (names-only map) and the `--import-map` build `dist/live` (the full map, with integrity): production. Tasks (async
+ * changes) on a page of modules alone, which define and call them through the same core
  */
 const DEV = 'http://localhost:3000'
 const BUILD = 'http://localhost:4173'
@@ -65,6 +66,145 @@ const hostPage = (server: string) => `<!doctype html>
       </script>
     </body>
   </html>`
+
+/**
+ * A page of modules without an app, at `{HOST}/__tasks.html`: the pilot defines the beacon `e2e:tide` with two tasks
+ * that ask `/tide/{port}`, `read` and `follow` (the newest call wins), the chart (another app) reads and calls them
+ */
+const tasksPage = (server: string) => `<!doctype html>
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>tasks</title>
+      <script>
+        window.lighthouseErrors = []
+        document.addEventListener('mariner:error', (event) => {
+          const { app, info, key, action, error } = event.detail
+          window.lighthouseErrors.push({ app, info, key, action, message: String(error && error.message) })
+        })
+      </script>
+      <script src="${server}/importmap.js"></script>
+    </head>
+    <body>
+      <p><span id="level"></span> <span id="busy"></span></p>
+      <script type="module">
+        import { forApp, inspect } from 'mariner-fe/lighthouse'
+        const ask = async (port, signal) => {
+          const answer = await fetch('/tide/' + port, { signal })
+          if (!answer.ok) throw new Error('no tide at ' + port)
+          const level = await answer.text()
+          return () => level
+        }
+        inspect()
+        forApp('pilot').defineBeacon('e2e:tide', {
+          initial: 'unread',
+          owner: 'pilot',
+          tasks: {
+            read: ({ signal }, port) => ask(port, signal),
+            follow: { latest: true, run: ({ signal }, port) => ask(port, signal) },
+          },
+        })
+        const tide = forApp('chart').lighthouse('e2e:tide')
+        tide.subscribe((level) => (document.getElementById('level').textContent = level))
+        tide.pending.subscribe((busy) => (document.getElementById('busy').textContent = busy ? 'asking' : 'idle'))
+        window.tide = tide
+      </script>
+    </body>
+  </html>`
+
+/**
+ * Opens the page of tasks; `/tide/{port}` answers once the test says so (`answer(port, level)`, null: a 404), and
+ * `gone` names the ports whose request the page gave up
+ */
+const openTasks = async (page: Page, server: string, host: string) => {
+  await page.context().grantPermissions(['local-network-access'])
+  const held = new Map<string, (level: string | null) => Promise<void>>()
+  const gone: string[] = []
+  const portOf = (url: string) => new URL(url).pathname.slice('/tide/'.length)
+  page.on('requestfailed', (request) => {
+    if (request.url().startsWith(`${host}/tide/`)) gone.push(portOf(request.url()))
+  })
+  await page.route(`${host}/tide/*`, (route) => {
+    held.set(portOf(route.request().url()), (level) =>
+      route.fulfill(level === null ? { status: 404, body: '' } : { contentType: 'text/plain', body: level }),
+    )
+  })
+  await page.route(`${host}/__tasks.html`, (route) =>
+    route.fulfill({ contentType: 'text/html', body: tasksPage(server) }),
+  )
+  await page.goto(`${host}/__tasks.html`)
+  await expect(page.locator('#busy')).toHaveText('idle', { timeout: 20000 })
+  return {
+    gone,
+    answer: async (port: string, level: string | null) => {
+      await expect.poll(() => held.has(port)).toBe(true)
+      await held.get(port)!(level)
+    },
+  }
+}
+
+/** Calls a task of `e2e:tide` as the chart, its answer kept as `window.calls[port]` */
+const callTide = (page: Page, task: 'read' | 'follow', port: string) =>
+  page.evaluate(
+    ([task, port]) => {
+      const page = window as unknown as {
+        tide: Record<string, (port: string) => Promise<boolean>>
+        calls?: Record<string, Promise<boolean>>
+      }
+      page.calls = { ...page.calls, [port]: page.tide[task](port) }
+    },
+    [task, port] as const,
+  )
+const answerOf = (page: Page, port: string) =>
+  page.evaluate((port) => (window as unknown as { calls: Record<string, Promise<boolean>> }).calls[port], port)
+
+/** A task's call: the old value and `pending` while it asks, then the answer, the caller its writer; two at once both
+ * run; the newest of a `latest` one aborts the request of the one before; a failure is a `mariner:error` */
+const tasksFlow = async (page: Page, server: string, host: string) => {
+  const errors = pageErrors(page)
+  const { answer, gone } = await openTasks(page, server, host)
+  const level = page.locator('#level')
+  const busy = page.locator('#busy')
+
+  await callTide(page, 'read', 'north')
+  await expect(busy).toHaveText('asking')
+  await expect(level).toHaveText('unread')
+  await answer('north', '3.2 m')
+  expect(await answerOf(page, 'north')).toBe(true)
+  await expect(level).toHaveText('3.2 m')
+  await expect(busy).toHaveText('idle')
+
+  await callTide(page, 'read', 'east')
+  await callTide(page, 'read', 'west')
+  await answer('west', '1.1 m')
+  expect(await answerOf(page, 'west')).toBe(true)
+  await expect(level).toHaveText('1.1 m')
+  await expect(busy).toHaveText('asking')
+  await answer('east', '2.4 m')
+  expect(await answerOf(page, 'east')).toBe(true)
+  await expect(level).toHaveText('2.4 m')
+  await expect(busy).toHaveText('idle')
+  expect(gone).toEqual([])
+
+  await callTide(page, 'follow', 'south')
+  await callTide(page, 'follow', 'harbor')
+  expect(await answerOf(page, 'south')).toBe(false)
+  await expect.poll(() => gone).toEqual(['south'])
+  await answer('harbor', '0.4 m')
+  expect(await answerOf(page, 'harbor')).toBe(true)
+  await expect(level).toHaveText('0.4 m')
+  expect(await lighthouseErrors(page)).toEqual([])
+
+  await callTide(page, 'read', 'nowhere')
+  await answer('nowhere', null)
+  expect(await answerOf(page, 'nowhere')).toBe(false)
+  await expect(busy).toHaveText('idle')
+  await expect(level).toHaveText('0.4 m')
+  expect(await lighthouseErrors(page)).toEqual([
+    { app: 'chart', info: 'action', key: 'e2e:tide', action: 'read', message: 'no tide at nowhere' },
+  ])
+  expect(errors).toEqual([])
+}
 
 /** Routes the host page at `{host}/__lighthouse.html` (for every page of the context) to load `server`'s map */
 const routeHost = async (context: BrowserContext, server: string, host: string) => {
@@ -317,6 +457,24 @@ test.describe('Lighthouse — sail dev', () => {
     expect(await lighthouseErrors(page)).toEqual([])
   })
 
+  test("tasks: pending beside the old value, calls at once, the newest of a latest task, a failure; the overlay's lines", async ({
+    page,
+  }) => {
+    await tasksFlow(page, DEV, HOST)
+
+    await page.keyboard.press('Alt+Shift+KeyM')
+    const overlay = page.locator('mariner-dev-overlay')
+    const beacon = overlay.locator('li[data-beacon="e2e:tide"]')
+    await expect(beacon.locator('[data-tasks]')).toHaveText('async read() async follow()', { timeout: 15000 })
+    await expect(beacon.locator('[data-pending]')).toHaveCount(0)
+    await expect(beacon.locator('[data-writer]')).toContainText('set by chart via follow() at')
+    await callTide(page, 'read', 'bay')
+    await expect(beacon.locator('[data-pending]')).toHaveText('1 running')
+    const log = overlay.locator('details[data-key="lighthouse-log"]')
+    await log.locator('summary').click()
+    await expect(log.locator('li[data-entry="write"]').first()).toContainText('e2e:tide · chart · follow()')
+  })
+
   test('persist: a reload keeps the cart (sessionStorage)', async ({ page }) => {
     await open(page, DEV)
     await add(page, 'compass')
@@ -400,6 +558,12 @@ for (const { label, server, root, host } of [
       }
       expect(await lighthouseErrors(page)).toEqual([])
       expect(errors).toEqual([])
+    })
+
+    test('tasks: pending beside the old value, calls at once, the newest of a latest task, a failure', async ({
+      page,
+    }) => {
+      await tasksFlow(page, server, host)
     })
 
     test('production: a set by another app than the owner is reported as a mariner:error, not thrown, and changes nothing; no freeze', async ({

@@ -145,7 +145,7 @@ write(
   'vue-shop/navigator.ts',
   `import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './App.vue'
-export const navigator = createVueNavigator(App, { name: 'vue-shop' })
+export const navigator = createVueNavigator(App)
 `,
 )
 write(
@@ -193,7 +193,7 @@ write(
   'react-app/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
-export const navigator = createReactNavigator(App, { name: 'react-app', root: { identifierPrefix: 'r-' } })
+export const navigator = createReactNavigator(App, { root: { identifierPrefix: 'r-' } })
 `,
 )
 write(
@@ -330,7 +330,7 @@ write(
   'preact-ssr/navigator.ts',
   `import { createPreactNavigator } from 'mariner-fe/navigator/preact'
 import { App } from './App'
-export const navigator = createPreactNavigator(App, { name: 'preact-ssr' })
+export const navigator = createPreactNavigator(App)
 `,
 )
 write(
@@ -397,7 +397,7 @@ write(
   'preact-lamp/navigator.ts',
   `import { createPreactNavigator } from 'mariner-fe/navigator/preact'
 import { Lamp } from './Lamp'
-export const navigator = createPreactNavigator(Lamp, { name: 'preact-lamp' })
+export const navigator = createPreactNavigator(Lamp)
 `,
 )
 write(
@@ -428,7 +428,7 @@ write(
   'svelte-ssr/navigator.ts',
   `import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'
 import App from './App.svelte'
-export const navigator = createSvelteNavigator(App, { name: 'svelte-ssr' })
+export const navigator = createSvelteNavigator(App)
 `,
 )
 write(
@@ -486,7 +486,7 @@ write(
   'svelte-lantern/navigator.ts',
   `import { createSvelteNavigator } from 'mariner-fe/navigator/svelte'
 import Lantern from './Lantern.svelte'
-export const navigator = createSvelteNavigator(Lantern, { name: 'svelte-lantern' })
+export const navigator = createSvelteNavigator(Lantern)
 `,
 )
 write(
@@ -524,7 +524,7 @@ write(
   'solid-ssr/navigator.ts',
   `import { createSolidNavigator } from 'mariner-fe/navigator/solid'
 import { App } from './App'
-export const navigator = createSolidNavigator(App, { name: 'solid-ssr' })
+export const navigator = createSolidNavigator(App)
 `,
 )
 write(
@@ -580,7 +580,7 @@ write(
   'solid-lamp/navigator.ts',
   `import { createSolidNavigator } from 'mariner-fe/navigator/solid'
 import { Lamp } from './Lamp'
-export const navigator = createSolidNavigator(Lamp, { name: 'solid-lamp' })
+export const navigator = createSolidNavigator(Lamp)
 `,
 )
 write(
@@ -610,7 +610,7 @@ write(
   `// Lit's adapter before the app's elements: it installs Lit's hydration support, which must come before Lit
 import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { App } from './App'
-export const navigator = createLitNavigator(App, { name: 'lit-ssr' })
+export const navigator = createLitNavigator(App)
 `,
 )
 write(
@@ -670,7 +670,7 @@ write(
   'lit-lamp/navigator.ts',
   `import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { Lamp } from './Lamp'
-export const navigator = createLitNavigator(Lamp, { name: 'lit-lamp' })
+export const navigator = createLitNavigator(Lamp)
 `,
 )
 write(
@@ -746,7 +746,7 @@ write(
   'vue-broken/navigator.ts',
   `import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './App.vue'
-export const navigator = createVueNavigator(App, { name: 'vue-broken' })
+export const navigator = createVueNavigator(App)
 `,
 )
 write(
@@ -801,7 +801,7 @@ write(
   'canary-app/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
-export const navigator = createReactNavigator(App, { name: 'canary-app' })
+export const navigator = createReactNavigator(App)
 `,
 )
 canaryApp('one')
@@ -876,7 +876,7 @@ write(
 import { RouterView } from 'vue-router'
 import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import { router } from './router'
-export const navigator = createVueNavigator(() => h(RouterView), { name: 'vue-routes', setup: (app) => app.use(router) })
+export const navigator = createVueNavigator(() => h(RouterView), { setup: (app) => app.use(router) })
 `,
 )
 write('vue-routes/cargo.ts', `export const cargo = () => ({ stock: { '1': 3, '2': 5, '5': 8 } })\n`)
@@ -995,7 +995,7 @@ write(
 import { RouterProvider } from 'react-router'
 import { createReactNavigator } from 'mariner-fe/navigator/react'
 import { router } from './router'
-export const navigator = createReactNavigator(() => createElement(RouterProvider, { router }), { name: 'react-routes' })
+export const navigator = createReactNavigator(() => createElement(RouterProvider, { router }))
 `,
 )
 
@@ -1048,7 +1048,7 @@ write(
   'plain-routes/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
-export const navigator = createReactNavigator(App, { name: 'plain-routes' })
+export const navigator = createReactNavigator(App)
 `,
 )
 
@@ -1124,7 +1124,7 @@ write(
 import { RouterProvider } from '@tanstack/react-router'
 import { createReactNavigator } from 'mariner-fe/navigator/react'
 import { router } from './router'
-export const navigator = createReactNavigator(() => createElement(RouterProvider, { router }), { name: 'tanstack-routes' })
+export const navigator = createReactNavigator(() => createElement(RouterProvider, { router }))
 `,
 )
 
@@ -1199,7 +1199,7 @@ write(
   'tide-reader/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
-export const navigator = createReactNavigator(App, { name: 'tide-reader' })
+export const navigator = createReactNavigator(App)
 `,
 )
 
@@ -1244,7 +1244,7 @@ write(
   'kept-react/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
-export const navigator = createReactNavigator(App, { name: 'kept-react' })
+export const navigator = createReactNavigator(App)
 `,
 )
 write('kept-react/cargo.js', "export const cargo = () => ({ note: 'kept cargo' })\n")
@@ -1293,7 +1293,7 @@ write(
   'vue-holder/navigator.ts',
   `import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import Holder from './Holder.vue'
-export const navigator = createVueNavigator(Holder, { name: 'vue-holder' })
+export const navigator = createVueNavigator(Holder)
 `,
 )
 write(
@@ -1322,7 +1322,7 @@ write(
   'react-holder/navigator.ts',
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import Holder from './Holder'
-export const navigator = createReactNavigator(Holder, { name: 'react-holder' })
+export const navigator = createReactNavigator(Holder)
 `,
 )
 write(

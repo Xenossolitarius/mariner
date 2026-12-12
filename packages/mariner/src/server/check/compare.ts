@@ -74,9 +74,9 @@ export type CheckReport = {
   types?: TypeCheckReport
   /**
    * What the apps do with Lighthouse (`lighthouse.ts`): definers that list different owners or define outside them,
-   * a beacon owned by apps none of which defines it, an action called that no definer has are problems (`ok` is
-   * false); a beacon read that no app defines, an event no app emits, definers' different actions warnings. Absent:
-   * no version uses Lighthouse
+   * a beacon owned by apps none of which defines it, an action or task called that no definer has are problems (`ok`
+   * is false); a beacon read that no app defines, an event no app emits, definers' different actions or tasks
+   * warnings. Absent: no version uses Lighthouse
    */
   lighthouse?: LighthouseReport
   /**

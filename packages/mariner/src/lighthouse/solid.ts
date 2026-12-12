@@ -4,8 +4,11 @@
 // component does is attributed to that mount's app
 import { type Accessor, createSignal, onSettled } from 'solid-js'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
+  type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type UndeclaredEvent,
@@ -13,6 +16,40 @@ import {
   type ValueOf,
 } from 'mariner-fe/lighthouse'
 import { solidMount } from '../navigator/solid-app'
+
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/** What `source` holds (`select`: of it), as an accessor. `server`: what it starts from while hydrating */
+const follow = (
+  source: Readable<unknown>,
+  server: { value: unknown } | undefined,
+  select?: (value: unknown) => unknown,
+): Accessor<unknown> => {
+  let value = server ? server.value : source.peek()
+  let shown = select ? select(value) : value
+  // What reads it depends on this: a change of what it shows
+  const [version, setVersion] = createSignal(0)
+
+  // Subscribed once the component settled (its first call: the page's value now, which may differ from the
+  // server's), following only a value whose selection differs from the one shown. Never on the server
+  onSettled(() =>
+    source.subscribe((next) => {
+      if (Object.is(next, value)) return
+      value = next
+      const selected = select ? select(next) : next
+      if (Object.is(selected, shown)) return
+      shown = selected
+      setVersion((count) => count + 1)
+    }),
+  )
+
+  return () => {
+    version()
+    return shown
+  }
+}
 
 /**
  * The value of the beacon `key`, shared by the whole page (`select`: what the component shows of it), as an accessor:
@@ -33,31 +70,21 @@ export function useLighthouse<T = unknown, S = T, K extends string = string>(
 ): Accessor<S>
 export function useLighthouse(key: string, select?: (value: unknown) => unknown): Accessor<unknown> {
   const mount = solidMount()
-  const beacon = forApp(mount.app).lighthouse<unknown>(key)
-  // The beacon's value the component shows: hydrating, what the server render read, else the page's
-  const server = mount.hydrating ? serverValue(mount.app, key) : undefined
-  let value = server ? server.value : beacon.peek()
-  let shown = select ? select(value) : value
-  // What reads it depends on this: a change of what it shows
-  const [version, setVersion] = createSignal(0)
-
-  // Subscribed once the component settled (its first call: the page's value now, which may differ from the
-  // server's), following only a value whose selection differs from the one shown. Never on the server
-  onSettled(() =>
-    beacon.subscribe((next) => {
-      if (Object.is(next, value)) return
-      value = next
-      const selected = select ? select(next) : next
-      if (Object.is(selected, shown)) return
-      shown = selected
-      setVersion((count) => count + 1)
-    }),
+  return follow(
+    forApp(mount.app).lighthouse<unknown>(key),
+    mount.hydrating ? serverValue(mount.app, key) : undefined,
+    select,
   )
+}
 
-  return () => {
-    version()
-    return shown
-  }
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`), as an accessor: for a
+ * spinner or a disabled button. Call it while the component runs. Never while the server renders
+ */
+export function useLighthousePending(key: keyof MarinerState | (string & {})): Accessor<boolean> {
+  const mount = solidMount()
+  const pending = follow(pendingOf(forApp(mount.app), key), mount.hydrating ? { value: false } : undefined)
+  return () => pending() === true
 }
 
 /**

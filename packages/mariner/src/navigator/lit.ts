@@ -39,8 +39,9 @@ export type { IslandTagOptions } from './island-tag'
 
 export type LitNavigatorOptions = {
   /**
-   * The app's name in `mariner:error` and the performance measures (`mariner:{name}:mount`), and in its root
-   * element's tag (`mariner-{name}`). Without it, the `name` of the `<mariner-island>` it mounts in, else `navigator`
+   * The app's name in `mariner:error`, the performance measures (`mariner:{name}:mount`), Lighthouse and Helm, and
+   * in its root element's tag (`mariner-{name}`). Mariner's builds and `sail dev` give it the app's own name: set it
+   * only for another one. Without either, the `name` of the `<mariner-island>` it mounts in, else `navigator`
    */
   name?: string
 }

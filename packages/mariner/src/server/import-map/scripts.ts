@@ -182,18 +182,18 @@ const noteRoutes = (routes: PageRoutes | undefined) =>
       ]
 
 /**
- * The apps' beacons, for Lighthouse (`window.__MARINER__.lighthouse.initial` and `.actions`, merged into what the
- * page has, a key the page set kept): what `lighthouse(key)` reads, and the actions its handle has, before the
- * definer loads. `page`: the variable holding `window.__MARINER__`. Written only when an app defines a beacon
+ * The apps' beacons, for Lighthouse (`window.__MARINER__.lighthouse.initial`, `.actions` and, when there is a task,
+ * `.tasks`, merged into what the page has, a key the page set kept): what `lighthouse(key)` reads, and the actions
+ * and tasks its handle has, before the definer loads. `page`: the variable holding `window.__MARINER__`. Written only
+ * when an app defines a beacon
  */
 export const noteBeacons = (beacons: PageBeacons | undefined, page = 'page') =>
   !beacons
     ? []
     : [
-        `  var beacons = ${JSON.stringify({ initial: beacons.initial, actions: beacons.actions })}`,
+        `  var beacons = ${JSON.stringify({ initial: beacons.initial, actions: beacons.actions, tasks: beacons.tasks })}`,
         `  var lighthouse = ${page}.lighthouse = ${page}.lighthouse || {}`,
-        "  var parts = ['initial', 'actions']",
-        '  parts.forEach(function (part) {',
+        '  Object.keys(beacons).forEach(function (part) {',
         '    var notes = lighthouse[part] = lighthouse[part] || {}',
         '    Object.keys(beacons[part]).forEach(function (key) {',
         '      if (!Object.prototype.hasOwnProperty.call(notes, key)) notes[key] = beacons[part][key]',
@@ -301,7 +301,7 @@ export type MapPageOptions = {
   routes?: PageRoutes
   /**
    * The beacons the apps define (`pageBeaconsOf` of their manifests, `sail serve`: of the releases the request runs):
-   * `window.__MARINER__.lighthouse.initial` and `.actions`. None: not noted
+   * `window.__MARINER__.lighthouse.initial`, `.actions` and `.tasks`. None: not noted
    */
   beacons?: PageBeacons
 }

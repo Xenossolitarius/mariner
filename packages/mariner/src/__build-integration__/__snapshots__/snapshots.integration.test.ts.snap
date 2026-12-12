@@ -144,7 +144,7 @@ exports[`snapshot tests > mariner.d.ts type definitions > matches snapshot 1`] =
     add: (items: CartItem[], item: CartItem) => CartItem[];
     /** Empties the cart */
     clear: () => CartItem[];
-  }>;
+  }, import("mariner-fe/lighthouse").NoTasks>;
   global {
     interface MarinerState {
       /** What the shopper added, in order: app1 defines it */
@@ -199,7 +199,7 @@ declare module 'navigator:catalog' {
     remove: (lines: CartLine[], id: string) => CartLine[];
     /** Empties the cart (an order was placed) */
     clear: () => CartLine[];
-  }>;
+  }, import("mariner-fe/lighthouse").NoTasks>;
   global {
     interface MarinerState {
       /** Harbor's cart, line by line: the catalog defines and owns it, any app changes it through its actions */

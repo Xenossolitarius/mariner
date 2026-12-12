@@ -329,6 +329,7 @@ describe('buildServerModule', () => {
     const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
     expect(names).toEqual([
       'app-plugin',
+      'mariner-app-adapters',
       'mariner-helm-modules',
       'mariner-server-module',
       'mariner-server-module-source',
@@ -369,6 +370,7 @@ describe('buildServerModule', () => {
       'only-/ws/shop',
       'only-/ws/cart',
       'mariner-resolve-fleet-public-assets',
+      'mariner-app-adapters',
       'mariner-helm-modules',
       'mariner-server-module',
       'mariner-server-module-source',

@@ -25,6 +25,7 @@ import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
 import { initialWarnings } from '../lighthouse/warnings'
 import { helmModules } from '../helm/plugin'
+import { appAdapters } from '../plugins/app-adapters'
 import { routeWarnings } from '../helm/warnings'
 import { findCommonRoot } from '../utils/common-root'
 import { removeBuiltCargo } from '../utils/built-cargo'
@@ -153,6 +154,7 @@ export const buildNavigator = async (
     plugins: [
       ...plugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
+      appAdapters([project]),
       helm,
       shared,
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),

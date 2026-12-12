@@ -68,7 +68,7 @@ type Registration = {
   source: string | undefined
   /** Its options without `persist` and `sync` (what the process's own graph gets) */
   options: Options
-  /** What an app's graph gets: no action named like a member (the process's graph warned of it once) */
+  /** What an app's graph gets: no action named like a member (the process's graph warned of it once), no task */
   replay: Options
   /** Its owners name its app, or it has none (or the page defines it): its app's own beacon */
   owned: boolean
@@ -211,8 +211,8 @@ export const createScopedRuntime = (): ScopedRuntime => {
   /** The keys the apps' builds say a definition persists (`noteBeacons`): before, or without, their definer's module */
   let notedPersisted = new Set<string>()
   const isPersisted = (key: string) => persisted.has(key) || notedPersisted.has(key)
-  /** Key → the action names its handles have */
-  const names = new Map<string, Set<string>>()
+  /** Key → the names its handles have: true for a task's, false for an action's */
+  const names = new Map<string, Map<string, boolean>>()
   /** Key → app → its stable handle */
   const handles = new Map<string, Map<string | null, Record<string, unknown>>>()
   const views = new WeakMap<RenderScope, PageView>()
@@ -399,15 +399,34 @@ export const createScopedRuntime = (): ScopedRuntime => {
     return result
   }
 
+  /** A task's method runs nothing (a render answers with what there is): a promise of false, as an action's false */
   const method =
     (app: string | null, key: string, name: string) =>
-    (...args: unknown[]) =>
-      write(
+    (...args: unknown[]) => {
+      if (names.get(key)?.get(name)) {
+        warn(
+          `task:${key}:${name}`,
+          `"${key}".${name}() did nothing: no task runs on the server. Load what the render needs before it (the app's cargo, a route's loader)`,
+        )
+        return Promise.resolve(false)
+      }
+      return write(
         app,
         key,
         (beacon) => (typeof beacon[name] === 'function' ? (beacon[name] as Call)(...args) === true : false),
         false,
       )
+    }
+
+  /** A subscription to what never changes on the server: called once */
+  const once = (app: string | null, key: string, fn: (value: unknown) => void, value: unknown): Stop => {
+    try {
+      fn(value)
+    } catch (error) {
+      console.error(`[mariner] lighthouse: subscriber failed`, { app, key }, error)
+    }
+    return () => {}
+  }
 
   /** One handle per app and key, for every graph: each call acts on the graph of what is being rendered */
   const handleOf = (app: string | null, key: string) => {
@@ -424,28 +443,29 @@ export const createScopedRuntime = (): ScopedRuntime => {
       peek: () => (isPersisted(key) ? unset(app, key) : read(app, key).peek()),
       set: (value: unknown) => write(app, key, (beacon) => beacon.set(value), undefined),
       update: (fn: (current: unknown) => unknown) => write(app, key, (beacon) => beacon.update(fn), undefined),
-      subscribe: (fn: (value: unknown) => void): Stop => {
-        if (!isPersisted(key)) return read(app, key).subscribe(fn)
-        try {
-          fn(unset(app, key))
-        } catch (error) {
-          console.error(`[mariner] lighthouse: subscriber failed`, { app, key }, error)
-        }
-        return () => {}
+      subscribe: (fn: (value: unknown) => void): Stop =>
+        isPersisted(key) ? once(app, key, fn, unset(app, key)) : read(app, key).subscribe(fn),
+      // No task runs on the server
+      pending: {
+        get: () => false,
+        peek: () => false,
+        subscribe: (fn: (value: unknown) => void): Stop => once(app, key, fn, false),
       },
     }
-    for (const name of names.get(key) ?? []) handle[name] = method(app, key, name)
+    for (const name of names.get(key)?.keys() ?? []) handle[name] = method(app, key, name)
     byApp.set(app, handle)
     return handle
   }
 
-  /** The action names become methods of every handle of the key (those made later get them too) */
-  const learn = (key: string, list: Iterable<string>) => {
+  /** The names (a task's: `task`) become methods of every handle of the key (those made later get them too) */
+  const learn = (key: string, list: Iterable<string>, task: boolean) => {
     let known = names.get(key)
-    if (!known) names.set(key, (known = new Set()))
+    if (!known) names.set(key, (known = new Map()))
     for (const name of list) {
-      if (known.has(name) || MEMBERS.includes(name)) continue
-      known.add(name)
+      if (MEMBERS.includes(name)) continue
+      const had = known.has(name)
+      known.set(name, task)
+      if (had) continue
       for (const [app, handle] of handles.get(key) ?? []) handle[name] = method(app, key, name)
     }
   }
@@ -462,7 +482,7 @@ export const createScopedRuntime = (): ScopedRuntime => {
       app,
       source,
       options,
-      replay: { ...options, actions },
+      replay: { ...options, actions, tasks: undefined },
       owned: app === null || owners === null || owners.includes(app),
     }
     let list = registry.get(key)
@@ -470,7 +490,8 @@ export const createScopedRuntime = (): ScopedRuntime => {
     const at = list.findIndex((one) => one.app === app && one.source === source)
     if (at === -1) list.push(registration)
     else list[at] = registration
-    learn(key, Object.keys(actions))
+    learn(key, Object.keys(options.tasks ?? {}), true)
+    learn(key, Object.keys(actions), false)
     graphApi(outside, app).defineBeacon(key, options)
     return registration
   }
@@ -652,7 +673,8 @@ export const createScopedRuntime = (): ScopedRuntime => {
     notes.initial = beacons?.initial ?? {}
     notes.actions = beacons?.actions ?? {}
     notedPersisted = new Set(beacons?.persisted)
-    for (const [key, list] of Object.entries(notes.actions)) learn(key, list)
+    for (const [key, list] of Object.entries(beacons?.tasks ?? {})) learn(key, list, true)
+    for (const [key, list] of Object.entries(notes.actions)) learn(key, list, false)
   }
 
   const islandInputs = (scope: RenderScope, app: string): IslandInputs => {

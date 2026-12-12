@@ -4,25 +4,27 @@ import type { MarinerProject } from '../../setup/setup'
 import { loadParser } from '../link/specifiers'
 
 /**
- * A beacon an app defines (`defineBeacon(key, { initial, owner, actions })`), as its manifest records it: who may
- * `set` it (`owner` as a sorted list; null: no `owner`, anyone), its actions' names (sorted), whether `initial` is a
+ * A beacon an app defines (`defineBeacon(key, { initial, owner, actions, tasks })`), as its manifest records it: who
+ * may `set` it (`owner` as a sorted list; null: no `owner`, anyone), its actions' names and its tasks' (sorted;
+ * `tasks` only when it has one: its calls give a promise), whether `initial` is a
  * JSON literal the build read (`[]`, `{ items: [] }`, `[] as Item[]`, a module-level `const` of one) and then its
  * value (`initial`, absent for `undefined`): what the import maps carry for the page. `persist`: it has a `persist`
  * option (anything but `false`, `null` or `undefined`): the visitor's state, `undefined` in a server render whether
- * its definer's module loaded or not. `dynamic`: the options, the owners or the actions are not something the build
- * can read (a variable, a spread, a call)
+ * its definer's module loaded or not. `dynamic`: the options, the owners, the actions or the tasks are not something
+ * the build can read (a variable, a spread, a call)
  */
 export type LighthouseDefinition = {
   key: string
   owners: string[] | null
   actions: string[]
+  tasks?: string[]
   literal: boolean
   initial?: unknown
   persist?: true
   dynamic?: true
 }
 
-/** An action an app calls on a beacon: `lighthouse('cart').clear()`, `cart.add(item)` on a beacon it holds or imports */
+/** An action or a task an app calls on a beacon: `lighthouse('cart').clear()`, `cart.add(item)` on one it holds or imports */
 export type LighthouseCall = { key: string; action: string }
 
 /**
@@ -62,11 +64,13 @@ export type ModuleUsage = {
 /** A module that may use Lighthouse: the transform's code filter */
 export const LIGHTHOUSE_CODE = /mariner-fe\/lighthouse/
 
+const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort()
+
 const sameList = (a: readonly string[] | null, b: readonly string[] | null) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((item, index) => item === b[index]))
 
 /**
- * One definition of each key: the first module's (by id), the actions of all of them; owners that differ between
+ * One definition of each key: the first module's (by id), the actions and tasks of all of them; owners that differ between
  * two of the app's modules are `dynamic` (which one runs first is the page's)
  */
 const mergedDefinitions = (definitions: LighthouseDefinition[]) => {
@@ -77,7 +81,8 @@ const mergedDefinitions = (definitions: LighthouseDefinition[]) => {
       byKey.set(definition.key, { ...definition, actions: [...definition.actions] })
       continue
     }
-    first.actions = [...new Set([...first.actions, ...definition.actions])].sort()
+    first.actions = union(first.actions, definition.actions)
+    if (definition.tasks) first.tasks = union(first.tasks ?? [], definition.tasks)
     if (!sameList(first.owners, definition.owners) || definition.dynamic) first.dynamic = true
   }
   return [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))

@@ -4,8 +4,11 @@
 import { onMount } from 'svelte'
 import { createSubscriber } from 'svelte/reactivity'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
+  type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type UndeclaredEvent,
@@ -16,6 +19,38 @@ import { svelteMount } from '../navigator/svelte-app'
 
 /** A value a component reads reactively: `current` (in markup, a `$derived` or an `$effect`, Svelte tracks it) */
 export type LighthouseValue<T> = { readonly current: T }
+
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/** What `source` holds, read reactively. `server`: what it starts from while hydrating, until the component mounted */
+const follow = (source: Readable<unknown>, server: { value: unknown } | undefined) => {
+  let changed: (() => void) | undefined
+  // Subscribed while something reactive reads it (the first call is its value now: the one just read)
+  const track = createSubscriber((update) => {
+    changed = update
+    let first = true
+    const stop = source.subscribe(() => {
+      if (first) first = false
+      else update()
+    })
+    return () => {
+      changed = undefined
+      stop()
+    }
+  })
+  if (server) {
+    onMount(() => {
+      server = undefined
+      changed?.()
+    })
+  }
+  return () => {
+    track()
+    return server ? server.value : source.peek()
+  }
+}
 
 /**
  * The value of the beacon `key`, shared by the whole page (`select`: what the component shows of it), as
@@ -36,34 +71,28 @@ export function useLighthouse<T = unknown, S = T, K extends string = string>(
 ): LighthouseValue<S>
 export function useLighthouse(key: string, select?: (value: unknown) => unknown): LighthouseValue<unknown> {
   const mount = svelteMount()
-  const beacon = forApp(mount.app).lighthouse<unknown>(key)
-  // Hydrating: what the server render read, until the component is mounted
-  let server = mount.hydrating ? serverValue(mount.app, key) : undefined
-  let changed: (() => void) | undefined
-  // Subscribed while something reactive reads it (the beacon's first call is its value now: the one just read)
-  const track = createSubscriber((update) => {
-    changed = update
-    let first = true
-    const stop = beacon.subscribe(() => {
-      if (first) first = false
-      else update()
-    })
-    return () => {
-      changed = undefined
-      stop()
-    }
-  })
-  if (server) {
-    onMount(() => {
-      server = undefined
-      changed?.()
-    })
-  }
+  const read = follow(
+    forApp(mount.app).lighthouse<unknown>(key),
+    mount.hydrating ? serverValue(mount.app, key) : undefined,
+  )
   return {
     get current() {
-      track()
-      const value = server ? server.value : beacon.peek()
+      const value = read()
       return select ? select(value) : value
+    },
+  }
+}
+
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`), as `.current`: for a
+ * spinner or a disabled button. Call it while the component initialises. Never while the server renders
+ */
+export function useLighthousePending(key: keyof MarinerState | (string & {})): LighthouseValue<boolean> {
+  const mount = svelteMount()
+  const read = follow(pendingOf(forApp(mount.app), key), mount.hydrating ? { value: false } : undefined)
+  return {
+    get current() {
+      return read() === true
     },
   }
 }

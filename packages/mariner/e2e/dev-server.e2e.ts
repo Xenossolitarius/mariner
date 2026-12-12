@@ -326,7 +326,12 @@ test.describe('dev server — shared dependencies', () => {
     const app1 = await (await request.get('/app1/navigator.js')).text()
     // app1 imports Vue through mariner-fe's Vue adapter (a package of the workspace): its import of vue is
     // the shared one too, so the adapter and the app's components use one Vue
-    const adapter = /from "(\/app1\/@fs\/[^"]+\/navigator\/vue\.mjs)"/.exec(app1)?.[1]
+    // (through the app's own module of it, which names its navigators after the app)
+    const named = /from "(\/app1\/@id\/__x00__mariner-navigator:vue:app1)"/.exec(app1)?.[1]
+    expect(named).toBeDefined()
+    const namedCode = await (await request.get(named!)).text()
+    expect(namedCode).toContain('name: "app1"')
+    const adapter = /from "(\/app1\/@fs\/[^"]+\/navigator\/vue\.mjs)"/.exec(namedCode)?.[1]
     expect(adapter).toBeDefined()
     const adapterCode = await (await request.get(adapter!)).text()
     // A full URL: Vite's import analysis leaves it as it is, instead of putting the app's base in front

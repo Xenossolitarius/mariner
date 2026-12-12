@@ -49,8 +49,11 @@ export const LIGHTHOUSE_PASSED: readonly string[] = ['forApp', 'serverValue']
 /** The exports an app's facade leaves out: Mariner's server renderer's (`createRuntime`: a graph of its own) */
 export const LIGHTHOUSE_INTERNAL: readonly string[] = ['createRuntime']
 
-/** A beacon's own members (`Beacon`'s keys): an action may not take one of these names, a call of one is no action */
-export const BEACON_MEMBERS = ['key', 'owners', 'get', 'peek', 'set', 'update', 'subscribe'] as const
+/**
+ * A beacon's own members (`Beacon`'s keys): an action or a task may not take one of these names, a call of one is no
+ * action
+ */
+export const BEACON_MEMBERS = ['key', 'owners', 'get', 'peek', 'set', 'update', 'subscribe', 'pending'] as const
 
 /** Where the page's runtime is: `globalThis[Symbol.for(LIGHTHOUSE_GLOBAL)]` */
 export const LIGHTHOUSE_GLOBAL = 'mariner.lighthouse'

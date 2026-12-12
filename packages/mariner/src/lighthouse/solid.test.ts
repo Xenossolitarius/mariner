@@ -7,8 +7,10 @@ import { type Accessor, flush } from 'solid-js'
 import { render as solidRender } from '@solidjs/web'
 import { createSolidNavigator } from '../navigator/solid'
 import { createSolidNavigator as createServerNavigator } from '../navigator/solid-server'
-import { emit, forApp, inspect } from './index'
-import { useLighthouse, useLighthouseEvent } from './solid'
+import { defineBeacon, emit, forApp, inspect, type TaskUpdate } from './index'
+import { useLighthouse, useLighthouseEvent, useLighthousePending } from './solid'
+import Pending from './solid-fixtures/Pending.jsx'
+import ServerPending from './solid-fixtures/Pending.jsx?server'
 import Reader from './solid-fixtures/Reader.jsx'
 import ServerReader from './solid-fixtures/Reader.jsx?server'
 
@@ -42,6 +44,75 @@ const defineCounter = (key: string, owner?: string) =>
 afterEach(() => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
+})
+
+/** A beacon with a task `load` that adds one when `end` is called */
+const defineSlow = (key: string) => {
+  let end!: () => void
+  const beacon = defineBeacon(key, {
+    initial: 0,
+    tasks: {
+      load: () =>
+        new Promise<TaskUpdate<number>>((resolve) => {
+          end = () => resolve((n) => n + 1)
+        }),
+    },
+  })
+  return { beacon, end: () => end() }
+}
+
+/** The app's handle of the beacon as an older copy of Lighthouse hands it out: it knows no tasks */
+const asOlder = (app: string, key: string) => {
+  delete (forApp(app).lighthouse(key) as { pending?: unknown }).pending
+}
+
+describe('useLighthousePending (Solid)', () => {
+  it('is true while a call of a task runs, whichever app made it', async () => {
+    const { beacon, end } = defineSlow('solid:slow')
+    const element = host()
+    const seen: unknown[] = []
+    createSolidNavigator(Pending, { name: 'app1' }).mount(element, { key: 'solid:slow', seen })
+    const call = beacon.load()
+    flush()
+    expect(element.textContent).toBe('busy')
+    end()
+    expect(await call).toBe(true)
+    flush()
+    expect(element.textContent).toBe('idle')
+    expect(seen).toEqual([false, true, false])
+    expectTypeOf(useLighthousePending).returns.toEqualTypeOf<Accessor<boolean>>()
+  })
+
+  it("hydrates as the server rendered it (no task runs there), then shows the page's", async () => {
+    const key = 'solid:slow-hydrate'
+    const { html } = await createServerNavigator(ServerPending, { name: 'solid-busy' }).render!({ key }, { id: 'busy' })
+    const { beacon, end } = defineSlow(key)
+    const call = beacon.load()
+    const element = host(html, 'busy')
+    const server = element.querySelector('p')
+    const seen: unknown[] = []
+    const errors: unknown[] = []
+    element.addEventListener('mariner:error', (event) => errors.push(event.detail))
+    createSolidNavigator(Pending, { name: 'solid-busy' }).hydrate!(element, { key, seen })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(seen).toEqual([false, true])
+    expect(element.querySelector('p')).toBe(server)
+    expect(errors).toEqual([])
+    end()
+    await call
+    flush()
+    expect(element.textContent).toBe('idle')
+  })
+
+  it("is never true with an older copy's Lighthouse on the page", () => {
+    const { beacon } = defineSlow('solid:older')
+    asOlder('app-older', 'solid:older')
+    const element = host()
+    createSolidNavigator(Pending, { name: 'app-older' }).mount(element, { key: 'solid:older' })
+    void beacon.load()
+    flush()
+    expect(element.textContent).toBe('idle')
+  })
 })
 
 describe('useLighthouse (Solid)', () => {

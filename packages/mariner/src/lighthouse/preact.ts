@@ -4,8 +4,11 @@
 // component does is attributed to that mount's app
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
+  type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type UndeclaredEvent,
@@ -13,6 +16,49 @@ import {
   type ValueOf,
 } from 'mariner-fe/lighthouse'
 import { AppContext } from '../navigator/preact-app'
+
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/**
+ * What `source` holds (`select`: of it), the component rendering again when that changes. `server`: what it starts
+ * from while hydrating
+ */
+const useFollowed = (
+  source: Readable<unknown>,
+  server: { value: unknown } | undefined,
+  select?: (value: unknown) => unknown,
+): unknown => {
+  const latest = useRef(select)
+  latest.current = select
+  // The value the component shows: hydrating, what the server render read, else the page's
+  const shown = useRef<{ source: unknown; value: unknown } | null>(null)
+  if (shown.current?.source !== source) {
+    const first = shown.current === null ? server : undefined
+    shown.current = { source, value: first ? first.value : source.peek() }
+  }
+  const [, rendered] = useState(0)
+
+  // Subscribed once the component is in the page (its first call: the page's value now, which may differ from the
+  // server's), rendering again only for a value whose selection differs from the one shown
+  useLayoutEffect(
+    () =>
+      source.subscribe((value) => {
+        const current = shown.current!
+        const before = current.value
+        current.value = value
+        if (Object.is(before, value)) return
+        const pick = latest.current
+        if (pick && Object.is(pick(before), pick(value))) return
+        rendered((count) => count + 1)
+      }),
+    [source],
+  )
+
+  const value = shown.current.value
+  return select ? select(value) : value
+}
 
 /**
  * The value of the beacon `key`, shared by the whole page (`select`: what the component renders of it): the
@@ -31,34 +77,17 @@ export function useLighthouse(key: string, select?: (value: unknown) => unknown)
   const mount = useContext(AppContext)
   // Once per app and key, not each render
   const beacon = useMemo(() => forApp(mount.app).lighthouse<unknown>(key), [mount.app, key])
-  const latest = useRef(select)
-  latest.current = select
-  // The beacon's value the component shows: hydrating, what the server render read, else the page's
-  const shown = useRef<{ beacon: unknown; value: unknown } | null>(null)
-  if (shown.current?.beacon !== beacon) {
-    const server = shown.current === null && mount.hydrating ? serverValue(mount.app, key) : undefined
-    shown.current = { beacon, value: server ? server.value : beacon.peek() }
-  }
-  const [, rendered] = useState(0)
+  return useFollowed(beacon, mount.hydrating ? serverValue(mount.app, key) : undefined, select)
+}
 
-  // Subscribed once the component is in the page (its first call: the page's value now, which may differ from the
-  // server's), rendering again only for a value whose selection differs from the one shown
-  useLayoutEffect(
-    () =>
-      beacon.subscribe((value) => {
-        const current = shown.current!
-        const before = current.value
-        current.value = value
-        if (Object.is(before, value)) return
-        const pick = latest.current
-        if (pick && Object.is(pick(before), pick(value))) return
-        rendered((count) => count + 1)
-      }),
-    [beacon],
-  )
-
-  const value = shown.current.value
-  return select ? select(value) : value
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`): for a spinner or a
+ * disabled button. Never while the server renders
+ */
+export function useLighthousePending(key: keyof MarinerState | (string & {})): boolean {
+  const mount = useContext(AppContext)
+  const pending = useMemo(() => pendingOf(forApp(mount.app), key), [mount.app, key])
+  return useFollowed(pending, mount.hydrating ? { value: false } : undefined) === true
 }
 
 /**

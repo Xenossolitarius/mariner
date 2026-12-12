@@ -69,11 +69,7 @@ export default function App(props: { title?: string }) {
 
 The navigator's props are the component's (`Navigator<{ title?: string }>` here). Give them explicitly with `createSolidNavigator<{ title?: string }>(App)`. Other apps get them in `.mariner/mariner.d.ts` through [type generation](./type-generation), as for a React app.
 
-The adapter's option is `name`, the app's name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings (inside a `<mariner-island>`, the island's `name` when you leave it out):
-
-```ts
-createSolidNavigator(App, { name: 'lantern' })
-```
+The adapter's option is `name`, for another name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings than [the app's own](./navigators#the-app-s-name), which the build gives.
 
 ## Errors
 
@@ -89,7 +85,7 @@ Leave Solid out of `shared`: each app bundles the Solid it was compiled with. So
 
 ## Lighthouse and Helm
 
-`mariner-fe/lighthouse/solid` and `mariner-fe/helm/solid` are the bindings, with the names of the other frameworks': `useLighthouse(key, select?)` and `useLighthouseEvent(name, listener)`; `useHelm`, `useHelmNavigate`, `useLeaveGuard` and `HelmLink`. Call them while the component runs. `useLighthouse` and `useHelm` return an accessor, as a signal does: what reads it (JSX, a memo, an effect) follows the value, only when it changes (`Object.is`; with `select`, its result). The subscriptions and guards start once the component settled and end with it. They take the app's name from the adapter.
+`mariner-fe/lighthouse/solid` and `mariner-fe/helm/solid` are the bindings, with the names of the other frameworks': `useLighthouse(key, select?)`, `useLighthousePending(key)` and `useLighthouseEvent(name, listener)`; `useHelm`, `useHelmNavigate`, `useLeaveGuard` and `HelmLink`. Call them while the component runs. `useLighthouse` and `useHelm` return an accessor, as a signal does: what reads it (JSX, a memo, an effect) follows the value, only when it changes (`Object.is`; with `select`, its result). The subscriptions and guards start once the component settled and end with it. They take the app's name from the adapter.
 
 ```tsx
 import { useLighthouse } from 'mariner-fe/lighthouse/solid'

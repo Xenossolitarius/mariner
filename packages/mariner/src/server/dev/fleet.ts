@@ -9,6 +9,7 @@ import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets
 import { resolveVirtualNavigatorsFleet } from '../plugins/resolve-virtual-navigators'
 import type { DevRoutes } from '../helm/dev-routes'
 import { helmModules } from '../helm/plugin'
+import { appAdapters } from '../plugins/app-adapters'
 import type { SharedDev } from '../shared/dev-shared'
 import { mergeShared } from '../shared/packages'
 import { findCommonRoot } from '../utils/common-root'
@@ -74,6 +75,8 @@ export const createFleetNavServers = async (
     css: postcssDir ? { postcss: postcssDir } : undefined,
     plugins: [
       ...mergeFleetPlugins(configs),
+      // Each app's navigators named after it
+      appAdapters(group.projects),
       // Each app's history modules of Helm, from its routes as its source declares them now
       ...(devRoutes ? [helmModules(group.projects, devRoutes)] : []),
       // One module graph for the whole fleet: what any app shares, every app shares

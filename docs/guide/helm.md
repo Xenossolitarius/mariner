@@ -102,7 +102,7 @@ import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './src/App.vue' // <RouterView />
 import { router } from './src/router'
 
-export const navigator = createVueNavigator(App, { name: 'catalog', setup: (app) => app.use(router) })
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(router) })
 ```
 
 `createHelmHistory()` takes the place of `createWebHistory()`. `RouterLink`, `router.push`, `useRoute` and the router's guards work as they always do, and each `push` is a navigation of the page. Add `elsewhereRoute()` to the routes: at a URL that is not the app's, the history gives vue-router that route's path, so the app renders nothing there and vue-router does not warn of a missing match. Its name is `Symbol.for('mariner:elsewhere')`: a `beforeEach` of the app should let it through.
@@ -240,7 +240,7 @@ Params are decoded strings. Matching is case-sensitive. When two routes match, t
 
 ### The App's Name
 
-Helm attributes what an app does to the app: its tables, its guards and the navigations it starts (`mariner-helm:navigate`'s `app`, the overlay, the errors). The build binds the app's `mariner-fe/helm` and its history to the app's name. The bindings take the name from the adapter, so give it: `createVueNavigator(App, { name: 'help' })`, `createReactNavigator(App, { name: 'orders' })`, `createPreactNavigator(App, { name: 'glow' })`, `createSvelteNavigator(App, { name: 'lantern' })` (else the island's name, see [The App's Name](./navigators#the-app-s-name)). A plain link click is attributed to the `<mariner-island>` it is in. In an app mounted with `navigator.mount()` outside an island, a plain link's navigation is the page's (`app: null`).
+Helm attributes what an app does to the app: its tables, its guards and the navigations it starts (`mariner-helm:navigate`'s `app`, the overlay, the errors). The build binds the app's `mariner-fe/helm`, its history and its adapter to the app's name, and the bindings take it from the adapter: there is nothing to write ([The App's Name](./navigators#the-app-s-name)). A plain link click is attributed to the `<mariner-island>` it is in. In an app mounted with `navigator.mount()` outside an island, a plain link's navigation is the page's (`app: null`).
 
 ## Links Between Apps
 
@@ -458,7 +458,7 @@ document.addEventListener('mariner:error', ({ detail }) => {
 
 - **One core per page.** An app whose code imports `mariner-fe/helm` (its own, a history's or a binding's) loads the core from `/{rootBase}/_shared/mariner-fe@{major}/helm.js`, built once for the dir with Lighthouse's core, which it imports: one graph, loaded once, without a `shared` entry (as [Lighthouse](./lighthouse#how-it-loads)). An app that never imports it loads nothing: the adapters, the island runtime and Lighthouse never import Helm.
 - **The histories and the bindings** are bundled into each app, with the app's router: vue-router, React Router or TanStack Router stay the app's own dependency.
-- **Sizes** (minified, gzipped): the core about 17.3 kB and 7.1 kB, plus Lighthouse's about 10.8 kB and 4.5 kB; vue-router's history about 6.9 kB and 3.1 kB, React Router's about 9.9 kB and 4.4 kB, TanStack Router's about 8.3 kB and 3.8 kB.
+- **Sizes** (minified, gzipped): the core about 17.3 kB and 7.1 kB, plus Lighthouse's about 11.8 kB and 5.0 kB; vue-router's history about 6.9 kB and 3.1 kB, React Router's about 9.9 kB and 4.4 kB, TanStack Router's about 8.3 kB and 3.8 kB.
 - **A copy of another protocol** (a much newer or older mariner-fe bundled by an app) warns once and follows the page's navigations without handling any.
 
 ## Limitations

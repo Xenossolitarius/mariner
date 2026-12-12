@@ -110,7 +110,7 @@ It is a warning: the build still succeeds, since the importing app may be rebuil
 
 ## Lighthouse
 
-[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest, from its code: `defineBeacon` defines (the owners, the actions' names, and the `initial` when it is a JSON literal), `lighthouse(key)`/`useLighthouse(key)` read, a method called on a beacon is an action call, `emit` emits, `on`/`useLighthouseEvent` listen:
+[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest, from its code: `defineBeacon` defines (the owners, the actions' names, the [tasks](./lighthouse#tasks-actions-that-wait)' as `tasks` when it has any, and the `initial` when it is a JSON literal), `lighthouse(key)`/`useLighthouse(key)` read, a method called on a beacon is an action (or a task) call, `emit` emits, `on`/`useLighthouseEvent` listen:
 
 ```json
 {
@@ -129,12 +129,12 @@ It is a warning: the build still succeeds, since the importing app may be rebuil
 
 - **Owner lists that differ**: two apps define one beacon with other owners (`owners-differ`), or both without owners (`unowned`): on a page with both, the second definition is refused. Apps define a beacon together only as its listed owners, with one list
 - **A definer its owners leave out**: an app defines a beacon whose owner list does not name it (`outside-owners`, its definition refused), or whose listed owners never define it (`owners-absent`: no page ever has it defined)
-- **An action that is not there**: an app calls an action (`lighthouse('cart').empty()`) that an app defining the beacon does not have (`unknown-action`): on a page with both, the call does nothing
+- **An action that is not there**: an app calls an action or a task (`lighthouse('cart').empty()`) that an app defining the beacon does not have (`unknown-action`): on a page with both, the call does nothing
 
 These are warnings:
 
 - **A beacon read or called that no app defines** (`not-defined`) and **an event listened to that no app emits** (`not-emitted`): fine when the host page does it. An app whose keys the build could not read (a key computed at run time) is `dynamic` in its manifest and silences these warnings
-- **Definitions with other actions** (`actions-differ`): a call runs the definition loaded first, so one the other lacks may do nothing
+- **Definitions with other actions or tasks** (`actions-differ`): a call runs the definition loaded first, so one the other lacks may do nothing
 
 ```text
 ✓ Every import is exported: 6 pairs of 11 apps checked; Lighthouse: 1 beacon and 1 event of 2 apps, their definitions and action calls in agreement

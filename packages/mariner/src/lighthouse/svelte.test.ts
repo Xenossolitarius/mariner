@@ -6,8 +6,10 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { flushSync, mount as svelteMount, unmount as svelteUnmount } from 'svelte'
 import { createSvelteNavigator } from '../navigator/svelte'
 import { createSvelteNavigator as createServerNavigator } from '../navigator/svelte-server'
-import { emit, forApp, inspect } from './index'
-import { useLighthouse, useLighthouseEvent, type LighthouseValue } from './svelte'
+import { defineBeacon, emit, forApp, inspect, type TaskUpdate } from './index'
+import { useLighthouse, useLighthouseEvent, useLighthousePending, type LighthouseValue } from './svelte'
+import Pending from './svelte-fixtures/Pending.svelte'
+import ServerPending from './svelte-fixtures/Pending.svelte?server'
 import Reader from './svelte-fixtures/Reader.svelte'
 import ServerReader from './svelte-fixtures/Reader.svelte?server'
 
@@ -40,6 +42,76 @@ const defineCounter = (key: string, owner?: string) =>
 afterEach(() => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
+})
+
+/** A beacon with a task `load` that adds one when `end` is called */
+const defineSlow = (key: string) => {
+  let end!: () => void
+  const beacon = defineBeacon(key, {
+    initial: 0,
+    tasks: {
+      load: () =>
+        new Promise<TaskUpdate<number>>((resolve) => {
+          end = () => resolve((n) => n + 1)
+        }),
+    },
+  })
+  return { beacon, end: () => end() }
+}
+
+/** The app's handle of the beacon as an older copy of Lighthouse hands it out: it knows no tasks */
+const asOlder = (app: string, key: string) => {
+  delete (forApp(app).lighthouse(key) as { pending?: unknown }).pending
+}
+
+describe('useLighthousePending (Svelte)', () => {
+  it('is true while a call of a task runs, whichever app made it', async () => {
+    const { beacon, end } = defineSlow('svelte:slow')
+    const element = host()
+    const seen: unknown[] = []
+    createSvelteNavigator(Pending, { name: 'app1' }).mount(element, { key: 'svelte:slow', seen })
+    const call = beacon.load()
+    flushSync()
+    expect(element.textContent).toBe('busy')
+    end()
+    expect(await call).toBe(true)
+    flushSync()
+    expect(element.textContent).toBe('idle')
+    expect(seen[0]).toBe(false)
+    expectTypeOf(useLighthousePending).returns.toEqualTypeOf<LighthouseValue<boolean>>()
+  })
+
+  it("hydrates as the server rendered it (no task runs there), then shows the page's", async () => {
+    const key = 'svelte:slow-hydrate'
+    const { html } = await createServerNavigator(ServerPending, { name: 'svelte-busy' }).render!({ key })
+    const { beacon, end } = defineSlow(key)
+    const call = beacon.load()
+    const element = host(html)
+    const server = element.querySelector('p')
+    const seen: unknown[] = []
+    const errors: unknown[] = []
+    element.addEventListener('mariner:error', (event) => errors.push(event.detail))
+    createSvelteNavigator(Pending, { name: 'svelte-busy' }).hydrate!(element, { key, seen })
+    flushSync()
+    expect(seen[0]).toBe(false)
+    expect(element.textContent).toBe('busy')
+    expect(element.querySelector('p')).toBe(server)
+    expect(errors).toEqual([])
+    end()
+    await call
+    flushSync()
+    expect(element.textContent).toBe('idle')
+  })
+
+  it("is never true with an older copy's Lighthouse on the page", () => {
+    const { beacon } = defineSlow('svelte:older')
+    asOlder('app-older', 'svelte:older')
+    const element = host()
+    createSvelteNavigator(Pending, { name: 'app-older' }).mount(element, { key: 'svelte:older' })
+    void beacon.load()
+    flushSync()
+    expect(element.textContent).toBe('idle')
+  })
 })
 
 describe('useLighthouse (Svelte)', () => {

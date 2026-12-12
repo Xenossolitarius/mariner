@@ -16,8 +16,11 @@ export type {
   BeaconInfo,
   BeaconMember,
   BeaconOptions,
+  BeaconTask,
+  BeaconTasks,
   Computed,
   DefinedActions,
+  DefinedTasks,
   EventMeta,
   Inspector,
   Lighthouse,
@@ -26,12 +29,17 @@ export type {
   LighthouseRuntime,
   LogEntry,
   NoActions,
+  NoTasks,
   PayloadArgs,
   PersistOptions,
   Readable,
   StateBeacon,
   Stop,
   SyncOptions,
+  TaskArgs,
+  TaskContext,
+  TaskMethods,
+  TaskUpdate,
   UndeclaredEvent,
   UndeclaredKey,
   ValueOf,
@@ -119,7 +127,7 @@ export const serverValue = (app: string | null, key: string): { value: unknown }
 
 /**
  * A Lighthouse with a graph of its own, not installed (Mariner's server renderer: one per app and island it renders).
- * `notes`: its beacons' `initial` values and action names, as an import map notes them
+ * `notes`: its beacons' `initial` values, action and task names, as an import map notes them
  */
 export { createRuntime }
 

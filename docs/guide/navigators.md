@@ -158,7 +158,7 @@ export const navigator = createSolidNavigator(App)
 import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { App } from './src/App'
 
-export const navigator = createLitNavigator(App, { name: 'card' })
+export const navigator = createLitNavigator(App)
 ```
 
 `createLitNavigator(component, { name })` defines the component (a `LitElement` class, never defined by the app) under a tag of Mariner's, `mariner-{name}`, and renders that element into the target per mount; `update` gives it the new props (as a whole: a property left out goes back to the element's default), and the element keeps its state. Its handle's `ready` resolves after the element's first update. No Vite plugin. The element renders into its shadow root, which neither the page's CSS nor the app's CSS files reach: its `static styles` do. See the [Lit guide](./lit).
@@ -331,17 +331,14 @@ When the page's `importmap.js` names the [release](./releases) each app runs (a 
 
 ### The App's Name
 
-`app` is the name the adapter is given, else the `name` of the `<mariner-island>` it mounts in, else `navigator`. The same name attributes what the app's components do with [Lighthouse](./lighthouse#ownership)'s bindings (`useLighthouse`); without one (no `name`, no island) they are the page's, unattributed, never `navigator`, so an app that owns a beacon can always write it. Give it when the app is mounted with `mount` directly:
+`app` is the app's own name: `sail dev` and `sail build` give it to the adapter the navigator imports, so it is the same in an island, with `navigator.mount()`, inside another app and on the server. The same name is in the [performance measures](#performance-measures) and attributes what the app's components do with [Lighthouse](./lighthouse#ownership)'s and [Helm](./helm#the-app-s-name)'s bindings (`useLighthouse`, `useHelm`); a Lit app's element takes its tag from it. There is nothing to write in the navigator:
 
 ```ts
-// app1/navigator.ts
-export const navigator = createVueNavigator(App, { name: 'app1', setup: (app) => app.use(pinia) })
+// app1/navigator.ts: its errors, measures and shared state are app1's
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
-```ts
-// app3/navigator.ts
-export const navigator = createReactNavigator(App, { name: 'app3' })
-```
+Set the adapter's `name` option only for another name than the app's: it wins over the build's. A navigator that Mariner does not build (an adapter in another bundler's code) has no name of the build's: it takes the option, else the `name` of the `<mariner-island>` it mounts in, else `navigator` in errors and measures (its bindings' calls are then the page's, unattributed).
 
 ## Performance Measures
 

@@ -63,10 +63,10 @@ The component receives the props through `$props()`. `update` replaces them as a
 
 The navigator's props are the component's (`Navigator<{ title?: string }>` here). Give them explicitly with `createSvelteNavigator<{ title?: string }>(App)`. Other apps get them in `.mariner/mariner.d.ts`: [type generation](./type-generation) reads each `.svelte` file's `$props()` annotation with your app's `svelte/compiler`. A `$props()` with no type gives `Record<string, any>`, a component with no `$props()` `Record<string, never>`; a generic component (`generics="…"`) is typed as `Record<string, any>` too.
 
-The adapter's options are `name`, the app's name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings (inside a `<mariner-island>`, the island's `name` when you leave it out), and `context`, a `Map` of contexts every mount starts with (`getContext(key)` in your components):
+The adapter's options are `context`, a `Map` of contexts every mount starts with (`getContext(key)` in your components), and `name`, for another name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings than [the app's own](./navigators#the-app-s-name), which the build gives:
 
 ```ts
-createSvelteNavigator(App, { name: 'lantern', context: new Map([['theme', 'dark']]) })
+createSvelteNavigator(App, { context: new Map([['theme', 'dark']]) })
 ```
 
 ## Errors

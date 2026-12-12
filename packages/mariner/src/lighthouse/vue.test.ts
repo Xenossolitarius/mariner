@@ -2,8 +2,8 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { type ComputedRef, createApp, defineComponent, effectScope, h, nextTick } from 'vue'
 import { createVueNavigator } from '../navigator/vue'
-import { defineBeacon, emit, forApp, inspect, lighthouse } from './index'
-import { useLighthouse, useLighthouseEvent } from './vue'
+import { defineBeacon, emit, forApp, inspect, lighthouse, type TaskUpdate } from './index'
+import { useLighthouse, useLighthouseEvent, useLighthousePending } from './vue'
 
 const host = () => {
   const element = document.createElement('div')
@@ -39,6 +39,80 @@ const Counter = (key: string, select?: (value: number) => unknown) =>
       return () => h('button', { onClick: () => beacon.inc() }, String(count.value))
     },
   })
+
+/** A beacon with a task `load` that adds one when `end` is called */
+const defineSlow = (key: string) => {
+  let end!: () => void
+  const beacon = defineBeacon(key, {
+    initial: 0,
+    tasks: {
+      load: () =>
+        new Promise<TaskUpdate<number>>((resolve) => {
+          end = () => resolve((n) => n + 1)
+        }),
+    },
+  })
+  return { beacon, end: () => end() }
+}
+
+/** The app's handle of the beacon as an older copy of Lighthouse hands it out: it knows no tasks */
+const asOlder = (app: string, key: string) => {
+  delete (forApp(app).lighthouse(key) as { pending?: unknown }).pending
+}
+
+describe('useLighthousePending (Vue)', () => {
+  const Busy = (key: string) =>
+    defineComponent({
+      setup() {
+        const busy = useLighthousePending(key)
+        expectTypeOf(busy).toEqualTypeOf<ComputedRef<boolean>>()
+        return () => h('p', busy.value ? 'busy' : 'idle')
+      },
+    })
+
+  it('is true while a call of a task runs, whichever app made it, until the component is gone', async () => {
+    const { beacon, end } = defineSlow('vue:slow')
+    const element = host()
+    const mounted = createVueNavigator(Busy('vue:slow'), { name: 'app1' }).mount(element)
+    expect(element.textContent).toBe('idle')
+    const call = beacon.load()
+    await nextTick()
+    expect(element.textContent).toBe('busy')
+    end()
+    expect(await call).toBe(true)
+    await nextTick()
+    expect(element.textContent).toBe('idle')
+    mounted.unmount()
+  })
+
+  it("hydrates as the server rendered it (no task runs there), then shows the page's", async () => {
+    const { beacon, end } = defineSlow('vue:slow-hydrate')
+    const call = beacon.load()
+    const element = host()
+    element.innerHTML = '<p>idle</p>'
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    createVueNavigator(Busy('vue:slow-hydrate')).hydrate!(element)
+    await nextTick()
+    expect(element.textContent).toBe('busy')
+    end()
+    await call
+    await nextTick()
+    expect(element.textContent).toBe('idle')
+    expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it("is never true with an older copy's Lighthouse on the page", async () => {
+    const { beacon } = defineSlow('vue:older')
+    asOlder('app-older', 'vue:older')
+    const element = host()
+    createVueNavigator(Busy('vue:older'), { name: 'app-older' }).mount(element)
+    void beacon.load()
+    await nextTick()
+    expect(element.textContent).toBe('idle')
+  })
+})
 
 describe('useLighthouse (Vue)', () => {
   it("is a read-only ref of the beacon's value: a change re-renders; writes go through the beacon", async () => {

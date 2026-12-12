@@ -197,6 +197,7 @@ export const navigator = defineNavigator<Props>({
 - **A graph per app, per page view.** The renderers (`createMarinerRenderer`, `sail serve --render`, `sail dev`) install a server runtime first (`installServerRuntimes()` from `mariner-fe/server`, for a renderer of your own). Each app of each page view gets a graph of its own: two visitors never see each other's beacons, and a module-scope `defineBeacon`, a handle and a `computed` work as in the browser, on the graph of the render they are called in
 - **An app's render sees its own state**: its cargo, the beacons it owns (its owner list names it, or it defines one without owners) as an earlier call of the page view left them, and what its own island writes
 - **Another app's beacon reads as the build says**: the literal `initial` the import map notes for it, else `undefined` (`undefined` too when it has `persist`, which its app's manifest records in `lighthouse.defines`). Never what that app wrote, carried or prepared, even when its module is loaded in the same process. A `set`, `update` or action call on another app's beacon during a render is dropped, with a development warning: change another app's state in the browser
+- **No [task](./lighthouse#tasks-actions-that-wait) runs during a render**, the app's own neither: the call resolves to `false`, with a development warning once per task, and `pending` is `false`. Data a render needs comes from the app's cargo or a route's loader
 - **Each island renders against a snapshot** of its app's state before the renders: it sees its own writes, never another island's, so the HTML never depends on which island rendered first. Afterwards the islands' writes are merged in their order, a later island winning. Development warns when two islands wrote different values to one beacon, or when one read a beacon another wrote: write the state an app's other islands read in its cargo, never while rendering
 - **Persisted beacons are `undefined` on the server.** A beacon defined with `persist` holds the visitor's own state, which only the browser has: during a render its `get`, `peek` and the bindings give `undefined` (not its `initial`), a write to it is ignored (a development warning), and it is never in the page's state. `sync` does nothing on the server either
 - **Two releases in one process** (a canary, an override) keep their definitions apart: each server module's own are replayed for the page views that render the app with it
@@ -241,7 +242,7 @@ router.beforeEach((to) => (to.name === 'admin' && !signedIn() ? '/login' : true)
 export const pinia = createPinia()
 
 // navigator.ts
-export const navigator = createVueNavigator(App, { name: 'shop', setup: (app) => app.use(router).use(pinia) })
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(router).use(pinia) })
 ```
 
 - **A router and a pinia per page view**: in a server build (and in `sail dev`'s SSR environment), the app's own `createRouter` (from `vue-router`) and `createPinia` (from `pinia`) return a stable object. While a page view renders, each of its members is the page view's own router (pinia) for the app, made from the same options with what the module registered on it replayed (`beforeEach`, `beforeResolve`, `afterEach`, `onError`, `addRoute`, `removeRoute`, `clearRoutes`; `pinia.use(plugin)`). The app's islands in one page view share them; page views rendering at once never do. A router or pinia made in `setup` is the render's own. Code in `node_modules` gets the packages as they are
@@ -274,7 +275,7 @@ export const router = createHelmRouter(
 )
 
 // navigator.tsx
-export const navigator = createReactNavigator(() => <RouterProvider router={router} />, { name: 'orders' })
+export const navigator = createReactNavigator(() => <RouterProvider router={router} />)
 ```
 
 - **The server's `createHelmRouter`**: in a server build (and in `sail dev`'s SSR environment), the app's `mariner-fe/helm/react-router` is its server entry, `mariner-fe/helm/react-router/server`: `createHelmRouter` on React Router's static handler (`createStaticHandler`, made once per router), with the same routes and `basename`. The router it returns is a stable object: while a page view renders, its members are the page view's router (`createStaticRouter`) at the page view's location (the call's `request.url` under its `base`); outside a render, a router at `elsewhereRoute()`'s location, which renders nothing. Its `createHref` adds the page base, so a `<Link>` renders the `href` the browser renders. `createHelmHistory` and `elsewhereRoute` are the browser's; `pageGuardsFirst` does nothing on the server (no navigation there)
@@ -367,7 +368,7 @@ const gone = createRoute({
 export const router = createHelmRouter({ routeTree: root.addChildren([task, gone]) })
 
 // navigator.tsx
-export const navigator = createReactNavigator(() => <RouterProvider router={router} />, { name: 'tasks' })
+export const navigator = createReactNavigator(() => <RouterProvider router={router} />)
 ```
 
 - **The server's `createHelmRouter`**: in a server build (and in `sail dev`'s SSR environment), the app's `mariner-fe/helm/tanstack-router` is its server entry, `mariner-fe/helm/tanstack-router/server`. Per page view it makes a router of its own from the app's options, on a memory history at the page view's location (the call's `request.url` under its `base`), and loads it on TanStack's own server path. The router it returns is a stable object: while a page view renders, every member is the page view's router; outside a render, a router that renders nothing. Its links carry the page base. A server build bundles TanStack's server build of its `isServer` switch; `sail dev` leaves TanStack Router to Node, which takes it itself

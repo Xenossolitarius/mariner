@@ -28,11 +28,19 @@ export const LOG_SIZE = 100
  * The names a beacon's own members take: an action named so is not one (`exports.ts` `BEACON_MEMBERS`, for the
  * usage reader; written out here so the core imports nothing: `exports.test.ts` checks they agree)
  */
-export const MEMBERS: readonly string[] = ['key', 'owners', 'get', 'peek', 'set', 'update', 'subscribe']
+export const MEMBERS: readonly string[] = ['key', 'owners', 'get', 'peek', 'set', 'update', 'subscribe', 'pending']
+
+declare const __MARINER_DEV__: boolean | undefined
+/**
+ * False in Mariner's production build of the core (`server/shared/build-shared.ts` writes `__MARINER_DEV__` in), so its
+ * minifier leaves every development check out (`DEV && dev()`). True in a development build, and in a copy another
+ * bundler builds, where {@link dev} says
+ */
+const DEV = typeof __MARINER_DEV__ === 'boolean' ? __MARINER_DEV__ : true
 
 /**
  * Development, as the app's bundler (or Mariner's shared build) wrote `process.env.NODE_ENV` in. A module nothing
- * replaced it in, in a browser, has no `process`: production
+ * replaced it in, in a browser, has no `process`: production. Asked as `DEV && dev()`
  */
 export const dev = () => {
   try {
@@ -60,7 +68,8 @@ export const report = (
   thrown = false,
 ) => {
   const browser = typeof document !== 'undefined'
-  if (!thrown && (dev() || !browser)) console.error(`[mariner] lighthouse: ${info} failed`, { app, ...where }, error)
+  if (!thrown && ((DEV && dev()) || !browser))
+    console.error(`[mariner] lighthouse: ${info} failed`, { app, ...where }, error)
   if (!browser) return
   const release = app ? page()?.releases?.[app] : undefined
   const detail: LighthouseErrorDetail = { app, phase: 'lighthouse', error, info, ...where, ...(release && { release }) }
@@ -69,10 +78,20 @@ export const report = (
 
 type Action = (current: unknown, ...args: unknown[]) => unknown
 
-/** The definition that won: its app, its owners, its actions */
-type Definition = { app: string | null; owners: readonly string[] | null; actions: Record<string, Action> }
+type Run = (context: { signal: AbortSignal }, ...args: unknown[]) => unknown
 
-/** A handle of a beacon (one per app): its members, and a method per action name the page knows */
+/** A task as a definition gives it: its function, or with `latest` the newest call aborting the one before */
+type Task = Run | { latest?: boolean; run: Run }
+
+/** The definition that won: its app, its owners, its actions, its tasks */
+type Definition = {
+  app: string | null
+  owners: readonly string[] | null
+  actions: Record<string, Action>
+  tasks: Record<string, Task>
+}
+
+/** A handle of a beacon (one per app): its members, and a method per action and task name the page knows */
 type Handle = Record<string, unknown>
 
 /** A beacon: its signal, and what Lighthouse knows of it */
@@ -83,14 +102,18 @@ type BeaconNode = SignalNode & {
   owners: readonly string[] | null
   /** It has a value: a definition's `initial` gave it one, or a write */
   has: boolean
-  /** The app of the last change, when, and the action that made it */
+  /** The app of the last change, when, and the action (or the task) that made it */
   writer?: string | null
   at?: number
   action?: string
-  /** Each app's handle, with its app: an action name learned later becomes a method of each */
+  /** Each app's handle, with its app: a name learned later becomes a method of each */
   handles: [Handle, string | null][]
-  /** The action names its handles have: every definition's, and the import map's */
-  names: Set<string>
+  /** The names its handles have, every definition's and the import map's: true for a task's, false for an action's */
+  names: Map<string, boolean>
+  /** The calls of its tasks running now, whether there are any (`pending`), and each `latest` task's call */
+  running: number
+  busy: SignalNode
+  latest: Map<string, AbortController>
 }
 
 type Listener = { fn: (payload: unknown, meta: { app: string | null; at: number }) => void; app: string | null }
@@ -113,8 +136,14 @@ const ownersOf = (owner: string | readonly string[] | undefined) =>
 
 const listed = (owners: readonly string[] | null) => (owners ? owners.join(', ') : 'none (anyone)')
 
+/** A definition's names, for the warning about two that differ */
+const namesOf = ({ actions, tasks }: Pick<Definition, 'actions' | 'tasks'>) => [
+  ...Object.keys(actions),
+  ...Object.keys(tasks),
+]
+
 /**
- * A new Lighthouse with a graph of its own. `notes`: the beacons' `initial` values and action names, in place of the
+ * A new Lighthouse with a graph of its own. `notes`: the beacons' `initial` values, action and task names, in place of the
  * page's `window.__MARINER__.lighthouse` (a server's graphs take their renderer's). What the page's server rendered
  * with comes in through its `restore`
  */
@@ -155,9 +184,19 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
     }
   }
 
-  /** Writes the value as `app`: its source (`init`, `persist`, `sync`, `server`) or its action for the log */
-  const write = (beacon: BeaconNode, value: unknown, app: string | null, source?: Source, action?: string) => {
-    if (dev()) deepFreeze(value)
+  /**
+   * Writes the value as `app`: its source (`init`, `persist`, `sync`, `server`) or its action for the log (a task's
+   * with how long it ran)
+   */
+  const write = (
+    beacon: BeaconNode,
+    value: unknown,
+    app: string | null,
+    source?: Source,
+    action?: string,
+    ms?: number,
+  ) => {
+    if (DEV && dev()) deepFreeze(value)
     beacon.has = true
     const before = beacon.pending
     const same = Object.is(before, value)
@@ -179,6 +218,7 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
         ...(changed && { changed }),
         ...(source && { source }),
         ...(action && { action }),
+        ...(ms !== undefined && { ms }),
         ...(same && { same: true as const }),
       })
     }
@@ -195,24 +235,22 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
     const error = new Error(
       `mariner lighthouse: "${key}" is owned by ${owners.join(', ')}: ${app} may not set it (its actions it may call)`,
     )
-    const thrown = dev()
+    const thrown = DEV && dev()
     report(error, app, 'owner', { key }, thrown)
     if (thrown) throw error
     return false
   }
 
-  /** Runs the definition's action as `app`; false when it did not run */
-  const call = (beacon: BeaconNode, name: string, args: unknown[], app: string | null) => {
-    const { def, key } = beacon
-    const action = def && Object.hasOwn(def.actions, name) ? def.actions[name] : undefined
-    if (typeof action !== 'function') {
-      if (dev()) {
-        console.warn(
-          `[mariner] lighthouse: "${key}".${name}() did nothing: ${def ? 'its definition has no such action' : 'no app has defined it on the page yet'}`,
-        )
-      }
-      return false
-    }
+  /** Writes what the action `name` (or a task's update function) makes of the value, as `app`; false: it threw */
+  const apply = (
+    beacon: BeaconNode,
+    name: string,
+    action: Action,
+    args: unknown[],
+    app: string | null,
+    ms?: number,
+  ) => {
+    const { key } = beacon
     let next: unknown
     try {
       next = untracked(() => action(peek(beacon), ...args))
@@ -220,19 +258,92 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
       report(error, app, 'action', { key, action: name })
       return false
     }
-    write(beacon, next, app, undefined, name)
+    if (DEV && dev() && next instanceof Promise) {
+      console.warn(
+        `[mariner] lighthouse: "${key}".${name}() wrote a promise: an action returns the next value itself; what has to wait is a task (tasks: { ${name}: async (…) => (current) => next })`,
+      )
+    }
+    write(beacon, next, app, undefined, name, ms)
     return true
   }
 
-  /** The action names become methods of every handle of the beacon (those made later get them too) */
-  const learn = (beacon: BeaconNode, names: Iterable<string>) => {
+  /** A call of one of the beacon's tasks starts (1) or ended (-1): `pending` is true while any runs */
+  const running = (beacon: BeaconNode, by: number) => {
+    change(beacon.busy, (beacon.running += by) > 0)
+    if (watchers.size) tell()
+  }
+
+  /**
+   * Runs the definition's task as `app`, then writes what its update function makes of the value at that moment, as
+   * the call ends (one batch: whoever reads both sees them change together). True when it ran to its end; false when
+   * it failed (reported, the value kept) or a newer call of a `latest` task aborted it (it ends at once). Never rejects
+   */
+  const perform = async (beacon: BeaconNode, name: string, task: Task, args: unknown[], app: string | null) => {
+    const { run, latest = false } = typeof task === 'function' ? { run: task } : task
+    const controller = new AbortController()
+    const { signal } = controller
+    const at = Date.now()
+    if (latest) {
+      beacon.latest.get(name)?.abort()
+      beacon.latest.set(name, controller)
+    }
+    running(beacon, 1)
+    let update: unknown
+    try {
+      update = await Promise.race([
+        untracked(() => run({ signal }, ...args)),
+        new Promise((resolve) => {
+          signal.onabort = resolve
+        }),
+      ])
+    } catch (error) {
+      update = () => {
+        throw error
+      }
+    }
+    return batch(() => {
+      running(beacon, -1)
+      if (signal.aborted) return false
+      if (latest) beacon.latest.delete(name)
+      if (typeof update === 'function') return apply(beacon, name, update as Action, [], app, Date.now() - at)
+      if (DEV && dev() && update !== undefined) {
+        console.warn(
+          `[mariner] lighthouse: "${beacon.key}".${name}() wrote nothing: a task returns a function, (current) => next (or nothing)`,
+        )
+      }
+      return true
+    })
+  }
+
+  /**
+   * Calls the definition's action `name` as `app`, or its task (a promise): false, or a promise of it, when it did not
+   * run. A name only noted as a task's (the app defining the beacon not loaded yet) gives a promise too
+   */
+  const call = (beacon: BeaconNode, name: string, args: unknown[], app: string | null) => {
+    const { def, key } = beacon
+    const own = <T>(of: Record<string, T> | undefined) => (of && Object.hasOwn(of, name) ? of[name] : undefined)
+    const action = own(def?.actions)
+    if (action) return apply(beacon, name, action, args, app)
+    const task = own(def?.tasks)
+    if (task) return perform(beacon, name, task, args, app)
+    if (DEV && dev()) {
+      console.warn(
+        `[mariner] lighthouse: "${key}".${name}() did nothing: ${def ? 'its definition has no such action' : 'no app has defined it on the page yet'}`,
+      )
+    }
+    return beacon.names.get(name) ? Promise.resolve(false) : false
+  }
+
+  /** The names (a task's: `task`) become methods of every handle of the beacon (those made later get them too) */
+  const learn = (beacon: BeaconNode, names: Iterable<string>, task: boolean) => {
     for (const name of names) {
-      if (beacon.names.has(name)) continue
       if (MEMBERS.includes(name)) {
-        if (dev()) console.warn(`[mariner] lighthouse: "${beacon.key}": an action may not be named ${name}`)
+        if (DEV && dev()) console.warn(`[mariner] lighthouse: "${beacon.key}": an action may not be named ${name}`)
         continue
       }
-      beacon.names.add(name)
+      const known = beacon.names.has(name)
+      beacon.names.set(name, task)
+      if (known) continue
       for (const [handle, app] of beacon.handles) {
         handle[name] = (...args: unknown[]) => call(beacon, name, args, app)
       }
@@ -241,23 +352,27 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
 
   /**
    * The beacon `key`, made when the page has none: its value the `initial` the import map carries for it (else
-   * undefined), its methods the action names the map knows, until an app defines it
+   * undefined), its methods the action and task names the map knows, until an app defines it
    */
   const beaconOf = (key: string, app: string | null) => {
     let beacon = beacons.get(key)
     if (!beacon) {
       const noted = notes ?? page()?.lighthouse
       const value = noted?.initial && Object.hasOwn(noted.initial, key) ? noted.initial[key] : undefined
-      if (dev()) deepFreeze(value)
+      if (DEV && dev()) deepFreeze(value)
       const made = Object.assign(signal(value, app), {
         key,
         owners: null,
         has: false,
         handles: [],
-        names: new Set<string>(),
+        names: new Map(),
+        running: 0,
+        busy: signal(false, app),
+        latest: new Map(),
       })
       beacons.set(key, (beacon = made))
-      learn(beacon, noted?.actions?.[key] ?? [])
+      learn(beacon, noted?.tasks?.[key] ?? [], true)
+      learn(beacon, noted?.actions?.[key] ?? [], false)
       if (watchers.size) tell()
     }
     return beacon
@@ -288,6 +403,12 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
         'subscriber',
       )
 
+    const readable = (get: () => unknown, peek: () => unknown, where?: Where) => ({
+      get,
+      peek,
+      subscribe: (fn: (value: unknown) => void) => subscribe(get, fn, where),
+    })
+
     /** `fn` with each value the beacon takes after the one it has now */
     const changes = (beacon: BeaconNode, fn: (value: unknown) => void) => {
       let first = true
@@ -301,14 +422,20 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
     const handleOf = (beacon: BeaconNode) => {
       let handle = own.get(beacon.key)
       if (handle) return handle
-      const get = () => read(beacon)
+      const { key, busy } = beacon
+      const of = (node: SignalNode) =>
+        readable(
+          () => read(node),
+          () => peek(node),
+          { key },
+        )
       handle = {
-        key: beacon.key,
+        ...of(beacon),
+        key,
         get owners() {
           return beacon.owners
         },
-        get,
-        peek: () => peek(beacon),
+        pending: of(busy),
         set: (value: unknown) => {
           if (allowed(beacon, app)) write(beacon, value, app)
         },
@@ -320,11 +447,10 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
               app,
             )
         },
-        subscribe: (fn: (value: unknown) => void) => subscribe(get, fn, { key: beacon.key }),
       }
-      for (const name of beacon.names) handle[name] = (...args: unknown[]) => call(beacon, name, args, app)
+      for (const name of beacon.names.keys()) handle[name] = (...args: unknown[]) => call(beacon, name, args, app)
       beacon.handles.push([handle, app])
-      own.set(beacon.key, handle)
+      own.set(key, handle)
       return handle
     }
 
@@ -388,14 +514,25 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
       })
     }
 
-    const defineBeacon = (key: string, options: BeaconOptions<unknown, Record<string, Action>>) => {
+    const defineBeacon = (
+      key: string,
+      options: BeaconOptions<unknown, Record<string, Action>, Record<string, never>>,
+    ) => {
       const beacon = beaconOf(key, app)
       const owners = ownersOf(options.owner)
       const actions = (options.actions ?? {}) as Record<string, Action>
+      const tasks = (options.tasks ?? {}) as Record<string, Task>
       const def = beacon.def
+      if (DEV && dev()) {
+        for (const name in tasks) {
+          if (Object.hasOwn(actions, name)) {
+            console.warn(`[mariner] lighthouse: "${key}": ${name} is an action and a task: calls run the action`)
+          }
+        }
+      }
       const refuse = (why: string) => report(new Error(`mariner lighthouse: "${key}": ${why}`), app, 'owner', { key })
       if (!def) {
-        beacon.def = { app, owners, actions }
+        beacon.def = { app, owners, actions, tasks }
         beacon.owners = owners
         if (app !== null && owners && !owners.includes(app)) {
           refuse(`${app} defines it, but its owners (${listed(owners)}) leave ${app} out`)
@@ -404,31 +541,31 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
         if (options.persist) keep(beacon, options.persist)
         if (options.sync) share(beacon, options.sync === true ? {} : options.sync)
       } else if (app === def.app) {
-        // The same app again (its module run again: a hot update): its latest actions and owners
+        // The same app again (its module run again: a hot update): its latest actions, tasks and owners
         def.actions = actions
+        def.tasks = tasks
         def.owners = beacon.owners = owners
       } else if (app !== null && (listed(owners) !== listed(def.owners) || !owners?.includes(app))) {
         refuse(
           `${app} defines it with owners ${listed(owners)}, ${def.app ?? 'the page'} with ${listed(def.owners)}: every app defining a beacon must be one of its owners and list the same ones`,
         )
-      } else if (dev() && Object.keys(actions).sort().join() !== Object.keys(def.actions).sort().join()) {
+      } else if (DEV && dev() && namesOf({ actions, tasks }).sort().join() !== namesOf(def).sort().join()) {
         console.warn(
-          `[mariner] lighthouse: "${key}": ${app ?? 'the page'} defines the actions ${Object.keys(actions).join(', ') || 'none'}, ${def.app ?? 'the page'} (whose definition runs) ${Object.keys(def.actions).join(', ') || 'none'}`,
+          `[mariner] lighthouse: "${key}": ${app ?? 'the page'} defines the actions ${namesOf({ actions, tasks }).join(', ') || 'none'}, ${def.app ?? 'the page'} (whose definition runs) ${namesOf(def).join(', ') || 'none'}`,
         )
       }
-      learn(beacon, Object.keys(actions))
+      learn(beacon, Object.keys(tasks), true)
+      learn(beacon, Object.keys(actions), false)
       if (watchers.size) tell()
       return handleOf(beacon)
     }
 
     const computed = (fn: () => unknown) => {
       const computed = node(fn, app)
-      const get = () => readComputed(computed, true)
-      return {
-        get,
-        peek: () => readComputed(computed, false),
-        subscribe: (listener: (value: unknown) => void) => subscribe(get, listener),
-      }
+      return readable(
+        () => readComputed(computed, true),
+        () => readComputed(computed, false),
+      )
     }
 
     const emit = (name: string, payload?: unknown) => {
@@ -478,13 +615,16 @@ export const createRuntime = (notes?: NonNullable<MarinerPage['lighthouse']>): L
         const subscribers: AppCount[] = []
         const readers: AppCount[] = []
         for (const sub of subscribersOf(beacon)) count(sub.kind === COMPUTED ? readers : subscribers, sub.app)
-        const { key, def, owners, pending: value, writer, at, action } = beacon
+        const { key, def, owners, pending: value, writer, at, action, names, running } = beacon
+        const noted = (task: boolean) => [...names.keys()].filter((name) => names.get(name) === task)
         return {
           key,
           defined: !!def,
           ...(def && { definer: def.app }),
           owners,
-          actions: def ? Object.keys(def.actions) : [...beacon.names],
+          actions: def ? Object.keys(def.actions) : noted(false),
+          tasks: def ? Object.keys(def.tasks) : noted(true),
+          pending: running,
           value,
           ...(at !== undefined && { writer, at, ...(action && { action }) }),
           subscribers,

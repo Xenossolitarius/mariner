@@ -133,10 +133,10 @@ type VueNavigatorOptions = {
 }
 ```
 
-| Option  | Description                                                                                                                                                                                                                                                                         |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setup` | Runs on each Vue app the navigator creates (one per mount), before it mounts: install plugins and set app-level config (`(app) => app.use(pinia)`)                                                                                                                                  |
-| `name`  | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
+| Option  | Description                                                                                                                                                                                                                                                                                                                  |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup` | Runs on each Vue app the navigator creates (one per mount), before it mounts: install plugins and set app-level config (`(app) => app.use(pinia)`)                                                                                                                                                                           |
+| `name`  | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 
 ### Behavior
 
@@ -177,10 +177,10 @@ type ReactNavigatorOptions = {
 }
 ```
 
-| Option | Description                                                                                                                                                                                                                                                                         |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `root` | Options of every root the navigator creates (`createRoot(element, root)`, `hydrateRoot`'s too: `identifierPrefix`, `onRecoverableError`, …). Each instance adds its [id](#ids) to `identifierPrefix`; the server entry's `render` uses it too                                       |
-| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` |
+| Option | Description                                                                                                                                                                                                                                                                                                                  |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root` | Options of every root the navigator creates (`createRoot(element, root)`, `hydrateRoot`'s too: `identifierPrefix`, `onRecoverableError`, …). Each instance adds its [id](#ids) to `identifierPrefix`; the server entry's `render` uses it too                                                                                |
+| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and [Lighthouse](../guide/lighthouse#ownership)'s bindings (`useLighthouse` in its components). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 
 ### Behavior
 
@@ -232,7 +232,7 @@ type PreactNavigatorOptions = {
 
 | Option | Description                                                                                                                                                                                                                                                                                               |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/preact`, `mariner-fe/helm/preact`). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` (the bindings: the page's, unattributed) |
+| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/preact`, `mariner-fe/helm/preact`). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 
 ### Behavior
 
@@ -274,7 +274,7 @@ type SvelteNavigatorOptions = {
 
 | Option    | Description                                                                                                                                                                                                                                                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`    | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/svelte`, `mariner-fe/helm/svelte`). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` (the bindings: the page's, unattributed) |
+| `name`    | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/svelte`, `mariner-fe/helm/svelte`). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 | `context` | Contexts every mount starts with (`getContext(key)` in the app's components), as Svelte's `mount` takes them                                                                                                                                                                                              |
 
 ### Behavior
@@ -316,7 +316,7 @@ type SolidNavigatorOptions = {
 
 | Option | Description                                                                                                                                                                                                                                                                                             |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/solid`, `mariner-fe/helm/solid`). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator` (the bindings: the page's, unattributed) |
+| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/solid`, `mariner-fe/helm/solid`). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 
 ### Behavior
 
@@ -339,7 +339,7 @@ A navigator rendering a Lit component, a `LitElement` class. From `mariner-fe/na
 import { createLitNavigator } from 'mariner-fe/navigator/lit'
 import { App } from './src/App'
 
-export const navigator = createLitNavigator(App, { name: 'card' })
+export const navigator = createLitNavigator(App)
 ```
 
 ### Signature
@@ -357,9 +357,9 @@ type LitNavigatorOptions = {
 }
 ```
 
-| Option | Description                                                                                                                                                                                                                                                                                                                             |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/lit`, `mariner-fe/helm/lit`), and in its element's tag (`mariner-{name}`). Default: the `name` of the `<mariner-island>` it mounts in, else `navigator`; the server's tag `mariner-lit` |
+| Option | Description                                                                                                                                                                                                                                                                                                                                      |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name` | The app's name in [`mariner:error`](#mariner-error), the [performance measures](#performance-measures) and the bindings (`mariner-fe/lighthouse/lit`, `mariner-fe/helm/lit`), and in its element's tag (`mariner-{name}`). Default: the app's own name, which the build gives the adapter ([The App's Name](../guide/navigators#the-app-s-name)) |
 
 ### Behavior
 
@@ -657,7 +657,7 @@ document.addEventListener('mariner:error', (event) => {
 type NavigatorErrorDetail = MountErrorDetail | LighthouseErrorDetail | HelmErrorDetail
 
 type MountErrorDetail = {
-  app: string // the adapter's `name`, else the island's `name`, else 'navigator'
+  app: string // the app's name, or the adapter's `name` option
   instance: number // which mount of the app on this page: 1, 2, …
   phase: MountErrorPhase
   error: unknown
@@ -701,7 +701,7 @@ The adapters and the island runtime measure what they do with `performance.measu
 | `mariner:{app}:update`  | The adapters       | `update` until the new props are rendered (Vue: one per tick)    | `{ app, instance, id?, release? }` |
 | `mariner:{app}:unmount` | The adapters       | `unmount`                                                        | `{ app, instance, id?, release? }` |
 
-`app` is the adapter's `name` option, else the island's `name`, else `navigator`. `id` is the `id` of the element the app mounts in (an island's), when it has one: the [preview panel](../guide/preview#the-panel) shows each instance's last times by it. `release` is there when the page knows it ([`window.__MARINER__`](#the-release-on-the-page)). A failed mount is not measured (it is a `mariner:error`). Measuring never throws: without `performance.measure` it does nothing. See [Performance Measures](../guide/navigators#performance-measures).
+`app` is [the app's name](../guide/navigators#the-app-s-name), or the adapter's `name` option. `id` is the `id` of the element the app mounts in (an island's), when it has one: the [preview panel](../guide/preview#the-panel) shows each instance's last times by it. `release` is there when the page knows it ([`window.__MARINER__`](#the-release-on-the-page)). A failed mount is not measured (it is a `mariner:error`). Measuring never throws: without `performance.measure` it does nothing. See [Performance Measures](../guide/navigators#performance-measures).
 
 ## The Release on the Page
 

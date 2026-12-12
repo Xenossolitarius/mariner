@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { coreEntryImports } from './build-shared'
+import type { ResolvedConfig } from 'vite'
+import { coreDevelopment, coreEntryImports } from './build-shared'
 
 type ResolveHook = {
   filter: { id: RegExp }
@@ -35,5 +36,24 @@ describe('coreEntryImports', () => {
     expect(resolve('mariner-fe/lighthouse/vue', helm)).toBeNull()
     expect(resolve('mariner-fe', helm)).toBeNull()
     expect(resolve('vue', helm)).toBeNull()
+  })
+})
+
+describe('coreDevelopment', () => {
+  type Hooks = {
+    configResolved: (config: Pick<ResolvedConfig, 'isProduction'>) => void
+    transform: { filter: { code: RegExp }; handler: (code: string) => { code: string } }
+  }
+  const source = "const DEV = typeof __MARINER_DEV__ === 'boolean' ? __MARINER_DEV__ : true"
+
+  it.each([
+    [true, "const DEV = typeof false === 'boolean' ? false : true"],
+    [false, "const DEV = typeof true === 'boolean' ? true : true"],
+  ])("writes whether the build is a development one into the cores (Vite's isProduction: %s)", (isProduction, code) => {
+    const { configResolved, transform } = coreDevelopment() as unknown as Hooks
+    configResolved({ isProduction })
+    expect(transform.filter.code.test(source)).toBe(true)
+    expect(transform.handler(source).code).toBe(code)
+    expect(transform.filter.code.test('const a = process.env.NODE_ENV')).toBe(false)
   })
 })

@@ -8,8 +8,8 @@ import { html, LitElement, render } from 'lit'
 import { Reader } from '../navigator/lit-fixtures/components'
 import { deepQuery, serverDom } from '../navigator/lit-fixtures/dom'
 import { READER_HTML } from '../navigator/lit-fixtures/server-html'
-import { emit, forApp, inspect } from './index'
-import { type LighthouseValue, useLighthouse, useLighthouseEvent } from './lit'
+import { defineBeacon, emit, forApp, inspect, type TaskUpdate } from './index'
+import { type LighthouseValue, useLighthouse, useLighthouseEvent, useLighthousePending } from './lit'
 
 const host = (id?: string) => {
   const element = document.createElement('div')
@@ -75,6 +75,64 @@ const unsafeTag = (tag: string) => {
 afterEach(() => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
+})
+
+/** A beacon with a task `load` that adds one when `end` is called */
+const defineSlow = (key: string) => {
+  let end!: () => void
+  const beacon = defineBeacon(key, {
+    initial: 0,
+    tasks: {
+      load: () =>
+        new Promise<TaskUpdate<number>>((resolve) => {
+          end = () => resolve((n) => n + 1)
+        }),
+    },
+  })
+  return { beacon, end: () => end() }
+}
+
+/** The app's handle of the beacon as an older copy of Lighthouse hands it out: it knows no tasks */
+const asOlder = (app: string, key: string) => {
+  delete (forApp(app).lighthouse(key) as { pending?: unknown }).pending
+}
+
+describe('useLighthousePending (Lit)', () => {
+  const busyOf = (key: string, seen: unknown[] = []) =>
+    class Busy extends LitElement {
+      readonly #busy: LighthouseValue<boolean> = useLighthousePending(this, key)
+
+      protected override render() {
+        seen.push(this.#busy.value)
+        return html`<button>${this.#busy.value ? 'busy' : 'idle'}</button>`
+      }
+    }
+
+  it('is true while a call of a task runs, whichever app made it', async () => {
+    const { beacon, end } = defineSlow('lit:slow')
+    const element = host()
+    const seen: unknown[] = []
+    await createLitNavigator(busyOf('lit:slow', seen), { name: 'app1' }).mount(element).ready
+    expect(shown(element)).toBe('idle')
+    const call = beacon.load()
+    await settle()
+    expect(shown(element)).toBe('busy')
+    end()
+    expect(await call).toBe(true)
+    await settle()
+    expect(shown(element)).toBe('idle')
+    expect(seen).toEqual([false, true, false])
+  })
+
+  it("is never true with an older copy's Lighthouse on the page", async () => {
+    const { beacon } = defineSlow('lit:older')
+    asOlder('app-older', 'lit:older')
+    const element = host()
+    await createLitNavigator(busyOf('lit:older'), { name: 'app-older' }).mount(element).ready
+    void beacon.load()
+    await settle()
+    expect(shown(element)).toBe('idle')
+  })
 })
 
 describe('useLighthouse (Lit)', () => {

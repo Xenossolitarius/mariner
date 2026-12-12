@@ -4,8 +4,11 @@
 // app of the mount it is in (found up the composed tree from the element, through shadow roots)
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
 import {
+  type Beacon,
   type EventMeta,
   forApp,
+  type Lighthouse,
+  type Readable,
   serverValue,
   type StateBeacon,
   type UndeclaredEvent,
@@ -26,37 +29,46 @@ const hydrating = (host: LitHost) => (host as { _$needsHydration?: boolean })._$
 /** Whether the host rendered once already (a host connected again: what a controller follows starts again at once) */
 const updated = (host: LitHost) => (host as { hasUpdated?: boolean }).hasUpdated === true
 
-type Followed = { peek(): unknown; subscribe(fn: (value: unknown) => void): () => void }
+/** Whether a task of the beacon runs; never, when the page's Lighthouse is an older copy that knows no tasks */
+const pendingOf = (lighthouse: Lighthouse, key: string): Readable<unknown> =>
+  (lighthouse.lighthouse<unknown>(key) as Partial<Beacon<unknown>>).pending ?? lighthouse.computed(() => false)
+
+/** What a controller follows, found once its element's app is known */
+type Followed = {
+  source(lighthouse: Lighthouse): Readable<unknown>
+  /** What the app's server render read, which a hydrating element starts from */
+  server(app: string | null): { value: unknown } | undefined
+}
 
 class LighthouseController implements ReactiveController, LighthouseValue<unknown> {
   readonly #host: LitHost
-  readonly #key: string
+  readonly #followed: Followed
   readonly #select: ((value: unknown) => unknown) | undefined
-  #beacon: Followed | undefined
+  #source: Readable<unknown> | undefined
   #value: unknown
   #shown: unknown
   /** Showing what the app's server render read (the first render hydrating), until it is in the page */
   #server = false
   #stop: (() => void) | undefined
 
-  constructor(host: LitHost, key: string, select: ((value: unknown) => unknown) | undefined) {
+  constructor(host: LitHost, followed: Followed, select?: (value: unknown) => unknown) {
     this.#host = host
-    this.#key = key
+    this.#followed = followed
     this.#select = select
     host.addController(this)
   }
 
-  /** The beacon and its value, once: when the element first renders (its mount is known by then) */
-  #attach(): Followed {
-    if (this.#beacon) return this.#beacon
+  /** What it follows and its value, once: when the element first renders (its mount is known by then) */
+  #attach(): Readable<unknown> {
+    if (this.#source) return this.#source
     const { app } = litMount(this.#host)
-    const beacon = forApp(app).lighthouse<unknown>(this.#key)
-    this.#beacon = beacon
-    const server = hydrating(this.#host) ? serverValue(app, this.#key) : undefined
+    const source = this.#followed.source(forApp(app))
+    this.#source = source
+    const server = hydrating(this.#host) ? this.#followed.server(app) : undefined
     this.#server = server !== undefined
-    this.#value = server ? server.value : beacon.peek()
+    this.#value = server ? server.value : source.peek()
     this.#shown = this.#select ? this.#select(this.#value) : this.#value
-    return beacon
+    return source
   }
 
   get value() {
@@ -64,14 +76,14 @@ class LighthouseController implements ReactiveController, LighthouseValue<unknow
     return this.#shown
   }
 
-  /** Follows the beacon (from the first update on: never on the server), showing what changed meanwhile */
+  /** Follows its source (from the first update on: never on the server), showing what changed meanwhile */
   #follow() {
-    const beacon = this.#attach()
-    this.#stop ??= beacon.subscribe((next) => this.#show(next))
-    this.#show(beacon.peek())
+    const source = this.#attach()
+    this.#stop ??= source.subscribe((next) => this.#show(next))
+    this.#show(source.peek())
   }
 
-  /** The beacon's value now: the element updates when what it shows changes */
+  /** The source's value now: the element updates when what it shows changes */
   #show(next: unknown) {
     if (Object.is(next, this.#value)) return
     this.#value = next
@@ -138,7 +150,23 @@ export function useLighthouse(
   key: string,
   select?: (value: unknown) => unknown,
 ): LighthouseValue<unknown> {
-  return new LighthouseController(host, key, select)
+  return new LighthouseController(
+    host,
+    { source: (lighthouse) => lighthouse.lighthouse<unknown>(key), server: (app) => serverValue(app, key) },
+    select,
+  )
+}
+
+/**
+ * Whether a call of one of the beacon's tasks runs now, whichever app made it (`cart.pending`), as a controller of the
+ * element `host` (its `.value`): for a spinner or a disabled button. Never while the server renders
+ */
+export function useLighthousePending(host: LitHost, key: keyof MarinerState | (string & {})): LighthouseValue<boolean> {
+  return new LighthouseController(
+    host,
+    { source: (lighthouse) => pendingOf(lighthouse, key), server: () => ({ value: false }) },
+    (pending) => pending === true,
+  ) as LighthouseValue<boolean>
 }
 
 class EventController implements ReactiveController {

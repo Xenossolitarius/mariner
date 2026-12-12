@@ -185,7 +185,7 @@ See [Virtual Modules](https://xenossolitarius.github.io/mariner/guide/virtual-mo
 
 ## <a name="lighthouse">💡 Lighthouse (Shared State)</a>
 
-Lighthouse (`mariner-fe/lighthouse`) is the page's store and event hub: every app on the page, whatever its framework, and the host page share the same state and the same events, without importing each other. A piece of state is a beacon: the app that owns it defines it with its actions, any app reads it by key and changes it through those actions, and only its owners write it directly. Beacons are shallow signals (replace values, never mutate them), and apps type them with `declare global { interface MarinerState { cart: typeof cart } }`, which type generation shares with the other apps. Mariner loads one small core per page (about 4.5 kB gzipped) and `sail check` catches definitions that disagree and actions no definition has.
+Lighthouse (`mariner-fe/lighthouse`) is the page's store and event hub: every app on the page, whatever its framework, and the host page share the same state and the same events, without importing each other. A piece of state is a beacon: the app that owns it defines it with its actions (and its tasks, the actions that wait for a request), any app reads it by key and changes it through them, and only its owners write it directly. Beacons are shallow signals (replace values, never mutate them), and apps type them with `declare global { interface MarinerState { cart: typeof cart } }`, which type generation shares with the other apps. Mariner loads one small core per page (about 5 kB gzipped) and `sail check` catches definitions that disagree and actions no definition has.
 
 ```ts
 // app1 (Vue): defines the cart and owns it

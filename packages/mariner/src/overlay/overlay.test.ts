@@ -266,6 +266,33 @@ describe("the overlay's Lighthouse section", () => {
     expect(pageLighthouse()).toBe(holder[Symbol.for(LIGHTHOUSE_GLOBAL)])
   })
 
+  it('shows a beacon’s tasks, how many run, and how long one took in the log', async () => {
+    const runtime = install()
+    let load = (_item: string) => {}
+    const cart = runtime.forApp('app1').defineBeacon('cart', {
+      initial: [] as string[],
+      tasks: {
+        addById: async (_, _id: string) => {
+          const item = await new Promise<string>((resolve) => (load = resolve))
+          return (items) => [...items, item]
+        },
+      },
+    })
+    devPage({ open: true })
+    startOverlay()
+    expect(text('[data-beacon="cart"] [data-tasks]')).toBe('async addById()')
+    expect(text('[data-beacon="cart"] [data-actions]')).toBeNull()
+    expect(text('[data-beacon="cart"] [data-pending]')).toBeNull()
+    const call = cart.addById('42')
+    await settle()
+    expect(text('[data-beacon="cart"] [data-pending]')).toBe('1 running')
+    load('lamp')
+    await call
+    await settle()
+    expect(text('[data-beacon="cart"] [data-pending]')).toBeNull()
+    expect(text('[data-entry="write"]')).toMatch(/^cart · app1 · addById\(\) · \d+ ms /)
+  })
+
   it('lists each beacon (owners, actions, value, last writer with its action and time, readers by app) and the log, newest first, live', async () => {
     const runtime = install()
     const cart = runtime.forApp('app1').defineBeacon('cart', {

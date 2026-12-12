@@ -55,7 +55,7 @@ export function App({ title = 'my-app' }: { title?: string }) {
 
 The navigator's props are the component's (`Navigator<{ title?: string }>` here). Give them explicitly with `createPreactNavigator<{ title?: string }>(App)`. See [Typing Props](./navigators#typing-props).
 
-The adapter's one option is `name`, the app's name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings: `createPreactNavigator(App, { name: 'lamp' })`. Inside a `<mariner-island>`, the island's `name` is used when you leave it out.
+The adapter's one option is `name`, for another name in errors, measures and [Lighthouse](./lighthouse)'s and [Helm](./helm)'s bindings than [the app's own](./navigators#the-app-s-name), which the build gives.
 
 ## Errors
 
@@ -86,7 +86,7 @@ The preset needs `@babel/core` 7 installed next to it (`sail create` adds both).
 
 ## Lighthouse and Helm
 
-`mariner-fe/lighthouse/preact` and `mariner-fe/helm/preact` are the bindings, with the same names and behavior as Vue's and React's: `useLighthouse(key, select?)` and `useLighthouseEvent(name, listener)`; `useHelm`, `useHelmNavigate`, `useLeaveGuard` and `HelmLink`. They take the app's name from the adapter. Preact runs `useEffect` after the next frame, so they subscribe and add their guards in layout effects: an event emitted, or a navigation started, right after `mount` returns already reaches them.
+`mariner-fe/lighthouse/preact` and `mariner-fe/helm/preact` are the bindings, with the same names and behavior as Vue's and React's: `useLighthouse(key, select?)`, `useLighthousePending(key)` and `useLighthouseEvent(name, listener)`; `useHelm`, `useHelmNavigate`, `useLeaveGuard` and `HelmLink`. They take the app's name from the adapter. Preact runs `useEffect` after the next frame, so they subscribe and add their guards in layout effects: an event emitted, or a navigation started, right after `mount` returns already reaches them.
 
 ```tsx
 import { useLighthouse } from 'mariner-fe/lighthouse/preact'

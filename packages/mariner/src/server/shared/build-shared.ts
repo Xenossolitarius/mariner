@@ -110,6 +110,26 @@ export const coreEntryImports = (specifiers: readonly string[]): Plugin => ({
   },
 })
 
+/**
+ * mariner-fe's own build: `__MARINER_DEV__`, which its cores read once, is whether this is a development build
+ * (Vite's `isProduction`, what it replaces `process.env.NODE_ENV` by, an app's `.env` included). A production build's
+ * minifier then leaves the development checks out: the cores' own `process.env.NODE_ENV` is asked in a `try` (a page
+ * has no `process`), which no minifier sees through
+ */
+export const coreDevelopment = (): Plugin => {
+  let development = 'true'
+  return {
+    name: 'mariner-shared-core-development',
+    configResolved(config) {
+      development = String(!config.isProduction)
+    },
+    transform: {
+      filter: { code: /__MARINER_DEV__/ },
+      handler: (code) => ({ code: code.replaceAll('__MARINER_DEV__', development), map: null }),
+    },
+  }
+}
+
 export type PackageSource = { dir: string; version: string; project?: MarinerProject }
 
 type PackageTask = {
@@ -196,7 +216,7 @@ export const buildSharedPackage = async (options: SharedPackageOptions) => {
     publicDir: false,
     define: appConfig?.define,
     plugins: [
-      ...(options.name === MARINER_FE ? [coreEntryImports(specifiers)] : []),
+      ...(options.name === MARINER_FE ? [coreEntryImports(specifiers), coreDevelopment()] : []),
       ...(appConfig?.plugins ?? []),
       resolver,
       sharedEntries(options.source.dir),

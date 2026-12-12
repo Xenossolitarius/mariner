@@ -23,6 +23,15 @@ describe('pageBeaconsOf: what the maps note for the page', () => {
     ).toEqual({ initial: { cart: [] }, actions: { cart: ['add', 'clear', 'empty'] } })
   })
 
+  it('the tasks of every definition, apart from the actions (none: no list)', () => {
+    expect(
+      pageBeaconsOf([
+        app('b', { key: 'cart', owners: ['a', 'b'], actions: ['add'], tasks: ['refresh'], literal: false }),
+        app('a', { key: 'cart', owners: ['a', 'b'], actions: ['add'], tasks: ['addById', 'refresh'], literal: false }),
+      ]),
+    ).toEqual({ initial: {}, actions: { cart: ['add'] }, tasks: { cart: ['addById', 'refresh'] } })
+  })
+
   it('the keys a definition persists, for a server (none: no list)', () => {
     expect(
       pageBeaconsOf([

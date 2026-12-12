@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import { createRuntime } from '../../lighthouse/runtime'
+import type { TaskContext, TaskUpdate } from '../../lighthouse/types'
 import { createScopedRuntime, noteBeacons, pageState, type ScopedRuntime } from './runtimes'
 import { renderIsland, runRender, type RenderScope } from './scope'
 import { sha256Hex } from '../utils/sha256'
@@ -9,6 +10,7 @@ const holder = globalThis as unknown as Record<symbol, unknown>
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 type Cart = string[]
+type CartTasks = { addById: (context: TaskContext, id: string) => Promise<TaskUpdate<Cart>> }
 type CartActions = { add: (items: Cart, item: string) => Cart; clear: (items: Cart) => Cart }
 const cartActions: CartActions = { add: (items, item) => [...items, item], clear: () => [] }
 
@@ -443,6 +445,49 @@ describe('Lighthouse on the server (server rendering, experimental)', () => {
     expect((await page([['shop', () => [before.get(), before.add('y'), before.get()]]])).html).toEqual([
       [[], true, ['y']],
     ])
+  })
+
+  it('runs no task: its call gives a promise of false, writes nothing and warns once; pending is false', async () => {
+    const run = vi.fn(async () => (items: Cart) => [...items, 'lamp'])
+    const defineCart = () =>
+      runtime.forApp('shop').defineBeacon('cart', {
+        initial: [] as Cart,
+        owner: 'shop',
+        actions: { clear: () => [] as Cart },
+        tasks: { addById: run, search: { latest: true, run } },
+      })
+    const cart = defineCart()
+    const seen: boolean[] = []
+    const { html, state } = await page([
+      [
+        'shop',
+        async () => {
+          cart.pending.subscribe((pending) => void seen.push(pending))
+          const first = cart.addById()
+          const during = [cart.pending.get(), cart.pending.peek()]
+          return [await first, await cart.search(), during, cart.get(), cart.clear()]
+        },
+      ],
+    ])
+    expect(html).toEqual([[false, false, [false, false], [], true]])
+    // The action's write alone
+    expect(state.shop.changed).toEqual({ cart: [] })
+    expect(run).not.toHaveBeenCalled()
+    expect(seen).toEqual([false])
+    // Outside a render too; each name once for the process
+    expect(await cart.addById()).toBe(false)
+    expect(warnings()).toEqual([
+      expect.stringContaining('"cart".addById() did nothing: no task runs on the server'),
+      expect.stringContaining('"cart".search() did nothing: no task runs on the server'),
+    ])
+  })
+
+  it("gives another app's noted task a promise before its definition loads", async () => {
+    noteBeacons({ initial: { cart: [] }, actions: { cart: ['clear'] }, tasks: { cart: ['addById'] } })
+    const cart = runtime.forApp('badge').lighthouse<Cart, CartActions, CartTasks>('cart')
+    expect(cart.addById('42')).toBeInstanceOf(Promise)
+    expect(await cart.addById('42')).toBe(false)
+    expect(cart.clear()).toBe(false)
   })
 
   it('reports a definition problem once for the process, not once per page view', async () => {

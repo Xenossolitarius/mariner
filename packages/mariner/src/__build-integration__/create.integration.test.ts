@@ -187,6 +187,21 @@ describe('sail create, built', () => {
     }
   })
 
+  it("names each adapter's app from the build: its navigator passes no name", () => {
+    for (const { name, framework, ssr } of APPS) {
+      if (framework === 'vanilla') continue
+      const dir = path.join(workspace, 'dist', name)
+      const files = fs
+        .readdirSync(dir)
+        .filter((file) => (ssr && /^server-.*\.mjs$/.test(file)) || file === 'navigator.js')
+      expect(files, name).toHaveLength(ssr ? 2 : 1)
+      for (const file of files) {
+        const code = fs.readFileSync(path.join(dir, file), 'utf-8')
+        expect(code, `${name}/${file}`).toMatch(new RegExp(`\\{\\s*name:\\s*["'\`]${name}["'\`],\\s*\\.\\.\\.`))
+      }
+    }
+  })
+
   it('writes the <mariner-island> runtime next to the apps: minified, with a content-hashed copy and its record', () => {
     const stable = fs.readFileSync(path.join(workspace, 'dist', 'mariner-island.js'), 'utf-8')
     expect(stable).toContain(fs.readFileSync(path.join(pkgDir, 'dist/island/mariner-island.js'), 'utf-8'))
@@ -294,10 +309,10 @@ process.stdout.write(JSON.stringify(result))
     expect(result.islands[5].html).toMatch(
       /^<section _hk=solid-solid-1-0000 class="solid-ssr"><h1>Solid here<\/h1><!--\$--><p _hk=solid-solid-1-0002><!--\$-->Hello from the server<!--\/--> at <!--\$-->[^<]+<!--\/--><\/p><!--\/--><button type="button">count is <!--\$-->0<!--\/--><\/button><\/section>$/,
     )
-    // Lit's: the element its adapter defines (`mariner-lit`: the template's navigator gives no `name`), a declarative
+    // Lit's: the element its adapter defines (`mariner-{app}`: the app's name is the build's), a declarative
     // shadow root with the component's styles, Lit's part markers (each template's digest) and node markers
     expect(result.islands[6].html).toMatch(
-      /^<!--lit-part [\w+/]+=*--><!--lit-node 0--><mariner-lit ><template shadowroot="open" shadowrootmode="open" shadowrootclonable><style>\s*button \{\s*font: inherit;\s*\}\s*<\/style><!--lit-part [\w+/]+=*--><section class="lit-ssr">\s*<h1><!--lit-part-->Lit here<!--\/lit-part--><\/h1>\s*<!--lit-part [\w+/]+=*--><p><!--lit-part-->Hello from the server<!--\/lit-part--> at <!--lit-part-->[^<]+<!--\/lit-part--><\/p><!--\/lit-part-->\s*<!--lit-node 4--><button type="button" >count is <!--lit-part-->0<!--\/lit-part--><\/button>\s*<\/section><!--\/lit-part--><\/template><\/mariner-lit><!--\/lit-part-->$/,
+      /^<!--lit-part [\w+/]+=*--><!--lit-node 0--><mariner-lit-ssr ><template shadowroot="open" shadowrootmode="open" shadowrootclonable><style>\s*button \{\s*font: inherit;\s*\}\s*<\/style><!--lit-part [\w+/]+=*--><section class="lit-ssr">\s*<h1><!--lit-part-->Lit here<!--\/lit-part--><\/h1>\s*<!--lit-part [\w+/]+=*--><p><!--lit-part-->Hello from the server<!--\/lit-part--> at <!--lit-part-->[^<]+<!--\/lit-part--><\/p><!--\/lit-part-->\s*<!--lit-node 4--><button type="button" >count is <!--lit-part-->0<!--\/lit-part--><\/button>\s*<\/section><!--\/lit-part--><\/template><\/mariner-lit-ssr><!--\/lit-part-->$/,
     )
   })
 

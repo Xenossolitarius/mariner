@@ -19,6 +19,7 @@ import { mergeShared } from '../shared/packages'
 import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
 import { helmModules } from '../helm/plugin'
+import { appAdapters } from '../plugins/app-adapters'
 import { findCommonRoot } from '../utils/common-root'
 import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
@@ -126,6 +127,7 @@ export const buildFleet = async (
     plugins: [
       ...fleetPlugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
+      appAdapters(group.projects),
       helm,
       shared,
       resolveVirtualNavigatorsFleet({

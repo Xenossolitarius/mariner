@@ -15,6 +15,7 @@ import { helmModules } from '../helm/plugin'
 import { normalizePublicUrl } from '../import-map/public-url'
 import { lighthouseFacade, lighthouseFacadeId, LIGHTHOUSE_FACADE_PREFIX } from '../lighthouse/facade'
 import type { BuildServerOptions } from '../options'
+import { appAdapters } from '../plugins/app-adapters'
 import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
 import { serverAssetUrl } from '../render/code'
@@ -431,6 +432,7 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
     base: servedBase(options.rootBase, module.fleet ? undefined : app, publicUrl),
     plugins: [
       ...plugins,
+      appAdapters(projects),
       helmModules(projects),
       server,
       serverModuleSource(project),

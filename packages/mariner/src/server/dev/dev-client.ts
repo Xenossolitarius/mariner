@@ -63,7 +63,7 @@ export type DevClientOptions = {
   routes?: PageRoutes
   /**
    * The beacons the apps' source defines (`lighthouse/dev-beacons.ts`, per request), noted for the page as
-   * `window.__MARINER__.lighthouse.initial` and `.actions`. None: not noted
+   * `window.__MARINER__.lighthouse.initial`, `.actions` and `.tasks`. None: not noted
    */
   beacons?: PageBeacons
 }
@@ -289,7 +289,7 @@ export const createDevClientScript = ({
           '  Object.keys(routes).forEach(function (app) { helm.routes[app] = routes[app] })',
         ]
       : []),
-    // The apps' beacons: their initial values and actions before the apps that define them load
+    // The apps' beacons: their initial values, actions and tasks before the apps that define them load
     ...noteBeacons(beacons, 'marinerPage'),
     ...(refresh.length > 0 ? [`  var refresh = ${JSON.stringify(refresh)}`, ...REFRESH_SETUP] : []),
     ...(vue ? VUE_HMR_LINES : []),

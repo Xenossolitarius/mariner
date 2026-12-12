@@ -7,7 +7,7 @@ declare global {
   /**
    * The page's beacons by key, for typed reads from any app: the app defining one declares it in one line,
    * `declare global { interface MarinerState { cart: typeof cart } }`, which type generation carries to the other
-   * apps (`.mariner/mariner.d.ts`): `lighthouse('cart')` is then the beacon with its value and its actions. A key
+   * apps (`.mariner/mariner.d.ts`): `lighthouse('cart')` is then the beacon with its value, actions and tasks. A key
    * may also be declared with its value's type alone (`cart: CartItem[]`: a beacon without actions). Any other key
    * takes explicit types (`lighthouse<Cart>('cart')`) or is `unknown`
    */
@@ -63,8 +63,8 @@ export type DefinedActions<T, A> = BeaconActions<T> extends A ? NoActions : A
 /** What an action takes after the current value */
 export type ActionArgs<F> = F extends (current: never, ...args: infer P) => unknown ? P : never
 
-/** The names a beacon's own members take: no action may have one */
-export type BeaconMember = 'key' | 'owners' | 'get' | 'peek' | 'set' | 'update' | 'subscribe'
+/** The names a beacon's own members take: no action or task may have one */
+export type BeaconMember = 'key' | 'owners' | 'get' | 'peek' | 'set' | 'update' | 'subscribe' | 'pending'
 
 /**
  * The actions as a beacon offers them: `cart.add(item)` runs the definition's `add` with the current value and
@@ -74,19 +74,65 @@ export type BeaconMember = 'key' | 'owners' | 'get' | 'peek' | 'set' | 'update' 
 export type ActionMethods<A> = { readonly [K in keyof A]: (...args: ActionArgs<A[K]>) => boolean }
 
 /**
+ * What a task gets before the caller's arguments. `signal`: aborted when a newer call of a `latest` task takes over
+ * (pass it to `fetch`); never for any other task
+ */
+export type TaskContext = { readonly signal: AbortSignal }
+
+/** What a task resolves to: the next value from the value at that moment, not from the one the call began with */
+export type TaskUpdate<T> = (current: T) => T
+
+/**
+ * A task: an action that has to wait. It takes a {@link TaskContext} (and what the caller passes) and resolves to a
+ * function making the next value (`(items) => [...items, item]`), or to nothing when there is nothing to change
+ */
+export type BeaconTask<T> = (context: TaskContext, ...args: never) => Promise<TaskUpdate<T> | void>
+
+/**
+ * A beacon's tasks, each a function or, for a call that takes over from the one before, `{ latest: true, run }`: a
+ * newer call of the same task, from any app, aborts the one still running. Without it, calls that overlap all run, and
+ * each changes the value as it ends
+ */
+export type BeaconTasks<T> = Record<string, BeaconTask<T> | { latest?: boolean; run: BeaconTask<T> }>
+
+/** No tasks (written out, not `NoActions`: declarations print the name) */
+export type NoTasks = Record<never, never>
+
+/** The tasks `defineBeacon` was given, as its beacon has them: none when it was given none */
+export type DefinedTasks<T, K> = BeaconTasks<T> extends K ? NoTasks : K
+
+/** What a task takes after its context */
+export type TaskArgs<F> = F extends { run: infer R }
+  ? TaskArgs<R>
+  : F extends (context: never, ...args: infer P) => unknown
+    ? P
+    : never
+
+/**
+ * The tasks as a beacon offers them: `await cart.addById('42')` runs the definition's `addById` and writes what its
+ * function makes of the value. The promise never rejects: true when the task ran to its end; false when it did not (no
+ * app has defined the beacon on the page yet, the definition has no such task, a newer call took over, or it failed: a
+ * `mariner:error` with `info: 'action'`, the value kept)
+ */
+export type TaskMethods<K> = { readonly [N in keyof K]: (...args: TaskArgs<K[N]>) => Promise<boolean> }
+
+/**
  * A beacon: one value under `key`, shared by every app on the page (one signal of the page's graph), with its
- * actions. Shallow: `set` replaces the value and notifies its readers when it is another value (`Object.is`); a
+ * actions and tasks. Shallow: `set` replaces the value and notifies its readers when it is another value (`Object.is`); a
  * change made inside the value (`items.push(…)`) notifies no one, and in development throws (values are
  * deep-frozen there). Write a new value instead (an action, `update`, or Immer's `produce` in one).
  *
- * Any app may call its actions. `set` and `update` are for its owners (and the page itself, unattributed): another
- * app's direct write is refused (a `mariner:error` with `info: 'owner'`; development throws it at the writer)
+ * Any app may call its actions and tasks. `set` and `update` are for its owners (and the page itself, unattributed):
+ * another app's direct write is refused (a `mariner:error` with `info: 'owner'`; development throws it at the writer)
  */
-export type Beacon<T, A = NoActions> = Readable<T> &
-  ActionMethods<A> & {
+export type Beacon<T, A = NoActions, K = NoTasks> = Readable<T> &
+  ActionMethods<A> &
+  TaskMethods<K> & {
     readonly key: string
-    /** The apps that may `set` and `update` it (anyone may call its actions); null: anyone */
+    /** The apps that may `set` and `update` it (anyone may call its actions and tasks); null: anyone */
     readonly owners: readonly string[] | null
+    /** True while a call of one of its tasks runs, whichever app made it; the value stays what it was meanwhile */
+    readonly pending: Readable<boolean>
     set(value: T): void
     /** `set(fn(current))`, `fn` untracked */
     update(fn: (current: T) => T): void
@@ -99,10 +145,10 @@ export type PersistOptions = { storage: 'local' | 'session'; key?: string }
 export type SyncOptions = { channel?: string }
 
 /**
- * `defineBeacon(key, options)`: its first value, who may write it directly, where it is kept, and its actions.
- * The first definition on the page wins: its `initial`, its actions, its `persist` and `sync`
+ * `defineBeacon(key, options)`: its first value, who may write it directly, where it is kept, its actions and its tasks.
+ * The first definition on the page wins: its `initial`, its actions and tasks, its `persist` and `sync`
  */
-export type BeaconOptions<T, A> = {
+export type BeaconOptions<T, A, K = NoTasks> = {
   /**
    * The value until something else is written (a value, not a factory). A JSON literal (`[]`, `{ open: false }`,
    * `0`, `'light'`, `[] as CartItem[]`) also reaches the page's import map, so another app reads it before the
@@ -132,7 +178,13 @@ export type BeaconOptions<T, A> = {
    * `lighthouse('cart').add(item)`), and they run this code. The write is the caller's, logged with the action's
    * name. An action named like a member of the beacon (`set`, `get`, …) is not one
    */
-  actions?: A & { readonly [K in BeaconMember]?: never }
+  actions?: A & { readonly [N in BeaconMember]?: never }
+  /**
+   * The beacon's tasks, the actions that have to wait: `async ({ signal }, ...args) => (current) => next`. Any app may
+   * call them as it calls an action and gets a promise of whether it ran; `pending` is true meanwhile. The write, as the
+   * task ends, is the caller's, logged with the task's name. `{ latest: true, run }`: a newer call aborts the one before
+   */
+  tasks?: K & { readonly [N in BeaconMember]?: never }
 }
 
 /** `[V]` when it is a beacon, else a beacon of it: how `MarinerState` declares a key (`typeof cart`, or a value) */
@@ -164,8 +216,12 @@ export type BeaconInfo = {
   definer?: string | null
   /** Who may `set` it (null: anyone) */
   owners: readonly string[] | null
-  /** Its actions, as the definition that won has them */
+  /** Its actions, as the definition that won has them (before one, the names the import map notes) */
   actions: string[]
+  /** Its tasks, alike */
+  tasks: string[]
+  /** How many calls of its tasks run now */
+  pending: number
   /** The value last set (undefined: none yet; before a definition, the import map's `initial`) */
   value: unknown
   /** The app that last changed it, when, and with which action; undefined: never written */
@@ -181,8 +237,9 @@ export type BeaconInfo = {
 /**
  * An entry of `inspect()`'s log: a write of a beacon (`changed`: the top-level keys whose value changed, when the
  * old and the new value are plain objects; `source`: a write the definition's `initial`, `persist` or `sync` made,
- * or `server`: the value the page's server rendered with, restored from its state script; `action`: the action that
- * wrote it, called by `app`; `same`: an action call that left the value as it was) or an event
+ * or `server`: the value the page's server rendered with, restored from its state script; `action`: the action or the
+ * task that wrote it, called by `app`; `ms`: how long the task ran before it wrote; `same`: a call that left the value
+ * as it was) or an event
  */
 export type LogEntry =
   | {
@@ -193,6 +250,7 @@ export type LogEntry =
       changed?: string[]
       source?: 'init' | 'persist' | 'sync' | 'server'
       action?: string
+      ms?: number
       same?: true
     }
   | { type: 'event'; name: string; app: string | null; at: number }
@@ -200,7 +258,7 @@ export type LogEntry =
 /**
  * What `inspect()` gives (the overlay, tests): the beacons now, the log (the last 100 writes, action calls and
  * events, oldest first) while recording, `subscribe(listener)` for each new entry (and `undefined` when a beacon is
- * made or defined), and `record(on)`. Recording starts with the first `inspect()` (or the page's
+ * made or defined, or a call of a task starts or ends), and `record(on)`. Recording starts with the first `inspect()` (or the page's
  * `window.__MARINER__.lighthouse.record`); nothing is logged before
  */
 export type Inspector = {
@@ -221,21 +279,22 @@ export type Lighthouse = {
   readonly app: string | null
   /**
    * Defines the beacon `key` where it is owned, and returns it: its `initial`, who may write it directly
-   * (`owner`), where it is kept (`persist`, `sync`) and its actions. The first definition on the page wins; another
+   * (`owner`), where it is kept (`persist`, `sync`), its actions and its tasks. The first definition on the page wins; another
    * app may define it too when both are listed owners with the same list (a mismatch is a `mariner:error` with
    * `info: 'owner'`). Declare it for the other apps with `declare global { interface MarinerState { key: typeof beacon } }`
    */
-  defineBeacon<T, A extends BeaconActions<T>>(
+  defineBeacon<T, A extends BeaconActions<T>, K extends BeaconTasks<T>>(
     key: string,
-    options: BeaconOptions<T, A>,
-  ): Beacon<T, DefinedActions<T, A>>
+    options: BeaconOptions<T, A, K>,
+  ): Beacon<T, DefinedActions<T, A>, DefinedTasks<T, K>>
   /**
    * The beacon `key` from any app: its value (before any app defined it, the `initial` the page's import map
-   * carries, else `undefined`), its actions (run by the definition) and, for its owners, `set`/`update`. Typed by
-   * `MarinerState`; any other key takes explicit types (`lighthouse<Cart, CartActions>('cart')`) or is `unknown`
+   * carries, else `undefined`), its actions and tasks (run by the definition) and, for its owners, `set`/`update`. Typed
+   * by `MarinerState`; any other key takes explicit types (`lighthouse<Cart, CartActions, CartTasks>('cart')`) or is
+   * `unknown`
    */
   lighthouse<K extends keyof MarinerState>(key: K): StateBeacon<K>
-  lighthouse<T = unknown, A = NoActions, K extends string = string>(key: UndeclaredKey<K>): Beacon<T, A>
+  lighthouse<T = unknown, A = NoActions, S = NoTasks, K extends string = string>(key: UndeclaredKey<K>): Beacon<T, A, S>
   /** A value derived from what `fn` reads with `get()`: lazy (computed when read) and cached until that changes */
   computed<T>(fn: () => T): Computed<T>
   /**

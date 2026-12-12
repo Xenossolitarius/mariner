@@ -18,9 +18,17 @@ const CORE_CALLS: Record<string, CallKind> = {
   on: 'on',
   forApp: 'app',
 }
-const BINDING_CALLS: Record<string, CallKind> = { useLighthouse: 'use', useLighthouseEvent: 'on' }
+const BINDING_CALLS: Record<string, CallKind> = {
+  useLighthouse: 'use',
+  useLighthousePending: 'use',
+  useLighthouseEvent: 'on',
+}
 /** Lit's bindings: controllers, their host first (`useLighthouse(this, 'cart')`) */
-const HOST_CALLS: Record<string, CallKind> = { useLighthouse: 'use-host', useLighthouseEvent: 'on-host' }
+const HOST_CALLS: Record<string, CallKind> = {
+  useLighthouse: 'use-host',
+  useLighthousePending: 'use-host',
+  useLighthouseEvent: 'on-host',
+}
 const LIT_BINDING = `${LIGHTHOUSE_SPECIFIER}/lit`
 
 const MEMBERS: readonly string[] = BEACON_MEMBERS
@@ -204,19 +212,25 @@ const definitionOf = (key: string, options: unknown, constants: Constants): Ligh
   const properties = options === undefined ? null : propertiesOf(options, constants)
   if (!properties) return { key, owners: null, actions: [], literal: false, dynamic: true }
   const owners = properties.has('owner') ? ownersOf(properties.get('owner'), constants) : null
-  const actions = properties.has('actions')
-    ? propertiesOf(properties.get('actions'), constants)
-    : new Map<string, unknown>()
+  /** The names of `actions` or `tasks`, sorted; null: not something the build can read */
+  const namesOf = (option: 'actions' | 'tasks') => {
+    if (!properties.has(option)) return []
+    const named = propertiesOf(properties.get(option), constants)
+    return named && [...named.keys()].sort()
+  }
+  const actions = namesOf('actions')
+  const tasks = namesOf('tasks')
   const initial = properties.has('initial') ? jsonOf(properties.get('initial'), constants) : NOT_JSON
   const persist = properties.has('persist') ? jsonOf(properties.get('persist'), constants) : undefined
   return {
     key,
     owners: owners ?? null,
-    actions: [...(actions?.keys() ?? [])].sort(),
+    actions: actions ?? [],
+    ...(tasks?.length && { tasks }),
     literal: initial !== NOT_JSON,
     ...(initial !== NOT_JSON && initial !== undefined && { initial }),
     ...(persist !== undefined && persist !== false && persist !== null && { persist: true as const }),
-    ...((owners === undefined || !actions) && { dynamic: true as const }),
+    ...((owners === undefined || !actions || !tasks) && { dynamic: true as const }),
   }
 }
 
@@ -260,9 +274,9 @@ type ImportedName = { source: string; name: string }
 
 /**
  * What one module does with Lighthouse: the calls of `defineBeacon`, `lighthouse`, `emit`, `on` (`forApp(…)`'s
- * too) of `mariner-fe/lighthouse` and of `useLighthouse`, `useLighthouseEvent` (`/vue`, `/react`, …; Lit's with the
+ * too) of `mariner-fe/lighthouse` and of `useLighthouse`, `useLighthousePending`, `useLighthouseEvent` (`/vue`, `/react`, …; Lit's with the
  * host first: `useLighthouse(this, 'cart')`), by the names it
- * imports them as (renamed too) or through a namespace (`lh.lighthouse(…)`); the actions it calls on a beacon
+ * imports them as (renamed too) or through a namespace (`lh.lighthouse(…)`); the actions and tasks it calls on a beacon
  * (`lighthouse('cart').clear()`, a `const` holding one, `_unref(cart)`/`$setup.cart` as Vue's templates compile
  * them) and on a name it imports (joined by the plugin to the module that exports that beacon); the beacons it
  * exports. null: the module neither imports one of them nor calls a method on a name it imports, or its code does

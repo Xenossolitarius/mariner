@@ -63,7 +63,7 @@ write(
   'dev-vue/navigator.js',
   `import { createVueNavigator } from 'mariner-fe/navigator/vue'
 import App from './App.vue'
-export const navigator = createVueNavigator(App, { name: 'dev-vue' })
+export const navigator = createVueNavigator(App)
 `,
 )
 write(

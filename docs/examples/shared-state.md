@@ -157,8 +157,8 @@ const add = (product: CartItem) => {
 ```
 
 ```ts
-// app1/navigator.ts: the name attributes the components' Lighthouse calls to app1
-export const navigator = createVueNavigator(App, { name: 'app1', setup: (app) => app.use(pinia) })
+// app1/navigator.ts: the build names it, so the components' Lighthouse calls are app1's
+export const navigator = createVueNavigator(App, { setup: (app) => app.use(pinia) })
 ```
 
 ### A reader: app3

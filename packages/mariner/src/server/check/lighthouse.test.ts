@@ -147,6 +147,31 @@ describe('checkLighthouse', () => {
     )
   })
 
+  it('a task is called as an action is: known to the definer, or a problem; tasks that differ are a warning', () => {
+    const cart = (actions: string[], tasks?: string[]): LighthouseDefinition => ({
+      ...defines('cart', ['app1', 'app2'], actions),
+      ...(tasks && { tasks }),
+    })
+    const report = checkLighthouse([
+      version('app1', { defines: [cart(['add'], ['addById'])] }),
+      version('app2', { defines: [cart(['add', 'addById'])] }),
+      version('app3', {
+        calls: [
+          { key: 'cart', action: 'addById' },
+          { key: 'cart', action: 'refresh' },
+        ],
+      }),
+    ])!
+    expect(report.problems.map(LIGHTHOUSE_PROBLEM)).toEqual([
+      'app3 calls refresh() of the Lighthouse beacon "cart", which app1 defines without it (its actions: add(), async addById()): on a page with both the call does nothing',
+      'app3 calls refresh() of the Lighthouse beacon "cart", which app2 defines without it (its actions: add(), addById()): on a page with both the call does nothing',
+    ])
+    // One name, an action of one and a task of the other: its call gives a boolean or a promise
+    expect(report.warnings.map(LIGHTHOUSE_WARNING)).toEqual([
+      'app1 and app2 define the Lighthouse beacon "cart" with other actions (add(), async addById(); add(), addById()): an action runs the definition loaded first, so a call one of them lacks may do nothing',
+    ])
+  })
+
   it('a definition whose owners or actions the build could not read is never compared', () => {
     const dynamicCart = { ...defines('cart'), dynamic: true as const }
     expect(
