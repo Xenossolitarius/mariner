@@ -14,7 +14,7 @@ vi.mock('../../setup/utils', () => ({
   }),
 }))
 
-vi.mock('vite-plugin-css-injected-by-js', () => ({ default: vi.fn(() => ({ name: 'css-injected' })) }))
+vi.mock('../plugins/fleet-css', { spy: true })
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
   resolveVirtualNavigatorsFleet: vi.fn(() => ({ name: 'fleet-nav' })),
 }))
@@ -24,9 +24,8 @@ vi.mock('./server-module', () => ({
 }))
 
 import { build } from 'vite'
-import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
-import { CSS_INJECTION } from '../utils/csp'
+import { fleetCss } from '../plugins/fleet-css'
 import { loadMarinerConfigFile } from '../../setup/utils'
 import { buildServerModule } from './server-module'
 
@@ -81,10 +80,14 @@ describe('buildFleet', () => {
     expect(plugins.some((plugin) => plugin.name === 'mariner-resolve-cargo')).toBe(true)
   })
 
-  it("injects the CSS with the page's CSP nonce", async () => {
+  it('leaves each chunk its own CSS, for fleetCss to add where the chunk runs', async () => {
     await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
 
-    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+    const config = vi.mocked(build).mock.calls[0][0] as { plugins: { name?: string }[]; build: object }
+    expect(config.plugins.map((plugin) => plugin.name)).toEqual(
+      expect.arrayContaining(['mariner-fleet-css', 'mariner-fleet-css-injection']),
+    )
+    expect(config.build).toMatchObject({ cssCodeSplit: true })
   })
 
   it("builds each ssr app's server module first (the fleet's base, assets in chunks/), then the fleet with CSS files", async () => {
@@ -117,16 +120,14 @@ describe('buildFleet', () => {
       fleet: [makeProject('app1'), makeProject('app2')],
       onWarning,
     })
-    const plugins = (vi.mocked(build).mock.calls[0][0] as { plugins: { name?: string }[] }).plugins
-    expect(plugins.map((plugin) => plugin.name)).toContain('mariner-css-file')
-    expect(cssInjectedByJs).not.toHaveBeenCalledWith(CSS_INJECTION)
+    expect(fleetCss).toHaveBeenCalledWith(['app1'])
   })
 
-  it('builds no server module and injects the CSS as before in a fleet without ssr apps', async () => {
+  it('builds no server module and no CSS file in a fleet without ssr apps', async () => {
     await buildFleet(makeOpts(), makeGroup([makeProject('app1')]))
 
     expect(buildServerModule).not.toHaveBeenCalled()
-    expect(cssInjectedByJs).toHaveBeenCalledWith(CSS_INJECTION)
+    expect(fleetCss).toHaveBeenCalledWith([])
   })
 
   it("keeps Vite's logging without hooks", async () => {

@@ -508,6 +508,28 @@ describe('navigatorOutput (server rendering)', () => {
     expect(Object.keys(manifestOf('shop').integrity)).toEqual(['navigator.js'])
   })
 
+  it('lists a module of CSS alone, which fleetCss writes as an asset, among the chunks: once, with its integrity', async () => {
+    write('shop/navigator.js', 'import "../chunks/theme-Tt.js"; export const navigator = 1')
+    write('chunks/theme-Tt.js', 'addTheStyle()')
+    const shop = project('shop')
+    await runWriteBundle(
+      { projects: [shop] },
+      {
+        'shop/navigator.js': entry('shop/navigator.js', shop, {
+          exports: ['navigator'],
+          imports: ['chunks/theme-Tt.js'],
+        }),
+        'chunks/theme-Tt.js': asset('chunks/theme-Tt.js'),
+        'chunks/logo-Ll.svg': asset('chunks/logo-Ll.svg'),
+      },
+    )
+
+    expect(manifestOf('shop').files).toEqual(['../chunks/theme-Tt.js', '../chunks/logo-Ll.svg'])
+    expect(manifestOf('shop').integrity).toMatchObject({
+      '../chunks/theme-Tt.js': subresourceIntegrity('addTheStyle()'),
+    })
+  })
+
   it('records an ssr app without CSS with an empty css list', async () => {
     write('navigator.js', 'export const navigator = 1')
     const shop = project('shop')

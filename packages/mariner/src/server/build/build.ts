@@ -137,7 +137,7 @@ export const buildNavigator = async (
       onWarning: ({ message }) =>
         emit ? emit({ type: 'warning', warning: { code: 'ssr-cargo', message } }) : console.warn(message),
     }))
-  const css = rendered ? (await import('../plugins/css-file')).cssFiles([app], () => '') : undefined
+  const css = rendered ? (await import('../plugins/css-file')).cssFiles(app) : undefined
   // Solid's plugin made with `ssr: true` would emit the app's external dynamic imports as chunks: wrapped
   const own = config.plugins ?? []
   const plugins = mayHoldSolid(own)

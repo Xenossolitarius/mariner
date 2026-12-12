@@ -74,7 +74,7 @@ Built apps inject their CSS from their JavaScript, so a server's HTML would show
 <link rel="stylesheet" href="https://cdn.example.com/cdn/catalog/style-Dq1Lm0Za.css" data-mariner-css="catalog" />
 ```
 
-The app's code still injects the CSS, so a client-only island of the app stays styled, but not on a page that has a `link[data-mariner-css="{app}"]`: the CSS is never there twice. The injected `<style>` keeps the page's [CSP nonce](./csp). In a shared fleet the fleet's CSS is injected from one of its entries, so each `ssr` app's CSS file holds the whole fleet's CSS, and the injection skips when the page links any of them.
+The app's code still injects the CSS, so a client-only island of the app stays styled, but not on a page that has a `link[data-mariner-css="{app}"]`: the CSS is never there twice. The injected `<style>` keeps the page's [CSP nonce](./csp). In a [shared fleet](./fleets#shared-mode), an `ssr` app's CSS file holds the CSS of all the code the app loads: its own, that of the chunks it shares with the fleet's other apps, and that of its lazy parts. On a page that links the file, only those chunks add nothing.
 
 ## Cargo: one page view, one value
 

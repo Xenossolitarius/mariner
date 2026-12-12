@@ -1,6 +1,5 @@
 import path from 'node:path'
 import { build, type Logger } from 'vite'
-import cssInjectedByJs from 'vite-plugin-css-injected-by-js'
 import { appCargoMode, type CargoMode } from '../../config/cargo'
 import { rendersOnServer, type SsrCachePolicy } from '../../config/ssr'
 import { ssrCachePolicy } from '../../config/ssr-cache'
@@ -20,10 +19,10 @@ import { resolveShared } from '../shared/resolve-shared'
 import { lighthouseUsage } from '../lighthouse/usage'
 import { helmModules } from '../helm/plugin'
 import { appAdapters } from '../plugins/app-adapters'
+import { fleetCss } from '../plugins/fleet-css'
 import { type FleetAppResolve, fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import { findCommonRoot } from '../utils/common-root'
-import { CSS_INJECTION } from '../utils/csp'
 import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { navigatorOutput, type ServerModuleOutput } from './navigator-output'
@@ -110,10 +109,7 @@ export const buildFleet = async (
       onWarning: hooks.onWarning,
     })
   }
-  const css =
-    rendered.length > 0
-      ? (await import('../plugins/css-file')).cssFiles(Object.keys(serverModules), (app) => `${app}/`)
-      : undefined
+  const css = fleetCss(Object.keys(serverModules))
   // Solid's plugin made with `ssr: true` would emit the apps' external dynamic imports as chunks: wrapped
   const merged = mergeFleetPlugins(configs)
   const fleetPlugins = mayHoldSolid(merged)
@@ -133,7 +129,7 @@ export const buildFleet = async (
     plugins: [
       ...fleet.plugins,
       ...fleetPlugins,
-      ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
+      ...css.plugins,
       appAdapters(group.projects),
       vueTypes(),
       helm,
@@ -149,7 +145,7 @@ export const buildFleet = async (
         onRun: hooks.onCargo,
         // The `ssr` apps and the fleet's apps their server modules bundle: their cargo is the page view's, which the
         // page embeds
-        ...(css && { rendered: renderedApps(serverModules), runs }),
+        ...(rendered.length > 0 && { rendered: renderedApps(serverModules), runs }),
       }),
       // Apps are subdirectories of the output directory; their assets go to chunks/ with the shared code
       buildAssetUrls({ base: servedBase(options.rootBase, undefined, normalizePublicUrl(options.publicUrl)) }),
@@ -160,12 +156,14 @@ export const buildFleet = async (
         lighthouseUsage: lighthouse.usage,
         helmUsage: helm.usage,
         links: options.importMap ? 'pointer' : 'pinned',
-        ...(css && { serverModules, cssFiles: css.api, ssrCache }),
+        ...(rendered.length > 0 && { serverModules, cssFiles: css.api, ssrCache }),
       }),
     ],
     build: {
       manifest: true,
       modulePreload: { polyfill: false },
+      // Each chunk's CSS apart (Vite's default), for `fleetCss`
+      cssCodeSplit: true,
       outDir: buildDistRoot(options.rootBase),
       emptyOutDir: false,
       rolldownOptions: {

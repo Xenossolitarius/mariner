@@ -1261,14 +1261,14 @@ describe('what the browser build agrees with', () => {
     const html = render([{ app: 'fleet-ssr', props: {} }], ORIGIN)['fleet-ssr'].outside.html
     expect(html).toContain(`src="${ORIGIN}/${ROOT_BASE}/${mark.slice(3)}"`)
     expect(scopeIds(html)).toEqual(scopeIds(read(`fleet-ssr/${manifest.ssr!.css[0]}`)))
-    // The fleet's CSS is injected from one entry (the injection plugin's pick): the file is all of it, and the
-    // injection skips on the ssr app's link
-    expect(read(`fleet-ssr/${manifest.ssr!.css[0]}`)).toContain('.fleet-plain')
-    const injecting = ['fleet-ssr', 'fleet-plain'].filter((app) =>
-      read(`${app}/navigator.js`).includes('createElement(`style`)'),
-    )
-    expect(injecting).toHaveLength(1)
-    expect(read(`${injecting[0]}/navigator.js`)).toContain('link[data-mariner-css="fleet-ssr"]')
+    // Each app adds its own CSS, and the ssr app's file holds its own alone; only its code skips on the link
+    expect(read(`fleet-ssr/${manifest.ssr!.css[0]}`)).not.toContain('.fleet-plain')
+    const [ssr, plain] = ['fleet-ssr', 'fleet-plain'].map((app) => read(`${app}/navigator.js`))
+    for (const code of [ssr, plain]) expect(code).toContain('createElement(`style`)')
+    expect(plain).toContain('.fleet-plain')
+    expect(ssr).not.toContain('.fleet-plain')
+    expect(ssr).toContain('link[data-mariner-css="fleet-ssr"]')
+    expect(plain).not.toContain('link[data-mariner-css')
   })
 })
 

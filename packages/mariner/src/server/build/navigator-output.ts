@@ -62,6 +62,10 @@ const SOURCEMAP_COMMENT = /\n?\/\/# sourceMappingURL=[^\n]*\s*$/
 export const contentHash = (content: string | Buffer) =>
   crypto.createHash('sha256').update(content).digest('base64url').slice(0, HASH_LENGTH)
 
+/** A built asset's text */
+export const assetText = (source: string | Uint8Array) =>
+  typeof source === 'string' ? source : new TextDecoder().decode(source)
+
 export const subresourceIntegrity = (content: string | Buffer) =>
   `sha384-${crypto.createHash('sha384').update(content).digest('base64')}`
 
@@ -134,8 +138,14 @@ export const NO_EXPORTS = (app: string, navigator: string) =>
 export const INLINE_CARGO_OUTSIDE = (app: string, chunk: string) =>
   `${app}: its cargo module was bundled into ${chunk}, not navigator.js, so inline cargo cannot reach it. Import what calls useCargo() from the navigator, or build the app with another cargo mode`
 
-/** A sourcemap with one more line at the top (the inline cargo line): every mapping moves down a line */
-const shiftedMap = (map: RawSourceMap): RawSourceMap => ({ ...map, mappings: `;${map.mappings}` })
+/** A sourcemap with one more line at the top (the inline cargo's, a chunk's CSS): every mapping moves down a line */
+export const shiftedMap = (map: RawSourceMap): RawSourceMap => ({ ...map, mappings: `;${map.mappings}` })
+
+/** A module with a line (its `\n` too) above its code, its inline sourcemap (if it has one) a line down */
+export const withLineAbove = (line: string, code: string) => {
+  const map = inlineSourceMap(code)
+  return map ? withInlineSourceMap(`${line}${code}`, shiftedMap(map)) : `${line}${code}`
+}
 
 /**
  * Inline cargo: `navigator.js` with {@link CARGO_INLINE_LINE} first (its data `null` until `sail serve` puts the
@@ -143,9 +153,7 @@ const shiftedMap = (map: RawSourceMap): RawSourceMap => ({ ...map, mappings: `;$
  * cargo module reads it as a global, so no declaration of the app's takes it
  */
 export const withInlineCargoLine = async (entryPath: string, code: string) => {
-  const inline = inlineSourceMap(code)
-  let result = `${CARGO_INLINE_LINE}${code}`
-  if (inline) result = withInlineSourceMap(result, shiftedMap(inline))
+  const result = withLineAbove(CARGO_INLINE_LINE, code)
   const mapFile = `${entryPath}.map`
   const map = await fs
     .readFile(mapFile, 'utf8')
@@ -273,7 +281,12 @@ export const navigatorOutput = (options: NavigatorOutputOptions): Plugin => {
         const otherCss = new Set(options.cssFiles?.all().filter((file) => !ownCss.includes(file)))
         const assets = Object.values(bundle)
           .filter(
-            (file) => file.type === 'asset' && !file.fileName.startsWith('.vite/') && !otherCss.has(file.fileName),
+            (file) =>
+              file.type === 'asset' &&
+              !file.fileName.startsWith('.vite/') &&
+              !otherCss.has(file.fileName) &&
+              // A module of CSS alone (`fleetCss`): among the chunks
+              !chunks.includes(file.fileName),
           )
           .map((file) => relative(file.fileName))
         const serverModule = options.serverModules?.[name]

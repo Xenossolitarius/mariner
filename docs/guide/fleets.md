@@ -101,6 +101,7 @@ All apps in the fleet share a single Vite dev server. This trades isolation for 
 - Intra-fleet `navigator:*` imports are resolved to file paths (bundled together)
 - Cross-fleet imports remain external
 - Significantly smaller total output when apps share large dependencies
+- Each app brings its own styles and those of the code it shares, wherever it is mounted; a stylesheet that several apps import is added to the page once
 
 **Shared build output example:**
 
