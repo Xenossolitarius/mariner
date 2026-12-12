@@ -113,7 +113,8 @@ export const nodeFiles = (dist: string, options: NodeFilesOptions = {}): Mariner
       const full = resolve(dir)
       if (!full) return []
       try {
-        return await fsp.readdir(full)
+        // By name, as Node gives them (Bun and Deno do not)
+        return (await fsp.readdir(full)).sort()
       } catch {
         return []
       }

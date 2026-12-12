@@ -147,7 +147,7 @@ With `proxy`, a WebSocket to a path of the site's goes to the site, as behind [`
 
 - **Message by message** means the browser is connected before the site has answered: it is told the first subprotocol it offered, whichever the site picks, and a refusal comes as a close (code `1011`) after the `open`
 - **A `cache` rule over the WebSocket's path** breaks it: Nitro gives a cached route no upgrade, and the site gets a plain request for the page. Turn it off for that path: `routeRules: { '/**': { cache: { maxAge: 60 } }, '/live': { cache: false } }`
-- **Stopping**: on `node` and `node-cluster` the open WebSockets end with the stop signal, as in `sail serve`
+- **Stopping**: on `node` and `node-cluster` the open WebSockets end with the stop signal, as in `sail serve`; on `bun` and `deno-server` too, with the close code 1001
 
 ### The Server Modules in the Build
 
@@ -293,9 +293,11 @@ routeRules: {
 | `node` (default)    | Yes       | Yes: Mariner's integration and E2E tests run `.output/server/index.mjs`, the proxy and the render endpoint too                                                                                 |
 | `cloudflare-module` | Yes       | Yes, in `workerd`, the runtime Workers run on: proxied pages (buffered and streamed), the render endpoint, the probes and the site's WebSockets; not deployed to Cloudflare by Mariner's tests |
 | `node-cluster`      | Yes       | Yes: the integration tests run it with two workers (`NITRO_CLUSTER_WORKERS=2`), a proxied page rendered by each and `SIGTERM` stopping both                                                    |
-| `deno-server`       | Yes       | Built with the proxy; not run by Mariner's tests                                                                                                                                               |
-| `bun`               | Yes       | Not run by Mariner's tests                                                                                                                                                                     |
+| `deno-server`       | Yes       | Yes, on Deno: proxied pages (buffered and streamed), the render endpoint, the probes, the site's WebSockets and `SIGTERM`                                                                      |
+| `bun`               | Yes       | Yes, on Bun: the same                                                                                                                                                                          |
 | Others              | Not tried | Should work wherever Nitro's fetch handler does: the module needs no file system                                                                                                               |
+
+Use the runtime's own preset: with `proxy`, the `node` output does not run on Bun or Deno ([Bun and Deno](./runtimes)).
 
 `node-cluster` is `sail serve --workers`' counterpart: its `index.mjs` forks `NITRO_CLUSTER_WORKERS` processes (default: one per core), each the whole server with the module's handler, render service and proxy of its own, sharing the port through `node:cluster`. Unlike `sail serve --workers`, it does not replace a worker that exits; the server exits once none is left.
 

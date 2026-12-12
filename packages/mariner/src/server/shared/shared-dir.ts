@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
+import { entriesIn } from '../../utils/read-dir'
 import type { AppManifest } from '../build/navigator-output'
 import type { SharedManifest, SharedPackageManifest } from './types'
 
@@ -22,7 +23,7 @@ export const readSharedPackageManifests = (sharedDir: string): SharedPackageMani
   if (!fs.existsSync(sharedDir)) return []
   const manifests: SharedPackageManifest[] = []
   const visit = (dir: string, depth: number) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of entriesIn(dir)) {
       if (!entry.isDirectory()) continue
       const manifest = readJsonSync<SharedPackageManifest>(path.join(dir, entry.name, FILES.sharedPackageManifest))
       if (manifest?.name) manifests.push(manifest)

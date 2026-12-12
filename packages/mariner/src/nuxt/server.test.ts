@@ -220,6 +220,17 @@ describe('createNuxtServer', () => {
     expect(headers.getSetCookie()).toEqual([`mariner_seed=${renderer.calls[0]!.seed}`])
   })
 
+  it('takes a node:http response that has a headers object of its own (h3 1 on Bun) for Node’s', async () => {
+    const server = createNuxtServer({}, fakeRenderer())
+    const { event, out } = nodeEvent({})
+    const answer = await server.island(Object.assign(event, { res: { headers: {} as Headers } }), {
+      name: 'shop',
+      id: 'a',
+    })
+    expect(answer.html).toBe('<p>shop {}</p>')
+    expect(out.get('cache-control')).toBe('no-cache')
+  })
+
   it('gives a client-only island’s cargo once per app: a later call of the app sends it as embedded', async () => {
     const renderer = fakeRenderer()
     const server = createNuxtServer({}, renderer)
@@ -459,6 +470,34 @@ describe('marinerServeHandler', () => {
       fs.rmSync(dist, { recursive: true, force: true })
     }
     await expect(handler({ context: {} })).rejects.toThrow(/needs a Node server/)
+  })
+
+  it('answers with a fetch response where Nuxt 4’s server is not Node’s (Nitro 2’s bun and Deno presets)', async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-nuxt-serve-'))
+    fs.mkdirSync(path.join(dist, 'mfe'))
+    fs.writeFileSync(path.join(dist, 'mfe/hello.js'), 'export const hello = 1\n')
+    vi.stubEnv('SAIL_DIST', dist)
+    try {
+      const handler = marinerServeHandler({ dist: '/built/elsewhere', rootBase: 'mfe' })
+      // unenv's stand-ins: their writeHead takes no array, which is what the Node listener writes
+      const writeHead = vi.fn()
+      const ask = (method: string, headers: Record<string, string | string[]> = {}) => {
+        const req = { url: '/mfe/hello.js', method, headers: { host: 'nuxt.test', ...headers }, socket: {} }
+        const node = { req, res: { writeHead } } as unknown as NonNullable<Parameters<typeof handler>[0]['node']>
+        return handler({ node, context: {} }) as Promise<Response>
+      }
+      const answer = await ask('GET')
+      expect(answer).toBeInstanceOf(Response)
+      expect(answer.headers.get('content-type')).toMatch(/^(text|application)\/javascript/)
+      expect(answer.headers.get('cache-control')).toBe('no-cache')
+      expect(await answer.text()).toBe('export const hello = 1\n')
+      const etag = answer.headers.get('etag')!
+      expect((await ask('GET', { 'if-none-match': etag, 'x-list': ['a', 'b'] })).status).toBe(304)
+      expect(await (await ask('HEAD')).text()).toBe('')
+      expect(writeHead).not.toHaveBeenCalled()
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true })
+    }
   })
 
   it('answers Nuxt 5’s fetch request (h3 2: event.req) with the handler’s response', async () => {

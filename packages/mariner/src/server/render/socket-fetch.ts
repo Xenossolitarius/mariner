@@ -1,5 +1,6 @@
 import type net from 'node:net'
 import type { Agent, buildConnector } from 'undici'
+import { onBun } from '../../utils/runtime'
 import type { SocketFetch } from './http-renderer'
 
 // The render calls over a Unix domain socket (server rendering, experimental): the `fetch` Node's entries of
@@ -10,7 +11,8 @@ import type { SocketFetch } from './http-renderer'
 // are raised to the size (`MARINER_RENDER_SOCKET_BUFFER`, `socketBuffer`; 128 KiB where the system's are lower: macOS
 // gives a Unix socket 8 KiB) as undici's connector hands it over, through node:ffi (`serve/socket-buffer.ts`
 // `connectionRaiser`); where it cannot (Node 22, 24), one warning and the system's buffers. undici and the buffer code
-// are imported on the first call: the HTTP mode without a socket never loads them
+// are imported on the first call: the HTTP mode without a socket never loads them. On Bun its own fetch takes the
+// socket's path (Bun puts a module of its own in undici's place, whose `Agent` connects to the URL's host)
 
 const agents = new Map<string, Agent>()
 const warned = new Set<string>()
@@ -48,11 +50,21 @@ const connector = async (
     })
 }
 
+/** Bun's fetch over the socket: it says once that the buffers stay the system's */
+const bunFetch = async (path: string, buffer: number | false, url: string, init?: RequestInit) => {
+  if (buffer !== false) {
+    const raiser = (await import('../serve/socket-buffer')).connectionRaiser(buffer)
+    if (raiser && 'problem' in raiser) warnOnce(path, raiser.problem)
+  }
+  return fetch(url, { ...init, unix: path } as RequestInit)
+}
+
 /** The `fetch` of the calls over the socket at `path`, its connections' buffers raised to `buffer` */
 export const socketFetch: SocketFetch = (path, buffer = false) => {
   let loaded: Promise<typeof import('undici')> | undefined
   const key = `${buffer}:${path}`
   return async (url, init) => {
+    if (onBun()) return bunFetch(path, buffer, url, init)
     const undici = await (loaded ??= import('undici'))
     let dispatcher = agents.get(key)
     if (!dispatcher) {

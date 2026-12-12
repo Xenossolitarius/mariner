@@ -1,9 +1,11 @@
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { Worker } from 'node:worker_threads'
+import { parentPort, Worker, workerData } from 'node:worker_threads'
 import type { MarinerProject } from '../setup'
+import { onDeno } from '../utils/runtime'
 import type { ServerOptions } from './options'
 
 export type TaskPayload<Options extends ServerOptions = ServerOptions> = {
@@ -35,8 +37,11 @@ type Task<Options extends ServerOptions> = {
 /** What a worker answers for a task: nothing, or why it failed */
 export type TaskResult = { error?: { message: string; stack?: string } }
 
-/** What a worker posts: an event of the task it runs, then its answer */
-export type WorkerMessage = { event: unknown } | ({ done: true } & TaskResult)
+/** What a worker posts: an event of the task it runs, then its answer; on Deno what it prints too (`postsOutput`) */
+export type WorkerMessage = { event: unknown } | { output: string } | ({ done: true } & TaskResult)
+
+/** What a worker is started with: whether it posts what it prints (Deno does not capture a thread's output) */
+export type WorkerStart = { postsOutput?: boolean }
 
 /**
  * The worker side: runs the task and answers, with the error when it throws (the worker lives on).
@@ -55,6 +60,20 @@ export const answerTask = async (
       error: error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) },
     })
   }
+}
+
+/** A worker of a pool: runs each task the pool sends it (`answerTask`) */
+export const answerTasks = <Options extends ServerOptions>(
+  run: (payload: TaskPayload<Options>, emit: (event: unknown) => void) => Promise<unknown>,
+) => {
+  const post = (message: WorkerMessage) => parentPort?.postMessage(message)
+  const printing = (workerData as WorkerStart | null)?.postsOutput
+    ? import('./worker-output').then(({ postOutput }) => postOutput((output) => post({ output })))
+    : undefined
+  parentPort?.on('message', async (payload: TaskPayload<Options>) => {
+    if (printing) await printing
+    await answerTask((emit) => run(payload, emit), post)
+  })
 }
 
 /** The threads a pool works with: `--threads`, else half the cores, at most 4; never none */
@@ -117,7 +136,10 @@ export class WorkerPool<Options extends ServerOptions = ServerOptions> {
 
   private spawn() {
     const { output } = this
-    const worker = new Worker(this.file, output && { stdout: true, stderr: true })
+    // Deno's threads print to the terminal even when their output is captured: they post it instead
+    const posted = output && onDeno() ? new PassThrough() : undefined
+    const start: WorkerStart = { postsOutput: true }
+    const worker = new Worker(this.file, output && (posted ? { workerData: start } : { stdout: true, stderr: true }))
     if (output) {
       const forward = (line: string) => {
         if (!line.trim()) return
@@ -125,11 +147,14 @@ export class WorkerPool<Options extends ServerOptions = ServerOptions> {
         if (onOutput) onOutput(line)
         else output(line)
       }
-      for (const input of [worker.stdout, worker.stderr]) {
+      for (const input of posted ? [posted] : [worker.stdout, worker.stderr]) {
         readline.createInterface({ input, crlfDelay: Infinity }).on('line', forward)
       }
     }
-    worker.on('message', (message: WorkerMessage) => this.answered(worker, message))
+    worker.on('message', (message: WorkerMessage) => {
+      if ('output' in message) posted?.write(message.output)
+      else this.answered(worker, message)
+    })
     worker.on('error', (error: unknown) =>
       this.crashed(worker, error instanceof Error ? error : new Error(String(error))),
     )
@@ -137,7 +162,7 @@ export class WorkerPool<Options extends ServerOptions = ServerOptions> {
     this.idle.push(worker)
   }
 
-  private answered(worker: Worker, message: WorkerMessage) {
+  private answered(worker: Worker, message: Exclude<WorkerMessage, { output: string }>) {
     const task = this.running.get(worker)
     if (!task) return
     if ('event' in message) {

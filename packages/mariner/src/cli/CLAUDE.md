@@ -104,7 +104,7 @@ Interactive means: stdin and stdout are TTYs, `CI` is unset (or `''`/`0`/`false`
 
 - `terminal.ts` — `isCI(env)`, `isInteractive({ stdin, stdout, env })`
 - `style.ts` — `style(format, text, stream = stdout)` / `styleErr` over `util.styleText`, which drops colors for non-TTY streams and honors `NO_COLOR`/`FORCE_COLOR`. Named colors only (no hex: Node 22). `hasColors(stream)`; `labelColor(name)`: a stable color per app label (hash into `LABEL_COLORS`)
-- `stdout.ts` — `replaceWrite(stream, replace)` (puts a `write` in place, the undo restores exactly what was there), `reserveStdout()` / `writeStdout(text)` / `releaseStdout()` / `stdoutReserved()`: `--json` keeps stdout for the report, everything else written there goes to stderr
+- `stdout.ts` — `replaceWrite(stream, replace)` (puts a `write` in place, the undo restores exactly what was there; for the process's own streams `console` too, `utils/console-streams.ts` `consoleThroughStreams`: Bun's and Deno's writes past them), `reserveStdout()` / `writeStdout(text)` / `releaseStdout()` / `stdoutReserved()`: `--json` keeps stdout for the report, everything else written there goes to stderr
 - `output.ts` — `ui.intro/outro/info/step/success/warn/error(message, hint?)`: clack's framed log when interactive, plain `console` lines otherwise (`Warning: …`, `Error: …` + hint). `createSpinner()` (clack spinner, or a plain line). `renderBox(content, title, options)`: a clack `box` rendered to a string. `terminalColumns(stream)`: `columns || 80` (a pty can report 0 columns, which broke boxes)
 
 ## Messages (`messages/`)

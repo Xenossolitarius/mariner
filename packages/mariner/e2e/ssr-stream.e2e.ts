@@ -303,7 +303,8 @@ test.describe('a page streamed in order: each island in its place, hydrated as i
     expect(kept).toEqual({ vue: true, react: true })
     // vue-shop first and slow: react-app after it
     expect(swaps.react.arrived).toBeGreaterThanOrEqual(swaps.vue.arrived!)
-    expect(swaps.vue.mounted).toBeLessThan(domContentLoaded!)
+    // Its marker begins it before the document ends (hydrated by then only where a later island holds the page: above)
+    expect(swaps.vue.arrived).toBeLessThan(domContentLoaded!)
     // Styled as it arrived: the start line's stylesheet in the head, loaded before; its module asked before too
     expect(swaps.vue.color).toBe('rgb(1, 2, 3)')
     const css = resource(resources, /\/vue-shop\/style-[\w-]+\.css$/)

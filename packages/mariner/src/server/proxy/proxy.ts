@@ -2,6 +2,7 @@ import type { RenderedApp, RenderIslandsInput } from '../render/call'
 import { describeError, headTemplate, SWAP_MARKER } from '../render/page'
 import type { RenderService } from '../render/service'
 import { marinerCookies, newSeed, pageSeedCookie, SEED_COOKIE } from '../releases/choice'
+import { onDeno } from '../../utils/runtime'
 import { bytesResponse } from '../serve/bytes-response'
 import { createPageBytes, joinedBytes } from './bytes'
 import {
@@ -57,6 +58,7 @@ import {
   setAttributes,
 } from './page'
 import { connectionHeaders, siteRequestHeaders } from './site-request'
+import { decoded } from './decoded'
 import { keepStreamed } from './streamed-keep'
 
 // Mariner in front of the page (server rendering, experimental): every request outside `/{rootBase}/` forwarded to the
@@ -138,15 +140,18 @@ const originRequest = (
 /** The headers the origin speaks to Mariner with: never the client's */
 const MARINER_HEADERS: ReadonlySet<string> = new Set([STREAM_HEADER, BASE_HEADER, REDIRECTS_HEADER, ACTIONS_HEADER])
 
-/** The origin's response headers for the client: no connection headers, no `Mariner-*`, no encoding fetch decoded */
-const clientHeaders = (response: Response) => {
+/**
+ * The origin's response headers for the client: no connection headers, no `Mariner-*`, no encoding fetch decoded
+ * (`encoded`: an encoding still named is the body's)
+ */
+const clientHeaders = (response: Response, encoded: boolean) => {
   const drop = connectionHeaders(response.headers)
   const headers = new Headers()
   for (const [name, value] of response.headers) {
     if (drop.has(name) || MARINER_HEADERS.has(name)) continue
     headers.append(name, value)
   }
-  const encoding = response.headers.get('content-encoding')
+  const encoding = encoded ? null : response.headers.get('content-encoding')
   if (encoding && encoding.split(',').every((one) => DECODED.has(one.trim().toLowerCase()))) {
     headers.delete('content-encoding')
     headers.delete('content-length')
@@ -253,7 +258,10 @@ export const createProxy = (context: ProxyContext) => {
   if (settings.socket !== undefined && !context.client) {
     throw new TypeError(`[mariner] proxy: ${settings.origin} needs Node's client (serve/node-fetch.ts nodeSocketFetch)`)
   }
-  const fetchOrigin = settings.fetch ?? context.client ?? ((request: Request) => fetch(request))
+  const client = settings.fetch ?? context.client ?? ((request: Request) => fetch(request))
+  // Deno's fetch leaves a body encoded (`decoded.ts`); undici's, the client there for a site on a socket, does not
+  const encoded = onDeno() && client !== context.client
+  const fetchOrigin = encoded ? async (request: Request) => decoded(await client(request)) : client
   // Whole pages kept (those the site and the apps let it keep); none in `sail dev` (no releases)
   const pages = settings.cache && context.releases !== false ? createPageCache(settings.cache) : undefined
 
@@ -868,7 +876,7 @@ export const createProxy = (context: ProxyContext) => {
 
   /** The site's answer sent on: a page with its islands rendered (buffered, in order or in any order), else as it came */
   const answer = (request: Request, url: URL, response: Response, form?: Uint8Array): Promise<Response> | Response => {
-    const headers = clientHeaders(response)
+    const headers = clientHeaders(response, encoded)
     const actions = switchOf(response.headers.get(ACTIONS_HEADER))
     if (actions && !settings.islandActions && isForm(request)) {
       warnOnce(

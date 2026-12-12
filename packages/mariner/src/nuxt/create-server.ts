@@ -67,8 +67,9 @@ export type EventLike = {
 
 /** The response's headers, whichever the event has */
 const responseOf = (event: EventLike) => {
+  // h3 1's `event.res` is the `node:http` response, which on Bun has a `headers` object of its own (no `Headers`)
   const fetchHeaders = event.res?.headers
-  if (fetchHeaders) {
+  if (typeof fetchHeaders?.get === 'function') {
     return {
       get: (name: string) => fetchHeaders.get(name),
       set: (name: string, value: string) => fetchHeaders.set(name, value),

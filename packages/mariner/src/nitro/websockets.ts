@@ -17,7 +17,11 @@ type HandshakeRequest = Request & {
 }
 
 /** What Mariner reads of a crossws peer */
-type PeerLike = { request: Pick<Request, 'url' | 'headers'>; remoteAddress?: string | undefined }
+type PeerLike = {
+  request: Pick<Request, 'url' | 'headers'>
+  remoteAddress?: string | undefined
+  close?: (code?: number, reason?: string) => void
+}
 
 type Hook = (...args: never[]) => unknown
 
@@ -39,6 +43,9 @@ export type LoadUpgrade = () => Promise<{
     close: () => void
   }
 }>
+
+/** A WebSocket's close code when its server goes away */
+const GOING_AWAY = 1001
 
 /** Where crossws (and h3) look for a request's hooks when a middleware made its response again */
 const HOOKS = Symbol.for('crossws.hooks')
@@ -98,8 +105,30 @@ export const siteWebSockets = ({
     },
   })
 
+  // The visitors' WebSockets crossws's proxy passes on, open now: a server that stops ends them itself (Bun's waits
+  // for them up to srvx's deadline)
+  const peers = new Set<PeerLike>()
+  const end = (peer: PeerLike) => peer.close?.(GOING_AWAY, 'The server is stopping')
+  const call = (hook: Hook | undefined, ...args: unknown[]) =>
+    (hook as ((...all: unknown[]) => unknown) | undefined)?.(...args)
+
   const hooks: WebSocketHooks = {
     ...frames,
+    ...(frames && {
+      open: (peer: PeerLike) => {
+        if (stopped) return end(peer)
+        peers.add(peer)
+        return call(frames.open, peer)
+      },
+      close: (peer: PeerLike, details: unknown) => {
+        peers.delete(peer)
+        return call(frames.close, peer, details)
+      },
+      error: (peer: PeerLike, error: unknown) => {
+        peers.delete(peer)
+        return call(frames.error, peer, error)
+      },
+    }),
     upgrade: async (request: HandshakeRequest) => {
       const node = request.runtime?.node
       if (loadUpgrade && node?.upgrade) {
@@ -136,10 +165,11 @@ export const siteWebSockets = ({
   }
   return {
     hooks,
-    /** Ends every tunnel open, and answers later handshakes 503: the server is stopping */
+    /** Ends every WebSocket open here, and refuses later ones: the server is stopping */
     close: () => {
       stopped = true
       tunnel?.close()
+      for (const peer of peers) end(peer)
     },
   }
 }

@@ -1,15 +1,20 @@
+import { consoleThroughStreams } from '../../utils/console-streams'
+
 type WriteStream = NodeJS.WritableStream
 type Write = WriteStream['write']
 
 /**
  * Puts `replace(original)` as the stream's `write`; `original` writes as the stream did (bound to it).
  * Returns the undo, which puts back exactly what was there: a `write` of the stream's own (another
- * tool's), or none (the prototype's).
+ * tool's), or none (the prototype's). `console` comes along for the process's streams: Bun's and Deno's would write past
+ * them
  */
 export const replaceWrite = (stream: WriteStream, replace: (original: Write) => Write) => {
   const own = Object.getOwnPropertyDescriptor(stream, 'write')
   stream.write = replace(stream.write.bind(stream) as Write)
+  const ownConsole = stream === process.stdout || stream === process.stderr ? consoleThroughStreams() : undefined
   return () => {
+    ownConsole?.()
     if (own) Object.defineProperty(stream, 'write', own)
     else Reflect.deleteProperty(stream, 'write')
   }

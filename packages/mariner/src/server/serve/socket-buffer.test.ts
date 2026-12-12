@@ -83,6 +83,22 @@ describe('where the calls are not', () => {
     expect(socketLibrary()).toEqual({ problem: expect.stringContaining('node:ffi is not available') })
   })
 
+  it('names the runtime without node:ffi, and a listener with no file descriptor to read (Bun)', async () => {
+    const { server, socketPath } = await listening()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const handle = Object.getOwnPropertyDescriptor(server, '_handle')!
+    Object.defineProperty(server, '_handle', { ...handle, value: undefined })
+    const outcome = raiseServerBuffers(server, socketPath, SOCKET_BUFFER, { platform: 'darwin', worker: false })
+    const worker = raiseServerBuffers(server, socketPath, SOCKET_BUFFER, { platform: 'darwin', worker: true })
+    Object.defineProperty(server, '_handle', handle)
+    expect(outcome).toEqual({
+      problem: hasFfi
+        ? 'the listener has no file descriptor to read'
+        : `node:ffi is not available (Node ${process.versions.node}; Node 26 has it, unless --no-experimental-ffi)`,
+    })
+    expect(worker).toEqual({ done: 'nothing', reason: "the primary's listener" })
+  })
+
   it('warns once per problem in a process that holds the listener, never in a worker, and runs on', async () => {
     const { server, socketPath } = await listening()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

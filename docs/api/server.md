@@ -279,12 +279,12 @@ Bun.serve({ port: 4000, fetch: createMarinerHandler({ dist: './dist', rootBase: 
 ```
 
 ```ts
-// Deno (deno run --allow-net --allow-read)
+// Deno (deno run -A)
 import { createMarinerHandler } from 'npm:mariner-fe/server'
 Deno.serve({ port: 4000 }, createMarinerHandler({ dist: './dist', rootBase: 'cdn' }))
 ```
 
-`dist` reads the dir through their Node APIs (`node:fs`, `import()` of a file URL). Mariner's tests run the handler in Node only.
+`dist` reads the dir through their Node APIs (`node:fs`, `import()` of a file URL). Both are in Mariner's tests, `render` and `proxy` too: see [Bun and Deno](../guide/runtimes).
 
 ## Server rendering (experimental)
 

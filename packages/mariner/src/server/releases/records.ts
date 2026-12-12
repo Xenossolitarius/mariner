@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
+import { entriesIn } from '../../utils/read-dir'
 import type { AppManifest } from '../build/navigator-output'
 import { releaseTime } from './ids'
 import { byTime, canaryOf, isRecordOf } from './record-shape'
@@ -68,7 +69,7 @@ export const readRecords = (distRoot: string): Map<string, ReleaseRecord[]> => {
   const records = new Map<string, ReleaseRecord[]>()
   const dir = releasesDir(distRoot)
   if (!fs.existsSync(dir)) return records
-  for (const appEntry of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const appEntry of entriesIn(dir)) {
     // `_shared`: the shared packages' releases (shared-releases.ts)
     if (!appEntry.isDirectory() || appEntry.name === FILES.sharedDir) continue
     const app = appEntry.name

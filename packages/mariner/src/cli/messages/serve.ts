@@ -82,6 +82,10 @@ export const SOCKET_PROBES = (socketPath: string, root: string) =>
 /** `--socket` where a Unix socket cannot be (Windows, a path too long) */
 export const SOCKET_PROBLEM = (problem: string) => `--socket: ${problem}`
 
+/** `--socket` with `--workers` on Bun, whose node:cluster has every worker bind the path itself */
+export const SOCKET_WORKERS_ON_BUN =
+  "--socket: Bun's node:cluster cannot share a Unix socket between workers; leave --workers out, or run sail on Node"
+
 /** `--socket-mode`: not a mode */
 export const SOCKET_MODE_PROBLEM = (value: string) =>
   `--socket-mode: ${JSON.stringify(value)} is no mode; give it in octal, as chmod takes it: 660, 600 or 666`

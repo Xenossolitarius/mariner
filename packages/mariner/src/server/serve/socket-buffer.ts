@@ -2,6 +2,7 @@ import cluster from 'node:cluster'
 import fs from 'node:fs'
 import type net from 'node:net'
 import path from 'node:path'
+import { onNode, runtimeName } from '../../utils/runtime'
 import { MAX_SOCKET_BUFFER as MAX_SIZE } from './socket-mode'
 
 // `--socket-buffer <size|off>` (`sail serve`, `sail dev`): the send and receive buffers of the connections Mariner
@@ -93,7 +94,7 @@ const loadLibrary = (platformName: NodeJS.Platform): SocketLibrary => {
   const ffi = quietly(() => process.getBuiltinModule('node:ffi') as FfiModule | undefined)
   if (!ffi) {
     return {
-      problem: `node:ffi is not available (Node ${process.versions.node}; Node 26 has it, unless --no-experimental-ffi)`,
+      problem: `node:ffi is not available (${runtimeName()}; Node 26 has it${onNode() ? ', unless --no-experimental-ffi' : ''})`,
     }
   }
   try {
@@ -265,7 +266,10 @@ const serverOutcome = (
   const fd = fdOf(server)
   // A round-robin worker's handle has no fd: the primary's listener is the one to raise
   if (fd === undefined) {
-    return known ? { done: 'nothing', reason: "the primary's listener" } : { problem: `not on ${platformName}` }
+    if (known && worker) return { done: 'nothing', reason: "the primary's listener" }
+    const loaded = socketLibrary(platformName)
+    // Bun's servers have no handle to read an fd from
+    return 'problem' in loaded ? loaded : { problem: 'the listener has no file descriptor to read' }
   }
   const raise = raiseBuffers(fd, size, socketLibrary(platformName))
   return 'problem' in raise ? raise : { done: 'listener', raise }

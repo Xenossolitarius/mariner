@@ -19,6 +19,7 @@ import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
 import { type ProxyMode, proxySettings, type SiteRoute } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { type FetchHandler, toNodeListener } from '../serve/node-adapter'
+import { originFetch } from '../serve/origin-fetch'
 import { lookupRoutes, routeAnswer } from '../serve/route-lookup'
 import type { ServeSocket } from '../serve/socket'
 import { createUpgradeListener } from '../serve/upgrade'
@@ -747,16 +748,16 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
   let proxying: Promise<(request: Request, address?: string) => Promise<Response>> | undefined
   const proxyFetch: FetchHandler = async (request, context) =>
     (
-      await (proxying ??= Promise.all([import('../proxy/proxy'), import('../serve/node-fetch')]).then(
-        ([{ createProxy }, { nodeFetch, nodeSocketFetch }]) =>
+      await (proxying ??= Promise.all([import('../proxy/proxy'), originFetch(proxy!.socket)]).then(
+        ([{ createProxy }, client]) =>
           createProxy({
             settings: proxy!,
             service: async () => renderer,
             ...(proxy!.timeout !== undefined && { timeout: proxy!.timeout }),
             overrides: false,
             releases: false,
-            // A site on a Unix socket (`--proxy unix:/run/site.sock`) through a client toward it
-            client: proxy!.socket === undefined ? nodeFetch : nodeSocketFetch(proxy!.socket),
+            // The site's client, by the runtime; toward the socket of a site on one (`--proxy unix:/run/site.sock`)
+            ...(client && { client }),
           }),
       ))
     )(request, context?.address)

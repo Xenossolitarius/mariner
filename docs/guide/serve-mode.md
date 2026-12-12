@@ -270,7 +270,7 @@ Bun.serve({ port: 4200, fetch: createMarinerHandler({ dist: './dist', rootBase: 
 Deno.serve({ port: 4200 }, createMarinerHandler({ dist: './dist', rootBase: 'cdn' }))
 ```
 
-In a server that already routes requests, hand it Mariner's: `if (url.pathname.startsWith('/cdn/')) return handler(request)`. On Bun and Deno it reads the dist dir through their Node APIs (Mariner's tests run it in Node only). Where there is no file system (Cloudflare Workers and other edge runtimes), the handler reads the dir from the static host it is uploaded to, over fetch ([`origin`](./releases#at-the-edge)), or the [Nitro module](./nitro) (experimental) bundles the dist dir and every cargo into a server build and mounts the same handler, with Nitro's route rules over it.
+In a server that already routes requests, hand it Mariner's: `if (url.pathname.startsWith('/cdn/')) return handler(request)`. On [Bun and Deno](./runtimes) it reads the dist dir through their Node APIs. Where there is no file system (Cloudflare Workers and other edge runtimes), the handler reads the dir from the static host it is uploaded to, over fetch ([`origin`](./releases#at-the-edge)), or the [Nitro module](./nitro) (experimental) bundles the dist dir and every cargo into a server build and mounts the same handler, with Nitro's route rules over it.
 
 ```ts
 // At the edge, in front of the static host (canaries, overrides, rollbacks on the uploaded dir)

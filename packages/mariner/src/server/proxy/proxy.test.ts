@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { createStorage } from 'unstorage'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formModule } from '../../helm/react-router-form.fixture'
@@ -271,6 +272,34 @@ describe('the proxy: what passes through', () => {
     expect(await big.text()).toBe(PAGE + ' '.repeat(2000))
     expect(big.headers.get('etag')).toBe('"big"')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('maxBody'))
+  })
+})
+
+describe('the proxy on Deno, whose fetch leaves a body as the site encoded it', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const gzipped = (body: string, type: string) =>
+    new Response(new Uint8Array(zlib.gzipSync(body)), { headers: { 'Content-Type': type, 'Content-Encoding': 'gzip' } })
+
+  it('decodes a page and renders its islands, and any other answer it sends on', async () => {
+    vi.stubGlobal('Deno', {})
+    const { get } = proxied((request) =>
+      request.url.endsWith('.json') ? gzipped('{"a":1}', 'application/json') : gzipped(PAGE, 'text/html'),
+    )
+    const page = await get('/')
+    expect(page.headers.get('content-encoding')).toBeNull()
+    expect(await page.text()).toContain('<p class="shop">Bob')
+    const data = await get('/data.json')
+    expect(data.headers.get('content-encoding')).toBeNull()
+    expect(await data.json()).toEqual({ a: 1 })
+  })
+
+  it('leaves the header of a coding it cannot decode: the bytes are still in it', async () => {
+    vi.stubGlobal('Deno', {})
+    const headers = { 'Content-Type': 'text/css', 'Content-Encoding': 'gzip, made-up' }
+    const { get } = proxied(() => new Response('bytes', { headers }))
+    const response = await get('/site.css')
+    expect(response.headers.get('content-encoding')).toBe('gzip, made-up')
+    expect(await response.text()).toBe('bytes')
   })
 })
 

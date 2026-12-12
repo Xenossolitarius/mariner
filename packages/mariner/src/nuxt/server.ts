@@ -48,10 +48,19 @@ export type NuxtServeOptions = Pick<
   'dist' | 'rootBase' | 'overrides' | 'overrideSecret' | 'canary' | 'releaseTtl'
 >
 
+/** The request's headers (`serve` answers GET and HEAD: no body) */
+const headersOf = (req: http.IncomingMessage) => {
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(req.headers)) {
+    for (const one of Array.isArray(value) ? value : [value]) if (one !== undefined) headers.append(name, one)
+  }
+  return headers
+}
+
 /**
  * The handler of `/{rootBase}/**` with `serve`: Mariner's own (`createMarinerHandler`, as `sail serve`) on Nuxt 4's Node
- * request, or answering Nuxt 5's (h3 2: the fetch request on `event.req`) with its response. An h3 event handler
- * (marked as one for h3 1: no h3 import)
+ * request, or answering Nuxt 5's (h3 2: the fetch request on `event.req`) with its response, as it does where Nuxt 4's
+ * server is not Node's. An h3 event handler (marked as one for h3 1: no h3 import)
  */
 export const marinerServeHandler = (options: NuxtServeOptions) => {
   let made: Promise<(request: Request) => Promise<Response>> | undefined
@@ -68,21 +77,31 @@ export const marinerServeHandler = (options: NuxtServeOptions) => {
         ...(options.releaseTtl !== undefined && { releaseTtl: options.releaseTtl }),
       }),
     ))
-  let listener: Promise<(req: http.IncomingMessage, res: http.ServerResponse) => void> | undefined
-  const listen = () =>
-    (listener ??= Promise.all([handlerOf(), import('../server/serve/node-adapter')]).then(
-      ([answer, { toNodeListener }]) => toNodeListener(answer),
-    ))
+  const loadNodeParts = async () => {
+    const [answer, { toNodeListener, urlOf }, { ServerResponse }] = await Promise.all([
+      handlerOf(),
+      import('../server/serve/node-adapter'),
+      import('node:http'),
+    ])
+    return { listener: toNodeListener(answer), urlOf, ServerResponse }
+  }
+  let parts: ReturnType<typeof loadNodeParts> | undefined
   const handler = async (event: EventLike) => {
     const node = event.node
     if (!node) {
       if (!event.req) throw new Error('[mariner] nuxt: serve needs a Node server (a Node preset)')
       return (await handlerOf())(event.req)
     }
-    const answer = await listen()
+    const { req, res } = node
+    const { listener, urlOf, ServerResponse } = await (parts ??= loadNodeParts())
+    if (!(res instanceof ServerResponse)) {
+      // Nitro 2's servers that are not Node's (its `bun` and Deno presets, the serverless ones): a stand-in for Node's
+      // response, whose `writeHead` drops the headers the listener writes. h3 1 sends a fetch response itself
+      return (await handlerOf())(new Request(urlOf(req), { method: req.method!, headers: headersOf(req) }))
+    }
     await new Promise<void>((resolve) => {
-      node.res.once('close', resolve)
-      answer(node.req, node.res)
+      res.once('close', resolve)
+      listener(req, res)
     })
   }
   return Object.assign(handler, { __is_handler__: true })

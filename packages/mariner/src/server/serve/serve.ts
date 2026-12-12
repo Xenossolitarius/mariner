@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
+import { entriesIn } from '../../utils/read-dir'
 import type { AppManifest } from '../build/manifest'
 import { builtCargoIn } from '../utils/built-cargo'
 import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions, WarmLevel } from './handler'
@@ -104,10 +105,9 @@ const upgrades = new WeakMap<http.Server, NodeUpgrade>()
 
 /** The apps of a dist dir (its dirs with a `navigator.js`): what `sail serve` says it serves when it starts */
 export const loadAppBundles = (distDir: string): AppBundle[] => {
-  const entries = fs.readdirSync(distDir, { withFileTypes: true })
   const bundles: AppBundle[] = []
 
-  for (const entry of entries) {
+  for (const entry of entriesIn(distDir)) {
     if (!entry.isDirectory()) continue
     const navigatorPath = path.join(distDir, entry.name, `${FILES.navigator}.js`)
     if (!fs.existsSync(navigatorPath)) continue

@@ -126,6 +126,31 @@ describe('siteWebSockets', () => {
     expect(await secure.hooks.upgrade(asked)).toBeUndefined()
   })
 
+  it('frame by frame: a server that stops ends the WebSockets open, with 1001, and one that opens after', () => {
+    const open = vi.fn()
+    const close = vi.fn()
+    const error = vi.fn()
+    const sockets = siteWebSockets({ site, createWebSocketProxy: () => ({ open, close, error }) })
+    const call = (hook: 'open' | 'close' | 'error', ...args: unknown[]) =>
+      (sockets.hooks[hook] as unknown as (...all: unknown[]) => unknown)(...args)
+    const peer = () => ({ request: visitor(), close: vi.fn() })
+    const [left, failed, stays, late] = [peer(), peer(), peer(), peer()]
+    for (const one of [left, failed, stays]) call('open', one)
+    call('close', left, { code: 1000 })
+    call('error', failed, 'reset')
+    expect(open).toHaveBeenCalledTimes(3)
+    expect(close).toHaveBeenCalledExactlyOnceWith(left, { code: 1000 })
+    expect(error).toHaveBeenCalledExactlyOnceWith(failed, 'reset')
+    sockets.close()
+    expect(stays.close).toHaveBeenCalledExactlyOnceWith(1001, 'The server is stopping')
+    expect(left.close).not.toHaveBeenCalled()
+    expect(failed.close).not.toHaveBeenCalled()
+    // Its handshake was under way: never joined to the site
+    call('open', late)
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledTimes(3)
+  })
+
   it('a raw connection goes to the tunnel, its module loaded once; one that opens as the server stops ends', async () => {
     const close = vi.fn()
     const listener = Object.assign(vi.fn(), { close })

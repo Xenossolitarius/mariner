@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { FILES } from '../../constants'
 import { readJsonSync } from '../../utils/json'
+import { entriesIn } from '../../utils/read-dir'
 import { type AppManifest, contentHash, createPointerSource, subresourceIntegrity } from '../build/navigator-output'
 import { serverOnlyFiles } from '../build/manifest'
 import { parseSpecifier, sharedPointerPath } from '../shared/packages'
@@ -146,7 +147,7 @@ const exists = (file: string) => fs.existsSync(file)
 const readUnits = (distRoot: string, releases = false, ownPins: string[] = []): Unit[] => {
   const units: Unit[] = []
   if (!fs.existsSync(distRoot)) return units
-  for (const entry of fs.readdirSync(distRoot, { withFileTypes: true })) {
+  for (const entry of entriesIn(distRoot)) {
     if (!entry.isDirectory() || entry.name === FILES.sharedDir || entry.name === FILES.releasesDir) continue
     const manifestFile = path.join(distRoot, entry.name, FILES.manifest)
     const manifest = readJsonSync<AppManifest>(manifestFile)

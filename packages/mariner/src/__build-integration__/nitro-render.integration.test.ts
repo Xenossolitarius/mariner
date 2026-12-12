@@ -6,7 +6,9 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type { Duplex } from 'node:stream'
+import zlib from 'node:zlib'
 import WebSocket, { WebSocketServer } from 'ws'
+import { BUN, DENO } from './runtimes'
 import { startWorkerd, type Workerd } from './workerd'
 
 // mariner-fe/nitro with server rendering (experimental), end to end: a workspace of two `ssr` apps built with the
@@ -15,7 +17,7 @@ import { startWorkerd, type Workerd } from './workerd'
 // in order and one in any order by their `Mariner-Stream` header, JSON, an echo, a WebSocket), and a Nitro project
 // around the dist dir with `proxy` and `render`: the node preset run (`.output/server/index.mjs`), node-cluster's two
 // workers, node-middleware's behind a server of the test's own, cloudflare-module's in workerd (Cloudflare's runtime),
-// deno-server and bun built
+// bun's on Bun and deno-server's on Deno
 
 const pkgDir = path.resolve(__dirname, '../..')
 const repoRoot = path.resolve(pkgDir, '../..')
@@ -122,6 +124,12 @@ const startSite = () => {
         'Cache-Control': 'private, max-age=60',
       })
       response.end(sitePage(ISLANDS))
+      return
+    }
+    // Compressed though the proxy asks for no encoding (`Accept-Encoding: identity`)
+    if (url.pathname === '/gzip') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'gzip' })
+      response.end(zlib.gzipSync(sitePage(ISLANDS)))
       return
     }
     if (url.pathname === '/stream' || url.pathname === '/any') {
@@ -793,22 +801,122 @@ describe("mariner-fe/nitro with proxy and render — cloudflare-module, in Cloud
   })
 })
 
-describe('mariner-fe/nitro with proxy and render — deno-server and bun, built (neither runtime is a dependency)', () => {
-  it.each([
-    ['deno-server', 'Deno.serve'],
-    ['bun', 'Bun.serve'],
-  ])(
-    "%s: builds, with the server modules, the proxy and crossws's proxy for the site's WebSockets",
-    (preset, serves) => {
-      const output = nitroBuild(preset)
-      expect(output).not.toContain('[mariner] preview')
-      const code = outputCode(path.join(workspace, '.output/server'))
-      expect(code.some((text) => text.includes(serves))).toBe(true)
-      expect(code.some((text) => text.includes('plain-release'))).toBe(true)
-      expect(code.some((text) => text.includes('mariner-proxy'))).toBe(true)
-      expect(code.some((text) => text.includes('Upstream connect timeout'))).toBe(true)
-      // crossws in the output, not left to an install of the project's
-      expect(code.filter((text) => /from ["']crossws["']/.test(text))).toEqual([])
-    },
-  )
+describe.each([
+  { preset: 'bun', runtime: BUN, serves: 'Bun.serve' },
+  { preset: 'deno-server', runtime: DENO, serves: 'Deno.serve' },
+])('mariner-fe/nitro with proxy and render — the $preset preset, on $runtime.name', ({ preset, runtime, serves }) => {
+  let output = ''
+  let exited: Promise<number | null>
+
+  beforeAll(async () => {
+    expect(nitroBuild(preset)).not.toContain('[mariner] preview')
+    const port = await freePort()
+    origin = `http://127.0.0.1:${port}`
+    const [command, ...args] = runtime.command()
+    // As in production: srvx leaves its graceful shutdown out under CI (and TEST)
+    server = spawn(command, [...args, '.output/server/index.mjs'], {
+      cwd: workspace,
+      env: {
+        ...ENV,
+        CI: undefined,
+        TEST: undefined,
+        PORT: String(port),
+        HOST: '127.0.0.1',
+        SAIL_RENDER_SECRET: SECRET,
+      },
+    })
+    exited = new Promise((resolve) => server!.once('exit', (code) => resolve(code)))
+    await new Promise<void>((resolve, reject) => {
+      const read = (chunk: Buffer) => {
+        output += chunk.toString()
+        if (output.includes('Listening on')) resolve()
+      }
+      server!.stdout!.on('data', read)
+      server!.stderr!.on('data', read)
+      server!.once('error', reject)
+      void exited.then((code) => reject(new Error(`the server exited (${code}):\n${output}`)))
+    })
+  }, 180_000)
+
+  afterAll(stopServer, 30_000)
+
+  it("serves with the runtime's own server, crossws in the output and not left to an install of the project's", () => {
+    const code = outputCode(path.join(workspace, '.output/server'))
+    expect(code.some((text) => text.includes(serves))).toBe(true)
+    expect(code.filter((text) => /from ["']crossws["']/.test(text))).toEqual([])
+  })
+
+  it("renders a site's page, one the site compressed too", async () => {
+    for (const url of ['/', '/gzip']) {
+      const response = await get(url, { headers: { Cookie: 'mariner_seed=a' } })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toMatch(/^no-store/)
+      expect(response.headers.getSetCookie()).toEqual(url === '/' ? ['site_session=abc; Path=/'] : [])
+      const page = await response.text()
+      expect(page).toMatch(/<p class="greeting"[^>]*>runtime cargo Ada<\/p>/)
+      expect(page).toMatch(/plain-release v[12] &lt;b&gt;/)
+      expect(page).toMatch(/<footer>end<\/footer><\/body><\/html>$/)
+    }
+  })
+
+  it('streams a page in order and in any order', async () => {
+    const inOrder = await get('/stream')
+    expect(inOrder.headers.get('cache-control')).toBe('no-store, private')
+    const page = await inOrder.text()
+    expect(page).toMatch(/runtime cargo Ada<\/p>.*<\/mariner-island><mariner-swap hidden><\/mariner-swap>/s)
+    expect(page).toMatch(/<footer>end<\/footer><\/body><\/html>$/)
+    const anyOrder = await (await get('/any')).text()
+    const tail = anyOrder.slice(anyOrder.indexOf('<footer>end</footer>'))
+    expect(tail.match(/<template data-mariner-result=/g)).toHaveLength(2)
+    expect(tail).toMatch(/<mariner-swap hidden><\/mariner-swap><\/body><\/html>$/)
+  })
+
+  it("passes the site's other answers through, and answers Mariner's own URLs; each render its own cargo", async () => {
+    const data = await get('/data.json')
+    expect(data.headers.get('etag')).toBe('"data-1"')
+    const echo = await get('/echo', { method: 'POST', body: 'hello', headers: { 'Content-Type': 'text/plain' } })
+    expect([echo.status, await echo.json()]).toEqual([201, { method: 'POST', body: 'hello', proxy: '1' }])
+    expect((await get(`/${ROOT_BASE}/importmap.js`)).status).toBe(200)
+    const render = `/${ROOT_BASE}/_mariner/render`
+    expect((await get(render, { method: 'POST', body: '{"islands":[]}' })).status).toBe(401)
+    // The module's plugin warms the server as it starts
+    await expect.poll(async () => (await get(`/${ROOT_BASE}/_mariner/ready`)).status, { timeout: 10_000 }).toBe(200)
+    const names = Array.from({ length: 12 }, (_, index) => `visitor-${index}`)
+    const answers = await Promise.all(
+      names.map(async (name) => {
+        const answer = await get(render, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SECRET}` },
+          body: JSON.stringify({
+            islands: [{ app: 'vue-app', props: { name } }],
+            cargo: { 'vue-app': { greeting: name } },
+          }),
+        })
+        return ((await answer.json()) as { islands: { html: string }[] }).islands[0]!.html
+      }),
+    )
+    names.forEach((name, index) => expect(answers[index]).toContain(`${name} ${name}</p>`))
+  })
+
+  it("passes a WebSocket's messages on, and ends the ones open at the stop signal: the server stops at once", async () => {
+    siteHandshakes = []
+    // The visitor's first subprotocol is confirmed before the site is asked: offer one
+    expect(await talk('/live', { protocols: ['chat.v1'], cookie: 'session=s' })).toEqual({
+      protocol: 'chat.v1',
+      messages: ECHOED('/live'),
+    })
+    expect(siteHandshakes[0]!.headers).toMatchObject({
+      cookie: 'session=s',
+      'sec-websocket-protocol': 'chat.v1',
+      'mariner-proxy': '1',
+      'x-forwarded-host': origin.slice('http://'.length),
+    })
+    const sockets = await Promise.all([openSocket('/one'), openSocket('/two')])
+    const asked = performance.now()
+    server!.kill('SIGTERM')
+    expect(await Promise.all(sockets.map(({ closed }) => closed))).toEqual([1001, 1001])
+    expect(await exited).toBe(0)
+    // Well before srvx's 5 s, when it would force the connections still open
+    expect(performance.now() - asked).toBeLessThan(3000)
+  }, 30_000)
 })

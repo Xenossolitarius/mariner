@@ -5,6 +5,7 @@ import path from 'node:path'
 import { MARINER_DIR, PREVIEW_DIR } from '../../constants'
 import { modeText } from '../../server/serve/socket-mode'
 import { urlBase } from '../../server/utils/paths'
+import { onBun } from '../../utils/runtime'
 import { CliError } from '../errors'
 import { EXITING, NO_BUILD, NO_BUILD_HINT, NO_BUILT_NAVIGATORS } from '../messages'
 import {
@@ -16,6 +17,7 @@ import {
   RENDER_SECRET_UNUSED,
   SERVE_READY,
   SERVE_STOPPING,
+  SOCKET_WORKERS_ON_BUN,
   STARTING_SERVE,
   type WarmSummary,
   WORKER_REPLACED,
@@ -42,6 +44,8 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   if (!fs.existsSync(distDir)) throw new CliError(NO_BUILD(path.relative(process.cwd(), distDir) || '.'), NO_BUILD_HINT)
   // The proxy hands the site every path outside the root: the root cannot be the whole site
   if (options.proxy && !options.rootBase) throw new CliError(PROXY_NEEDS_ROOT_BASE)
+  const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
+  if (options.socket !== undefined && workers > 1 && onBun()) throw new CliError(SOCKET_WORKERS_ON_BUN)
   // A site on a Unix socket (`unix:<path>`): its path absolute, checked for this platform. A Unix socket (--socket),
   // claimed with its mode and buffer size: only there, unless a port is given too (the flag or SAIL_PORT, not the
   // default)
@@ -149,7 +153,6 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     ...(options.renderThreads !== undefined && { renderThreads: options.renderThreads }),
     ...(storeSpec && { cacheStore: options.cacheStore }),
   }
-  const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
   // runs with import())
   const { createServeServer, listening, loadAppBundles, stopServer } = await import('../../server/serve')
