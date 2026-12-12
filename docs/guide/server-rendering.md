@@ -223,7 +223,7 @@ The page carries what the renders did, one script per app in the head, after the
 - **Loaders**: before an app's islands render, the app's `defineRoutes` loaders whose route matches run (in parallel, with the call's signal; a failure is reported and the island renders without that data). Only the app's own: **another app's route handle gives its match, with `data` undefined on the server**, and `useHelm('other:route')` (Vue, React, Preact and Svelte) hydrates with that match, then shows the data the page has. Define the table at module scope: a table defined while rendering runs no loader
 - **The browser gets the data** in the app's state script (`seen`, the key `mariner:helm:data`: the path, search, base and each route's data). While the page is at that path and search, the browser's Helm uses it and runs no loader again; a page without a base takes the server's (in development, `importmap.js` warns when the two differ). A loader's data JSON cannot keep is left out (a warning): the island renders without it and the browser runs the loader. The `context` carries the data: the page view's next call at the same URL runs no loader. A call where a loader ran answers `cacheControl: 'no-store'`
 - **Redirects**: a `navigate` to another URL while rendering leaves that island to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (the backend may redirect the page there). The same URL is no navigation
-- **No history on the server**: guards (`addGuard`, `useLeaveGuard`) and history state do nothing, `setHelmBase` warns in development. vue-router and React Router render there ([below](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server))
+- **No history on the server**: guards (`addGuard`, `useLeaveGuard`) and history state do nothing, `setHelmBase` warns in development. vue-router, React Router and TanStack Router render there ([below](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server), [TanStack Router](#tanstack-router-on-the-server))
 - **Two releases in one process** keep their tables apart, as Lighthouse's definitions
 
 ## vue-router and Pinia on the server
@@ -265,8 +265,10 @@ export const router = createHelmRouter(
       path: '/orders/:id',
       loader: ({ params }) => fetchOrder(params.id),
       Component: Order,
+      ErrorBoundary: OrderError,
       HydrateFallback: Loading,
     },
+    { id: 'invoice', path: '/invoices/:id', lazy: () => import('./invoice') },
   ],
   { basename: '/shop' },
 )
@@ -276,12 +278,51 @@ export const navigator = createReactNavigator(() => <RouterProvider router={rout
 ```
 
 - **The server's `createHelmRouter`**: in a server build (and in `sail dev`'s SSR environment), the app's `mariner-fe/helm/react-router` is its server entry, `mariner-fe/helm/react-router/server`: `createHelmRouter` on React Router's static handler (`createStaticHandler`, made once per router), with the same routes and `basename`. The router it returns is a stable object: while a page view renders, its members are the page view's router (`createStaticRouter`) at the page view's location (the call's `request.url` under its `base`); outside a render, a router at `elsewhereRoute()`'s location, which renders nothing. Its `createHref` adds the page base, so a `<Link>` renders the `href` the browser renders. `createHelmHistory` and `elsewhereRoute` are the browser's; `pageGuardsFirst` does nothing on the server (no navigation there)
-- **Loaders once per page view**: before the app's islands render, the loaders of the routes the location matches run once (`query`, with the call's forwarded headers and signal, the page's URL as the request's), however many islands the app has. At another app's URL none runs and the app renders nothing. The `context` carries their data: the page view's next call at the same URL runs none. A call where a loader ran answers `cacheControl: 'no-store'`
-- **Redirects**: a loader's `redirect()` leaves the app's islands to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (a root-relative one on the page's origin under the page base). In the browser the island's router runs the loader again and the redirect loads that URL as a new page: the router is not yet live in Helm on its first load
-- **Errors**: a loader that throws fails the app's islands (`error` names the route): they keep their fallback, and in the browser the loader runs again and the route's error boundary renders there. A matched route with `lazy` fails them too, naming `lazy`
-- **The browser gets the data**: the loaders' data (`{ loaderData }`, React Router's hydration data) is in the app's state script (`seen`, `mariner:helm:data`'s `router`). The browser's `createHelmRouter` starts from it while the page is at the path and search the server rendered: no loader runs again, no `HydrateFallback` renders, and `<RouterProvider>` hydrates the server's HTML. The app's own `hydrationData` option wins. A route's data JSON cannot keep is left out (a warning): the browser runs that route's loader, rendering its `HydrateFallback` meanwhile (a hydration mismatch)
+- **Loaders once per page view**: before the app's islands render, the loaders of the routes the location matches run once (`query`, with the call's forwarded headers and signal, the page's URL as the request's), however many islands the app has, through the app's own `dataStrategy` when it gives one. At another app's URL none runs and the app renders nothing. The `context` carries their data: the page view's next call at the same URL runs none. A call where a loader ran answers `cacheControl: 'no-store'`
+- **`lazy` routes** load on the server as in the browser (a server build bundles the module an `import()` names), then their loader runs. In the browser the router has to load the route's module before it can render, so the island's hydration waits for it (the server's HTML stays on the page meanwhile), and the route's loader is answered with the server's data: it does not run again
+- **Error boundaries**: what a loader throws renders the nearest route's `ErrorBoundary` (or `errorElement`) above or at it, as in the browser: a thrown response (`throw data('no order', { status: 404 })`) is the app's answer; an `Error` is also logged in the server's console, naming the route. The caught errors go to the browser with the data (React Router's own serialization: a response's status and data, an Error's message and type) and the router hydrates the boundary without running the loader. In production builds an `Error`'s message is not sent, as React Router does: the boundary renders `Unexpected Server Error` on both sides. A response's data JSON cannot keep is sent as `null` (a warning). With no boundary above the route the render fails (`error` names the route): the islands keep their fallback, and in the browser the loader runs again and React Router's default boundary renders there. A render whose boundary caught an error is never [kept](#caching-per-microfrontend). The page's status stays the site's: a 404 the boundary renders is a `200` unless the backend says otherwise
+- **Redirects**: a loader's `redirect()` leaves the app's islands to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (a root-relative one on the page's origin under the page base). In the browser the island's router runs the loader again; the app is live in Helm while its router starts, so the redirect is a navigation of the page (no page load), the other apps following it
+- **The browser gets the data**: the loaders' data and the caught errors (`{ loaderData, errors? }`, React Router's hydration data) are in the app's state script (`seen`, `mariner:helm:data`'s `router`). The browser's `createHelmRouter` starts from it while the page is at the path and search the server rendered: no loader runs again, no `HydrateFallback` renders, and `<RouterProvider>` hydrates the server's HTML. The app's own `hydrationData` option wins. A route's data JSON cannot keep is left out (a warning): the browser runs that route's loader, rendering its `HydrateFallback` meanwhile (a hydration mismatch)
 - **Declarative mode** (`<HistoryRouter history={createHelmHistory()}>`) renders at the page view's location too (it has no loaders)
-- **Not supported on the server**: `lazy` routes, error boundaries (above), actions (`actionData`: a render is a `GET`); the options `dataStrategy` and `patchRoutesOnNavigation` are the browser's
+- **Not on the server**: actions (`actionData`: a render is a `GET`), middleware (it does not run, and a loader's `context` is an empty `RouterContextProvider`: the `getContext` option is the browser's), and `patchRoutesOnNavigation` (a route it would add is not matched there: the app renders nothing at that URL until the browser adds it)
+
+## TanStack Router on the server
+
+A React app on TanStack Router keeps its router at module scope, as it does for the browser ([Helm's TanStack Router](./helm#tanstack-router)), and changes nothing for the server:
+
+```tsx
+// router.tsx
+import { createRootRoute, createRoute, redirect } from '@tanstack/react-router'
+import { createHelmRouter } from 'mariner-fe/helm/tanstack-router'
+
+const root = createRootRoute({ component: Layout })
+const task = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/$id',
+  loader: ({ params }) => fetchTask(params.id),
+  component: Task,
+  errorComponent: TaskError,
+})
+const gone = createRoute({
+  getParentRoute: () => root,
+  path: '/gone',
+  beforeLoad: () => {
+    throw redirect({ to: '/tasks/$id', params: { id: '1' } })
+  },
+})
+export const router = createHelmRouter({ routeTree: root.addChildren([task, gone]) })
+
+// navigator.tsx
+export const navigator = createReactNavigator(() => <RouterProvider router={router} />, { name: 'tasks' })
+```
+
+- **The server's `createHelmRouter`**: in a server build (and in `sail dev`'s SSR environment), the app's `mariner-fe/helm/tanstack-router` is its server entry, `mariner-fe/helm/tanstack-router/server`. Per page view it makes a router of its own from the app's options, on a memory history at the page view's location (the call's `request.url` under its `base`), and loads it on TanStack's own server path. The router it returns is a stable object: while a page view renders, every member is the page view's router; outside a render, a router that renders nothing. Its links carry the page base. A server build bundles TanStack's server build of its `isServer` switch; `sail dev` leaves TanStack Router to Node, which takes it itself
+- **`beforeLoad` and the loaders** of the matched routes run before the app's islands render, the loaders once per page view however many islands the app has. The `context` carries their results: the page view's next call at the same URL runs no loader (`beforeLoad` runs in each call: its context is sent to the browser, not kept for the next call). A call where a loader ran answers `cacheControl: 'no-store'`; a page whose matched routes have no loader keeps `no-cache`. At another app's URL the router is at the route `createHelmRouter` adds and renders nothing; the root route's `beforeLoad` and loader still run there, as they do for every location
+- **The browser gets the matches**: each one as TanStack's own server rendering sends it (its id, status, `beforeLoad` context, loader data, error) in the app's state script (`seen`, `mariner:helm:data`'s `router.matches`). The browser's `createHelmRouter` hydrates from them with TanStack's own `hydrate` while the page is at the path and search the server rendered: no loader runs again, and the island's hydration waits for it (the React adapter holds it). A loader's data JSON cannot keep is left out (a warning): the browser runs that route's loader (a hydration mismatch)
+- **Errors**: what a loader throws renders the route's `errorComponent` (TanStack's default without one), as in the browser, and is logged in the server's console naming the route (`notFound()` is TanStack's: its not-found component, not logged). The error goes to the browser by its name and message (no stack, in production builds too, as TanStack's own server rendering sends it: keep secrets out of a loader's error messages), and the router hydrates the error component without running the loader. TanStack throws the error again to the route's boundary in the browser: React renders that route's part again in place (the same HTML; the layout's nodes kept) and logs the error it caught once, with no `mariner:error`. A render where a route failed is never [kept](#caching-per-microfrontend)
+- **Redirects**: a `redirect()` thrown by `beforeLoad` or a loader leaves the app's islands to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (under the page base). In the browser the island mounts, its router's first load redirects again, and that is a navigation of the page (no page load)
+- **Matching**: the server decides the app's location with TanStack's own matcher, which matches static segments case-insensitively unless a route says `caseSensitive`. A URL in another case renders the app's route on the server, while the browser's Helm (case-sensitive patterns) does not intercept a link to it
+- **Not on the server**: TanStack Start (server functions, `head()` written into the page's head: `<HeadContent>` renders where the app puts it), deferred data (a loader's unawaited promise: JSON cannot keep it), TanStack Router for Solid or Vue. A route's `ssr` option (selective server rendering) is untested
 
 ## Rendering a page in your server: `createMarinerRenderer`
 
@@ -873,7 +914,7 @@ http://localhost:3000/_preview/catalog?instances=2   two islands of the app, one
 - **Styled before any JS runs**: the CSS modules the server render imported are linked from the app's Vite server (`<link rel="stylesheet" data-mariner-css="{app}" data-mariner-dev>`, which Vite answers with the CSS). Once the app runs in the browser, the panel (and `importmap.js`) removes those links: the app's styles are then Vite's own `<style>`s, which CSS HMR updates as always
 - **Asset URLs** are on the dev server's origin (Vite's `server.origin`), the same in the server's HTML and in the browser
 - **A render that fails**, or a page view that takes longer than 5 seconds, leaves the island its fallback: the app mounts in the browser, and the panel lists why. Neither the page nor the dev server goes down
-- **Routed apps**: Helm's `defineRoutes` tables, vue-router and React Router render on the server. An app whose server render fails on another router (TanStack Router: no `window` on the server) mounts in the browser, and the panel says so
+- **Routed apps**: Helm's `defineRoutes` tables, vue-router, React Router and TanStack Router for React render on the server. An app whose server render fails on another router (TanStack Router for Solid or Vue: no `window` on the server) mounts in the browser, and the panel says so
 - **Apps that keep their renders** (`ssr: { cache }`): rendered with the request a build's render service gives them, and checked for renders that differ for the same inputs ([above](#caching-per-microfrontend))
 
 The [panel](./preview#server-rendering) shows each instance as server-rendered (with the render's time), then hydrated or mounted, with the `hydrate` measure among its times; a server render's failure and every hydration mismatch are in its error list, the mismatches labelled as such. `sail serve --preview` renders a build's previews the same way, with the build's server modules through the render service ([Preview pages](./preview#server-rendering)): each island pinned to its release, the canary seed drawn as for a page.
@@ -885,7 +926,7 @@ Left: a helper for each of the Islands guide's other template engines over the e
 Limits today:
 
 - An `ssr` app importing another gets that app's exports from the other app's own server module: framework objects come from its framework copy, a dynamic import's `default` is the namespace, `export *` from it is refused ([above](#an-app-importing-another)). And when another app imports an `ssr` app in the browser, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
-- Helm renders `defineRoutes` tables, vue-router and React Router on the server ([above](#helm-on-the-server)); TanStack Router does not, and React Router's `lazy` routes, error boundaries and actions do not render there ([React Router](#react-router-on-the-server)). A redirect while rendering does not redirect the page: the result names it (`redirect`) for the backend, and the island renders in the browser. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
+- Helm renders `defineRoutes` tables, vue-router, React Router and TanStack Router for React on the server ([above](#helm-on-the-server)); React Router's actions, middleware and `patchRoutesOnNavigation` do not run there ([React Router](#react-router-on-the-server)), nor TanStack Start's server functions or deferred data ([TanStack Router](#tanstack-router-on-the-server)). A redirect while rendering does not redirect the page: the result names it (`redirect`) for the backend, and the island renders in the browser. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
 - A page that adds state scripts itself after the Lighthouse core started is not read (a [streamed result](#streamed-pages)'s are handed to it)
 - The render origin is per process: one renderer, one origin for the apps' assets
 - `createMarinerRenderer` reads a dist dir on disk (or `files` with loaders you give it); the [Nitro module](./nitro#server-rendering) bundles the server modules into its server build (with `render` or `proxy`): a new release of an `ssr` app needs a new server build

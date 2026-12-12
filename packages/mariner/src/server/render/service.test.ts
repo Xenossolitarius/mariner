@@ -1894,6 +1894,59 @@ describe('the render cache and Helm (server rendering, experimental)', () => {
       Array(4).fill('reader'),
     ])
   })
+
+  it("never keeps a render whose router's error boundary caught an error (React Router's, on the server)", async () => {
+    // A router's preparation as React Router's server entry gives it: its hydration data, with `errors` at /missing
+    const source = 'file:///dist/caught/server-c1.mjs'
+    const renders: string[] = []
+    const caughtModule = (): ServerModule => {
+      const helm = helmForApp('caught', { source })
+      helm.serverRouter!(async ({ url }) => ({
+        value: {},
+        data:
+          url?.pathname === '/missing'
+            ? {
+                loaderData: {},
+                errors: { order: { status: 404, statusText: 'Not Found', data: 'gone', __type: 'RouteErrorResponse' } },
+              }
+            : { loaderData: { order: 'about 1' } },
+      }))
+      return {
+        __mariner_source__: source,
+        navigator: {
+          render: async () => {
+            renders.push(new URL(renderScope()!.url!).pathname)
+            return { html: '<p>order</p>' }
+          },
+        },
+      }
+    }
+    const { service } = serviceOf({
+      dist: {
+        ...DIST,
+        'caught/navigator.js': 'export const navigator = "caught"\n',
+        'caught/mariner-manifest.json': JSON.stringify(
+          manifest('caught', {
+            cargo: 'build',
+            ssr: { server: 'server-c1.mjs', css: [], cache: { maxAge: 60 } },
+            helm: { tables: [{ kind: 'react-router', file: 'src/App.tsx', routes: { order: '/:id' } }] },
+          }),
+        ),
+        'caught/server-c1.mjs': 'server c1',
+      },
+      modules: { 'caught/server-c1.mjs': async () => caughtModule() },
+    })
+    const call = (path: string) =>
+      service.renderIslands({ islands: [{ app: 'caught' }], request: { url: `https://shop.test${path}` } })
+    const kept = [await call('/1'), await call('/1')].map((result) => result.islands[0]!.cached)
+    const caught = [await call('/missing'), await call('/missing')].map((result) => result.islands[0]!)
+    expect(kept).toEqual([undefined, true])
+    expect(caught.map((island) => [island.html, island.cached])).toEqual([
+      ['<p>order</p>', undefined],
+      ['<p>order</p>', undefined],
+    ])
+    expect(renders).toEqual(['/1', '/missing', '/missing'])
+  })
 })
 
 describe('apps importing other apps in the render service (server rendering, experimental)', () => {

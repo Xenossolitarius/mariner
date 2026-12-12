@@ -1,6 +1,6 @@
 # Helm: Navigation Across Apps
 
-**Helm, the page router** (`mariner-fe/helm`), is one router for the whole page, shared by every microfrontend on it, whatever its framework and whichever bundle it came in. Each app keeps its own router (vue-router, React Router) or a small table of routes (`defineRoutes`), and declares its routes there once. Helm owns the URL and the history, and decides which app renders a page. Links cross apps by name with typed params. [`sail check`](./check#helm) checks those links and the URLs each app claims before a deploy.
+**Helm, the page router** (`mariner-fe/helm`), is one router for the whole page, shared by every microfrontend on it, whatever its framework and whichever bundle it came in. Each app keeps its own router (vue-router, React Router, TanStack Router) or a small table of routes (`defineRoutes`), and declares its routes there once. Helm owns the URL and the history, and decides which app renders a page. Links cross apps by name with typed params. [`sail check`](./check#helm) checks those links and the URLs each app claims before a deploy.
 
 ```ts
 // catalog (Vue): vue-router on Helm's history
@@ -138,6 +138,43 @@ export const App = () => <RouterProvider router={router} />
 `createHelmRouter(routes, options)` is `createBrowserRouter`'s twin, with the same options (`basename`, `patchRoutesOnNavigation`, …) and Helm's history. It adds `elsewhereRoute()` itself. `<Link>`, `useNavigate`, loaders, `useLoaderData` and `useParams` work as they always do. The app is live while a `<RouterProvider>` renders the router.
 
 Declarative mode (`<Routes>` in JSX) uses `createHelmHistory()` with `unstable_HistoryRouter`, and adds `<Route {...elsewhereRoute()} />` to its routes. The build reads the `<Route>`s of the module that makes the history.
+
+### TanStack Router
+
+```tsx
+// src/router.tsx
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router'
+import { createHelmRouter } from 'mariner-fe/helm/tanstack-router'
+
+const root = createRootRoute({ component: () => <Outlet /> })
+const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', component: TaskList })
+const task = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/$id',
+  loader: ({ params }) => loadTask(params.id),
+  component: TaskPage,
+})
+
+export const router = createHelmRouter({ routeTree: root.addChildren([tasks, task]) })
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}
+```
+
+```tsx
+// src/App.tsx
+import { RouterProvider } from '@tanstack/react-router'
+import { router } from './router'
+
+export const App = () => <RouterProvider router={router} />
+```
+
+`createHelmRouter(options)` is `createRouter`'s twin, with the same options (`routeTree`, `basepath`, `context`, …) and Helm's history: a tree made in code or the `routeTree.gen.ts` of TanStack's file-based routing. `<Link>`, `useNavigate`, `router.navigate`, `beforeLoad`, loaders and search params work as they always do, and each navigation of the router is a navigation of the page. The app is live while a `<RouterProvider>` renders the router. At a URL that is not the app's, the router is at a route `createHelmRouter` adds to the tree, where the root route renders nothing (its component, the app's layout, included): no not-found component. TanStack Router for React only (`@tanstack/react-router` `~1.171.0`, an optional peer).
+
+Its routes are registered with Helm as the router is made, each under the name flat-file routing gives its file: `/tasks/$id` is `tasks.$id` (another app links to it with `helm('tasks:tasks.$id').href({ id: '7' })`), an index route `/tasks/` is `tasks.index`, `/` is `index`, and a pathless layout (`_auth`) is only a prefix of its children's names. `$id` is `:id`, `{-$id}` an optional `:id?`, a splat `$` is `:_splat*` (TanStack's `params._splat`). The build does not read a TanStack route tree, so `sail build` warns `helm-table`, `sail check` warns about links to its routes instead of checking them, and `MarinerRoutes` has none of them. Helm scrolls and focuses after a navigation, as for every app: leave TanStack's `scrollRestoration` off (its default).
 
 ### Without a Router: `defineRoutes`
 
@@ -300,15 +337,15 @@ Leaving the document (another site, closing the tab, a reload) is the browser's 
 
 ### The Routers' Own Guards and Loaders
 
-vue-router's guards and React Router's loaders run first, as the router's own navigation, and the page's guards are asked when the router hands the navigation to the page. When a page guard refuses (or a newer navigation overtakes it), the router is rolled back to where the page is. To ask the page's guards before the router starts (no loader runs for a refused navigation), add `pageGuardsFirst(router)` once:
+vue-router's guards and React Router's and TanStack Router's loaders run first, as the router's own navigation, and the page's guards are asked when the router hands the navigation to the page. When a page guard refuses (or a newer navigation overtakes it), the router is rolled back to where the page is. To ask the page's guards before the router starts (no loader runs for a refused navigation), add `pageGuardsFirst(router)` once:
 
 ```ts
-import { pageGuardsFirst } from 'mariner-fe/helm/vue-router' // or 'mariner-fe/helm/react-router'
+import { pageGuardsFirst } from 'mariner-fe/helm/vue-router' // or '/react-router', '/tanstack-router'
 
 pageGuardsFirst(router)
 ```
 
-For vue-router it is a `beforeEach`, added before the app's own. For React Router it is the router's blocker: React Router keeps one blocker at a time, so with it the app's leave guards are `useLeaveGuard` from `mariner-fe/helm/react`, not `useBlocker`.
+For vue-router it is a `beforeEach`, added before the app's own. For React Router it is the router's blocker: React Router keeps one blocker at a time, so with it the app's leave guards are `useLeaveGuard` from `mariner-fe/helm/react`, not `useBlocker`. For TanStack Router it is a blocker on its history too, beside the app's own (`useBlocker` keeps working).
 
 ### Loaders
 
@@ -420,15 +457,16 @@ document.addEventListener('mariner:error', ({ detail }) => {
 ## How It Loads
 
 - **One core per page.** An app whose code imports `mariner-fe/helm` (its own, a history's or a binding's) loads the core from `/{rootBase}/_shared/mariner-fe@{major}/helm.js`, built once for the dir with Lighthouse's core, which it imports: one graph, loaded once, without a `shared` entry (as [Lighthouse](./lighthouse#how-it-loads)). An app that never imports it loads nothing: the adapters, the island runtime and Lighthouse never import Helm.
-- **The histories and the bindings** are bundled into each app, with the app's router: vue-router or React Router stay the app's own dependency.
-- **Sizes** (minified, gzipped): the core about 17.3 kB and 7.1 kB, plus Lighthouse's about 10.8 kB and 4.5 kB; vue-router's history about 6.8 kB and 3.1 kB, React Router's about 7.6 kB and 3.5 kB.
+- **The histories and the bindings** are bundled into each app, with the app's router: vue-router, React Router or TanStack Router stay the app's own dependency.
+- **Sizes** (minified, gzipped): the core about 17.3 kB and 7.1 kB, plus Lighthouse's about 10.8 kB and 4.5 kB; vue-router's history about 6.9 kB and 3.1 kB, React Router's about 9.9 kB and 4.4 kB, TanStack Router's about 8.3 kB and 3.8 kB.
 - **A copy of another protocol** (a much newer or older mariner-fe bundled by an app) warns once and follows the page's navigations without handling any.
 
 ## Limitations
 
 - **React Router**: route masking (`mask`), `future.unstable_routePatternMatching` and absolute same-origin redirects under a page base are not supported. React Router matches case-insensitively by default, Helm's patterns are case-sensitive: a URL in another case renders the app's route but is not intercepted (a page load). `createHelmRouter` uses React Router's `UNSAFE_createRouter` as `createBrowserRouter` does, so the supported range is narrow: `react-router` `~8.5.3`.
+- **TanStack Router**: React only. The build does not read its route tree (the router registers its routes as it is made): links to them are warned about, not checked, and `MarinerRoutes` has none of them. TanStack matches static segments case-insensitively unless a route says `caseSensitive`, Helm's patterns are case-sensitive: a URL in another case renders the app's route but is not intercepted (a page load). A param with text around it in its segment (`{$id}.json`, `file-{$id}`) cannot be said as a pattern: the route is left out (a warning in development), its URLs page loads. The supported range is narrow (`@tanstack/react-router` `~1.171.0`): the history and the server's hydration follow TanStack's own internals of that minor.
 - **vue-router**: a param's custom RegExp (`:id(\\d+)`) is dropped: the pattern matches more than the route (`helm-pattern`, loosened), and vue-router decides on its own whether the route matches. Any vue-router `^4.0.0 || ^5.0.0` works (only its public `RouterHistory` interface is used).
 - **Patterns**: a param must be a whole segment, and `*` only at the end; other paths are left out (their URLs are page loads).
 - **Renders after the commit**: the histories do not hold the commit for their router's render, so the View Transition and the announcement may see the router's page a moment after the URL changed (the announcement is then the path). `defineRoutes` apps with the bindings, and components following a route with `useHelm(key)`, render inside the commit.
 - **Attribution**: a plain link click is attributed to the island it is in; outside any island, it is the page's.
-- **On the server** (experimental): `defineRoutes` tables render at the page's URL with their loaders' data ([Helm on the server](./server-rendering#helm-on-the-server)), and so do vue-router and React Router apps, with no change to them ([vue-router](./server-rendering#vue-router-and-pinia-on-the-server), [React Router](./server-rendering#react-router-on-the-server)). Mariner gives no 404s and no `modulepreload` of the matched app. TanStack Router's history is planned.
+- **On the server** (experimental): `defineRoutes` tables render at the page's URL with their loaders' data ([Helm on the server](./server-rendering#helm-on-the-server)), and so do vue-router, React Router and TanStack Router apps, with no change to them ([vue-router](./server-rendering#vue-router-and-pinia-on-the-server), [React Router](./server-rendering#react-router-on-the-server), [TanStack Router](./server-rendering#tanstack-router-on-the-server)). Mariner gives no 404s and no `modulepreload` of the matched app.

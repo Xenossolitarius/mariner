@@ -3,14 +3,15 @@
 // module imports it). `createHelmRouter(routes)` is a static handler made once, a preparation per page view (Helm's
 // scoped runtime runs it before the app's islands render: the loaders, once per page view, or the data an earlier
 // call carried) and a stable router for `<RouterProvider router>`: each member the page view's static router's. The
-// app's code is the browser's. Imports react-router (no UNSAFE API) and the core by its package name
+// app's code is the browser's. Imports react-router (no UNSAFE API of its own), the core by its package name, and the
+// browser entry's data strategy over the server's answers
 import {
   createPath,
   createStaticHandler,
   createStaticRouter,
   type DataRouter,
   type DataStrategyFunction,
-  type DataStrategyResult,
+  isRouteErrorResponse,
   matchRoutes,
   parsePath,
   type RouteObject,
@@ -18,7 +19,15 @@ import {
   type To,
 } from 'react-router'
 import { forApp, type RouterPreparer } from 'mariner-fe/helm'
-import { createHelmHistory, elsewhereRoute, type HelmRouterOptions } from './react-router'
+import {
+  createHelmHistory,
+  elsewhereRoute,
+  type HelmRouterOptions,
+  keptStrategy,
+  revivedErrors,
+  type ServerData,
+  serverAnswer,
+} from './react-router'
 import { ELSEWHERE_PATH, reactRouterTable, tableUnder, underBase } from './normalize'
 
 export { createHelmHistory, elsewhereRoute }
@@ -27,8 +36,53 @@ export type { HelmHistoryOptions, HelmRouterOptions, ReactRouterHistory } from '
 /** What a page view prepared for the app's router (`preparedRouter()`): its static router, or why it cannot render */
 type Prepared = { router: DataRouter; base: string } | { error: Error }
 
-/** React Router's hydration data as the browser's `createHelmRouter` takes it (`HelmServerData.router`) */
-type RouterData = { loaderData: Record<string, unknown> }
+/** Development, as the server build (or `sail dev`'s process) has `process.env.NODE_ENV` */
+const dev = () => {
+  try {
+    return process.env.NODE_ENV !== 'production'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The errors a page view's boundaries caught as the hydration data carries them (React Router's own
+ * `serializeErrors`): a thrown response with its status, text and data, an Error with its message and type
+ */
+const sentErrors = (errors: Record<string, unknown>) => {
+  const sent: Record<string, unknown> = {}
+  for (const [id, error] of Object.entries(errors)) {
+    sent[id] = isRouteErrorResponse(error)
+      ? {
+          status: error.status,
+          statusText: error.statusText,
+          data: error.data,
+          internal: (error as { internal?: boolean }).internal === true,
+          __type: 'RouteErrorResponse',
+        }
+      : error instanceof Error
+        ? { message: error.message, __type: 'Error', ...(error.name !== 'Error' && { __subType: error.name }) }
+        : error
+  }
+  return sent
+}
+
+/**
+ * In production, what a boundary shows of an Error the server caught: none of its text (React Router's
+ * `sanitizeErrors`); a thrown response as it is
+ */
+const shownErrors = (errors: Record<string, unknown>) => {
+  if (dev()) return errors
+  const shown: Record<string, unknown> = {}
+  for (const [id, error] of Object.entries(errors)) {
+    if (error instanceof Error && !isRouteErrorResponse(error)) {
+      const sanitized = new Error('Unexpected Server Error')
+      sanitized.stack = ''
+      shown[id] = sanitized
+    } else shown[id] = error
+  }
+  return shown
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -54,9 +108,12 @@ const describe = (error: unknown) =>
 /**
  * `createBrowserRouter`'s twin, on the server: the same routes and options, `<RouterProvider router={…}>` unchanged.
  * Each page view runs the loaders of the routes the page's URL matches once (`query`, the request's headers and
- * signal), or takes the data an earlier call of the page view carried; a loader's redirect leaves the app's islands
- * to the browser, a loader's error (or a `lazy` route the URL matches) fails their render. Outside a page view, the
- * router renders nothing (the location no route of the app's matches)
+ * signal; a `lazy` route loaded first; the app's own `dataStrategy` around them), or takes the data and errors an
+ * earlier call of the page view carried. A loader's redirect leaves the app's islands to the browser. A loader's
+ * error renders its route's error boundary (the nearest `ErrorBoundary`/`errorElement` above or at it), carried for
+ * the browser to hydrate the same (in production an Error's text is not sent: `Unexpected Server Error`); with no
+ * boundary it fails their render. Outside a page view, the router renders nothing (the location no route of the
+ * app's matches)
  */
 export const createHelmRouter = (
   routes: RouteObject[],
@@ -82,34 +139,29 @@ export const createHelmRouter = (
   const preparer: RouterPreparer = async ({ url, base, signal, request, carried }) => {
     const path = url ? under(url.pathname, normalizeBase(base)) : null
     const location = locate(path, url?.search ?? '')
-    const matched = matchRoutes(all, location, basename || undefined) ?? []
-    const lazy = matched.find((match) => match.route.lazy)
-    if (lazy) {
-      const route = lazy.route.id ?? lazy.route.path ?? '/'
-      const error = new Error(
-        `${String(app)}: React Router's route ${route} is lazy, which server rendering does not support yet (the island renders in the browser)`,
-      )
-      return { value: { error } satisfies Prepared }
-    }
-    const kept = isRecord(carried) && isRecord(carried.loaderData) ? carried.loaderData : undefined
+    // What an earlier call of the page view carried: each route's data and the errors its boundaries caught
+    const kept: ServerData | undefined =
+      isRecord(carried) && isRecord(carried.loaderData)
+        ? {
+            loaderData: carried.loaderData,
+            errors: revivedErrors(isRecord(carried.errors) ? carried.errors : undefined),
+          }
+        : undefined
     let ran = false
-    // The data an earlier call carried, else the route's loader (React Router's own strategy for the rest)
-    const dataStrategy: DataStrategyFunction<unknown> = async ({ matches }) => {
-      const results: Record<string, DataStrategyResult> = {}
-      await Promise.all(
-        matches
-          .filter((match) => match.shouldLoad)
-          .map(async (match) => {
-            const id = match.route.id
-            if (kept && Object.hasOwn(kept, id)) results[id] = { type: 'data', result: kept[id] }
-            else {
-              ran = true
-              results[id] = await match.resolve()
-            }
-          }),
-      )
-      return results
-    }
+    /** The routes whose loader failed here, in the order they did: the one the render names */
+    const failed: string[] = []
+    // The data an earlier call carried (an error its boundary caught too), else the route's loader (a `lazy` route
+    // loaded first), through the app's own strategy when it has one
+    const dataStrategy = keptStrategy(
+      options.dataStrategy,
+      (match, { matches }) => kept && serverAnswer(kept, match, matches),
+      false,
+      (match, result) => {
+        if (!match.route.loader) return
+        ran = true
+        if (result.type === 'error') failed.push(match.route.id)
+      },
+    )
     // The URL the browser's loaders get (the page base, then the app's location), its location the app's
     const origin = url?.origin ?? 'http://localhost'
     const { pathname = '/', search = '', hash = '' } = parsePath(location)
@@ -118,8 +170,11 @@ export const createHelmRouter = (
         ...(request && { headers: request.headers }),
         signal,
       }),
-      // The route that failed named, not the boundary it would bubble to (none renders on the server)
-      { dataStrategy, normalizePath: () => ({ pathname, search, hash }), skipLoaderErrorBubbling: true },
+      // The static handler's strategy takes no router context (`unknown`): the app's own is the browser's
+      {
+        dataStrategy: dataStrategy as DataStrategyFunction<unknown>,
+        normalizePath: () => ({ pathname, search, hash }),
+      },
     )
     if (context instanceof Response) {
       const to = context.headers.get('Location') ?? '/'
@@ -127,21 +182,49 @@ export const createHelmRouter = (
       const redirect = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(to) ? to : new URL(normalizeBase(base) + to, origin).href
       return { redirect, ran, value: { error: new Error(`a redirect to ${redirect}`) } satisfies Prepared }
     }
-    if (context.errors) {
-      const [route, failed] = Object.entries(context.errors)[0]!
-      const error = new Error(
-        `${String(app)}: React Router's route ${route} failed on the server (${describe(failed)}); error boundaries are not rendered on the server yet`,
-        { cause: failed },
-      )
-      return { ran, value: { error } satisfies Prepared }
+    let errors = context.errors
+    if (errors) {
+      // React Router keys an error by the boundary that caught it: the nearest route above (or at) the one that
+      // failed with an `ErrorBoundary`/`errorElement`, else the first match
+      // (the error as React Router has it: a thrown `Response` or `data()` made a route error response)
+      const [boundaryId, error] = Object.entries(errors)[0]!
+      const boundary = context.matches.find((match) => match.route.id === boundaryId)?.route
+      // The route named: the first that failed here, else (carried) the boundary's
+      const route = failed[0] ?? boundaryId
+      if (boundary?.ErrorBoundary == null && boundary?.errorElement == null) {
+        const failure = new Error(
+          `${String(app)}: React Router's route ${route} failed on the server (${describe(error)}), and no route above it has an error boundary (the island renders in the browser)`,
+          { cause: error },
+        )
+        return { ran, value: { error: failure } satisfies Prepared }
+      }
+      // Its boundary renders it, as in the browser: a thrown response is the app's answer, an Error worth a line
+      if (failed.length > 0 && !isRouteErrorResponse(error)) {
+        console.error(
+          `[mariner] ${String(app)}: React Router's route ${route} failed on the server; its error boundary (${boundaryId}) renders it:`,
+          error,
+        )
+      }
+      errors = shownErrors(errors)
     }
+    // Each route with a loader: React Router notes `undefined` for a matched route without one (a `lazy` one too)
+    const loaderData: Record<string, unknown> = {}
+    for (const { route } of context.matches) {
+      if (route.loader && Object.hasOwn(context.loaderData, route.id))
+        loaderData[route.id] = context.loaderData[route.id]
+    }
+    const data: ServerData | undefined =
+      Object.keys(loaderData).length > 0 || errors
+        ? { loaderData, ...(errors && { errors: sentErrors(errors) }) }
+        : undefined
     return {
       ran,
-      // No loader's data (no route with a loader matched): the browser's router starts initialized without any
-      ...(Object.keys(context.loaderData).length > 0 && {
-        data: { loaderData: context.loaderData } satisfies RouterData,
-      }),
-      value: { router: createStaticRouter(handler.dataRoutes, context), base: normalizeBase(base) } satisfies Prepared,
+      // No loader's data nor error (no route with a loader matched): the browser's router starts initialized
+      ...(data && { data }),
+      value: {
+        router: createStaticRouter(handler.dataRoutes, { ...context, errors }),
+        base: normalizeBase(base),
+      } satisfies Prepared,
     }
   }
   helm.serverRouter?.(preparer)

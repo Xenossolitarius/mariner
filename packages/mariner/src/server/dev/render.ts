@@ -166,13 +166,16 @@ type ServerNavigator = { render?: (props: AnyProps, context: RenderContext) => P
 
 /** A routed app whose server render failed: what the panel says */
 export const ROUTED_NOTE = (app: string, router: string) =>
-  `${app} uses ${router}, which does not render on the server yet (Helm's defineRoutes tables, vue-router and React Router do)`
+  `${app} uses ${router}, which does not render on the server yet (Helm's defineRoutes tables, vue-router, React Router and TanStack Router for React do)`
 
 /**
  * The routers whose modules on the server tell why a render failed (no window there). Not Helm itself (its
- * `defineRoutes` tables render on the server), vue-router (a router per page view) or React Router (its server entry)
+ * `defineRoutes` tables render on the server), vue-router (a router per page view), React Router or TanStack Router
+ * for React (their server entries)
  */
-const ROUTERS: [RegExp, string][] = [[/(?:^|\/node_modules\/)@tanstack\/[\w-]*router(?:\/|$)/, 'TanStack Router']]
+const ROUTERS: [RegExp, string][] = [
+  [/(?:^|\/node_modules\/)@tanstack\/(?!react-router(?:\/|$))[\w-]*router(?:\/|$)/, 'TanStack Router'],
+]
 
 /** The SSR environment's modules the navigator reaches, itself first (breadth first, each once) */
 export const reachedModules = (vite: DevRenderVite, navigator: string) => {

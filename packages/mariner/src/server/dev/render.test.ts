@@ -149,7 +149,7 @@ describe('createDevRenderer', () => {
   })
 
   it('says why a routed app failed: its router has no window on the server', async () => {
-    const graph = node('/navigator.ts', [node('/router.tsx', [], ['react', '@tanstack/react-router'])])
+    const graph = node('/navigator.ts', [node('/router.tsx', [], ['vue', '@tanstack/vue-router'])])
     const renderer = createDevRenderer({
       enabled: true,
       renders: () => true,
@@ -351,7 +351,7 @@ describe('createDevRenderer: renderIslands (the render endpoint)', () => {
   })
 
   it('says why an island did not render: not running, no ssr: true, a failed import, a failed render', async () => {
-    const graph = node('/navigator.ts', [node('/router.tsx', [], ['@tanstack/react-router'])])
+    const graph = node('/navigator.ts', [node('/router.tsx', [], ['@tanstack/vue-router'])])
     const renderer = createDevRenderer({
       enabled: true,
       renders: (app) => app !== 'plain',
@@ -992,9 +992,13 @@ describe("the renderer's parts", () => {
     expect(reachedModules(vite, '/other.ts')).toEqual([])
   })
 
-  it('finds a router among the modules and their imports that does not render on the server: TanStack Router', () => {
-    expect(routerOf([node('/a.ts', [], ['@tanstack/react-router'])])).toBe('TanStack Router')
+  it("finds a router among the modules and their imports that does not render on the server: TanStack Router but React's", () => {
     expect(routerOf([node('/a.ts', [], ['@tanstack/vue-router'])])).toBe('TanStack Router')
+    expect(routerOf([node('/a.ts', [], ['@tanstack/solid-router'])])).toBe('TanStack Router')
+    // TanStack Router for React renders on the server (its server entry)
+    expect(routerOf([node('/a.ts', [], ['@tanstack/react-router'])])).toBeUndefined()
+    expect(routerOf([node('/a.ts', [], ['@tanstack/react-router/ssr/client'])])).toBeUndefined()
+    expect(routerOf([{ ...node('/a.ts'), id: '\0mariner-helm-history:tanstack-router:app1' }])).toBeUndefined()
     // vue-router renders on the server (a router per page view), React Router too (its server entry)
     expect(routerOf([{ ...node('/a.ts'), id: '\0mariner-helm-history:vue-router:app1' }])).toBeUndefined()
     expect(routerOf([node('/a.ts', [], ['vue-router'])])).toBeUndefined()

@@ -1,6 +1,6 @@
 # Helm API
 
-Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue`, `mariner-fe/helm/react`, `mariner-fe/helm/preact`, `mariner-fe/helm/svelte`, `mariner-fe/helm/solid` and `mariner-fe/helm/lit` (the bindings), `mariner-fe/helm/vue-router` and `mariner-fe/helm/react-router` (the histories), and `mariner-fe/helm/react-router/server` (React Router's on the server, experimental). See the [Helm guide](../guide/helm) for how to use it.
+Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue`, `mariner-fe/helm/react`, `mariner-fe/helm/preact`, `mariner-fe/helm/svelte`, `mariner-fe/helm/solid` and `mariner-fe/helm/lit` (the bindings), `mariner-fe/helm/vue-router`, `mariner-fe/helm/react-router` and `mariner-fe/helm/tanstack-router` (the histories), and `mariner-fe/helm/react-router/server` and `mariner-fe/helm/tanstack-router/server` (React Router's and TanStack Router's on the server, experimental). See the [Helm guide](../guide/helm) for how to use it.
 
 ```ts
 import {
@@ -20,6 +20,7 @@ import { useHelm, useHelmNavigate, useLeaveGuard, HelmLink } from 'mariner-fe/he
 import { useHelm, useHelmNavigate, useLeaveGuard, helmLink } from 'mariner-fe/helm/lit'
 import { createHelmHistory, elsewhereRoute, pageGuardsFirst } from 'mariner-fe/helm/vue-router'
 import { createHelmRouter, createHelmHistory, elsewhereRoute, pageGuardsFirst } from 'mariner-fe/helm/react-router'
+import { createHelmRouter, createHelmHistory, pageGuardsFirst } from 'mariner-fe/helm/tanstack-router'
 ```
 
 In an app built by Mariner (`sail dev` and every build), the core's functions are attributed to the app: the build binds them to its name, as with [`forApp(app)`](#forapp). The histories get the app and the routes the build read from the app's source. On the host page, through the import map, the functions are the page's (unattributed, `app: null`). Nothing happens on import: the page's Helm is installed by the first call.
@@ -435,9 +436,9 @@ function createHelmRouter(routes: RouteObject[], options?: HelmRouterOptions): D
 type HelmRouterOptions = DOMRouterOpts & { app?: string | null }
 ```
 
-`createBrowserRouter`'s twin on Helm's history, for `<RouterProvider router={…} />`: the same options (`basename`, `patchRoutesOnNavigation`, `dataStrategy`, `hydrationData`, …; React Router's global hydration data is not read: a page has several apps), `elsewhereRoute()` added, initialized. Its routes are registered from the array (nested paths joined, `id`s as names; a route without an `id` is intercepted but not linked to by name), again after `patchRoutes`. The app is live while a `<RouterProvider>` renders the router. It calls React Router's `UNSAFE_createRouter` as `createBrowserRouter` does: `react-router` `~8.5.3`.
+`createBrowserRouter`'s twin on Helm's history, for `<RouterProvider router={…} />`: the same options (`basename`, `patchRoutesOnNavigation`, `dataStrategy`, `hydrationData`, …; React Router's global hydration data is not read: a page has several apps), `elsewhereRoute()` added, initialized. Its routes are registered from the array (nested paths joined, `id`s as names; a route without an `id` is intercepted but not linked to by name), again after `patchRoutes`. The app is live while a `<RouterProvider>` renders the router, and while the router starts (its first loads: a redirect there is a navigation of the page). It calls React Router's `UNSAFE_createRouter` as `createBrowserRouter` does: `react-router` `~8.5.3`.
 
-With server rendering (experimental), it starts from the loaders' data the server rendered with (its `hydrationData`) while the page is at the path and search the server rendered; a `hydrationData` option wins.
+With server rendering (experimental), it starts from the loaders' data the server rendered with and the errors its boundaries caught (its `hydrationData`, the errors made again as React Router makes its own) while the page is at the path and search the server rendered; a `hydrationData` option wins. A router that must load before it renders there (a `lazy` route) holds the island's hydration until it did (the React adapter waits for it), the server's data answering its loaders.
 
 ### On the server: `mariner-fe/helm/react-router/server`
 
@@ -450,7 +451,7 @@ import {
 } from 'mariner-fe/helm/react-router/server'
 ```
 
-The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/react-router` to (experimental): you never import it yourself. `createHelmRouter(routes, options)` makes React Router's static handler once and returns a stable `DataRouter`, the page view's static router (`createStaticRouter`) while a page view renders, whose loaders ran once for the page view (or whose data the call's `context` carried); outside a render, a router that renders nothing. `createHelmHistory` and `elsewhereRoute` are the browser entry's; `pageGuardsFirst` does nothing. See [React Router on the server](../guide/server-rendering#react-router-on-the-server).
+The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/react-router` to (experimental): you never import it yourself. `createHelmRouter(routes, options)` makes React Router's static handler once and returns a stable `DataRouter`, the page view's static router (`createStaticRouter`) while a page view renders, whose loaders ran once for the page view (or whose data the call's `context` carried), through the app's `dataStrategy` when it gives one, `lazy` routes loaded and the errors they threw rendered by the nearest error boundary; outside a render, a router that renders nothing. `createHelmHistory` and `elsewhereRoute` are the browser entry's; `pageGuardsFirst` does nothing. See [React Router on the server](../guide/server-rendering#react-router-on-the-server).
 
 ### createHelmHistory (React Router)
 
@@ -479,6 +480,44 @@ function pageGuardsFirst(router: DataRouter): () => void
 ```
 
 Asks the page's guards before React Router starts a navigation of its own (before its loaders), through the router's blocker: each push or replace is blocked until they answer, then proceeds or is reset. React Router keeps one blocker at a time: with this, use `useLeaveGuard` from `mariner-fe/helm/react`, not `useBlocker`. Returns the function that removes it.
+
+## TanStack Router: `mariner-fe/helm/tanstack-router`
+
+### createHelmRouter (TanStack Router)
+
+```ts
+function createHelmRouter(options: HelmRouterOptions): Router
+
+type HelmRouterOptions = Omit<RouterConstructorOptions, 'history'> & { app?: string | null }
+```
+
+`createRouter`'s twin on Helm's history, for `<RouterProvider router={…} />` (`@tanstack/react-router`, `~1.171.0`): the same options (`routeTree`, `basepath`, `context`, …) and the same `Router` type, so `Register` types the app's links as usual. It adds a route to the tree for a URL that is not the app's (`/@mariner-elsewhere`, under the `basepath`), where the root route's component renders nothing. Its routes are registered with Helm from the router's routes, each under the name flat-file routing gives its file (`/posts/$postId` → `posts.$postId`, `/posts/` → `posts.index`, `/` → `index`; a pathless route only a prefix). The app is live while a `<RouterProvider>` renders the router.
+
+With server rendering (experimental), it starts from the matches the server rendered (TanStack's own `hydrate`: each match's `beforeLoad` context, loader data or error, no loader run) while the page is at the path and search the server rendered, and holds the island's hydration until it did (the React adapter waits for it).
+
+### On the server: `mariner-fe/helm/tanstack-router/server`
+
+```ts
+import { createHelmRouter, createHelmHistory, pageGuardsFirst } from 'mariner-fe/helm/tanstack-router/server'
+```
+
+The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/tanstack-router` to (experimental): you never import it yourself. `createHelmRouter(options)` returns a stable `Router` whose members are the page view's own router while a page view renders: made from the same options on a memory history at the page view's location, loaded on TanStack's server path (`beforeLoad`, the loaders once per page view, or the matches the call's `context` carried); outside a render, a router that renders nothing. `createHelmHistory` is the browser entry's; `pageGuardsFirst` does nothing. See [TanStack Router on the server](../guide/server-rendering#tanstack-router-on-the-server).
+
+### createHelmHistory (TanStack Router)
+
+```ts
+function createHelmHistory(options?: { app?: string | null; routes?: RouteTable; basepath?: string }): RouterHistory
+```
+
+TanStack Router's `RouterHistory` over Helm, for a router made with `createRouter({ history })`: its `push`/`replace` are page navigations, its subscribers hear every commit (`PUSH`, `REPLACE`, `BACK`, `FORWARD`, `GO`). Without `createHelmRouter` no elsewhere route is added: the app's not-found component renders at another app's URL. Live while a `<RouterProvider>` subscribes.
+
+### pageGuardsFirst (TanStack Router)
+
+```ts
+function pageGuardsFirst(router: AnyRouter): () => void
+```
+
+Asks the page's guards before TanStack Router starts a navigation of its own (before `beforeLoad` and the loaders): a blocker on its history, beside the app's own (`useBlocker` keeps working). Returns the function that removes it.
 
 ## Events
 

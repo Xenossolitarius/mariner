@@ -2,7 +2,7 @@ import path from 'node:path'
 import type { Plugin } from 'vite'
 import type { MarinerProject } from '../../setup/setup'
 import { prefixFilter } from '../utils/vite'
-import { HELM_HISTORY_PREFIX, type HistoryKind, historyKindOf, historyModuleId, historyModuleOf } from './facade'
+import { HELM_HISTORY_PREFIX, HISTORY_KINDS, historyKindOf, historyModuleId, historyModuleOf } from './facade'
 import type { AppScan } from './scan'
 import type { HelmUsage } from './types'
 
@@ -38,9 +38,9 @@ const isAppModule = (id: string) => !id.startsWith('\0') && !/[\\/]node_modules[
 
 /**
  * Helm's per-app history modules, and what each app declares of routes (`sail build`, `sail dev`). An app's own
- * import of `mariner-fe/helm/vue-router` or `/react-router` resolves to its module (`facade-code.ts` `historyModule`):
- * the history with the app's name and the table its source declares as defaults (on the server, React Router's server
- * entry: `historyModule`'s `server`). The build reads an app (`scan.ts`)
+ * import of `mariner-fe/helm/vue-router`, `/react-router` or `/tanstack-router` resolves to its module
+ * (`facade-code.ts` `historyModule`): the history with the app's name and the table its source declares as defaults
+ * (on the server, React Router's and TanStack Router's server entries: `historyModule`'s `server`). The build reads an app (`scan.ts`)
  * when its code first imports anything of Helm, so an app that never does loads none of it; `sail dev` reads
  * through `dev` (kept current as files change). The core's own per-app module, the facade, is `resolveShared`'s. In
  * the build, a module of the app that names Helm but that relative imports from the navigator do not reach (an
@@ -138,7 +138,7 @@ export const helmModules = (projects: MarinerProject[], dev?: RoutesSource): Hel
       const invalidate = (file: string) => {
         for (const app of dev.changed(file)) {
           for (const { moduleGraph: graph } of Object.values(server.environments ?? {})) {
-            for (const kind of ['vue-router', 'react-router'] as HistoryKind[]) {
+            for (const kind of HISTORY_KINDS) {
               const module = graph?.getModuleById(historyModuleId(kind, app))
               if (module) graph.invalidateModule(module)
             }

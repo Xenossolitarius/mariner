@@ -32,12 +32,13 @@ export const helmFacade = (app: string, url: string, { source = false }: { sourc
 }
 
 /**
- * An app's module of a history: everything the history exports, with `createHelmHistory` (and React Router's
- * `createHelmRouter`) taking the app and what the build read as defaults; an option the app gives wins. It imports
- * the history by its specifier (resolved as any import of it: the bundled module, or Vite's pre-bundled one in dev).
- * `server` (a server module, `sail dev`'s SSR environment: server rendering, experimental): React Router's is its
- * server entry (`/react-router/server`); `source` (a built server module): its `createHelmRouter` names the module
- * it comes from (`import.meta.url`), so a server's runtime keeps two releases' routers apart
+ * An app's module of a history: everything the history exports, with `createHelmHistory` (and React Router's and
+ * TanStack Router's `createHelmRouter`) taking the app and what the build read as defaults; an option the app gives
+ * wins. It imports the history by its specifier (resolved as any import of it: the bundled module, or Vite's
+ * pre-bundled one in dev). `server` (a server module, `sail dev`'s SSR environment: server rendering, experimental):
+ * React Router's and TanStack Router's are their server entries (`/react-router/server`, `/tanstack-router/server`);
+ * `source` (a built server module): their `createHelmRouter` names the module it comes from (`import.meta.url`), so a
+ * server's runtime keeps two releases' routers apart
  */
 export const historyModule = (
   kind: HistoryKind,
@@ -45,7 +46,8 @@ export const historyModule = (
   defaults: HistoryDefaults = {},
   { server = false, source = false }: { server?: boolean; source?: boolean } = {},
 ) => {
-  const specifier = `${HELM_SPECIFIER}/${kind}${server && kind === 'react-router' ? '/server' : ''}`
+  const routed = kind === 'react-router' || kind === 'tanstack-router'
+  const specifier = `${HELM_SPECIFIER}/${kind}${server && routed ? '/server' : ''}`
   const target = JSON.stringify(specifier)
   const options = {
     app,
@@ -64,7 +66,12 @@ export const historyModule = (
           'export const createHelmRouter = (routes, options) =>',
           `  history.createHelmRouter(routes, { app: defaults.app${routerSource}, ...options })`,
         ]
-      : []),
+      : kind === 'tanstack-router'
+        ? [
+            'export const createHelmRouter = (options) =>',
+            `  history.createHelmRouter({ app: defaults.app${routerSource}, ...options })`,
+          ]
+        : []),
     '',
   ].join('\n')
 }

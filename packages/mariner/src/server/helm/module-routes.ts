@@ -77,6 +77,10 @@ export type ModuleRoutes = {
 /** Another module, one import away: its code, or null (not a relative import, not found) */
 export type LoadModule = (specifier: string) => { code: string; language: Language } | null
 
+/** What the build says of a TanStack router: its routes are the app's at run time only */
+export const TANSTACK_UNREAD =
+  'makes a TanStack Router router on Helm: the build does not read its route tree (it registers its routes as it is made), so links to them are checked when the page runs'
+
 /** A route name as Helm takes it: `'app:name'` (`runtime.ts` `NAME`) */
 export const ROUTE_NAME = /^[^\s/?#:]+:[^\s/?#:]+$/
 
@@ -85,6 +89,7 @@ type Role =
   | 'vueHistory'
   | 'reactRouter'
   | 'reactHistory'
+  | 'tanstackRouter'
   | 'elsewhere'
   | 'Route'
   | 'fromElements'
@@ -100,7 +105,7 @@ type Role =
   | 'hostRoute'
   | 'hostLink'
 
-const [VUE_HISTORY, REACT_HISTORY] = HELM_HISTORIES
+const [VUE_HISTORY, REACT_HISTORY, TANSTACK_HISTORY] = HELM_HISTORIES
 const REACT_ROUTER: Record<string, Role> = {
   Route: 'Route',
   createRoutesFromElements: 'fromElements',
@@ -124,6 +129,7 @@ const ROLES: Record<string, Record<string, Role>> = {
     createHelmHistory: 'reactHistory',
     elsewhereRoute: 'elsewhere',
   },
+  [TANSTACK_HISTORY]: { createHelmRouter: 'tanstackRouter', createHelmHistory: 'tanstackRouter' },
   'react-router': REACT_ROUTER,
   'react-router-dom': REACT_ROUTER,
   [HELM_SPECIFIER]: {
@@ -560,6 +566,11 @@ export const readModuleRoutes = (
         return
       case 'reactHistory':
         reactHistory ??= node
+        return
+      case 'tanstackRouter':
+        // Its tree is routes made by calls (`createRoute`, a generated `routeTree.gen.ts`), which the build does not
+        // read: registered as the router is made, in the browser and on the server
+        if (!result.unread.includes(TANSTACK_UNREAD)) result.unread.push(TANSTACK_UNREAD)
         return
       case 'createRouter': {
         const options = optionsOf(args[0], scope)

@@ -94,7 +94,9 @@ export default defineBuildConfig({
     // (`/vue-router`, `/react-router`) import the core by that name too, and their router (vue-router only its types;
     // React Router its UNSAFE `createRouter`, there alone), external: the app's own. React Router's server entry
     // (`/react-router/server`, server rendering, experimental) imports its static handler and router, and the
-    // browser history's entry for `createHelmHistory`: no browser module imports it.
+    // browser history's entry for `createHelmHistory`: no browser module imports it. TanStack Router's
+    // (`/tanstack-router`, `/tanstack-router/server`) alike: `@tanstack/react-router` (and its `/ssr/client` for the
+    // browser's hydration) external, the server entry importing the browser's.
     // `mariner-fe/server` is the serve handler (no CLI code; Node's modules only in the chunks it loads for a
     // dir on disk or the preview); `mariner-fe/nitro` the Nitro module, whose virtual modules import
     // `dist/nitro/runtime.mjs` (no Node module, not even lazily: Workers) and, on a Node preset with the
@@ -146,6 +148,8 @@ export default defineBuildConfig({
         'src/helm/vue-router.ts',
         'src/helm/react-router.ts',
         'src/helm/react-router-server.ts',
+        'src/helm/tanstack-router.ts',
+        'src/helm/tanstack-router-server.ts',
         'src/server/plugins/index.ts',
         'src/server/index.ts',
         'src/server/render/thread.ts',
@@ -188,6 +192,8 @@ export default defineBuildConfig({
           /^mariner-fe\/(navigator|helm)\/svelte\/\w+\.svelte$/,
           'vue-router',
           'react-router',
+          // TanStack Router (`@tanstack/react-router` and its `/ssr/client`): the app's own
+          /^@tanstack\/react-router(\/|$)/,
           /^nitro(\/|$)/,
           /^next(\/|$)/,
           'mariner-fe/lighthouse',

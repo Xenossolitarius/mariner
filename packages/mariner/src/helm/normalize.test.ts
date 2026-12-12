@@ -1,4 +1,4 @@
-// The normalizers: vue-router's and React Router's path syntax as Helm's patterns, each case, and what a
+// The normalizers: vue-router's, React Router's and TanStack Router's path syntax as Helm's patterns, each case, and what a
 // pattern cannot say reported. Every pattern they give is one pattern.ts compiles
 import { describe, expect, it } from 'vitest'
 import {
@@ -6,7 +6,10 @@ import {
   ELSEWHERE_PATH,
   fromReactPath,
   fromVuePath,
+  fromTanStackPath,
   reactRouterTable,
+  tanstackRouteName,
+  tanstackRouterTable,
   tableUnder,
   underBase,
   vueRouterTable,
@@ -194,6 +197,74 @@ describe('React Router paths', () => {
       { id: '1', path: '/c' },
     ])
     expect(table).toEqual({ '/': '/', '/a': '/a', b: '/b', '/c': '/c' })
+  })
+})
+
+describe('TanStack Router paths', () => {
+  it('$id and {$id} as :id, {-$id} as :id?, $ and {$} as :_splat*, a trailing slash dropped', () => {
+    expect(fromTanStackPath('/')).toEqual({ patterns: ['/'] })
+    expect(fromTanStackPath('/posts/')).toEqual({ patterns: ['/posts'] })
+    expect(fromTanStackPath('/posts/$postId')).toEqual({ patterns: ['/posts/:postId'] })
+    expect(fromTanStackPath('/posts/{$postId}/edit')).toEqual({ patterns: ['/posts/:postId/edit'] })
+    expect(fromTanStackPath('/{-$lang}/about')).toEqual({ patterns: ['/:lang?/about'] })
+    expect(fromTanStackPath('/files/$')).toEqual({ patterns: ['/files/:_splat*'] })
+    expect(fromTanStackPath('/files/{$}')).toEqual({ patterns: ['/files/:_splat*'] })
+    // Not a param for TanStack either: a $ inside a static segment
+    expect(fromTanStackPath('/price-$5')).toEqual({ patterns: ['/price-$5'] })
+    for (const { patterns } of [fromTanStackPath('/{-$lang}/about'), fromTanStackPath('/files/$')]) {
+      for (const pattern of patterns) expect(() => compile(pattern)).not.toThrow()
+    }
+  })
+
+  it('what a pattern cannot say: a param sharing its segment, a splat before the end, a name, a relative path', () => {
+    expect(fromTanStackPath('/files/{$id}.json').problem).toMatch(/sharing its segment/)
+    expect(fromTanStackPath('/files/file-{-$id}').problem).toMatch(/sharing its segment/)
+    expect(fromTanStackPath('/files/$/edit').problem).toBe('has a splat before its end')
+    expect(fromTanStackPath('/files/$id.json').problem).toMatch(/whose name a pattern cannot hold: "id.json"/)
+    expect(fromTanStackPath('/$id/$id').problem).toBe('names the param id twice')
+    expect(fromTanStackPath('posts').problem).toBe('is not an absolute path')
+  })
+
+  it('names as flat-file routing names the files: dots for slashes, index for a trailing slash', () => {
+    expect(tanstackRouteName('/')).toBe('index')
+    expect(tanstackRouteName('/posts')).toBe('posts')
+    expect(tanstackRouteName('/posts/')).toBe('posts.index')
+    expect(tanstackRouteName('/posts/$postId')).toBe('posts.$postId')
+    expect(tanstackRouteName('/_auth/dashboard')).toBe('_auth.dashboard')
+    expect(tanstackRouteName('/{-$lang}/about')).toBe('{-$lang}.about')
+    expect(tanstackRouteName('__root__')).toBeUndefined()
+    expect(tanstackRouteName('/a:b')).toBeUndefined()
+  })
+
+  it('a route tree: pathless routes and the root left out, an index route before its parent, the sentinel left out', () => {
+    const routes = [
+      { id: '__root__', fullPath: '/' },
+      { id: '/', fullPath: '/', path: '/' },
+      { id: '/posts', fullPath: '/posts', path: 'posts' },
+      { id: '/posts/', fullPath: '/posts/', path: '/' },
+      { id: '/posts/$postId', fullPath: '/posts/$postId', path: '$postId' },
+      { id: '/_auth', fullPath: '/' },
+      { id: '/_auth/dashboard', fullPath: '/dashboard', path: 'dashboard' },
+      { id: '/files/{$id}.json', fullPath: '/files/{$id}.json', path: 'files/{$id}.json' },
+      { id: ELSEWHERE_PATH, fullPath: ELSEWHERE_PATH, path: ELSEWHERE_PATH.slice(1) },
+    ]
+    const { table, issues } = tanstackRouterTable(routes)
+    expect(Object.entries(table)).toEqual([
+      ['posts.index', '/posts'],
+      ['posts.$postId', '/posts/:postId'],
+      ['_auth.dashboard', '/dashboard'],
+      ['index', '/'],
+      ['posts', '/posts'],
+    ])
+    expect(issues).toEqual([
+      {
+        path: '/files/{$id}.json',
+        name: 'files.{$id}.json',
+        problem: 'has a param sharing its segment with other text: a pattern holds whole segments',
+        outcome: 'skipped',
+      },
+    ])
+    compiles(table)
   })
 })
 

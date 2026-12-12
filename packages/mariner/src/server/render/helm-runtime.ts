@@ -509,9 +509,13 @@ export const createScopedHelm = (): ScopedHelm => {
 
   /**
    * A router's hydration data as JSON keeps it: React Router's `{ loaderData }`, each route's data that JSON would
-   * change left out (warned once per route: the browser runs that loader again)
+   * change left out (warned once per route: the browser runs that loader again); TanStack Router's `{ matches }`, a
+   * match whose loader data or `beforeLoad` context JSON would change sent as pending without it (the browser loads
+   * it again), an error JSON cannot keep sent as a plain one
    */
   const routerSafe = (view: PageView, app: string, data: unknown) => {
+    if (isRecord(data) && Array.isArray(data.matches))
+      return { ...data, matches: data.matches.map(safeMatch(view, app)) }
     if (!isRecord(data) || !isRecord(data.loaderData)) return jsonLoss(data) === undefined ? data : undefined
     const loaderData: Record<string, unknown> = {}
     for (const [route, value] of Object.entries(data.loaderData)) {
@@ -525,7 +529,58 @@ export const createScopedHelm = (): ScopedHelm => {
           view.warned,
         )
     }
-    return { ...data, loaderData }
+    // The errors its boundaries caught (React Router's serialized form): a thrown response's data JSON cannot keep
+    // is left out of it (the boundary renders without it in the browser, a mismatch)
+    if (!isRecord(data.errors)) return { ...data, loaderData }
+    const errors: Record<string, unknown> = {}
+    for (const [route, value] of Object.entries(data.errors)) {
+      const lost = jsonLoss(value)
+      if (lost === undefined) errors[route] = value
+      else {
+        warn(
+          `json:${app}:error ${route}`,
+          `${app}'s route ${route}: the error its boundary caught is sent without its data: JSON does not keep ${lost}`,
+          true,
+          view.warned,
+        )
+        errors[route] = isRecord(value) ? { ...value, data: null } : null
+      }
+    }
+    return { ...data, loaderData, errors }
+  }
+
+  /** A TanStack Router match (its `dehydrateMatch` form) as JSON keeps it (see `routerSafe`) */
+  const safeMatch = (view: PageView, app: string) => (match: unknown) => {
+    if (!isRecord(match)) return match
+    const route = typeof match.r === 'string' ? match.r : String(match.i)
+    const lost = (['l', 'b'] as const)
+      .filter((key) => key in match)
+      .map((key) => [key, jsonLoss(match[key])] as const)
+      .find(([, loss]) => loss !== undefined)
+    let safe: Record<string, unknown> = match
+    if (lost) {
+      warn(
+        `json:${app}:route ${route}`,
+        `${app}'s route ${route}: its ${lost[0] === 'l' ? 'loader data' : 'beforeLoad context'} is left out of the page: JSON does not keep ${lost[1]} (the browser loads the route again)`,
+        true,
+        view.warned,
+      )
+      const { l: _l, b: _b, ...rest } = safe
+      safe = { ...rest, s: 'pending' }
+    }
+    if ('e' in safe) {
+      const loss = jsonLoss(safe.e)
+      if (loss !== undefined) {
+        warn(
+          `json:${app}:error ${route}`,
+          `${app}'s route ${route}: the error its error component shows is sent without its value: JSON does not keep ${loss}`,
+          true,
+          view.warned,
+        )
+        safe = { ...safe, e: { __type: 'Error', name: 'Error', message: 'An error JSON cannot carry' } }
+      }
+    }
+    return safe
   }
 
   /**
@@ -652,8 +707,13 @@ export const createScopedHelm = (): ScopedHelm => {
     const view = views.get(page)
     const apps: PageRoutes['apps'] = {}
     const asked = (app: string | null) => app !== null && (!only || only.includes(app))
-    // Data a loader gave (in this call or an earlier one of the page view): the page is this request's
-    const loaded = (data: HelmServerData) => data.loaded !== undefined || data.router !== undefined
+    // Data a loader gave (in this call or an earlier one of the page view): the page is this request's. TanStack
+    // Router's data is every match the browser hydrates from: a loader's only when a match holds its data or error
+    const loaded = (data: HelmServerData) =>
+      data.loaded !== undefined ||
+      (isRecord(data.router) && Array.isArray(data.router.matches)
+        ? data.router.matches.some((match) => isRecord(match) && ('l' in match || 'e' in match))
+        : data.router !== undefined)
     let ran = false
     // An app no call of this page view touched Helm for: what it carried, carried on
     for (const [app, carried] of Object.entries(page.state ?? {})) {

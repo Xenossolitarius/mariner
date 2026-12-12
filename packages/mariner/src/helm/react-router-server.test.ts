@@ -5,7 +5,9 @@
 import { createElement as h } from 'react'
 import { renderToString } from 'react-dom/server'
 import {
+  data,
   type DataRouter,
+  type DataStrategyFunction,
   redirect,
   Route,
   RouterProvider,
@@ -18,7 +20,16 @@ import type { HelmServerData } from './types'
 import { installServerRuntimes, pageState, prepareRoutes, renderRedirect, routesRan } from '../server/render/runtimes'
 import { renderIsland, runRender, type RenderScope } from '../server/render/scope'
 import { createHelmHistory, createHelmRouter, elsewhereRoute, pageGuardsFirst } from './react-router-server'
-import { ORDER_DATA, ORDER_HTML, type Order, orderRoutes } from './react-router-ssr.fixture'
+import {
+  boundaryRoutes,
+  lazyRoutes,
+  ORDER_404_DATA,
+  ORDER_404_HTML,
+  ORDER_DATA,
+  ORDER_HTML,
+  type Order,
+  orderRoutes,
+} from './react-router-ssr.fixture'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -195,27 +206,127 @@ describe('React Router on the server (server rendering, experimental)', () => {
     expect(v2.load).toHaveBeenCalledTimes(1)
   })
 
-  it("fails the render for a loader's error and for a lazy route, naming them", async () => {
+  it("fails the render for a loader's error no route above has an error boundary for, naming the route", async () => {
     const failing = ordersModule('rr-error', {
       load: async () => {
         throw new Error('no such order')
       },
     })
-    const lazy = createHelmRouter(
-      [{ id: 'later', path: '/later', lazy: async () => ({ Component: () => h('p', null, 'later') }) }],
-      { app: 'rr-lazy' },
-    )
     const { results, state } = await page({ url: 'https://example.com/orders/1' }, [['rr-error', failing.render]])
-    const later = await page({ url: 'https://example.com/later' }, [['rr-lazy', provider(lazy)]])
     expect(results[0]).toEqual({
       error:
-        "rr-error: React Router's route order failed on the server (no such order); error boundaries are not rendered on the server yet",
+        "rr-error: React Router's route order failed on the server (no such order), and no route above it has an error boundary (the island renders in the browser)",
     })
     expect(dataOf(state, 'rr-error')?.router).toBeUndefined()
-    expect(later.results[0]).toEqual({
-      error:
-        "rr-lazy: React Router's route later is lazy, which server rendering does not support yet (the island renders in the browser)",
+  })
+
+  it("renders the route's error boundary for a response its loader threw, carries it, and replays it", async () => {
+    const load = vi.fn(async (): Promise<Order> => {
+      throw data('no order', { status: 404 })
     })
+    const router = createHelmRouter(boundaryRoutes(load, 'order'), { app: 'rr-404' })
+    const first = await page({ url: 'https://example.com/shop/orders/7', base: '/shop' }, [
+      ['rr-404', provider(router)],
+    ])
+    // The browser hydrates this very HTML from this data (react-router.test.ts)
+    expect(first.results[0]).toEqual({ html: ORDER_404_HTML, redirect: undefined })
+    expect(dataOf(first.state, 'rr-404')?.router).toEqual(ORDER_404_DATA)
+    expect(first.ran).toBe(true)
+    // The app's answer, not a failure: no line
+    expect(error).not.toHaveBeenCalled()
+    // A later call of the page view: the boundary from the carried error, no loader run
+    const second = await page(
+      { url: 'https://example.com/shop/orders/7', base: '/shop', state: carriedOf(first.state) },
+      [['rr-404', provider(router)]],
+    )
+    expect(second.results[0]?.html).toBe(ORDER_404_HTML)
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders an Error's boundary above the route, with its message in development and none in production", async () => {
+    const load = vi.fn(async (): Promise<Order> => {
+      throw new TypeError('no such order')
+    })
+    const router = createHelmRouter(boundaryRoutes(load, 'layout'), { app: 'rr-caught' })
+    const render = provider(router)
+    const dev = await page({ url: 'https://example.com/orders/1' }, [['rr-caught', render]])
+    expect(dev.results[0]?.html).toBe('<p>error no such order</p>')
+    // Keyed by the boundary that caught it (the layout), the type by name
+    expect(dataOf(dev.state, 'rr-caught')?.router).toEqual({
+      loaderData: {},
+      errors: { layout: { message: 'no such order', __type: 'Error', __subType: 'TypeError' } },
+    })
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      "[mariner] rr-caught: React Router's route order failed on the server; its error boundary (layout) renders it:",
+      expect.objectContaining({ message: 'no such order' }),
+    )
+    // Carried: the order route (no data, its boundary's error) answered with it, its loader not run again
+    const again = await page({ url: 'https://example.com/orders/1', state: carriedOf(dev.state) }, [
+      ['rr-caught', render],
+    ])
+    expect(again.results[0]?.html).toBe('<p>error no such order</p>')
+    expect(load).toHaveBeenCalledTimes(1)
+
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      const prod = await page({ url: 'https://example.com/orders/2' }, [['rr-caught', render]])
+      expect(prod.results[0]?.html).toBe('<p>error Unexpected Server Error</p>')
+      expect(dataOf(prod.state, 'rr-caught')?.router).toEqual({
+        loaderData: {},
+        errors: { layout: { message: 'Unexpected Server Error', __type: 'Error' } },
+      })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('loads a lazy route the URL matches, runs its loader once per page view, and carries its data', async () => {
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 42 }))
+    const router = createHelmRouter(lazyRoutes(load), { app: 'rr-lazy' })
+    const first = await page({ url: 'https://example.com/shop/orders/7', base: '/shop' }, [
+      ['rr-lazy', provider(router)],
+      ['rr-lazy', provider(router)],
+    ])
+    expect(first.results).toEqual([
+      { html: ORDER_HTML, redirect: undefined },
+      { html: ORDER_HTML, redirect: undefined },
+    ])
+    expect(dataOf(first.state, 'rr-lazy')?.router).toEqual(ORDER_DATA)
+    expect(load).toHaveBeenCalledExactlyOnceWith('7')
+    const second = await page(
+      { url: 'https://example.com/shop/orders/7', base: '/shop', state: carriedOf(first.state) },
+      [['rr-lazy', provider(router)]],
+    )
+    expect(second.results[0]?.html).toBe(ORDER_HTML)
+    expect(second.ran).toBe(true)
+    expect(load).toHaveBeenCalledTimes(1)
+    // The list (no loader, no lazy route): nothing to carry
+    const list = await page({ url: 'https://example.com/orders' }, [['rr-lazy', provider(router)]])
+    expect(list.results[0]?.html).toContain('<p>list</p>')
+    expect(dataOf(list.state, 'rr-lazy')?.router).toBeUndefined()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("runs the app's own dataStrategy around the loaders, and around the carried data", async () => {
+    const seen: string[][] = []
+    const dataStrategy: DataStrategyFunction = async ({ matches }) => {
+      const loading = matches.filter((match) => match.shouldLoad)
+      seen.push(loading.map((match) => match.route.id))
+      const results = await Promise.all(loading.map((match) => match.resolve()))
+      return Object.fromEntries(loading.map((match, index) => [match.route.id, results[index]!]))
+    }
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 42 }))
+    const router = createHelmRouter(orderRoutes(load), { app: 'rr-strategy', dataStrategy })
+    const first = await page({ url: 'https://example.com/shop/orders/7', base: '/shop' }, [
+      ['rr-strategy', provider(router)],
+    ])
+    const second = await page(
+      { url: 'https://example.com/shop/orders/7', base: '/shop', state: carriedOf(first.state) },
+      [['rr-strategy', provider(router)]],
+    )
+    expect([first.results[0]?.html, second.results[0]?.html]).toEqual([ORDER_HTML, ORDER_HTML])
+    expect(seen).toEqual([['order'], ['order']])
+    expect(load).toHaveBeenCalledTimes(1)
   })
 
   it('leaves loader data JSON would change out of the page, with a warning (the browser runs that loader)', async () => {
@@ -224,6 +335,22 @@ describe('React Router on the server (server rendering, experimental)', () => {
     expect(results[0]?.html).toContain('order 1 total 1')
     expect(dataOf(state, 'rr-json')?.router).toEqual({ loaderData: {} })
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("rr-json's route order: its loader data"))
+  })
+
+  it("sends a caught response's data JSON would change as null, with a warning", async () => {
+    const load = vi.fn(async (): Promise<Order> => {
+      throw data(new Date(0), { status: 404 })
+    })
+    const router = createHelmRouter(boundaryRoutes(load, 'order'), { app: 'rr-404-json' })
+    const { results, state } = await page({ url: 'https://example.com/orders/7' }, [['rr-404-json', provider(router)]])
+    expect(results[0]?.html).toContain('<p>404 ')
+    expect(dataOf(state, 'rr-404-json')?.router).toEqual({
+      loaderData: {},
+      errors: { ...ORDER_404_DATA.errors, order: { ...ORDER_404_DATA.errors.order, data: null } },
+    })
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("rr-404-json's route order: the error its boundary caught is sent without its data"),
+    )
   })
 
   it('pageGuardsFirst does nothing on the server', () => {

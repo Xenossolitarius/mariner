@@ -128,8 +128,8 @@ describe('package build — file structure', () => {
     }
   })
 
-  it('produces Helm: the core (mariner-fe/helm), its bindings (/vue, /react) and histories (/vue-router, /react-router)', () => {
-    for (const entry of ['index', 'vue', 'react', 'vue-router', 'react-router']) {
+  it('produces Helm: the core (mariner-fe/helm), its bindings (/vue, /react) and histories (/vue-router, /react-router, /tanstack-router)', () => {
+    for (const entry of ['index', 'vue', 'react', 'vue-router', 'react-router', 'tanstack-router']) {
       expect(fileExists(`helm/${entry}.mjs`), entry).toBe(true)
       expect(fileExists(`helm/${entry}.d.mts`), entry).toBe(true)
     }
@@ -470,10 +470,11 @@ describe('package build — externals', () => {
     // the tree it renders, which its server entry renders too. Raised from 5.5 and 6.5 KiB (5,616 and 5,702 bytes)
     // for `MarinerIsland`, an island inside an app, with the attributes it shares with `islandHtml` (~1 KB each,
     // React's with `escapeHtml` for its fallback); an app that never renders one leaves it out (Vue's definition is
-    // pure)
+    // pure). React's raised from 7 KiB (7,023 bytes) for the hydration a router holds (a React Router app's `lazy`
+    // route: `mariner-fe/helm/react-router`'s holds, an update meanwhile rendered once hydrated), ~500 bytes
     const graphSize = (entry: string) => staticGraph(entry).reduce((sum, file) => sum + fileSize(file), 0)
     expect(graphSize('navigator/vue.mjs')).toBeLessThan(6.75 * 1024)
-    expect(graphSize('navigator/react.mjs')).toBeLessThan(7 * 1024)
+    expect(graphSize('navigator/react.mjs')).toBeLessThan(7.5 * 1024)
     // Preact's (~7.6 KB): React's parts, and the hydration mismatches Preact tells through its `options` hook
     expect(graphSize('navigator/preact.mjs')).toBeLessThan(7.75 * 1024)
     // Svelte's (~6.1 KB with its chunks, and ~2.9 KB of Svelte source the app compiles: the root (an error boundary)
@@ -584,6 +585,7 @@ describe('package build — externals', () => {
       'helm/lit.mjs',
       'helm/vue-router.mjs',
       'helm/react-router.mjs',
+      'helm/tanstack-router.mjs',
     ]) {
       const graph = fullGraph(entry)
       for (const renderer of renderers) expect(graph.flatMap(packageImports), entry).not.toContain(renderer)
@@ -594,6 +596,7 @@ describe('package build — externals', () => {
       expect(graph, entry).not.toContain('navigator/solid-server.mjs')
       expect(graph, entry).not.toContain('navigator/lit-server.mjs')
       expect(graph, entry).not.toContain('helm/react-router-server.mjs')
+      expect(graph, entry).not.toContain('helm/tanstack-router-server.mjs')
       for (const file of graph) {
         expect(fileContent(file), `${entry}: ${file}`).not.toMatch(
           /renderToString|renderToReadableStream|renderToStream/,
@@ -881,12 +884,25 @@ describe('package build — externals', () => {
     expect(graphImports('helm/vue-router.mjs')).toEqual(['mariner-fe/helm'])
     // Lighthouse by its name too: `serverValue`, the hydration data a server render gave the app (server rendering)
     expect(graphImports('helm/react-router.mjs')).toEqual(['mariner-fe/helm', 'mariner-fe/lighthouse', 'react-router'])
-    // The page history and the normalizers: one chunk both share, importing only the core
-    for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs'])
+    // TanStack Router: its router and history, its hydration (`/ssr/client`), React for the root's component
+    expect(graphImports('helm/tanstack-router.mjs')).toEqual([
+      '@tanstack/react-router',
+      '@tanstack/react-router/ssr/client',
+      'mariner-fe/helm',
+      'mariner-fe/lighthouse',
+      'react',
+    ])
+    // The page history and the normalizers: one chunk the three share, importing only the core
+    for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs', 'helm/tanstack-router.mjs'])
       expect(relativeImports(entry), entry).toEqual({ static: ['_chunks/library/history.mjs'], dynamic: [] })
     expect(packageImports('_chunks/library/history.mjs')).toEqual(['mariner-fe/helm'])
     expect(relativeImports('_chunks/library/history.mjs')).toEqual({ static: [], dynamic: [] })
-    for (const file of ['helm/vue-router.mjs', 'helm/react-router.mjs', '_chunks/library/history.mjs']) {
+    for (const file of [
+      'helm/vue-router.mjs',
+      'helm/react-router.mjs',
+      'helm/tanstack-router.mjs',
+      '_chunks/library/history.mjs',
+    ]) {
       // The core is never bundled in
       expect(fileContent(file), file).not.toContain('startViewTransition')
       expect(fileContent(file), file).not.toMatch(/\bimport\s*\(/)
@@ -920,8 +936,10 @@ describe('package build — externals', () => {
       'mariner-fe/lighthouse',
       'react-router',
     ])
-    // Small: the preparation, the stable router, the inert one (~5 KB readable, ~2.9 KB minified, ~1.5 KB gzipped;
-    // a server module bundles it, no page loads it)
+    // Small: the preparation, the stable router, the inert one (~6.3 KB readable, ~3.6 KB minified, ~1.8 KB gzipped;
+    // a server module bundles it, no page loads it). Raised from 6 and 3.5 KiB (5,075 and 3,001 bytes) for the
+    // error boundaries (the caught errors sent as React Router serializes them, an Error's message hidden in
+    // production), `lazy` routes and the app's own `dataStrategy`
     const code = fileContent('helm/react-router-server.mjs')
     const minified = minifySync('react-router-server.mjs', code.replace(/^import[^;\n]*from\s*"\.[^"]+";?$/gm, ''), {
       module: true,
@@ -929,8 +947,8 @@ describe('package build — externals', () => {
       mangle: { toplevel: true },
     })
     expect(minified.errors).toEqual([])
-    expect(code.length).toBeLessThan(6 * 1024)
-    expect(minified.code.length).toBeLessThan(3.5 * 1024)
+    expect(code.length).toBeLessThan(6.75 * 1024)
+    expect(minified.code.length).toBeLessThan(4 * 1024)
     expect(gzipSync(minified.code).length).toBeLessThan(2 * 1024)
     expect(fileContent('helm/react-router-server.mjs')).not.toContain('startViewTransition')
     // Only a server module imports it: no browser entry, island, worker or other server entry reaches it
@@ -943,7 +961,52 @@ describe('package build — externals', () => {
     for (const entry of entries) expect(fullGraph(entry), entry).not.toContain('helm/react-router-server.mjs')
   })
 
-  it('the histories are under 8.5 KiB minified, 4 KiB gzipped each, with the chunk they share', () => {
+  it("TanStack Router's server entry: its router on a memory history, the browser entry's history and tree, no browser module importing it", () => {
+    const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
+    expect(packageImports('helm/tanstack-router-server.mjs').sort()).toEqual([
+      '@tanstack/react-router',
+      'mariner-fe/helm',
+    ])
+    expect(fileContent('helm/tanstack-router-server.mjs')).toMatch(
+      /import \{[^}]*\bcreateMemoryHistory\b[^}]*\bcreateRouter\b[^}]*\} from "@tanstack\/react-router"/,
+    )
+    // `createHelmHistory`, the prepared tree and the revived errors are the browser entry's own (imported, not copied)
+    const server = relativeImports('helm/tanstack-router-server.mjs')
+    expect({ ...server, static: server.static.toSorted() }).toEqual({
+      static: ['_chunks/library/history.mjs', 'helm/tanstack-router.mjs'],
+      dynamic: [],
+    })
+    expect(graphImports('helm/tanstack-router-server.mjs')).toEqual([
+      '@tanstack/react-router',
+      '@tanstack/react-router/ssr/client',
+      'mariner-fe/helm',
+      'mariner-fe/lighthouse',
+      'react',
+    ])
+    // Small: the preparation per page view, the stable router (~5.4 KB readable, ~2.9 KB minified, ~1.6 KB gzipped; a
+    // server module bundles it, no page loads it)
+    const code = fileContent('helm/tanstack-router-server.mjs')
+    const minified = minifySync('tanstack-router-server.mjs', code.replace(/^import[^;\n]*from\s*"\.[^"]+";?$/gm, ''), {
+      module: true,
+      compress: true,
+      mangle: { toplevel: true },
+    })
+    expect(minified.errors).toEqual([])
+    expect(code.length).toBeLessThan(6 * 1024)
+    expect(minified.code.length).toBeLessThan(3.25 * 1024)
+    expect(gzipSync(minified.code).length).toBeLessThan(1.75 * 1024)
+    expect(code).not.toContain('startViewTransition')
+    // Only a server module imports it: no browser entry, island, worker or other server entry reaches it
+    const entries = fs
+      .readdirSync(distDir, { recursive: true, encoding: 'utf8' })
+      .map((file) => file.split(path.sep).join('/'))
+      .filter((file) => file.endsWith('.mjs') && !/^(?:cli|_chunks)\//.test(file))
+      .filter((file) => file !== 'helm/tanstack-router-server.mjs')
+    expect(entries).toContain('helm/tanstack-router.mjs')
+    for (const entry of entries) expect(fullGraph(entry), entry).not.toContain('helm/tanstack-router-server.mjs')
+  })
+
+  it("the histories are under 8.5 KiB minified, 4 KiB gzipped (React Router's 10.25 and 4.75, TanStack Router's 9 and 4.25), with the chunk they share", () => {
     const measure = (entry: string) => {
       // One module: the chunk, then the entry, their relative imports dropped
       const chunk = fileContent('_chunks/library/history.mjs').replace(/^export\s*\{[^}]*\};?$/m, '')
@@ -960,18 +1023,29 @@ describe('package build — externals', () => {
       )
       return { minified: minified.code.length, gzipped }
     }
-    // ~6.9 KB and ~3.1 KB (vue-router), ~7.9 KB and ~3.6 KB (React Router, with the server's hydration data): the page
-    // history, the normalizers
-    for (const entry of ['helm/vue-router.mjs', 'helm/react-router.mjs']) {
+    // ~6.9 KB and ~3.1 KB (vue-router), ~9.9 KB and ~4.4 KB (React Router): the page history, the normalizers. React
+    // Router's was ~7.9 KB and ~3.6 KB with the server's hydration data, under 8.5 and 4 KiB; raised for what the
+    // server rendered beyond its loaders' data (~1.9 KB minified, ~0.8 KB gzipped): the errors its boundaries caught
+    // made again, the server's data answering a `lazy` route's first load in place of its loaders, and the start
+    // holding the island's hydration and keeping the app live (a redirect of its first loaders a page navigation)
+    // TanStack Router's ~8.3 KB and ~3.8 KB: its history, the prepared tree (the elsewhere route, the root rendering
+    // nothing there), the server's matches hydrated through TanStack's own `hydrate`, the start's hold
+    const limits = {
+      'helm/vue-router.mjs': [8.5, 4],
+      'helm/react-router.mjs': [10.25, 4.75],
+      'helm/tanstack-router.mjs': [9, 4.25],
+    } as const
+    for (const [entry, [minifiedLimit, gzipLimit]] of Object.entries(limits)) {
       const { minified, gzipped } = measure(entry)
-      expect(minified, entry).toBeLessThan(8.5 * 1024)
-      expect(gzipped, entry).toBeLessThan(4 * 1024)
+      expect(minified, entry).toBeLessThan(minifiedLimit * 1024)
+      expect(gzipped, entry).toBeLessThan(gzipLimit * 1024)
     }
     expect(fileSize('helm/vue-router.mjs')).toBeLessThan(3 * 1024)
-    expect(fileSize('helm/react-router.mjs')).toBeLessThan(6 * 1024)
+    expect(fileSize('helm/react-router.mjs')).toBeLessThan(9 * 1024)
+    expect(fileSize('helm/tanstack-router.mjs')).toBeLessThan(7 * 1024)
   })
 
-  it('the core, its bindings, the adapters, Lighthouse and the island never reach vue-router or React Router, nor the histories', () => {
+  it('the core, its bindings, the adapters, Lighthouse and the island never reach vue-router, React Router or TanStack Router, nor the histories', () => {
     for (const entry of [
       'helm/index.mjs',
       'helm/vue.mjs',
@@ -1000,7 +1074,12 @@ describe('package build — externals', () => {
       const imports = graph.flatMap(packageImports)
       expect(imports, entry).not.toContain('vue-router')
       expect(imports, entry).not.toContain('react-router')
+      expect(
+        imports.filter((name) => name.startsWith('@tanstack/')),
+        entry,
+      ).toEqual([])
       expect(graph, entry).not.toContain('_chunks/library/history.mjs')
+      expect(graph, entry).not.toContain('helm/tanstack-router.mjs')
     }
   })
 
@@ -1572,8 +1651,23 @@ describe('package build — type declarations', () => {
       'DataRouter',
     ])
       expect(react, name).toContain(name)
+    const tanstack = fileContent('helm/tanstack-router.d.mts')
+    expect(tanstack).toMatch(/from ["']@tanstack\/react-router["']/)
+    expect(tanstack).toMatch(/from ["']mariner-fe\/helm["']/)
+    for (const name of [
+      'createHelmRouter',
+      'createHelmHistory',
+      'pageGuardsFirst',
+      'HelmRouterOptions',
+      'HelmHistoryOptions',
+    ])
+      expect(tanstack, name).toContain(name)
+    const tanstackServer = fileContent('helm/tanstack-router-server.d.mts')
+    expect(tanstackServer).toMatch(/from ["']@tanstack\/react-router["']/)
+    for (const name of ['createHelmRouter', 'createHelmHistory', 'pageGuardsFirst', 'HelmRouterOptions'])
+      expect(tanstackServer, name).toContain(name)
     // The declarations name no chunk of Mariner's own: what an app's TypeScript sees is the public API
-    for (const types of [vue, react]) expect(types).not.toMatch(/from ["']\.\.?\//)
+    for (const types of [vue, react, tanstack]) expect(types).not.toMatch(/from ["']\.\.?\//)
   })
 
   it('plugins types export plugin functions', () => {
@@ -1599,6 +1693,8 @@ describe('package build — type declarations', () => {
     expect(fileExists('helm/vue-router.d.mts')).toBe(true)
     expect(fileExists('helm/react-router.d.mts')).toBe(true)
     expect(fileExists('helm/react-router-server.d.mts')).toBe(true)
+    expect(fileExists('helm/tanstack-router.d.mts')).toBe(true)
+    expect(fileExists('helm/tanstack-router-server.d.mts')).toBe(true)
     expect(fileExists('server/plugins/index.d.mts')).toBe(true)
     expect(fileExists('server/index.d.mts')).toBe(true)
     expect(fileExists('nitro/index.d.mts')).toBe(true)
@@ -2039,6 +2135,8 @@ describe('package build — package.json consistency', () => {
         './helm/vue-router',
         './helm/react-router',
         './helm/react-router/server',
+        './helm/tanstack-router',
+        './helm/tanstack-router/server',
       ]),
     )
   })
@@ -2071,6 +2169,7 @@ describe('package build — package.json consistency', () => {
       '@lit-labs/ssr',
       'vue-router',
       'react-router',
+      '@tanstack/react-router',
     ]) {
       expect(pkg.peerDependencies[name], name).toBeDefined()
       expect(pkg.peerDependenciesMeta[name], name).toEqual({ optional: true })
@@ -2083,7 +2182,9 @@ describe('package build — package.json consistency', () => {
     expect(pkg.peerDependencies['vue-router']).toBe('^4.0.0 || ^5.0.0')
     // React Router: the minor createHelmRouter mirrors createBrowserRouter of (react-router.test.ts checks it)
     expect(pkg.peerDependencies['react-router']).toBe('~8.5.3')
-    for (const name of ['vue-router', 'react-router'])
+    // TanStack Router: the minor its router's options and hydration were written against (tanstack-router.test.ts)
+    expect(pkg.peerDependencies['@tanstack/react-router']).toBe('~1.171.0')
+    for (const name of ['vue-router', 'react-router', '@tanstack/react-router'])
       expect(pkg.devDependencies[name], name).toMatch(/^\d+\.\d+\.\d+$/)
   })
 

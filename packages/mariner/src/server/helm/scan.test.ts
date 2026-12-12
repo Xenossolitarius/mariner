@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { loadParser, type Parser } from '../link/specifiers'
-import { readModuleRoutes, templateLinks } from './module-routes'
+import { readModuleRoutes, TANSTACK_UNREAD, templateLinks } from './module-routes'
 import { scanAppRoutes, vueScript } from './scan'
 
 // What the build reads of an app's routes and links: temp apps on disk, read as `sail build` and `sail dev` do
@@ -221,6 +221,29 @@ describe('scanAppRoutes: React Router', () => {
     expect(result.defaults).toEqual({
       'react-router': { routes: { home: '/', product: '/p/:id', '/legacy': '/legacy' }, basename: '/shop' },
     })
+  })
+})
+
+describe('scanAppRoutes: TanStack Router', () => {
+  it("createHelmRouter's tree is the app's at run time: said once, no table, no defaults, its links read", async () => {
+    const result = await scan('tanstack-app', {
+      'navigator.tsx': `
+        import { createRootRoute, createRoute } from '@tanstack/react-router'
+        import { createHelmRouter } from 'mariner-fe/helm/tanstack-router'
+        import { href } from 'mariner-fe/helm'
+        const root = createRootRoute()
+        const order = createRoute({ getParentRoute: () => root, path: '/orders/$orderId' })
+        export const router = createHelmRouter({ routeTree: root.addChildren([order]) })
+        export const other = createHelmRouter({ routeTree: root.addChildren([order]), basepath: '/b' })
+        export const help = href('help:topic', { slug: 'returns' })
+      `,
+    })
+    expect(result.helm).toEqual({
+      tables: [],
+      unread: [{ file: 'navigator.tsx', message: TANSTACK_UNREAD }],
+      links: { targets: [{ to: 'help:topic', params: ['slug'] }] },
+    })
+    expect(result.defaults).toEqual({})
   })
 })
 

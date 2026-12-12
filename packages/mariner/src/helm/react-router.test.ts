@@ -8,9 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createElement, type ReactNode } from 'react'
 import {
   createBrowserRouter,
+  type DataRouter,
   Link,
   type NavigateFunction,
+  isRouteErrorResponse,
   Outlet,
+  redirect,
   Route,
   RouterProvider,
   type RouteObject,
@@ -34,7 +37,16 @@ import {
   type HelmRouterOptions,
   pageGuardsFirst,
 } from './react-router'
-import { ORDER_DATA, ORDER_HTML, type Order, orderRoutes } from './react-router-ssr.fixture'
+import {
+  boundaryRoutes,
+  lazyRoutes,
+  ORDER_404_DATA,
+  ORDER_404_HTML,
+  ORDER_DATA,
+  ORDER_HTML,
+  type Order,
+  orderRoutes,
+} from './react-router-ssr.fixture'
 import type { NavigateDetail, PendingNavigation, Routes as TableRoutes, RouteTable } from './types'
 
 // A pass-through spy: what `createHelmRouter` gives React Router's `createRouter`
@@ -463,6 +475,172 @@ describe('server rendering (experimental): the hydration data the server rendere
     const given = createHelmRouter(orderRoutes(load), { app: 'rr-ssr2', hydrationData: own })
     expect(given.state).toMatchObject({ initialized: true, loaderData: own.loaderData })
     given.dispose()
+  })
+})
+
+describe('server rendering (experimental): what the server caught, lazy routes, the first redirect', () => {
+  const rendered = (app: string, data: object) => {
+    const runtime = (globalThis as unknown as Record<symbol, { serverValue: (app: string, key: string) => unknown }>)[
+      Symbol.for('mariner.lighthouse')
+    ]!
+    vi.spyOn(runtime, 'serverValue').mockImplementation((one, key) =>
+      one === app && key === 'mariner:helm:data' ? { value: data } : undefined,
+    )
+  }
+
+  /** The server's HTML in a target, hydrated by the app's `<RouterProvider>`: its errors and console errors */
+  const hydrated = async (app: string, router: DataRouter, html: string) => {
+    const element = host()
+    element.innerHTML = html
+    const errors = vi.fn()
+    element.addEventListener('mariner:error', errors)
+    const consoleError = vi.spyOn(console, 'error')
+    const navigator = createReactNavigator(() => createElement(RouterProvider, { router }), { name: app })
+    const mounted = navigator.hydrate!(element, {})
+    return { element, errors, consoleError, mounted }
+  }
+
+  it("hydrates the error boundary the server rendered for a thrown response: React Router's error again", async () => {
+    at('/shop/orders/7', '/shop')
+    rendered('rr-ssr-404', { path: '/orders/7', search: '', base: '/shop', router: ORDER_404_DATA })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter(boundaryRoutes(load, 'order'), { app: 'rr-ssr-404' })
+    expect(router.state.initialized).toBe(true)
+    const caught = router.state.errors?.order
+    expect(isRouteErrorResponse(caught) && [caught.status, caught.data]).toEqual([404, 'no order'])
+    const { element, errors, consoleError, mounted } = await hydrated('rr-ssr-404', router, ORDER_404_HTML)
+    await mounted.ready
+    await tasks()
+    expect(element.innerHTML).toBe(ORDER_404_HTML)
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+    router.dispose()
+  })
+
+  it("hydrates a boundary above the route that failed with the server's Error, its type made again", async () => {
+    at('/orders/1')
+    const sent = { layout: { message: 'no such order', __type: 'Error', __subType: 'TypeError' } }
+    rendered('rr-ssr-caught', { path: '/orders/1', search: '', base: '', router: { loaderData: {}, errors: sent } })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter(boundaryRoutes(load, 'layout'), { app: 'rr-ssr-caught' })
+    expect(router.state.errors?.layout).toBeInstanceOf(TypeError)
+    const { element, errors, consoleError, mounted } = await hydrated(
+      'rr-ssr-caught',
+      router,
+      '<p>error no such order</p>',
+    )
+    await mounted.ready
+    await tasks()
+    expect(element.innerHTML).toBe('<p>error no such order</p>')
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+    router.dispose()
+  })
+
+  it('a lazy route: the hydration held until it loaded, its loader answered by the server data, no mismatch', async () => {
+    at('/shop/orders/7', '/shop')
+    rendered('rr-ssr-lazy', { path: '/orders/7', search: '', base: '/shop', router: ORDER_DATA })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter(lazyRoutes(load), { app: 'rr-ssr-lazy' })
+    // React Router loads a lazy route before it renders: a hydration now would render its HydrateFallback
+    expect(router.state.initialized).toBe(false)
+    const { element, errors, consoleError, mounted } = await hydrated('rr-ssr-lazy', router, ORDER_HTML)
+    // Held: the server's HTML as it was meanwhile
+    expect(element.innerHTML).toBe(ORDER_HTML)
+    await mounted.ready
+    await tasks()
+    expect(router.state).toMatchObject({ initialized: true, loaderData: ORDER_DATA.loaderData })
+    expect(element.innerHTML).toBe(ORDER_HTML)
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    // A navigation after the start runs the route's loader (the server's data is the first URL's)
+    navigateOf = {}
+    await router.navigate('/orders/8')
+    await until(() => expect(element.textContent).toContain('order 8 total 0'))
+    expect(load).toHaveBeenCalledExactlyOnceWith('8')
+    mounted.unmount()
+    router.dispose()
+  })
+
+  it('an update or an unmount while the hydration is held: the props given once hydrated, nothing mounted', async () => {
+    at('/orders/7')
+    rendered('rr-ssr-held', { path: '/orders/7', search: '', base: '', router: ORDER_DATA })
+    const router = createHelmRouter(
+      lazyRoutes(async (id) => ({ id, total: 42 })),
+      { app: 'rr-ssr-held' },
+    )
+    const App = ({ title }: { title?: string }) =>
+      createElement('div', null, createElement('h1', null, `title ${title}`), createElement(RouterProvider, { router }))
+    const order = '<section><a href="/orders/8" data-discover="true">next</a><p>order 7 total 42</p></section>'
+    const { element, errors, consoleError, mounted } = await (async () => {
+      const element = host()
+      element.innerHTML = `<div><h1>title one</h1>${order}</div>`
+      const errors = vi.fn()
+      element.addEventListener('mariner:error', errors)
+      const consoleError = vi.spyOn(console, 'error')
+      const mounted = createReactNavigator(App, { name: 'rr-ssr-held' }).hydrate!(element, { title: 'one' })
+      return { element, errors, consoleError, mounted }
+    })()
+    mounted.update({ title: 'two' })
+    await mounted.ready
+    await until(() => expect(element.innerHTML).toBe(`<div><h1>title two</h1>${order}</div>`))
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+
+    // Unmounted before it hydrated: React never takes the target
+    const other = createHelmRouter(
+      lazyRoutes(async (id) => ({ id, total: 42 })),
+      { app: 'rr-ssr-held' },
+    )
+    const target = host()
+    target.innerHTML = ORDER_HTML
+    const gone = createReactNavigator(() => createElement(RouterProvider, { router: other }), {
+      name: 'rr-ssr-held',
+    }).hydrate!(target, {})
+    gone.unmount()
+    await gone.ready
+    await tasks()
+    expect(target.innerHTML).toBe(ORDER_HTML)
+    router.dispose()
+    other.dispose()
+  })
+
+  it("a redirect of the router's first loaders is a navigation of the page, before any <RouterProvider>", async () => {
+    at('/orders/gone')
+    const routes: RouteObject[] = [
+      {
+        id: 'layout',
+        path: '/orders',
+        Component: Outlet,
+        children: [
+          { id: 'list', index: true, Component: List },
+          {
+            id: 'gone',
+            path: 'gone',
+            loader: () => {
+              throw redirect('/orders')
+            },
+          },
+        ],
+      },
+    ]
+    const consoleError = vi.spyOn(console, 'error')
+    const router = createHelmRouter(routes, { app: 'rr-first' })
+    // Live while it starts (no <RouterProvider> yet)
+    expect(tableOf('rr-first')?.live).toBe(true)
+    await until(() => expect(location.pathname).toBe('/orders'))
+    await until(() => expect(router.state).toMatchObject({ initialized: true, location: { pathname: '/orders' } }))
+    // Once the page has it, no longer held: nothing renders the router
+    await until(() => expect(tableOf('rr-first')?.live).toBe(false))
+    // No page load (jsdom: "Not implemented: navigation")
+    expect(consoleError).not.toHaveBeenCalled()
+    router.dispose()
   })
 })
 

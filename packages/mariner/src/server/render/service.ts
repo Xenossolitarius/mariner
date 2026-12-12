@@ -271,6 +271,16 @@ const keptState = (state: IslandState | undefined): IslandState | undefined => {
 /** A JSON value's copy */
 const structuredJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown
 
+/**
+ * Whether an app's Helm data holds errors its router's boundaries caught: React Router's `router.errors`, TanStack
+ * Router's matches in status `error` (its error components rendered them)
+ */
+const caughtErrors = (data: unknown) => {
+  const router = (data as { router?: { errors?: unknown; matches?: unknown } } | undefined)?.router
+  if (Array.isArray(router?.matches)) return router.matches.some((match) => (match as { s?: unknown })?.s === 'error')
+  return typeof router?.errors === 'object' && router.errors !== null && Object.keys(router.errors).length > 0
+}
+
 /** A cacheable island's empty state: kept as none */
 const emptyState = (state: IslandState) =>
   state.writes.length === 0 && state.reads.length === 0 && state.unset.length === 0
@@ -907,8 +917,11 @@ export const createRenderService = (options: RenderServiceOptions) => {
         } catch {
           page = undefined
         }
+        const routeData = routed ? appRouteData(scope, app) : undefined
+        // An error a router's boundary caught (React Router's, on the server) is no render to keep: a failure
+        if (caughtErrors(routeData)) return undefined
         const route = routed
-          ? [page ? `${page.pathname}${page.search}` : null, input.base ?? '', appRouteData(scope, app) ?? null]
+          ? [page ? `${page.pathname}${page.search}` : null, input.base ?? '', routeData ?? null]
           : null
         const carried = scope.state?.[app]
         const pinia = carried && Object.hasOwn(carried, PINIA_STATE) ? carried[PINIA_STATE] : null

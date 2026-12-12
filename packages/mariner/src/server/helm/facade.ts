@@ -2,7 +2,7 @@ import { HELM_HISTORIES, HELM_SPECIFIER } from '../../helm/exports'
 
 // The per-app modules of Helm: their ids (their code is `facade-code.ts`, loaded when one is made). An app's own
 // imports of `mariner-fe/helm` resolve to its facade, the page's Helm attributed to the app; its imports of a
-// history (`/vue-router`, `/react-router`) to a module filling the history's options from what the build read. Code in
+// history (`/vue-router`, `/react-router`, `/tanstack-router`) to a module filling the history's options from what the build read. Code in
 // `node_modules` (the bindings, libraries) gets the plain modules
 
 /** The facade of the core for an app: `\0mariner-helm:{app}` */
@@ -11,8 +11,11 @@ export const HELM_FACADE_PREFIX = '\0mariner-helm:'
 /** An app's module of a history: `\0mariner-helm-history:{kind}:{app}` */
 export const HELM_HISTORY_PREFIX = '\0mariner-helm-history:'
 
-/** The histories by their specifier: `vue-router`, `react-router` */
-export type HistoryKind = 'vue-router' | 'react-router'
+/** The histories by their specifier: `vue-router`, `react-router`, `tanstack-router` */
+export type HistoryKind = 'vue-router' | 'react-router' | 'tanstack-router'
+
+/** Every history, in `HELM_HISTORIES`' order */
+export const HISTORY_KINDS: readonly HistoryKind[] = ['vue-router', 'react-router', 'tanstack-router']
 
 /** The history a specifier names (undefined: not a history's) */
 export const historyKindOf = (specifier: string): HistoryKind | undefined =>
@@ -34,7 +37,9 @@ export const historyModuleOf = (id: string): { kind: HistoryKind; app: string } 
   const rest = id.slice(HELM_HISTORY_PREFIX.length)
   const at = rest.indexOf(':')
   const kind = rest.slice(0, at)
-  return kind === 'vue-router' || kind === 'react-router' ? { kind, app: rest.slice(at + 1) } : null
+  return (HISTORY_KINDS as readonly string[]).includes(kind)
+    ? { kind: kind as HistoryKind, app: rest.slice(at + 1) }
+    : null
 }
 
 /**

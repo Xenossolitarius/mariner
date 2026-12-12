@@ -6,12 +6,15 @@ import { test, expect } from './setup'
 // Helm on the server (server rendering, experimental) in Chromium: the ssr project's routed apps (e2e/ssr-entry.ts):
 // vue-routes (vue-router at module scope, runtime cargo, the persisted `e2e:basket`, `e2e:stock` written from the
 // cargo), react-routes (React Router on createHelmRouter, a loader counting its runs, `gone` redirecting, a HelmLink
-// to vue-routes:item) and plain-routes (defineRoutes with a loader, reading `e2e:basket` and
-// `useHelm('react-routes:order')`), on pages under the base `/routed` whose islands the render service renders for
-// the page's URL (port 4902), and in sail dev's preview pages (port 4903)
+// to vue-routes:item, order 404 caught by the route's error boundary, a `lazy` invoice route) and plain-routes
+// (defineRoutes with a loader, reading `e2e:basket` and `useHelm('react-routes:order')`), on pages under the base
+// `/routed` whose islands the render service renders for the page's URL (port 4902), and in sail dev's preview pages
+// (port 4903); and tanstack-routes (TanStack Router for React on createHelmRouter: loaders counting their runs, task
+// 404's error component, `/gone` redirecting in its beforeLoad) on pages under the base `/tanstack`
 
 const PAGES = `http://localhost:${SSR_E2E.pages}`
 const ROUTED = `${PAGES}/routed`
+const TANSTACK = `${PAGES}/tanstack`
 const PREVIEW = `http://localhost:${SSR_E2E.dev}/${SSR_E2E.rootBase}/_preview`
 const BASKET = 'mariner-lighthouse:e2e:basket'
 
@@ -66,7 +69,30 @@ const browserRuns = (page: Page) =>
 
 /** How many times the routed apps' loaders ran in the server's process */
 const serverRuns = async (request: APIRequestContext) =>
-  (await (await request.get(`${PAGES}/runs`)).json()) as Record<'react-routes' | 'plain-routes', number>
+  (await (await request.get(`${PAGES}/runs`)).json()) as Record<
+    'react-routes' | 'plain-routes' | 'tanstack-routes',
+    number
+  >
+
+/** How many times tanstack-routes' loaders ran in the page */
+const tanstackRuns = (page: Page) =>
+  page.evaluate(() => (globalThis as { __tanstackRoutesRuns?: number }).__tanstackRoutesRuns ?? 0)
+
+/** Whether every island the server rendered runs on the server's first node */
+const serverNodesKept = (page: Page) =>
+  page.evaluate(() =>
+    Object.entries((window as unknown as { serverNodes: Record<string, Element | null> }).serverNodes)
+      .filter(([, node]) => node)
+      .every(([id, node]) => node!.isConnected && document.getElementById(id)!.firstElementChild === node),
+  )
+
+/** TanStack Router's matches the server sent for an app (its state script's `mariner:helm:data`) */
+const tanstackMatches = (html: string) =>
+  (
+    stateScript(html, 'tanstack-routes')!.seen!.find(([key]) => key === 'mariner:helm:data')![1] as {
+      router: { matches: { r: string; s: string; l?: unknown; e?: unknown }[] }
+    }
+  ).router.matches
 
 /** The service's answers the page was assembled from */
 const renderCalls = (page: Page) =>
@@ -115,12 +141,33 @@ test.describe('Helm on the server — the render service', () => {
 
     const board = await (await request.get(`${ROUTED}/board/3`)).text()
     expect(islandHtml(board, 'plain-routes')).toMatch(/<p class="board">Board 3 run \d+<\/p>/)
+
+    // What the order route's loader threw: its error boundary, the error in the hydration data
+    const missing = await (await request.get(`${ROUTED}/orders/404`)).text()
+    expect(islandHtml(missing, 'react-routes')).toMatch(
+      /^<div class="order-missing"><p class="missing">404 no order<\/p><a class="to-orders" href="\/routed\/orders"[^>]*>all orders<\/a><\/div>$/,
+    )
+    const caught = stateScript(missing, 'react-routes')!.seen!.find(([key]) => key === 'mariner:helm:data')![1] as {
+      router: { loaderData: object; errors: object }
+    }
+    expect(caught.router).toMatchObject({
+      loaderData: {},
+      errors: { order: { status: 404, data: 'no order', __type: 'RouteErrorResponse' } },
+    })
+    // A lazy route: loaded on the server, its loader's data sent as any route's
+    const invoice = await (await request.get(`${ROUTED}/invoices/3`)).text()
+    expect(islandHtml(invoice, 'react-routes')).toMatch(
+      /^<div class="invoice"><p class="invoice-id">invoice <!-- -->3<!-- --> run <!-- -->\d+<\/p><a class="to-invoice" href="\/routed\/invoices\/4"[^>]*>invoice 4<\/a><\/div>$/,
+    )
   })
 
   for (const [path, hydrated] of [
     ['orders/7', ['plain-routes', 'react-routes', 'vue-routes']],
     ['item/2', ['plain-routes', 'vue-routes']],
     ['board/3', ['plain-routes', 'vue-routes']],
+    // The error boundary, from the errors the server sent; the lazy route: hydrated once its module loaded
+    ['orders/404', ['plain-routes', 'react-routes', 'vue-routes']],
+    ['invoices/3', ['plain-routes', 'react-routes', 'vue-routes']],
   ] as const) {
     test(`hydrates /routed/${path} with no mismatch and runs no loader in the browser`, async ({ page }) => {
       const problems = hydrationProblems(page)
@@ -193,6 +240,30 @@ test.describe('Helm on the server — the render service', () => {
     expect(await page.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe('kept')
   })
 
+  test('navigates from an error boundary and from a lazy route the server rendered, loading in the browser', async ({
+    page,
+  }) => {
+    const problems = hydrationProblems(page)
+    await page.goto(`${ROUTED}/orders/404`)
+    await mounted(page, 3)
+    await expect(page.locator('#react-routes .missing')).toHaveText('404 no order')
+    await page.locator('#react-routes .to-orders').click()
+    await expect(page).toHaveURL(`${ROUTED}/orders`)
+    await expect(page.locator('#react-routes .orders-count')).toHaveText('3 orders')
+    expect(await browserRuns(page)).toEqual({ 'react-routes': 1, 'plain-routes': 0 })
+
+    await page.goto(`${ROUTED}/invoices/3`)
+    await mounted(page, 3)
+    await expect(page.locator('#react-routes .invoice-id')).toHaveText(/^invoice 3 run \d+$/)
+    await page.evaluate(() => Object.assign(window, { marker: 'kept' }))
+    await page.locator('#react-routes .to-invoice').click()
+    await expect(page).toHaveURL(`${ROUTED}/invoices/4`)
+    await expect(page.locator('#react-routes .invoice-id')).toHaveText('invoice 4 run 1')
+    expect(await page.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe('kept')
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(problems).toEqual([])
+  })
+
   test("renders nothing for a URL no app's route matches, and the islands start", async ({ page, request }) => {
     const html = await (await request.get(`${ROUTED}/nowhere`)).text()
     expect(islandHtml(html, 'vue-routes')).toBe('<!---->')
@@ -226,13 +297,15 @@ test.describe('Helm on the server — the render service', () => {
       true,
       true,
     ])
-    // The fallen-back island runs the loader in the browser, which redirects before its router is live on the page:
-    // a page load, which the server renders at the new URL
+    // The fallen-back island runs the loader in the browser, which redirects while its router starts: the app is live
+    // meanwhile, so the redirect is a navigation of the page (no page load), its next loader run in the browser
     await expect(page).toHaveURL(`${ROUTED}/orders`)
     await expect(page.locator('#react-routes .orders-count')).toHaveText('3 orders')
-    expect(documents).toEqual(['/routed/gone', '/routed/orders'])
     await mounted(page, 3)
-    expect((await mounts(page))['react-routes']).toBe('hydrated')
+    expect(documents).toEqual(['/routed/gone'])
+    expect((await mounts(page))['react-routes']).toBe('mounted')
+    expect(await browserRuns(page)).toEqual({ 'react-routes': 1, 'plain-routes': 0 })
+    await expect(page.locator('#plain-routes .watching')).toHaveText('no order')
     expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
     expect(problems).toEqual([])
   })
@@ -334,6 +407,172 @@ test.describe('Helm on the server — the render service', () => {
   })
 })
 
+test.describe('TanStack Router on the server — the render service', () => {
+  /** The layout's link to /tasks, active below it too (TanStack's default) */
+  const LAYOUT = '<div class="tasks-app"><a class="to-tasks[^"]*" href="/tanstack/tasks"[^>]*>all tasks</a>'
+
+  test("renders each URL's route in the HTML, before any script, its matches in the app's state script", async ({
+    request,
+  }) => {
+    const task = await (await request.get(`${TANSTACK}/tasks/7`)).text()
+    expect(islandHtml(task, 'tanstack-routes')).toMatch(
+      new RegExp(
+        `^${LAYOUT}<!--\\$--><p class="task-id">task <!-- -->7<!-- --> run <!-- -->\\d+</p><!--/\\$--></div>$`,
+      ),
+    )
+    expect(tanstackMatches(task)).toEqual([
+      expect.objectContaining({ r: '__root__', s: 'success' }),
+      expect.objectContaining({ r: '/tasks/$id', s: 'success', l: { id: '7', run: expect.any(Number) } }),
+    ])
+    const tasks = await (await request.get(`${TANSTACK}/tasks`)).text()
+    expect(islandHtml(tasks, 'tanstack-routes')).toMatch(
+      new RegExp(
+        `^${LAYOUT}<!--\\$--><div class="tasks"><p class="tasks-count">3<!-- --> tasks</p><a class="to-task" href="/tanstack/tasks/8">task 8</a></div><!--/\\$--></div>$`,
+      ),
+    )
+    // What the task route's loader threw: its error component, the error in the matches (name and message)
+    const missing = await (await request.get(`${TANSTACK}/tasks/404`)).text()
+    expect(islandHtml(missing, 'tanstack-routes')).toMatch(
+      new RegExp(`^${LAYOUT}<!--\\$--><p class="task-failed">failed: <!-- -->no task</p><!--/\\$--></div>$`),
+    )
+    expect(tanstackMatches(missing)[1]).toMatchObject({
+      r: '/tasks/$id',
+      s: 'error',
+      e: { __type: 'Error', name: 'Error', message: 'no task' },
+    })
+    // A URL that is not the app's: nothing, not even the root's layout
+    const nowhere = await (await request.get(`${TANSTACK}/nowhere`)).text()
+    expect(islandHtml(nowhere, 'tanstack-routes')).toBe('')
+  })
+
+  for (const [path, how] of [
+    ['tasks/7', 'hydrated'],
+    ['tasks', 'hydrated'],
+    // Nothing rendered there: nothing to hydrate, it mounts (and renders nothing)
+    ['nowhere', 'mounted'],
+  ] as const) {
+    test(`hydrates /tanstack/${path} with no mismatch and runs no loader in the browser`, async ({ page }) => {
+      const problems = hydrationProblems(page)
+      await page.goto(`${TANSTACK}/${path}`)
+      await mounted(page, 1)
+      expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+      expect(problems).toEqual([])
+      expect(await mounts(page)).toEqual({ 'tanstack-routes': how })
+      expect(await tanstackRuns(page)).toBe(0)
+      expect(await serverNodesKept(page)).toBe(true)
+    })
+  }
+
+  test('keeps the loader data the server rendered: the same run in the browser', async ({ page }) => {
+    await page.goto(`${TANSTACK}/tasks/7`)
+    await mounted(page, 1)
+    const html = await page.evaluate(
+      () => (window as unknown as { serverNodes: Record<string, Element> }).serverNodes['tanstack-routes']!.outerHTML,
+    )
+    const run = /run (?:<!-- -->)?(\d+)/.exec(html)![1]
+    await expect(page.locator('#tanstack-routes .task-id')).toHaveText(`task 7 run ${run}`)
+    expect(await tanstackRuns(page)).toBe(0)
+  })
+
+  test("hydrates the error component the server rendered: TanStack renders the failed match again, the layout's nodes kept", async ({
+    page,
+  }) => {
+    await page.goto(`${TANSTACK}/tasks/404`)
+    await mounted(page, 1)
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(await mounts(page)).toEqual({ 'tanstack-routes': 'hydrated' })
+    await expect(page.locator('#tanstack-routes .task-failed')).toHaveText('failed: no task')
+    expect(await tanstackRuns(page)).toBe(0)
+    expect(await serverNodesKept(page)).toBe(true)
+    // From there, a link loads in the browser
+    await page.locator('#tanstack-routes .to-tasks').click()
+    await expect(page).toHaveURL(`${TANSTACK}/tasks`)
+    await expect(page.locator('#tanstack-routes .tasks-count')).toHaveText('3 tasks')
+    expect(await tanstackRuns(page)).toBe(1)
+  })
+
+  test('navigates in the browser afterwards: its links as page navigations, back, no page load', async ({ page }) => {
+    await page.goto(`${TANSTACK}/tasks/7`)
+    await mounted(page, 1)
+    await page.evaluate(() => Object.assign(window, { marker: 'kept' }))
+    await page.locator('#tanstack-routes .to-tasks').click()
+    await expect(page).toHaveURL(`${TANSTACK}/tasks`)
+    await expect(page.locator('#tanstack-routes .tasks-count')).toHaveText('3 tasks')
+    await page.locator('#tanstack-routes .to-task').click()
+    await expect(page).toHaveURL(`${TANSTACK}/tasks/8`)
+    await expect(page.locator('#tanstack-routes .task-id')).toHaveText('task 8 run 2')
+    await page.goBack()
+    await expect(page).toHaveURL(`${TANSTACK}/tasks`)
+    await expect(page.locator('#tanstack-routes .tasks-count')).toHaveText('3 tasks')
+    await page.goBack()
+    await expect(page).toHaveURL(`${TANSTACK}/tasks/7`)
+    await expect(page.locator('#tanstack-routes .task-id')).toHaveText(/^task 7 run \d+$/)
+    expect(await page.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe('kept')
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+  })
+
+  test("a beforeLoad's redirect: the island falls back with the URL in the answer, and the browser follows it", async ({
+    page,
+  }) => {
+    const problems = hydrationProblems(page)
+    const documents: string[] = []
+    page.on('request', (request) => {
+      if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname)
+    })
+    await page.goto(`${TANSTACK}/gone`)
+    const [call] = await renderCalls(page)
+    const island = call!.islands[0]!
+    expect(island.redirect).toBe(`${TANSTACK}/tasks`)
+    expect(island.attributes).not.toHaveProperty('ssr')
+    expect(island.error).toBeDefined()
+    // The fallen-back island mounts; its router's first load redirects: a navigation of the page, no page load
+    await expect(page).toHaveURL(`${TANSTACK}/tasks`)
+    await expect(page.locator('#tanstack-routes .tasks-count')).toHaveText('3 tasks')
+    await mounted(page, 1)
+    expect(documents).toEqual(['/tanstack/gone'])
+    expect(await mounts(page)).toEqual({ 'tanstack-routes': 'mounted' })
+    expect(await tanstackRuns(page)).toBe(1)
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(problems).toEqual([])
+  })
+
+  test('renders page views at other URLs at once, each its own (a module-scope router, its loaders)', async ({
+    request,
+  }) => {
+    const paths = ['tasks/7', 'tasks/8', 'tasks', 'nowhere', 'tasks/7', 'tasks/9']
+    const pages = await Promise.all(paths.map(async (path) => (await request.get(`${TANSTACK}/${path}`)).text()))
+    pages.forEach((html, i) => {
+      const id = paths[i]!.split('/')[1]
+      const island = islandHtml(html, 'tanstack-routes')
+      if (id) expect(island).toContain(`<p class="task-id">task <!-- -->${id}<!-- --> run`)
+      else if (paths[i] === 'tasks') expect(island).toContain('<p class="tasks-count">3<!-- --> tasks</p>')
+      else expect(island).toBe('')
+    })
+  })
+
+  test('a page view in two calls runs each loader once: the second call renders with the carried matches', async ({
+    page,
+    request,
+  }) => {
+    const before = await serverRuns(request)
+    const html = await (await request.get(`${TANSTACK}/tasks/7?calls=2`)).text()
+    const after = await serverRuns(request)
+    expect(after['tanstack-routes'] - before['tanstack-routes']).toBe(1)
+    const runs = ['tanstack-1', 'tanstack-2'].map(
+      (id) => /task <!-- -->7<!-- --> run <!-- -->(\d+)/.exec(islandHtml(html, id) ?? '')?.[1],
+    )
+    expect(runs[0]).toBeDefined()
+    expect(runs[1]).toBe(runs[0])
+    const problems = hydrationProblems(page)
+    await page.goto(`${TANSTACK}/tasks/7?calls=2`)
+    await mounted(page, 2)
+    expect(await mounts(page)).toEqual({ 'tanstack-1': 'hydrated', 'tanstack-2': 'hydrated' })
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    expect(problems).toEqual([])
+    expect(await tanstackRuns(page)).toBe(0)
+  })
+})
+
 test.describe('Helm on the server — sail dev', () => {
   /** Records the islands' events (the preview pages have no recorder of their own) */
   const record = (page: Page) =>
@@ -353,9 +592,15 @@ test.describe('Helm on the server — sail dev', () => {
       }
     })
 
-  for (const [path, islands, text] of [
-    ['react-routes/orders/7', ['react-routes'], /order 7 run \d+/],
-    ['vue-routes,plain-routes/item/2', ['vue-routes', 'plain-routes'], /item 2/],
+  for (const [path, islands, text, shown] of [
+    ['react-routes/orders/7', ['react-routes'], /order 7 run \d+/, ['.order-id', /^order 7 run \d+$/]],
+    // The error boundary; the lazy route (its module loaded by Vite before the island hydrates)
+    ['react-routes/orders/404', ['react-routes'], /404 no order/, ['.missing', /^404 no order$/]],
+    ['react-routes/invoices/3', ['react-routes'], /invoice 3 run \d+/, ['.invoice-id', /^invoice 3 run \d+$/]],
+    ['vue-routes,plain-routes/item/2', ['vue-routes', 'plain-routes'], /item 2/, ['.item-id', /^item 2$/]],
+    // TanStack Router (Node runs it in sail dev's SSR environment); its error component
+    ['tanstack-routes/tasks/7', ['tanstack-routes'], /task 7 run \d+/, ['.task-id', /^task 7 run \d+$/]],
+    ['tanstack-routes/tasks/404', ['tanstack-routes'], /failed: no task/, ['.task-failed', /^failed: no task$/]],
   ] as const) {
     test(`renders /_preview/${path} on the server and hydrates it`, async ({ page, request }) => {
       const html = await (await request.get(`${PREVIEW}/${path}`)).text()
@@ -375,11 +620,12 @@ test.describe('Helm on the server — sail dev', () => {
       expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
       expect(recorded.map((event) => event.hydrated)).toEqual(islands.map(() => true))
       expect(problems).toEqual([])
+      await expect(page.locator(shown[0])).toHaveText(shown[1])
       if (path.startsWith('react-routes')) {
-        await expect(page.locator('.order-id')).toHaveText(/^order 7 run \d+$/)
         expect(await browserRuns(page)).toEqual({ 'react-routes': 0, 'plain-routes': 0 })
+      } else if (path.startsWith('tanstack-routes')) {
+        expect(await tanstackRuns(page)).toBe(0)
       } else {
-        await expect(page.locator('.item-id')).toHaveText('item 2')
         await expect(page.locator('.basket')).toHaveText('basket 2')
         await expect(page.locator('.plain-basket')).toHaveText('basket 2')
       }

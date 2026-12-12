@@ -1,4 +1,4 @@
-// Route paths of vue-router and React Router as Helm's patterns (pattern.ts: static segments, `:name`,
+// Route paths of vue-router, React Router and TanStack Router as Helm's patterns (pattern.ts: static segments, `:name`,
 // `:name?`, `:name*`, `:name+`, each a whole segment). Imports nothing: the build's extraction and the browser (the
 // histories, `registerRoutes(router)`) use it as it is, so both register the same table. What a pattern cannot say is
 // reported, never guessed: a route left out (`skipped`), or registered with a pattern that matches more (`loosened`)
@@ -328,6 +328,98 @@ export const reactRouterTable = (routes: readonly ReactRouteObject[]): Normalize
     route.children?.forEach((child, at) => visit(child, at, path, place))
   }
   routes.forEach((route, index) => visit(route, index, '', ''))
+  return out.result()
+}
+
+/** A TanStack Router segment's param (`parseSegment`'s reading): its pattern part, a problem, or undefined (static) */
+const tanstackParam = (segment: string, names: Set<string>): { part: string; splat: boolean } | string | undefined => {
+  let name: string
+  let optional = false
+  if (segment.startsWith('$')) name = segment.slice(1)
+  else {
+    const open = segment.indexOf('{')
+    if (open < 0) return
+    const close = segment.indexOf('}', open)
+    optional = segment[open + 1] === '-'
+    const start = open + (optional ? 3 : 2)
+    if (close < 0 || segment[start - 1] !== '$' || (optional && start >= close)) return
+    if (open > 0 || close < segment.length - 1) {
+      return 'has a param sharing its segment with other text: a pattern holds whole segments'
+    }
+    name = segment.slice(start, close)
+  }
+  const splat = !name
+  const problem = paramProblem(splat ? '_splat' : name, names)
+  if (problem) return problem
+  return { part: splat ? ':_splat*' : `:${name}${optional ? '?' : ''}`, splat }
+}
+
+/**
+ * A TanStack Router path (a route's `fullPath`) as a pattern: `$id` and `{$id}` as `:id`, `{-$id}` as `:id?`, `$`
+ * and `{$}` as `:_splat*` (TanStack's `params._splat`), a trailing slash dropped. A param with text around it in its
+ * segment (`{$id}.json`, `file-{$id}`) or a splat before the end cannot be said. TanStack matches static segments
+ * without regard to case unless a route says `caseSensitive`; a pattern matches them as written
+ */
+export const fromTanStackPath = (path: string): Converted => {
+  const source = path.replace(/\/\/+/g, '/')
+  if (!source.startsWith('/')) return { patterns: [], problem: 'is not an absolute path' }
+  const segments = source.slice(1).split('/')
+  if (segments.length > 1 && segments.at(-1) === '') segments.pop()
+  const parts: string[] = []
+  const names = new Set<string>()
+  for (const [index, segment] of segments.entries()) {
+    if (!segment && segments.length === 1) break
+    const param = tanstackParam(segment, names)
+    if (typeof param === 'string') return { patterns: [], problem: param }
+    if (param) {
+      if (param.splat && index !== segments.length - 1) return { patterns: [], problem: 'has a splat before its end' }
+      parts.push(param.part)
+      continue
+    }
+    const problem = staticProblem(segment)
+    if (problem) return { patterns: [], problem }
+    parts.push(segment)
+  }
+  return { patterns: [`/${parts.join('/')}`] }
+}
+
+/** A TanStack Router route as the router keeps it (`router.flatRoutes`, `routesById`) or the build reads it */
+export type TanStackRouteObject = {
+  /** `/posts/$postId`, `/posts/` (an index route), `/_auth` (a pathless one), `__root__` */
+  readonly id: string
+  readonly fullPath: string
+  /** Undefined for a pathless (layout) route */
+  readonly path?: string
+}
+
+/** What a route name may not hold (the core's `'app:name'` key) */
+const NOT_IN_NAME = /[\s/?#:]/
+
+/**
+ * A TanStack route's name from its id, as its file would be named in flat-file routing: `/posts/$postId` →
+ * `posts.$postId`, `/posts/` → `posts.index`, `/` → `index`, `/_auth/dashboard` → `_auth.dashboard`; undefined
+ * for an id a name cannot hold
+ */
+export const tanstackRouteName = (id: string): string | undefined => {
+  if (!id.startsWith('/')) return
+  const name = id === '/' ? 'index' : id.slice(1).replace(/\/$/, '/index').split('/').join('.')
+  return name && !NOT_IN_NAME.test(name) ? name : undefined
+}
+
+/**
+ * TanStack Router's routes as a table, each under its name ({@link tanstackRouteName}): a pathless route only a
+ * prefix of its children's, the root and the sentinel route `createHelmRouter` adds left out. A deeper route goes
+ * before a shallower one of the same pattern (an index route before its parent, as TanStack matches them)
+ */
+export const tanstackRouterTable = (routes: Iterable<TanStackRouteObject>): NormalizedRoutes => {
+  const out = collect()
+  const depth = (route: TanStackRouteObject) => route.id.split('/').length
+  const kept = [...routes].filter(
+    (route) => route.id !== '__root__' && route.path !== undefined && route.fullPath !== ELSEWHERE_PATH,
+  )
+  for (const route of kept.sort((a, b) => depth(b) - depth(a))) {
+    out.add(route.fullPath, tanstackRouteName(route.id), fromTanStackPath(route.fullPath))
+  }
   return out.result()
 }
 

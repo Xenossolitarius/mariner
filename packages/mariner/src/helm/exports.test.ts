@@ -57,7 +57,11 @@ describe('what the server and the overlay know of Helm', () => {
       'mariner-fe/helm/solid',
       'mariner-fe/helm/lit',
     ])
-    expect(HELM_HISTORIES).toEqual(['mariner-fe/helm/vue-router', 'mariner-fe/helm/react-router'])
+    expect(HELM_HISTORIES).toEqual([
+      'mariner-fe/helm/vue-router',
+      'mariner-fe/helm/react-router',
+      'mariner-fe/helm/tanstack-router',
+    ])
     expect(Symbol.for(HELM_HISTORY)).toBe(HISTORY)
     expect(HELM_ELSEWHERE).toEqual({ name: ELSEWHERE, path: ELSEWHERE_PATH })
     expect(HELM_PROTOCOL).toBe(PROTOCOL)

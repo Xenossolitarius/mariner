@@ -95,6 +95,27 @@ const litServerFile = async (
 }
 
 /**
+ * TanStack Router's switch between the browser and the server (`@tanstack/router-core/isServer`: `isServer` and
+ * `loadServerRoute`). The server conditions (`browser` among them) give its browser module (`isServer` false, no
+ * `loadServerRoute`), which no router on the server can run: a build maps it to the file the package's `node`
+ * condition names. `sail dev`'s SSR environment leaves TanStack Router to Node, which takes that file itself
+ */
+const TANSTACK_IS_SERVER = '@tanstack/router-core/isServer'
+
+/**
+ * The file `@tanstack/router-core`'s exports give `./isServer` under `node` (its `import`), in the install the importer
+ * resolves
+ */
+const tanstackServerFile = async (resolve: (id: string) => Promise<{ id: string } | null>): Promise<string | null> => {
+  const manifest = (await resolve('@tanstack/router-core/package.json'))?.id
+  if (!manifest) return null
+  const exports = (JSON.parse(await readFile(manifest, 'utf8')) as { exports?: Record<string, unknown> }).exports
+  const node = (exports?.['./isServer'] as { node?: { import?: unknown } } | undefined)?.node?.import
+  const file = typeof node === 'string' ? node : (node as { default?: unknown } | undefined)?.default
+  return typeof file === 'string' ? path.join(path.dirname(manifest), file) : null
+}
+
+/**
  * `react-dom/client` in a server module: the browser's renderer (half the module), which a server never runs (the
  * server entry's `mount` and `hydrate` are the browser's, for the same navigator). Its functions throw if called
  */
@@ -235,7 +256,7 @@ export const serverModulePlugin = (
     },
     resolveId: {
       filter: {
-        id: /^(?:navigator:|mariner-fe\/(?:navigator\/(?:vue|react|preact|svelte|solid|lit)|lighthouse|helm)$|react-dom(?:\/client)?$|vue-router$|pinia$|svelte(?:\/|$)|lit-html(?:\/|$)|@lit\/reactive-element(?:\/|$))/,
+        id: /^(?:navigator:|mariner-fe\/(?:navigator\/(?:vue|react|preact|svelte|solid|lit)|lighthouse|helm)$|react-dom(?:\/client)?$|vue-router$|pinia$|svelte(?:\/|$)|lit-html(?:\/|$)|@lit\/reactive-element(?:\/|$)|@tanstack\/router-core\/isServer$)/,
       },
       handler(source, importer) {
         // What the modules made here import (a facade's core, the stub's react-dom): the app's install, bundled
@@ -252,6 +273,10 @@ export const serverModulePlugin = (
         if (LIT_MODULE.test(source)) {
           if (serving) return null
           return litServerFile(async (id) => this.resolve(id, importer, { skipSelf: true }), source)
+        }
+        if (source === TANSTACK_IS_SERVER) {
+          if (serving) return null
+          return tanstackServerFile(async (id) => this.resolve(id, importer, { skipSelf: true }))
         }
         if (source.startsWith(NAVIGATOR_MODULE_PREFIX)) {
           const other = source.slice(NAVIGATOR_MODULE_PREFIX.length)

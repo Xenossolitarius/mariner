@@ -336,6 +336,38 @@ describe('createReactNavigator: render (server entry) and hydrate', () => {
     vi.unstubAllGlobals()
   })
 
+  it("waits for the holds of its app's hydration (a router loading first), then adopts the server's nodes", async () => {
+    const holds = new Map<string, Set<Promise<void>>>()
+    vi.stubGlobal(Symbol.for('mariner.hydration.holds') as unknown as string, holds)
+    let release!: () => void
+    holds.set('held', new Set([new Promise<void>((resolve) => (release = resolve))]))
+    const element = host('<button>Rope: 2</button>')
+    const button = element.querySelector('button')!
+    const errors = errorsOn(element)
+    let mounted!: ReturnType<NonNullable<Navigator<{ title?: string; start?: number }>['hydrate']>>
+    await act(async () => {
+      mounted = createReactNavigator(Counter, { name: 'held' }).hydrate!(element, { title: 'Rope', start: 2 })
+    })
+    // Held: not hydrated (a click does nothing), the server's nodes in place
+    await act(async () => button.click())
+    expect(button.textContent).toBe('Rope: 2')
+    // Another app's hold, and an app's mount, are not held
+    const other = host('')
+    await act(async () => {
+      createReactNavigator(Counter, { name: 'held' }).mount(other, { title: 'Mast' })
+    })
+    expect(other.textContent).toBe('Mast: 0')
+    await act(async () => release())
+    await expect(mounted.ready).resolves.toBeUndefined()
+    expect(element.querySelector('button')).toBe(button)
+    await act(async () => button.click())
+    expect(button.textContent).toBe('Rope: 3')
+    expect(errors).toEqual([])
+    expect(measures('mariner:held:hydrate')).toHaveLength(1)
+    await act(async () => mounted.unmount())
+    vi.unstubAllGlobals()
+  })
+
   it('a failed hydration: mariner:error says hydrate, ready rejects, the target gets the exact server HTML back', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(globalThis, 'reportError').mockImplementation(() => {})

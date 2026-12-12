@@ -175,6 +175,14 @@
       "types": "./dist/helm/react-router-server.d.mts",
       "import": "./dist/helm/react-router-server.mjs"
     },
+    "./helm/tanstack-router": {
+      "types": "./dist/helm/tanstack-router.d.mts",
+      "import": "./dist/helm/tanstack-router.mjs"
+    },
+    "./helm/tanstack-router/server": {
+      "types": "./dist/helm/tanstack-router-server.d.mts",
+      "import": "./dist/helm/tanstack-router-server.mjs"
+    },
     "./plugins": {
       "types": "./dist/server/plugins/index.d.mts",
       "import": "./dist/server/plugins/index.mjs"
@@ -270,6 +278,7 @@
     "@solidjs/vite-plugin": "^3.0.1",
     "@solidjs/web": "^2.0.5",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tanstack/react-router": "1.171.0",
     "@types/express": "^5.0.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -310,6 +319,7 @@
     "@lit-labs/ssr": "^4.0.0",
     "@lit-labs/ssr-client": "^1.1.0",
     "@solidjs/web": "^2.0.0",
+    "@tanstack/react-router": "~1.171.0",
     "express": "^4.21.0 || ^5.0.0",
     "lit": "^3.0.0",
     "next": "^16.0.0",
@@ -336,6 +346,9 @@
       "optional": true
     },
     "@solidjs/web": {
+      "optional": true
+    },
+    "@tanstack/react-router": {
       "optional": true
     },
     "express": {

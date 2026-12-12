@@ -21,10 +21,14 @@ export const HELM_BINDINGS = [
 ] as const
 
 /**
- * The histories' specifiers: vue-router's and React Router's on Helm (each imports its router and the core
- * by its bare name; round 3's build fills their options from the app's source)
+ * The histories' specifiers: vue-router's, React Router's and TanStack Router's on Helm (each imports its router and
+ * the core by its bare name; round 3's build fills their options from the app's source)
  */
-export const HELM_HISTORIES = [`${HELM_SPECIFIER}/vue-router`, `${HELM_SPECIFIER}/react-router`] as const
+export const HELM_HISTORIES = [
+  `${HELM_SPECIFIER}/vue-router`,
+  `${HELM_SPECIFIER}/react-router`,
+  `${HELM_SPECIFIER}/tanstack-router`,
+] as const
 
 /** The key a router's Helm history is found by (`history.ts` `HISTORY`): `registerRoutes(router)`, the pre-hooks */
 export const HELM_HISTORY = 'mariner.helm.history'

@@ -18,8 +18,11 @@
  * mode page with a sample `cargo.js` counting its runs, which builds leave out; build cargo), and three routed apps (Helm on the server, step 5): `vue-routes` (Vue, vue-router on `createHelmHistory()` at
  * module scope, `/` and `/item/:id`, runtime cargo, the persisted `e2e:basket` and `e2e:stock` written from the cargo
  * while rendering), `react-routes` (React Router on `createHelmRouter`, `/orders`, `/orders/:id` with a loader counting
- * its runs, `gone` redirecting, a `HelmLink` to `vue-routes:item`) and `plain-routes` (React, `defineRoutes` with a
- * loader counting its runs, reading `e2e:basket` and `useHelm('react-routes:order')`); for the mixed page, `tide-reader`
+ * its runs (order 404 thrown and caught by the route's `ErrorBoundary`), `/invoices/:id` a `lazy` route (`import()`),
+ * `gone` redirecting, a `HelmLink` to `vue-routes:item`) and `plain-routes` (React, `defineRoutes` with a
+ * loader counting its runs, reading `e2e:basket` and `useHelm('react-routes:order')`); `tanstack-routes` (TanStack
+ * Router for React on `createHelmRouter`, code-based routes: `/tasks` and `/tasks/$id` with loaders counting their runs
+ * (task 404's loader throws: the route's error component), `/gone` redirecting in its `beforeLoad`); for the mixed page, `tide-reader`
  * (React, `ssr`: reads `e2e:tide` and links `client-app:chart`) and `client-app`, built without `ssr` (no framework,
  * runtime cargo, defines `e2e:tide` with the literal initial `calm` and sets it to `rising` once mounted, `defineRoutes`
  * `chart: '/chart/:id'`, its `update` showing the new label); for the nested page, three `ssr` holders of an island of
@@ -52,6 +55,8 @@
  *   react-app);
  * - `/routed/…` (page base `/routed`): the three routed apps at that URL (`?calls=2`: one page view in two calls,
  *   react-routes and plain-routes in both, the second with the first's `context`);
+ * - `/tanstack/…` (page base `/tanstack`): tanstack-routes at that URL (`?calls=2`: one page view in two calls, an
+ *   island in each, the second with the first's `context`);
  * - `?calls=app` on `/ssr`, `/canary` (with vue-shop and react-app), `/mixed` and `/routed/…`: one call per microfrontend, in
  *   parallel, merged as the Laravel package merges them (the backend's seed for a visitor without one);
  * - `/stream` (vue-shop and react-app) and `/routed/…?stream=1`: streamed pages (step 6): one call of the render
@@ -71,7 +76,7 @@
  *   pipes it (the page raw, the metadata as headers) and copies the answer to the browser as it arrives, its
  *   `Cache-Control`, `Vary`, cookies and `Mariner-Island-Errors` with it;
  * - `/runs`: JSON, how many times vue-shop's, react-app's, plain-ssr's, page-ssr's, preact-ssr's, svelte-ssr's, solid-ssr's and lit-ssr's cargo and
- *   react-routes' and plain-routes' loaders ran in this process (the renderer's runs and sail serve's alike).
+ *   react-routes', plain-routes' and tanstack-routes' loaders ran in this process (the renderer's runs and sail serve's alike).
  *
  * Each page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` (`window.events`) and, before
  * the island runtime runs, the first node of each island (`window.serverNodes`); `script#render-calls` holds each
@@ -114,7 +119,7 @@ remove()
 // set in its config): the workspace's one would be shared by the apps' servers, each overwriting the others'
 write('package.json', '{ "name": "ssr-e2e", "private": true, "type": "module" }\n')
 link('mariner-fe', pkgDir)
-for (const name of ['vue', 'react', 'react-dom', 'vue-router', 'react-router'])
+for (const name of ['vue', 'react', 'react-dom', 'vue-router', 'react-router', '@tanstack/react-router'])
   link(name, path.join(pkgDir, 'node_modules', name))
 link('@vitejs/plugin-vue', path.join(monorepoRoot, 'playground/app1/node_modules/@vitejs/plugin-vue'))
 link('@vitejs/plugin-react', path.join(monorepoRoot, 'playground/app3/node_modules/@vitejs/plugin-react'))
@@ -883,7 +888,7 @@ export default { mariner: 'react-routes', ssr: true, plugins: [react()], cacheDi
 )
 write(
   'react-routes/router.tsx',
-  `import { Link, redirect, useLoaderData } from 'react-router'
+  `import { data, isRouteErrorResponse, Link, redirect, useLoaderData, useRouteError } from 'react-router'
 import { createHelmRouter } from 'mariner-fe/helm/react-router'
 import { HelmLink } from 'mariner-fe/helm/react'
 
@@ -910,6 +915,16 @@ const Order = () => {
     </div>
   )
 }
+// The order route's error boundary: what its loader threw (order 404), rendered on the server too
+const Missing = () => {
+  const error = useRouteError()
+  return (
+    <div className="order-missing">
+      <p className="missing">{isRouteErrorResponse(error) ? \`\${error.status} \${String(error.data)}\` : 'failed'}</p>
+      <Link className="to-orders" to="/orders">all orders</Link>
+    </div>
+  )
+}
 export const router = createHelmRouter([
   { id: 'orders', path: '/orders', loader: () => ({ count: 3, run: ran() }), Component: Orders },
   {
@@ -918,13 +933,39 @@ export const router = createHelmRouter([
     // Order 7's loader ends last: a page view at another order renders meanwhile
     loader: async ({ params }) => {
       const run = ran()
+      if (params.id === '404') throw data('no order', { status: 404 })
       await new Promise((resolve) => setTimeout(resolve, params.id === '7' ? 40 : 0))
       return { id: params.id, run }
     },
     Component: Order,
+    ErrorBoundary: Missing,
   },
+  // A lazy route: its module a chunk of its own in the browser (hydration waits for it), bundled on the server
+  { id: 'invoice', path: '/invoices/:id', lazy: () => import('./invoice') },
   { id: 'gone', path: '/gone', loader: () => redirect('/orders') },
 ])
+`,
+)
+write(
+  'react-routes/invoice.tsx',
+  `import { Link, useLoaderData, type LoaderFunctionArgs } from 'react-router'
+
+// Counted with the router's loaders (the same counter)
+const counter = globalThis as { __reactRoutesRuns?: number }
+
+export const loader = ({ params }: LoaderFunctionArgs) => ({
+  id: params.id,
+  run: (counter.__reactRoutesRuns = (counter.__reactRoutesRuns ?? 0) + 1),
+})
+export const Component = () => {
+  const invoice = useLoaderData() as { id: string; run: number }
+  return (
+    <div className="invoice">
+      <p className="invoice-id">invoice {invoice.id} run {invoice.run}</p>
+      <Link className="to-invoice" to="/invoices/4">invoice 4</Link>
+    </div>
+  )
+}
 `,
 )
 write(
@@ -987,6 +1028,82 @@ write(
   `import { createReactNavigator } from 'mariner-fe/navigator/react'
 import App from './App'
 export const navigator = createReactNavigator(App, { name: 'plain-routes' })
+`,
+)
+
+// TanStack Router (React) on createHelmRouter: its own page under the base /tanstack (port 4902) and sail dev's
+// previews. Code-based routes (no TanStack plugin): a layout with a link, /tasks and /tasks/$id with loaders counting
+// their runs (task 404's loader throws: the route's error component), /gone redirecting in its beforeLoad
+write(
+  'tanstack-routes/mariner.config.js',
+  `import react from '@vitejs/plugin-react'
+export default { mariner: 'tanstack-routes', ssr: true, plugins: [react()], cacheDir: 'node_modules/.vite' }
+`,
+)
+write(
+  'tanstack-routes/router.tsx',
+  `import { createRootRoute, createRoute, Link, Outlet, redirect, type ErrorComponentProps } from '@tanstack/react-router'
+import { createHelmRouter } from 'mariner-fe/helm/tanstack-router'
+
+// Its loaders' runs, counted where they run (the server's process; in the browser, the page)
+const counter = globalThis as { __tanstackRoutesRuns?: number }
+const ran = () => (counter.__tanstackRoutesRuns = (counter.__tanstackRoutesRuns ?? 0) + 1)
+
+const root = createRootRoute({
+  component: () => (
+    <div className="tasks-app">
+      <Link className="to-tasks" to="/tasks">all tasks</Link>
+      <Outlet />
+    </div>
+  ),
+})
+const tasks = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks',
+  loader: () => ({ count: 3, run: ran() }),
+  component: function Tasks() {
+    const { count } = tasks.useLoaderData()
+    return (
+      <div className="tasks">
+        <p className="tasks-count">{count} tasks</p>
+        <Link className="to-task" to="/tasks/$id" params={{ id: '8' }}>task 8</Link>
+      </div>
+    )
+  },
+})
+const task = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/$id',
+  // Task 7's loader ends last: a page view at another task renders meanwhile
+  loader: async ({ params }) => {
+    const run = ran()
+    if (params.id === '404') throw new Error('no task')
+    await new Promise((resolve) => setTimeout(resolve, params.id === '7' ? 40 : 0))
+    return { id: params.id, run }
+  },
+  component: function Task() {
+    const found = task.useLoaderData()
+    return <p className="task-id">task {found.id} run {found.run}</p>
+  },
+  errorComponent: ({ error }: ErrorComponentProps) => <p className="task-failed">failed: {error.message}</p>,
+})
+const gone = createRoute({
+  getParentRoute: () => root,
+  path: '/gone',
+  beforeLoad: () => {
+    throw redirect({ to: '/tasks' })
+  },
+})
+export const router = createHelmRouter({ routeTree: root.addChildren([tasks, task, gone]) })
+`,
+)
+write(
+  'tanstack-routes/navigator.ts',
+  `import { createElement } from 'react'
+import { RouterProvider } from '@tanstack/react-router'
+import { createReactNavigator } from 'mariner-fe/navigator/react'
+import { router } from './router'
+export const navigator = createReactNavigator(() => createElement(RouterProvider, { router }), { name: 'tanstack-routes' })
 `,
 )
 
@@ -1722,10 +1839,19 @@ const ROUTED_CALLS = [
   ],
 ]
 
+/** TanStack Router's page: its base, its island; one page view in two calls (the second with the first's context) */
+const TANSTACK = '/tanstack'
+const TANSTACK_ISLANDS = [routedIsland('tanstack-routes')]
+const TANSTACK_CALLS = [
+  [routedIsland('tanstack-routes', 'tanstack-1')],
+  [routedIsland('tanstack-routes', 'tanstack-2')],
+]
+
 const runs = globalThis as {
   __vueShopRuns?: number
   __reactAppRuns?: number
   __reactRoutesRuns?: number
+  __tanstackRoutesRuns?: number
   __plainRoutesRuns?: number
   __plainSsrRuns?: number
   __pageSsrRuns?: number
@@ -1815,6 +1941,7 @@ const pagesServer = http.createServer((request, response) => {
   }
   const perApp = url.searchParams.get('calls') === 'app'
   const routed = url.pathname === ROUTED || url.pathname.startsWith(`${ROUTED}/`)
+  const tanstack = url.pathname === TANSTACK || url.pathname.startsWith(`${TANSTACK}/`)
   if (url.pathname === '/stream' || (routed && url.searchParams.has('stream'))) {
     const option = (name: string) => url.searchParams.get(name) ?? undefined
     const pageIslands = routed ? ROUTED_ISLANDS : url.searchParams.has('broken') ? BROKEN_ISLANDS : ISLANDS
@@ -1845,6 +1972,10 @@ const pagesServer = http.createServer((request, response) => {
     if (routed) {
       if (perApp) return appCallsPage(ROUTED_ISLANDS, forwarded, ROUTED)
       return servicePage(url.searchParams.get('calls') === '2' ? ROUTED_CALLS : [ROUTED_ISLANDS], forwarded, ROUTED)
+    }
+    if (tanstack) {
+      const calls = url.searchParams.get('calls') === '2' ? TANSTACK_CALLS : [TANSTACK_ISLANDS]
+      return servicePage(calls, forwarded, TANSTACK)
     }
     switch (url.pathname) {
       case '/ssr':
@@ -1915,6 +2046,7 @@ const pagesServer = http.createServer((request, response) => {
         'react-app': runs.__reactAppRuns ?? 0,
         'react-routes': runs.__reactRoutesRuns ?? 0,
         'plain-routes': runs.__plainRoutesRuns ?? 0,
+        'tanstack-routes': runs.__tanstackRoutesRuns ?? 0,
         'plain-ssr': runs.__plainSsrRuns ?? 0,
         'page-ssr': runs.__pageSsrRuns ?? 0,
         'preact-ssr': runs.__preactSsrRuns ?? 0,
@@ -1951,8 +2083,8 @@ await new Promise<void>((resolve) => pagesServer.listen(pages, 'localhost', reso
 // sail dev on the workspace (the built CLI): its preview pages render the ssr apps on the server. canary-app stays out
 // (its sources are its v2 now; the preview pages show every running app)
 const devApps =
-  'vue-shop,react-app,vue-broken,vue-routes,react-routes,plain-routes,preact-ssr,preact-lamp,svelte-ssr,svelte-lantern,' +
-  'solid-ssr,solid-lamp,lit-ssr,lit-lamp'
+  'vue-shop,react-app,vue-broken,vue-routes,react-routes,plain-routes,tanstack-routes,preact-ssr,preact-lamp,svelte-ssr,' +
+  'svelte-lantern,solid-ssr,solid-lamp,lit-ssr,lit-lamp'
 const devServer = spawn(process.execPath, [cli, 'dev', '-n', devApps, '--port', String(dev), '--rootBase', rootBase], {
   cwd: workspace,
   env: { ...process.env, CI: '1', NO_COLOR: '1', NODE_ENV: undefined, SAIL_SSR: undefined },

@@ -37,6 +37,16 @@ export type ReactNavigatorOptions = {
   name?: string
 }
 
+/** What holds an app's hydration: a router that must load first (`mariner-fe/helm/react-router`'s, a `lazy` route) */
+const HOLDS = Symbol.for('mariner.hydration.holds')
+
+/** The promises `app`'s hydration waits for (none: it hydrates at once) */
+const holdsOf = (app: string | null) => {
+  const all = (globalThis as Record<symbol, Map<string, Set<Promise<void>>> | undefined>)[HOLDS]
+  const holds = app === null ? undefined : all?.get(app)
+  return holds?.size ? Promise.all(holds) : undefined
+}
+
 /** React's own report of a recoverable error, when the app's root options have no `onRecoverableError` */
 const reportRecoverable = (error: unknown) => {
   // The page's `reportError` (the window's, not the adapter's `mariner:error` helper of the same name)
@@ -115,38 +125,53 @@ const start = (
     identifierPrefix: reactIdPrefix(options.root?.identifierPrefix, instanceId(element)),
   }
 
-  try {
-    if (hydrating) {
-      // React renders over what does not match (or what threw while hydrating, when rendering again works) and
-      // says so here: the app runs on
-      const own = options.root?.onRecoverableError
-      root = hydrateRoot(element, tree(props ?? {}), {
-        ...rootOptions,
-        onRecoverableError: (error, info) => {
-          report('hydrate', error, 'mismatch')
-          if (own) own(error, info)
-          else reportRecoverable(error)
-        },
-      })
-    } else {
-      root = createRoot(element, rootOptions)
-      root.render(tree(props ?? {}))
+  const createRootNow = () => {
+    try {
+      if (hydrating) {
+        // React renders over what does not match (or what threw while hydrating, when rendering again works) and
+        // says so here: the app runs on
+        const own = options.root?.onRecoverableError
+        root = hydrateRoot(element, tree(props ?? {}), {
+          ...rootOptions,
+          onRecoverableError: (error, info) => {
+            report('hydrate', error, 'mismatch')
+            if (own) own(error, info)
+            else reportRecoverable(error)
+          },
+        })
+      } else {
+        root = createRoot(element, rootOptions)
+        root.render(tree(props ?? {}))
+      }
+    } catch (error) {
+      fail(first, error)
     }
-  } catch (error) {
-    fail(first, error)
+  }
+  // Hydrating, the app's router may have to load first (a `lazy` route): the server's HTML is what it renders once
+  // it did, so the root hydrates then (meanwhile the server's HTML stays)
+  const hold = hydrating ? holdsOf(lighthouseApp) : undefined
+  if (hold) void hold.then(() => mounted && createRootNow())
+  else createRootNow()
+
+  const update = (next: AnyProps | undefined): void => {
+    if (!mounted) return
+    // Hydration held: rendered once hydrated (an update before React hydrated makes it render the whole root again)
+    if (!root)
+      return void ready.then(
+        () => update(next),
+        () => {},
+      )
+    updating ??= now()
+    try {
+      root.render(tree(next ?? {}))
+    } catch (error) {
+      report('update', error)
+    }
   }
 
   return {
     ready,
-    update(next) {
-      if (!mounted) return
-      updating ??= now()
-      try {
-        root?.render(tree(next ?? {}))
-      } catch (error) {
-        report('update', error)
-      }
-    },
+    update,
     unmount() {
       if (!mounted) return
       mounted = false
@@ -183,7 +208,9 @@ const start = (
  * What React recovers from (a mismatch: it renders over the server's HTML) is a `mariner:error` with
  * `phase: 'hydrate'` and `info: 'mismatch'`, and still goes to the root's `onRecoverableError`, else React's own
  * report; the app runs on. When hydrating fails, the target gets the server's HTML back as it was and `ready`
- * rejects. `render` is in `mariner-fe/navigator/react/server`, the same navigator for the server.
+ * rejects. A router of the app's that must load before it renders (`mariner-fe/helm/react-router`'s, with a `lazy`
+ * route) holds the hydration until it did, the server's HTML on the page meanwhile. `render` is in
+ * `mariner-fe/navigator/react/server`, the same navigator for the server.
  *
  * Props are the component's (`function App(props: { title?: string })`), or given explicitly:
  * `createReactNavigator<{ title?: string }>(App)`. Wrap the component in a component of your own for
