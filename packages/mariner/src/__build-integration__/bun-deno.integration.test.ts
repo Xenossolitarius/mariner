@@ -10,7 +10,7 @@ import zlib from 'node:zlib'
 import { BUN, DENO } from './runtimes'
 
 // Mariner run by Bun and by Deno, end to end with the built package: a workspace of two `ssr` apps (tide-app: plain
-// JavaScript, runtime cargo, a plugin that prints; note-app: plain, no cargo) built by Node once, and a site of the
+// JavaScript, runtime cargo, a plugin that prints; note-app: plain, no cargo file, so its `useCargo()` is null) built by Node once, and a site of the
 // test's own (its page with both islands, plain and compressed). Each runtime runs the CLI (`sail build --json`
 // against Node's build, `sail serve` behind a port and behind Unix sockets, with workers, `sail dev --proxy`) and
 // `mariner-fe/server` on its own server (`Bun.serve`, `Deno.serve`). The Nitro module's presets for them are in
@@ -204,7 +204,7 @@ beforeAll(async () => {
   write('tide-app/cargo.js', "export const cargo = () => ({ tide: 'high' })\n")
   write('tide-app/navigator.js', navigator("'tide ' + useCargo().tide + ' ' + props.name"))
   write('note-app/mariner.config.js', "export default { mariner: 'note-app', ssr: true }\n")
-  write('note-app/navigator.js', navigator("'a note'"))
+  write('note-app/navigator.js', navigator("(useCargo()?.note ?? 'a note')"))
   nodeBuild = build([process.execPath], 'built')
   site = await startSite()
 }, 180_000)

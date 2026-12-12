@@ -333,7 +333,31 @@ describe('resolveCargo', () => {
     it('takes a file of the app whose root contains it, not of an app whose name starts the same', () => {
       const plugin = resolveCargo({ projects: [makeProject(dirs.normal), makeProject(`${dirs.normal}10`)] })
       const result = transform(plugin, 'useCargo()', path.join(`${dirs.normal}10`, 'nav.ts'))
-      expect(result).toBeNull() // normal10 has no cargo file; it is not the normal app's
+      expect(result.code).toBe('null') // normal10 has no cargo file; it is not the normal app's
+    })
+
+    it('gives null in an app without a cargo file, whatever the mode, with no module of its own', () => {
+      const file = path.join(dirs.noCargo, 'nav.ts')
+      const code =
+        'const a = useCargo()?.a\nconst b = useCargo<{ b: string }>() ?? {}\nexport const c = () => useCargo()'
+      const expected = 'const a = null?.a\nconst b = null ?? {}\nexport const c = () => null'
+      const projects = [makeProject(dirs.noCargo)]
+      for (const cargo of ['build', 'runtime', 'inline'] as const) {
+        expect(transform(resolveCargo({ projects, cargo }), code, file).code).toBe(expected)
+        expect(transform(resolveCargo({ projects, cargo, server: true }), code, file).code).toBe(expected)
+        // An ssr app's browser build, where another app's useCargo() is a call
+        expect(transform(resolveCargo({ projects, cargo, rendered: ['no-cargo'] }), code, file).code).toBe(expected)
+      }
+    })
+
+    it("reads the cargo of the innermost app, in one app's folder inside another's", () => {
+      const inner = path.join(dirs.normal, 'inner')
+      const outer = path.dirname(dirs.noCargo)
+      const within = (...projects: string[]) => resolveCargo({ projects: projects.map(makeProject) })
+      expect(transform(within(dirs.normal, inner), 'useCargo()', path.join(inner, 'nav.ts')).code).toBe('null')
+      expect(transform(within(outer, dirs.normal), 'useCargo()', path.join(dirs.normal, 'nav.ts')).code).toContain(
+        encodeURIComponent(dirs.normal),
+      )
     })
 
     it('returns null when file is not in any project root', () => {
@@ -591,9 +615,9 @@ describe('resolveCargo', () => {
       } finally {
         delete host[RENDER]
       }
-      // An app of another mode without a cargo.ts: left alone, as before
+      // An app of another mode without a cargo.ts has none
       const other = resolveCargo({ projects: [makeProject(dirs.noCargo)], cargo: 'runtime', server: true })
-      expect(callTransform(other, 'const a = useCargo()', path.join(dirs.noCargo, 'a.ts'))).toBeNull()
+      expect(transform(other, 'const a = useCargo()', path.join(dirs.noCargo, 'a.ts')).code).toBe('const a = null')
     })
 
     it("reads the page's embedded cargo only in a build, ssr or not, never running a cargo.ts (dev's sample)", async () => {

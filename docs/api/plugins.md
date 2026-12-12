@@ -75,7 +75,7 @@ type CargoRun = { app: string; ms: number; error?: string }
   - When the browser asks again for cargo data it already got, the middleware invalidates the module first.
   - Data that Vite prepared ahead of the browser (`preTransformRequests`) is used as it is, so a page load runs the cargo once.
 - **`hotUpdate`** (dev): When the cargo file or any file it imports changes, invalidates the cargo module and reloads the page. The cargo then runs again with the new code.
-- **`transform`**: Replaces `useCargo()` / `useCargo<T>()` calls with an import from the virtual module. A hook filter skips modules without `useCargo`.
+- **`transform`**: Replaces `useCargo()` / `useCargo<T>()` calls with an import from the virtual module, and with `null` in an app without a cargo file (but a `page` app's, which the page gives its cargo). A hook filter skips modules without `useCargo`.
 
 ::: info
 This plugin runs without `enforce` (after framework plugins like `@vitejs/plugin-vue`) so that `<script setup>` is already compiled when the transform runs.

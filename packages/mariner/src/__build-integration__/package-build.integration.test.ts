@@ -206,7 +206,7 @@ describe('package build — bundle sizes', () => {
 
     expect(indexSize, 'index.mjs').toBeLessThan(10 * 1024)
     expect(navSize, 'navigator should be tiny').toBeLessThan(2 * 1024)
-    // ~12.1 KB (12,427 bytes), most of it resolveCargo: with server rendering's branches and cargo mode page's (~1.3 KB
+    // ~12.2 KB (12,520 bytes), most of it resolveCargo: with server rendering's branches and cargo mode page's (~1.3 KB
     // with sail dev's preview renders; which cargo module, its code and the top-level check are chunks loaded only by
     // the builds of an `ssr` or `page` app). 12 KiB until an `ssr` or `page` app's browser useCargo() became a call
     // (the newest page view's cargo after a client navigation: 12,285 bytes before)

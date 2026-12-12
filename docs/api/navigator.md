@@ -611,7 +611,7 @@ function useCargo<T = any>(): T
 
 ### How it works
 
-`useCargo()` is a compile-time function. It throws at runtime if not transformed by the cargo plugin. The `resolveCargo` Vite plugin replaces `useCargo()` calls with data from the `virtual:mariner-cargo` virtual module.
+`useCargo()` is a compile-time function. It throws at runtime if not transformed by the cargo plugin. The `resolveCargo` Vite plugin replaces `useCargo()` calls with data from the `virtual:mariner-cargo` virtual module, and with `null` in an app that has no cargo file (unless its cargo mode is `page`: the page may give it one).
 
 | Where                | Replacement                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------ |

@@ -119,8 +119,8 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
   }
   const appByRoot = new Map(options.projects.map((project) => [project.root, project.mariner]))
   const modeOfRoot = (root: string) => cargoModeOf(options.cargo, appByRoot.get(root))
-  // The roots whose `useCargo()` reads the cargo module: with a cargo file, and every `page` app (the page gives it)
-  const cargoRoots = [...appByRoot.keys()].filter((root) => cargoByRoot.has(root) || modeOfRoot(root) === 'page')
+  // The innermost app first: one app's folder may hold another's
+  const roots = [...appByRoot.keys()].sort((a, b) => b.length - a.length)
   // Inline: each app's navigator file → its root. The navigator imports the cargo module itself, so the module
   // is in the entry chunk, next to the constant the build declares there (a lazy chunk using useCargo() too
   // imports it from navigator.js). A server module has no constant
@@ -319,10 +319,14 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
 
         // The project this file belongs to (.vue files carry query params)
         const filePath = id.split('?')[0]
-        const projectRoot = cargoRoots.find((root) => filePath.startsWith(`${normalizePath(root)}/`))
+        const projectRoot = roots.find((root) => filePath.startsWith(`${normalizePath(root)}/`))
         if (!projectRoot) return null
 
         const delivery = modeOfRoot(projectRoot)
+        // No cargo file, and no page to give it (`page`): there is no cargo
+        if (!cargoByRoot.has(projectRoot) && delivery !== 'page') {
+          return { code: code.replace(CARGO_CALL, 'null'), map: null }
+        }
         const server = options.server || this.environment?.config.consumer === 'server'
         if (topLevelCheck && delivery !== 'build') {
           const file = path.relative(projectRoot, filePath).split(path.sep).join('/')

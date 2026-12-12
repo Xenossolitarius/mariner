@@ -175,6 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Nuxt 4 on Bun: an answer's `Vary` is added to the page's headers instead of failing on Bun's response
   - Nuxt 4 with the `bun` and Deno presets and `serve: true`: the build's files keep their `Content-Type`, `Cache-Control` and `ETag` (Nitro 2 stands in for Node's response there, and dropped every header)
   - `--socket-buffer`'s warning names the runtime, not the Node version it claims to be
+- `useCargo()` in an app without a cargo file returns `null`, as the docs say, in `sail dev`, builds and server builds. It threw "useCargo() was not transformed by the Mariner cargo plugin": only apps with a `cargo.ts` or `cargo.js` had their calls replaced. With one app's folder inside another's, a call reads the cargo of the inner app, no longer whichever came first
 
 ### Tests
 
