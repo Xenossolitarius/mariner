@@ -111,23 +111,23 @@ The fleet server's own URLs (`/_fleet/shared-vue/@vite/client`, `/_fleet/shared-
 
 ### Special Paths
 
-| Path Pattern                  | Handler                                                                                 |
-| ----------------------------- | --------------------------------------------------------------------------------------- |
-| `/` (`/{rootBase}/`)          | [Dev index page](#dev-index-page)                                                       |
-| `/importmap.js`               | [The dev import map](#the-dev-import-map)                                               |
-| `/mariner-island.js`          | The [island](./islands) runtime                                                         |
-| `/mariner-overlay.js`         | The [dev overlay](#the-dev-overlay)                                                     |
-| `/_preview/...`               | [Preview pages](./preview) of the apps                                                  |
-| `/_mariner/render`            | [The render endpoint](./server-rendering#the-endpoint-in-sail-dev) (POST, experimental) |
-| `/_mariner/choice`            | The release choice: every app on its `navigator.js`                                     |
-| `/_mariner/route?url=...`     | [The route lookup](./helm#asking-which-app-has-a-url): which apps have a page at a URL  |
-| `/{appname}/navigator.js`     | Navigator entry (transformed)                                                           |
-| `/{appname}/@vite/client`     | Vite client runtime (HMR)                                                               |
-| `/{appname}/node_modules/...` | Pre-bundled dependencies                                                                |
-| `/{appname}/@react-refresh`   | React refresh runtime (if React)                                                        |
-| `/{appname}/src/...`          | Source files (HMR, source maps)                                                         |
-| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)                                                         |
-| `/_fleet/{fleet}/...`         | A shared fleet's Vite server                                                            |
+| Path Pattern                  | Handler                                                                                |
+| ----------------------------- | -------------------------------------------------------------------------------------- |
+| `/` (`/{rootBase}/`)          | [Dev index page](#dev-index-page)                                                      |
+| `/importmap.js`               | [The dev import map](#the-dev-import-map)                                              |
+| `/mariner-island.js`          | The [island](./islands) runtime                                                        |
+| `/mariner-overlay.js`         | The [dev overlay](#the-dev-overlay)                                                    |
+| `/_preview/...`               | [Preview pages](./preview) of the apps                                                 |
+| `/_mariner/render`            | [The render endpoint](./render-service#the-endpoint-in-sail-dev) (POST, experimental)  |
+| `/_mariner/choice`            | The release choice: every app on its `navigator.js`                                    |
+| `/_mariner/route?url=...`     | [The route lookup](./helm#asking-which-app-has-a-url): which apps have a page at a URL |
+| `/{appname}/navigator.js`     | Navigator entry (transformed)                                                          |
+| `/{appname}/@vite/client`     | Vite client runtime (HMR)                                                              |
+| `/{appname}/node_modules/...` | Pre-bundled dependencies                                                               |
+| `/{appname}/@react-refresh`   | React refresh runtime (if React)                                                       |
+| `/{appname}/src/...`          | Source files (HMR, source maps)                                                        |
+| `/_shared/{name}@{line}/...`  | Shared dependencies (see below)                                                        |
+| `/_fleet/{fleet}/...`         | A shared fleet's Vite server                                                           |
 
 `importmap.js`, `mariner-island.js` and `mariner-overlay.js` are file names, and app names have no dots, so no app takes them. `_shared`, `_fleet` and `_preview` are Mariner's: `sail doctor` fails an app named after one of them. An app named `_preview` would still keep its URLs (the previews are asked last), but no preview would show.
 
@@ -149,7 +149,7 @@ It runs at once and adds these:
 - When a React app runs (a Vite server with `@vitejs/plugin-react` or `-swc`), what React Fast Refresh needs before the app loads: the globals plugin-react's modules check, and every React app's refresh runtime (`/app3/@react-refresh`, a shared fleet's once) injected into React's global hook. Without a React app, none of it
 - The [dev overlay](#the-dev-overlay), hidden: what it shows is recorded from here on, and its code loads the first time it opens
 - When a Vue app runs, Vue's hot updates for every copy of Vue on the page: each copy sets `__VUE_HMR_RUNTIME__` as it loads and keeps its own components, so without it an update reached only the copy loaded last (a Vue app on a Nuxt page, two Vue apps with a Vue each never changed); the global then hands each update to every copy
-- For [server rendering](./server-rendering#the-endpoint-in-sail-dev) (experimental): once an app's first island mounted, it removes the CSS links `sail dev`'s render put in the head for the app (`link[data-mariner-css][data-mariner-dev]`), whose styles are then Vite's own. A build's CSS file link stays
+- For [server rendering](./render-service#the-endpoint-in-sail-dev) (experimental): once an app's first island mounted, it removes the CSS links `sail dev`'s render put in the head for the app (`link[data-mariner-css][data-mariner-dev]`), whose styles are then Vite's own. A build's CSS file link stays
 
 It is the URL of an [`--import-map` build's](./import-maps) `importmap.js`, so a page loads the same tag in development and against such a build. It loads nothing else unless asked: the island runtime is a tag of its own (`/mariner-island.js`), in development and in production alike, except as `importmap.js?island` (what [`mariner-fe/next`](./next#in-development) and [`mariner-fe/nuxt`](./nuxt#in-development) write in development), which then imports the runtime itself, after the map and the preambles, so no React app starts before its preamble; `window.__MARINER__.island` names it (`{ url, version }`, the readable runtime), as a build's map names its hashed copy. The map's text goes in through the [Trusted Types](./csp#trusted-types) policy `mariner`, and on a page without `<meta property="csp-nonce">` the script adds one with the nonce it found (Vite's dev client reads the apps' style nonce from there only). On a page that runs [es-module-shims in shim mode](./import-maps#es-module-shims) the map goes in as an `importmap-shim`, as a build's does.
 
@@ -351,7 +351,7 @@ Mariner Dev: http://localhost:3000
   _preview  /_preview
 ```
 
-An app with [`ssr: true`](./server-rendering) (experimental) is marked `ssr`, and the last line is the [render endpoint](./server-rendering#the-endpoint-in-sail-dev) the dev server answers for a backend:
+An app with [`ssr: true`](./server-rendering) (experimental) is marked `ssr`, and the last line is the [render endpoint](./render-service#the-endpoint-in-sail-dev) the dev server answers for a backend:
 
 ```
 Mariner Dev: http://localhost:3000

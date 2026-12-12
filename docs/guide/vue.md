@@ -84,7 +84,7 @@ export { pinia }
 
 A plugin instance created at the top of the module (like `pinia` above) is shared by every instance of the app; create it inside `setup` to give each instance its own.
 
-With server rendering (`ssr: true`, experimental), a router and a pinia made at the top of the module stay as they are: on the server they are the page view's own (one per page view, shared by its islands), the router at the page's URL when it is on Helm's history, and `hydrate` gives the browser's pinia the stores the server rendered and waits for the router before it adopts the server's HTML ([vue-router and Pinia on the server](./server-rendering#vue-router-and-pinia-on-the-server)).
+With server rendering (`ssr: true`, experimental), a router and a pinia made at the top of the module stay as they are: on the server they are the page view's own (one per page view, shared by its islands), the router at the page's URL when it is on Helm's history, and `hydrate` gives the browser's pinia the stores the server rendered and waits for the router before it adopts the server's HTML ([vue-router and Pinia on the server](./ssr-state-and-routes#vue-router-and-pinia-on-the-server)).
 
 After `setup`, each instance adds its target's `id` to `app.config.idPrefix` (`v-{id}`, or after the prefix `setup` set), so two islands of the app give other `useId`s ([Ids](../api/navigator#ids)).
 

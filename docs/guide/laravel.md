@@ -4,7 +4,9 @@
 The Laravel package is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Laravel 13 (PHP 8.6, Orchestra Testbench 11) and declares Laravel 12 and 13, PHP 8.3 and later.
 :::
 
-`mariner-fe/laravel` puts server-rendered Mariner islands in Laravel pages. A Blade view writes the islands, and a middleware sends them all to Mariner's [render service](./server-rendering#the-render-service-over-http) in one call. The page then goes out with each app's HTML inside its island, the apps' CSS and cargo in its `<head>`, and each island pinned to the release that rendered it. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. When the service is slow or down, the page goes out anyway and the islands mount in the browser, as they would without server rendering.
+`mariner-fe/laravel` puts server-rendered apps in Laravel pages. A Blade directive writes the island tags, and a middleware asks Mariner for the apps' HTML and puts it in the page.
+
+Laravel's package works a little differently from the other languages'. It asks Mariner's [render service](./render-service) for each island's HTML and places it itself, where the others send the whole page ([the pipe form](#the-pipe-form) does that here too). What is the same for every backend is on [From Your Backend](./backends).
 
 ```blade
 <head>
@@ -15,28 +17,10 @@ The Laravel package is part of [server rendering](./server-rendering), which is 
 </body>
 ```
 
-```html
-<head>
-  <script type="module" src="https://cdn.example.com/cdn/mariner-island.js"></script>
-  <link rel="stylesheet" href="https://cdn.example.com/cdn/catalog/style-Vb2kq0sT.css" data-mariner-css="catalog" />
-  <script type="application/json" data-mariner="cargo" data-app="catalog">
-    {…}
-  </script>
-</head>
-<body>
-  <mariner-island name="catalog" ssr id="catalog-1" props='{"category":"boots"}' src="…/catalog/navigator-Hk3xQ9aB.js">
-    <ul class="products">
-      …
-    </ul>
-  </mariner-island>
-</body>
-```
-
 ## What you need
 
 - PHP 8.3 or later, Laravel 12 or 13.
-- Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), served by `sail serve --render` (the endpoint, `POST /{rootBase}/_mariner/render`), with `SAIL_RENDER_SECRET` set. Laravel calls it from the server, so it can be on an internal address. `--render-origin` is the origin the browser loads the build from.
-- The island runtime on the page (`mariner-island.js` from the build, [Islands](./islands)).
+- Apps built for the server, a Mariner server and the island runtime ([What You Need](./backends#what-you-need)).
 
 ## Install
 
@@ -59,17 +43,10 @@ Laravel discovers its service provider (`Mariner\Laravel\MarinerServiceProvider`
 ```ini
 # .env
 MARINER_RENDER_URL=http://mariner.internal:3000/cdn/_mariner/render
-MARINER_RENDER_SECRET=…        # the server's SAIL_RENDER_SECRET
-MARINER_RENDER_TIMEOUT=1.5     # seconds, the default
-MARINER_BASE=/shop             # the page base of apps with routes, when the page has one
-MARINER_CALLS=page             # page: one call per page view, the default; app: one per microfrontend
-MARINER_STREAM=false           # true (in any order) or in-order: streamed mode on every route with the middleware
-MARINER_STREAM_HEAD_WAIT=1     # seconds a streamed page waits for each app's stylesheet and module, the default
-MARINER_PROXY=false            # true: Mariner stands in front of the site and renders the islands (proxy mode)
-MARINER_PAGE_FORM=render       # render: the render calls, the default; pipe: the page through Mariner's page endpoint
-MARINER_REUSE_CONNECTIONS=true # PHP 8.5+: keep the connections to the service open across requests, the default
-MARINER_RENDER_SOCKET=         # a Unix socket of this host Mariner listens on (sail serve --socket): every call goes there
+MARINER_RENDER_SECRET=…   # the server's SAIL_RENDER_SECRET
 ```
+
+That is enough to start. All the settings:
 
 | Key                 | From                        | Default                                                      | What it is                                                                                                      |
 | ------------------- | --------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -129,7 +106,7 @@ With `MARINER_CALLS=app`, the middleware groups the page's islands by app and se
 
 ### Streamed mode
 
-In streamed mode the page goes out before its islands have rendered: the first byte waits for no app, and each app's HTML follows as its render finishes. Two orders, from the same calls (the [trade-offs](./server-rendering#streamed-pages) in the Server Rendering guide):
+In streamed mode the page goes out before its islands have rendered: the first byte waits for no app, and each app's HTML follows as its render finishes. Two orders, from the same calls (the [trade-offs](./ssr-streaming) in the Server Rendering guide):
 
 - **In any order** (`stream`): the whole page at once, each island showing its fallback, then each app's HTML before `</body>` as it arrives, which the island runtime swaps in. A slow app holds only its own islands. For dashboards and pages of independent widgets, or a slow app below the fold.
 - **In order** (`in-order`): the page top to bottom, each island written in its place once its app's HTML came. The HTML is where it belongs as the browser parses it, visible without JavaScript (crawlers), and no fallback shows for an island that rendered. A slow app holds everything after its island. For content pages whose islands near the top are fast, and for SEO.
@@ -144,11 +121,11 @@ Route::get('/guides/{slug}', GuideController::class)->middleware('mariner:in-ord
 For a `200` HTML page with `ssr` islands, the middleware returns a `StreamedResponse` with the page's headers and:
 
 1. **Headers, before any app renders:** `Cache-Control: no-store, private` and `X-Accel-Buffering: no`. For a visitor without one, it also sets the `mariner_seed` cookie with the seed every call sends. The page's cookies and cache control can't wait for the answers, which come after the headers, so the seed cookie goes to every new visitor, canary or not. It is a functional cookie.
-2. **The calls, all at once:** one, whose answer streams ([NDJSON](./server-rendering#one-call-streamed-ndjson)), or with `MARINER_CALLS=app` one per app. They run together on one curl multi handle, each answer read as it arrives. Every island needs an `id`: one without gets `mariner-1`, `mariner-2` and so on, skipping the page's own ids. Two islands with the same `id` can't both stream: the second is left to the browser, with a warning.
+2. **The calls, all at once:** one, whose answer streams ([NDJSON](./ssr-streaming#the-streamed-call-ndjson)), or with `MARINER_CALLS=app` one per app. They run together on one curl multi handle, each answer read as it arrives. Every island needs an `id`: one without gets `mariner-1`, `mariner-2` and so on, skipping the page's own ids. Two islands with the same `id` can't both stream: the second is left to the browser, with a warning.
 3. **The page up to `</head>`**, flushed, then the [early head](#the-early-head) there: each app's stylesheet and module.
 4. **The islands:**
    - **In any order:** the page up to its last `</body>`, each `ssr` island as a `stream` island that shows its fallback. Then each app's result as it arrives: its `markup`, written and flushed. The island runtime moves the app's cargo and state into `<head>`, puts the HTML in and hydrates it ([Streamed Results](./islands#streamed-results-stream)).
-   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap hidden>` after it, which begins it at once and then leaves the page (`hidden`: no place in the page's layout, a grid of islands included). A result that came before its turn waits for it. No `stream` attribute. The calls say `inOrder`, so a React island's HTML comes in parts: its shell first (it hydrates), then each Suspense part written after its marker as it resolves, and what follows the island once its last part came ([React's HTML in parts](./server-rendering#react-s-html-in-parts)).
+   - **In order:** the page in segments. At each island, in page order, the middleware waits for its app's result, then writes and flushes the island in its place: the app's head part (cargo, state) before its first island, the island with the result's attributes (`src`, `ssr`) and its server HTML (a props script child kept before it), and a bare `<mariner-swap hidden>` after it, which begins it at once and then leaves the page (`hidden`: no place in the page's layout, a grid of islands included). A result that came before its turn waits for it. No `stream` attribute. The calls say `inOrder`, so a React island's HTML comes in parts: its shell first (it hydrates), then each Suspense part written after its marker as it resolves, and what follows the island once its last part came ([React's HTML in parts](./ssr-streaming#react-s-html-in-parts)).
 5. **The rest of the page:** `</body></html>`.
 
 An island streamed in order, as the browser gets it:
@@ -205,7 +182,7 @@ The service needs only the releases to give it, so it comes in milliseconds. The
 The middleware speaks to Mariner in two forms, chosen with `MARINER_PAGE_FORM` (`mariner.form`):
 
 - **`render`** (the default): what this page describes so far. The middleware sends the islands to the render endpoint as JSON and places the answers in the page itself: one call or one per app, buffered or streamed.
-- **`pipe`**: the middleware posts the finished page as it is to the [page endpoint](./server-rendering#a-whole-page-the-page-endpoint) (`POST /{rootBase}/_mariner/page`, the sibling of `MARINER_RENDER_URL`) and sends Mariner's answer, the page with its islands rendered, to the browser as it arrives. This is the form the other backends' packages use ([the pipe](/api/server#the-pipe)).
+- **`pipe`**: the middleware posts the finished page as it is to the [page endpoint](./render-service#a-whole-page-the-page-endpoint) (`POST /{rootBase}/_mariner/page`, the sibling of `MARINER_RENDER_URL`) and sends Mariner's answer, the page with its islands rendered, to the browser as it arrives. This is the form the other backends' packages use ([the pipe](/api/server#the-pipe)).
 
 ```ini
 MARINER_RENDER_URL=http://mariner.internal:3000/cdn/_mariner/render   # the pipe posts to …/cdn/_mariner/page
@@ -330,7 +307,7 @@ public function show(Product $product)
 
 It takes an app's name and its data, or the data of several apps by name (a list throws an `InvalidArgumentException`, and so does data that cannot be JSON). It is kept for the request: a later call replaces an app's value for the calls not made yet, and `null` is a value. Call it before the islands render: in the controller for the middleware, before `Mariner::island()` for a streamed response.
 
-Every render call sends `cargo` with the values of the apps it has islands of: the one call of a page, each call per microfrontend, the streamed calls in both orders and `island()`'s. The service renders each app with its value in place of a run of its cargo, by the app's cargo mode ([Cargo from the backend](./server-rendering#cargo-from-the-backend)): an app in mode `page`, `runtime` or `inline` takes it (the answer is `no-store`, so the page is `no-store, private`); an app in mode `build`, or with no cargo, refuses it, and its islands mount in the browser with the data the app was built with (one warning). An app in mode `page` given nothing gets `null`.
+Every render call sends `cargo` with the values of the apps it has islands of: the one call of a page, each call per microfrontend, the streamed calls in both orders and `island()`'s. The service renders each app with its value in place of a run of its cargo, by the app's cargo mode ([Cargo from the backend](./ssr-cargo)): an app in mode `page`, `runtime` or `inline` takes it (the answer is `no-store`, so the page is `no-store, private`); an app in mode `build`, or with no cargo, refuses it, and its islands mount in the browser with the data the app was built with (one warning). An app in mode `page` given nothing gets `null`.
 
 **One script per app.** The app's browser code reads its value from a `<script type="application/json" data-mariner="cargo" data-app="…">` in the page. Every app given cargo gets exactly one: the answer's head part brings it when the app rendered; otherwise the middleware writes it, for the apps the page has no `ssr` island of too (a client-only island, an island with `'client'`) and when no render service is configured or the call failed:
 
@@ -344,7 +321,7 @@ The scripts carry the page's CSP nonce ([CSP nonce](#csp-nonce)) and are escaped
 
 ## Apps with routes
 
-An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Server rendering](./server-rendering#helm-on-the-server)) renders the route of the page's URL on the server. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls:
+An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Server rendering](./ssr-state-and-routes#helm-on-the-server)) renders the route of the page's URL on the server. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls:
 
 - `MARINER_BASE` (`mariner.base`) for every page;
 - a middleware parameter for a group of routes, in place of it: `->middleware('mariner:/docs')`;
@@ -354,22 +331,15 @@ A base that is not a path starting with `/` fails the call: the page's islands m
 
 ### An island's redirect
 
-An app's router may redirect while it renders on the server (a guard, a loader's `redirect()`). By default the island gets no HTML: it keeps its fallback, loses `ssr` and mounts in the browser, where the router redirects again. The page itself is answered as it is; the log gets one info line naming the app and the URL, not a warning. `RenderedIsland::$redirect` holds the URL for code calling `RenderClient` itself.
+When an app goes elsewhere while it renders, its island is left to the browser, where the app goes there itself ([An Island's Redirect](./backends#an-island-s-redirect)). The log gets one info line with the app and the URL. `RenderedIsland::$redirect` holds the URL for code that calls `RenderClient` itself.
 
-With `MARINER_ISLAND_REDIRECTS=true` (`mariner.island_redirects`) the page itself is the redirect: a `302` to where the island went, with `Cache-Control: no-store`, the page's cookies and the answer's, and no content. The first island of the page that redirected decides; a redirect to the page's own URL is none. It is for buffered pages, in both [forms](#the-pipe-form): a [streamed page](#streamed-mode), or one that writes islands with [`Mariner::island()`](#streamed-responses-the-inline-helper), has sent its status before its islands render, so there the island is left to the browser. In [proxy mode](#proxy-mode) the middleware passes the setting on, as the response header `Mariner-Island-Redirects: 1`, which a route can set for its own page (`1` or `0`).
+With `MARINER_ISLAND_REDIRECTS=true` the page itself becomes the redirect, in both [forms](#the-pipe-form). Not a [streamed page](#streamed-mode), and not one that writes islands with [`Mariner::island()`](#streamed-responses-the-inline-helper): their status has left before the islands render.
 
 ## What is forwarded
 
-Each call sends `request.url` (the page's full URL, `$request->fullUrl()`) and the headers in `forward_headers`:
+Each call sends the page's full URL (`$request->fullUrl()`) and the headers in `forward_headers` ([which, and why](./backends#what-is-forwarded)). Laravel's session cookie goes with the `Cookie` header. To send only Mariner's cookies, set `'forward_cookies' => ['mariner_seed', 'mariner_release']`.
 
-| Header            | Why                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `cookie`          | The canary seed (`mariner_seed`) and the override cookie (`mariner_release`) choose each app's release |
-| `mariner-release` | An override by header (`sail serve --overrides`)                                                       |
-| `accept-language` | What the apps' `render()` may render by (its `request` has these headers)                              |
-| `user-agent`      | The same                                                                                               |
-
-The `Cookie` header is forwarded as the browser sent it, Laravel's session cookie included. To send only Mariner's cookies, set `'forward_cookies' => ['mariner_seed', 'mariner_release']`. The `Secure` flag of a drawn seed follows the URL's scheme: behind a proxy, configure Laravel's trusted proxies so the URL is `https`. Never add `authorization` to the list.
+Behind a load balancer, configure Laravel's trusted proxies, so the URL is `https`. The `Secure` flag of the canary cookie follows it.
 
 ## Failures
 
@@ -385,7 +355,7 @@ When the page has a Content Security Policy nonce through Laravel's Vite (`Vite:
 
 The middleware never makes a page more cacheable than it was. The service answers `cacheControl: "no-store"` when the page view depends on the visitor: an app with per-request cargo (`runtime`, `inline`) or cargo given with [`Mariner::cargo()`](#cargo-from-the-backend), a canary, or an override. The page then gets `Cache-Control: no-store, private`, since a cached copy would carry one visitor's cargo or canary side to others. With `no-cache`, the page's own `Cache-Control` stays as it is. A [streamed](#streamed-mode) page is always `no-store, private`: its headers go out before any answer.
 
-A cached page stays consistent: each island's `src` pins the release that rendered it, so the browser loads the code that matches the HTML. Keep releases for as long as cached pages may name them (`sail link --prune --grace`, [Releases](./releases)). When the `cache.headers` middleware computes an `ETag`, list it before `mariner` (`->middleware(['cache.headers:etag', 'mariner'])`): the middleware listed first runs last on the response, so the `ETag` is computed from the rendered page.
+A cached page keeps working after a deploy, as long as you [keep the releases](./backends#caching) it names. When the `cache.headers` middleware computes an `ETag`, list it before `mariner` (`->middleware(['cache.headers:etag', 'mariner'])`). The middleware listed first runs last on the response, so the `ETag` is computed from the rendered page.
 
 ## Proxy mode
 
@@ -422,21 +392,13 @@ Before PHP 8.5, prefer one call per page (`MARINER_CALLS=page`, the default): it
 
 ### Over a Unix socket
 
-With Mariner on the same machine (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket instead of TCP: start Mariner with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)):
+Set `MARINER_RENDER_SOCKET` ([what it does](./backends#over-a-unix-socket)). Every call goes to the socket: the page's call, the calls per microfrontend, the streamed ones and the pipe.
 
-```ini
-MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
-MARINER_RENDER_SOCKET=/run/mariner/mariner.sock
-MARINER_RENDER_SECRET=…
-```
+- PHP-FPM's user needs write permission on the socket file: run it in the group of `sail serve`'s user.
+- On PHP 8.5 the connections are kept, as over TCP ([above](#connections-to-the-service)). Without that a socket still helps: it has no ports to run out of.
+- PHP's curl cannot set a socket's buffers, so `MARINER_RENDER_SOCKET_BUFFER` does nothing here. Mariner raises its own end ([`--socket-buffer`](/api/cli#unix-socket)), which is enough: without it, PHP spent 3.2% more CPU per page on macOS, and 6.1% more when streaming in order.
 
-Every call goes to the socket (curl's `CURLOPT_UNIX_SOCKET_PATH`): the page's call, the calls per microfrontend, the streamed ones and the pipe. The URL keeps its path, and its host is only the `Host` header; an `https` URL is sent as `http` (the socket has no TLS), and no proxy from the environment applies (curl uses none for a socket). On PHP 8.5 the connections are kept in the same persistent share as above, apart from TCP's, with the same limits. A socket that is not there or that refuses is a failed call, as a closed port is: the islands mount in the browser, and the warning's context names the socket.
-
-PHP-FPM's user needs write permission on the socket file: run it in the group of `sail serve`'s user (the socket is `660` by default, `--socket-mode`). A socket has no ports, so the `TIME_WAIT` exhaustion above cannot happen over one, even without the reuse.
-
-The socket's buffers: PHP's curl has no way to set them (it exposes neither `CURLOPT_SOCKOPTFUNCTION` nor `CURLOPT_OPENSOCKETFUNCTION`), so PHP's end keeps the system's, 8 KiB each way on macOS, and the package has no setting for them. Mariner raises its own end ([`--socket-buffer`](/api/cli#unix-socket), 128 KiB by default where the system's are lower), which is enough: measured below, it takes away what the small buffers cost PHP. Linux's defaults (about 208 KiB) need neither.
-
-It is not faster. Measured on macOS (PHP 8.6 with the share, PHP-FPM behind nginx, the render form, a heavy page), the socket changed neither the page's times nor Mariner's CPU, and PHP spent the same as over TCP (its instructions 0.4% fewer in order), with Mariner's end raised (the default). Without that, PHP spent 3.2% more CPU per view buffered and 6.1% more in order. Use it for the permissions and the ports.
+A socket is not faster than TCP: on macOS neither the page's times nor the CPU changed. Use it for the file permissions and to save ports.
 
 ### The autoloader
 
@@ -450,7 +412,7 @@ Laravel then finds its classes, this package's among them, without looking for t
 
 ## In development
 
-`sail dev` answers the same endpoint ([The endpoint in `sail dev`](./server-rendering#the-endpoint-in-sail-dev)). Point the package at it while you develop: your Laravel pages then render the apps from their sources, and an edit shows on the next page load.
+`sail dev` answers the same endpoint ([The endpoint in `sail dev`](./render-service#the-endpoint-in-sail-dev)). Point the package at it while you develop: your Laravel pages then render the apps from their sources, and an edit shows on the next page load.
 
 ```ini
 # your local .env
@@ -550,5 +512,4 @@ Http::fake([str_replace('/render', '/page', config('mariner.url')) => Http::resp
 - Islands do not nest: an island's content is its fallback or its HTML.
 - The parser reads HTML as a browser's tokenizer does, without building a tree: an island inside a `<template>` is rendered too, and a props script child should come before elements with implied end tags (`<li>`, `<p>`).
 - Buffered, the page waits for its slowest call; [streamed mode](#streamed-mode) doesn't, but its page is never cached.
-- A redirect while an app renders does not redirect the page unless you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one: the island is left to the browser.
 - The package is not on Packagist yet ([Install](#install)).

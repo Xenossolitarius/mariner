@@ -492,7 +492,7 @@ import {
 } from 'mariner-fe/helm/react-router/server'
 ```
 
-The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/react-router` to (experimental): you never import it yourself. `createHelmRouter(routes, options)` makes React Router's static handler once and returns a stable `DataRouter`, the page view's static router (`createStaticRouter`) while a page view renders, whose loaders ran once for the page view (or whose data the call's `context` carried), through the app's `dataStrategy` when it gives one, `lazy` routes loaded and the errors they threw rendered by the nearest error boundary; outside a render, a router that renders nothing. `createHelmHistory` and `elsewhereRoute` are the browser entry's; `pageGuardsFirst` does nothing. See [React Router on the server](../guide/server-rendering#react-router-on-the-server).
+The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/react-router` to (experimental): you never import it yourself. `createHelmRouter(routes, options)` makes React Router's static handler once and returns a stable `DataRouter`, the page view's static router (`createStaticRouter`) while a page view renders, whose loaders ran once for the page view (or whose data the call's `context` carried), through the app's `dataStrategy` when it gives one, `lazy` routes loaded and the errors they threw rendered by the nearest error boundary; outside a render, a router that renders nothing. `createHelmHistory` and `elsewhereRoute` are the browser entry's; `pageGuardsFirst` does nothing. See [React Router on the server](../guide/ssr-state-and-routes#react-router-on-the-server).
 
 ### createHelmHistory (React Router)
 
@@ -542,7 +542,7 @@ With server rendering (experimental), it starts from the matches the server rend
 import { createHelmRouter, createHelmHistory, pageGuardsFirst } from 'mariner-fe/helm/tanstack-router/server'
 ```
 
-The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/tanstack-router` to (experimental): you never import it yourself. `createHelmRouter(options)` returns a stable `Router` whose members are the page view's own router while a page view renders: made from the same options on a memory history at the page view's location, loaded on TanStack's server path (`beforeLoad`, the loaders once per page view, or the matches the call's `context` carried); outside a render, a router that renders nothing. `createHelmHistory` is the browser entry's; `pageGuardsFirst` does nothing. See [TanStack Router on the server](../guide/server-rendering#tanstack-router-on-the-server).
+The entry a server build (and `sail dev`'s SSR environment) resolves an app's `mariner-fe/helm/tanstack-router` to (experimental): you never import it yourself. `createHelmRouter(options)` returns a stable `Router` whose members are the page view's own router while a page view renders: made from the same options on a memory history at the page view's location, loaded on TanStack's server path (`beforeLoad`, the loaders once per page view, or the matches the call's `context` carried); outside a render, a router that renders nothing. `createHelmHistory` is the browser entry's; `pageGuardsFirst` does nothing. See [TanStack Router on the server](../guide/ssr-state-and-routes#tanstack-router-on-the-server).
 
 ### createHelmHistory (TanStack Router)
 

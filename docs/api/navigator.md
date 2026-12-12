@@ -104,7 +104,7 @@ type RenderResult = {
 }
 ```
 
-`stream` is set only on a page written in order ([in order](../guide/server-rendering#in-order): `sail serve --proxy`'s in-order pages, a streamed call with `inOrder`), never for an app that [keeps its renders](../guide/server-rendering#caching-per-microfrontend). A navigator may ignore it and give its whole HTML. With `rest`, the page writes each part after the island as it comes and holds what follows the island until it ends; the iterator ends when the HTML is complete or when `signal` aborts, and one that throws after its parts reports the error (what came stays). React's server entry gives it ([render](#render)); Vue's and a plain navigator's give none.
+`stream` is set only on a page written in order ([in order](../guide/ssr-streaming#writing-a-page-in-order): `sail serve --proxy`'s in-order pages, a streamed call with `inOrder`), never for an app that [keeps its renders](../guide/ssr-caching). A navigator may ignore it and give its whole HTML. With `rest`, the page writes each part after the island as it comes and holds what follows the island until it ends; the iterator ends when the HTML is complete or when `signal` aborts, and one that throws after its parts reports the error (what came stays). React's server entry gives it ([render](#render)); Vue's and a plain navigator's give none.
 
 ## createVueNavigator
 
@@ -427,7 +427,7 @@ type IslandTagOptions<Name extends string = string> = {
 Server rendering is experimental: `render` and `hydrate` may change in a minor release.
 :::
 
-A navigator may have two more members: `render(props, context)`, run on a server, resolves to the app's HTML for those props; `hydrate(target, props)`, run in the browser on an element holding that HTML, starts the app on it instead of rendering it again, and returns the same handle as `mount`. Both are optional: a navigator without them mounts as before. The adapters have both; a hand-written navigator writes its own, its HTML a string built with [`escapeHtml`](#escapehtml) ([Plain JavaScript apps](../guide/server-rendering#plain-javascript-apps)).
+A navigator may have two more members: `render(props, context)`, run on a server, resolves to the app's HTML for those props; `hydrate(target, props)`, run in the browser on an element holding that HTML, starts the app on it instead of rendering it again, and returns the same handle as `mount`. Both are optional: a navigator without them mounts as before. The adapters have both; a hand-written navigator writes its own, its HTML a string built with [`escapeHtml`](#escapehtml) ([Plain JavaScript apps](../guide/ssr-apps#plain-javascript-apps)).
 
 ### The Server Entries
 
@@ -466,7 +466,7 @@ Solid's (`/solid/server`): `renderToStream` from `@solidjs/web`, awaited whole (
 
 Lit's (`/lit/server`; `@lit-labs/ssr`, itself experimental): `@lit-labs/ssr`'s `render` of the element's template, collected whole (`collectResult`): the element under the tag this process gave the component (`mariner-{name}`; the process's registry is `@lit-labs/ssr`'s DOM shim's, so another app or release with the name takes `mariner-{name}-2`), each element's shadow DOM as a declarative shadow root (clonable), elements inside another marked `defer-hydration`. An element runs its constructor, `willUpdate` and `render` (no `connectedCallback`, `firstUpdated` or `updated`). It rejects with the app's first error and as `context.signal` aborts (Lit cannot stop a render: its result is dropped). Lit has no ids to prefix. A server build takes the `node/` builds of `lit-html` and `@lit/reactive-element`.
 
-Each call renders a new app, so a plugin or store made in `setup` belongs to that request; other state a module keeps is shared by every request the process renders. A router and a pinia the module keeps are the exception in a server build: its `createRouter` and `createPinia` make one per page view (`pageViewRouter`, `pageViewPinia`, exported by `/vue/server` for the build's modules; [vue-router and Pinia on the server](../guide/server-rendering#vue-router-and-pinia-on-the-server)). A router whose guard redirected renders nothing (`html: ''`): the island's redirect. `render` names the app as `mount` does (`name`, for Lighthouse's bindings). With `installServerRuntimes()` (the renderers call it), `mariner-fe/lighthouse` and `mariner-fe/helm` are each page view's own ([Lighthouse on the server](../guide/server-rendering#lighthouse-on-the-server)). `context.request` is passed through; the adapters do not read it.
+Each call renders a new app, so a plugin or store made in `setup` belongs to that request; other state a module keeps is shared by every request the process renders. A router and a pinia the module keeps are the exception in a server build: its `createRouter` and `createPinia` make one per page view (`pageViewRouter`, `pageViewPinia`, exported by `/vue/server` for the build's modules; [vue-router and Pinia on the server](../guide/ssr-state-and-routes#vue-router-and-pinia-on-the-server)). A router whose guard redirected renders nothing (`html: ''`): the island's redirect. `render` names the app as `mount` does (`name`, for Lighthouse's bindings). With `installServerRuntimes()` (the renderers call it), `mariner-fe/lighthouse` and `mariner-fe/helm` are each page view's own ([Lighthouse on the server](../guide/ssr-state-and-routes#lighthouse-on-the-server)). `context.request` is passed through; the adapters do not read it.
 
 ### hydrate
 
@@ -553,7 +553,7 @@ resolveTarget('#missing') // throws: mariner: no element matches the mount targe
 
 ## escapeHtml
 
-Text for HTML: the value with `&`, `<`, `>`, `"` and `'` replaced by `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. For a hand-written navigator's `render`, whose HTML is a string ([Plain JavaScript apps](../guide/server-rendering#plain-javascript-apps)), and for any HTML an app writes as text. From `mariner-fe/navigator`; it imports nothing and touches no DOM, so it runs on a server.
+Text for HTML: the value with `&`, `<`, `>`, `"` and `'` replaced by `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. For a hand-written navigator's `render`, whose HTML is a string ([Plain JavaScript apps](../guide/ssr-apps#plain-javascript-apps)), and for any HTML an app writes as text. From `mariner-fe/navigator`; it imports nothing and touches no DOM, so it runs on a server.
 
 ```ts
 function escapeHtml(value: unknown): string

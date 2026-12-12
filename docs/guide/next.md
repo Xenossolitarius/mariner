@@ -4,7 +4,7 @@
 `mariner-fe/next` is part of [server rendering](./server-rendering), which is experimental: its API and what it puts in a page may change in a minor release. It is tested with Next.js 16.5 and React 19.3 (`next build` and `next start`, in process and over HTTP, Node's runtime and the edge runtime), and declares Next.js 16.
 :::
 
-`mariner-fe/next` puts server-rendered Mariner islands in a Next.js app's pages. In the App Router an island is an async Server Component, `<MarinerIsland>`; in the Pages Router `getServerSideProps` renders a page's islands with `pageIslands`. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. Next renders the page; Mariner renders its islands, in one of [two ways](#two-ways-to-render): in Next's own process with [`createMarinerRenderer`](../api/server#createmarinerrenderer) over the build (`dist`), or over HTTP by a Mariner server's [render endpoint](./server-rendering#the-render-service-over-http) (`url`).
+`mariner-fe/next` puts server-rendered Mariner islands in a Next.js app's pages. In the App Router an island is an async Server Component, `<MarinerIsland>`; in the Pages Router `getServerSideProps` renders a page's islands with `pageIslands`. The browser [hydrates](./islands#server-rendered-html-ssr) what it finds. Next renders the page; Mariner renders its islands, in one of [two ways](#two-ways-to-render): in Next's own process with [`createMarinerRenderer`](../api/server#createmarinerrenderer) over the build (`dist`), or over HTTP by a Mariner server's [render endpoint](./render-service) (`url`).
 
 ```js
 // app/mariner.js
@@ -114,7 +114,7 @@ Both give the same page: one page view per request (each app's calls chained by 
 ## What you need
 
 - Next.js 16 (React 19: it hoists the stylesheets and the runtime's script into `<head>`), on Node 22.19 or later. `next` is an optional peer of `mariner-fe`. The package imports Next's own `next/headers.js` and `next/server.js`.
-- Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), and the build served to the browser (`sail serve`, a CDN): `origin` names it.
+- Apps built with [`ssr: true`](./ssr-apps#ssr-true-and-the-server-build), and the build served to the browser (`sail serve`, a CDN): `origin` names it.
 - In process: the build's dist dir where the Next server can read it, and `serverExternalPackages: ['mariner-fe']` in `next.config`: the renderer loads each app's server module and cargo with `import()` and can run render threads, which a bundler cannot follow, so Next leaves the package to Node. Over HTTP the renderer is never loaded, but leaving the package to Node does no harm.
 - With `threads` and `output: 'standalone'`: name the render threads' script for Next to copy, since no import does (without it Next's own thread renders, with one warning):
 
@@ -131,7 +131,7 @@ Both give the same page: one page view per request (each app's calls chained by 
 
 ## `createMariner(options)`
 
-In a module of its own (`app/mariner.js`), so every page uses the same one. In process it takes [`createMarinerRenderer`'s options](../api/server#createmarinerrenderer) (`dist`, `rootBase`, `origin`, `overrides`, `canary`, `releaseTtl`, `timeout`, `cache`, `threads`, …); `cache: { store: 'redis://…' }` shares the kept renders between the Next server's processes ([a store shared between processes](./server-rendering#a-store-shared-between-processes), experimental; a spec keeps one renderer per process for every `createMariner` with the same options, a store object one each). Over HTTP:
+In a module of its own (`app/mariner.js`), so every page uses the same one. In process it takes [`createMarinerRenderer`'s options](../api/server#createmarinerrenderer) (`dist`, `rootBase`, `origin`, `overrides`, `canary`, `releaseTtl`, `timeout`, `cache`, `threads`, …); `cache: { store: 'redis://…' }` shares the kept renders between the Next server's processes ([a store shared between processes](./ssr-caching#a-store-shared-between-processes), experimental; a spec keeps one renderer per process for every `createMariner` with the same options, a store object one each). Over HTTP:
 
 | Option           | Environment variable           | Default                                                      |                                                                                                                                              |
 | ---------------- | ------------------------------ | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -150,7 +150,7 @@ The options win over the variables, read when `createMariner` runs (a bad `MARIN
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `origin`          | Where the browser loads the build (the runtime's script; in process the islands' `src` too)                                                                                              |
 | `renderer`        | A renderer of your own (`createMarinerRenderer`'s, or anything with its `renderIslands`), in place of one made here                                                                      |
-| `base`            | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                    |
+| `base`            | The pages' Helm base (`/shop`) for [apps with routes](./ssr-state-and-routes#helm-on-the-server); an island's `base` wins                                                                |
 | `islandRedirects` | An island that redirects while it renders redirects the visitor, through Next's `redirect()` ([below](#an-island-s-redirect)). Off by default                                            |
 | `dev`             | In development, without `url`, `MARINER_RENDER_URL` or `renderer`: render through the `sail dev` running on this machine ([below](#in-development)); `false`: as in production           |
 | `trustedTypes`    | Pages under Trusted Types ([below](#trusted-types)): by default when the request's `Content-Security-Policy` requires them; `true` for a policy only the response carries, `false` never |
@@ -159,7 +159,7 @@ It returns `MarinerIsland`, `MarinerRuntime`, `pageIslands`, `renderer` and `clo
 
 ### Over a Unix socket
 
-With the Mariner server on the same machine as Next (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket: start it with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./server-rendering#over-a-unix-socket)):
+With the Mariner server on the same machine as Next (the same VM, or one Kubernetes pod with the socket in a volume both containers mount), the calls can go over a Unix domain socket: start it with `sail serve --render --socket /run/mariner/mariner.sock` and set the path ([Over a Unix socket](./ssr-production#over-a-unix-socket)):
 
 ```bash
 MARINER_RENDER_URL=http://localhost/cdn/_mariner/render
@@ -178,18 +178,18 @@ A route with `export const runtime = 'edge'` gets the package's `edge-light` ent
 
 An async Server Component. Its props:
 
-| Prop        |                                                                                                                                                                                                   |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`      | The app                                                                                                                                                                                           |
-| `props`     | Its props (typed by `MarinerIslands`, as [`sail generate`](./type-generation) writes it)                                                                                                          |
-| `id`        | The island's `id` (default `mariner-1`, `mariner-2`, … in the order the page's islands render): its app's `useId` prefix                                                                          |
-| `fallback`  | Text it shows when its render failed, until its app mounts in the browser                                                                                                                         |
-| `loading`   | `eager` (default), `visible`, `idle`                                                                                                                                                              |
-| `timeout`   | Gives up on a navigator module that takes longer (ms)                                                                                                                                             |
-| `className` | The element's `class`                                                                                                                                                                             |
-| `ssr`       | `false`: a client-only island (no render; it mounts in the browser): an app built without `ssr`                                                                                                   |
-| `cargo`     | The app's [cargo for the page view](./server-rendering#cargo-from-the-backend), from your code (its `useCargo()` in the render and the browser; no run of its `cargo.mjs`). On one of its islands |
-| `base`      | The Helm base for this island's app                                                                                                                                                               |
+| Prop        |                                                                                                                                                                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | The app                                                                                                                                                             |
+| `props`     | Its props (typed by `MarinerIslands`, as [`sail generate`](./type-generation) writes it)                                                                            |
+| `id`        | The island's `id` (default `mariner-1`, `mariner-2`, … in the order the page's islands render): its app's `useId` prefix                                            |
+| `fallback`  | Text it shows when its render failed, until its app mounts in the browser                                                                                           |
+| `loading`   | `eager` (default), `visible`, `idle`                                                                                                                                |
+| `timeout`   | Gives up on a navigator module that takes longer (ms)                                                                                                               |
+| `className` | The element's `class`                                                                                                                                               |
+| `ssr`       | `false`: a client-only island (no render; it mounts in the browser): an app built without `ssr`                                                                     |
+| `cargo`     | The app's [cargo for the page view](./ssr-cargo), from your code (its `useCargo()` in the render and the browser; no run of its `cargo.mjs`). On one of its islands |
+| `base`      | The Helm base for this island's app                                                                                                                                 |
 
 It writes a `<mariner-island>` element holding the app's server HTML, and before it the head part its render gave: each app's stylesheet as a `<link rel="stylesheet" precedence="mariner">`, which React hoists into `<head>` once per page, and the cargo and Lighthouse state scripts, which the app's browser code reads where they are. React never hydrates or changes what is inside the island: the island runtime and the app own it.
 
@@ -197,7 +197,7 @@ It writes a `<mariner-island>` element holding the app's server HTML, and before
 
 ### One page view per request
 
-The islands of one request are one [page view](./server-rendering#cargo-one-page-view-one-value): one seed, each app's release chosen once, its cargo run once, its head part written once. The islands of an app that React renders in one pass are one call; an island React meets later (in a Suspense boundary, below a component that awaited something) is a call of its own carrying the earlier one's context. Each app's calls are its own: apps never wait for each other.
+The islands of one request are one [page view](./ssr-apps#cargo-one-page-view-one-value): one seed, each app's release chosen once, its cargo run once, its head part written once. The islands of an app that React renders in one pass are one call; an island React meets later (in a Suspense boundary, below a component that awaited something) is a call of its own carrying the earlier one's context. Each app's calls are its own: apps never wait for each other.
 
 ### Streaming
 
@@ -308,7 +308,7 @@ A call that fails as a whole (in process the renderer; over HTTP the endpoint no
 
 ## In development
 
-In `next dev` (`NODE_ENV` is `development`), without `url`, `MARINER_RENDER_URL` or `renderer`, `createMariner` renders through the [`sail dev`](./server-rendering#the-endpoint-in-sail-dev) running on this machine: the apps from their sources, no build. Start `sail dev` where the microfrontends are, and `next dev` on another port (`next dev -p 3001` beside `sail dev`'s 3000). Each `sail dev` notes itself in the user's temp dir (`mariner-dev-{uid}/`, removed when it stops); `createMariner` takes the one with its `rootBase` when the options name one, else the one whose working directory is nearest Next's, else the newest, and looks again every two seconds, so a `sail dev` started or restarted later is used. Then:
+In `next dev` (`NODE_ENV` is `development`), without `url`, `MARINER_RENDER_URL` or `renderer`, `createMariner` renders through the [`sail dev`](./render-service#the-endpoint-in-sail-dev) running on this machine: the apps from their sources, no build. Start `sail dev` where the microfrontends are, and `next dev` on another port (`next dev -p 3001` beside `sail dev`'s 3000). Each `sail dev` notes itself in the user's temp dir (`mariner-dev-{uid}/`, removed when it stops); `createMariner` takes the one with its `rootBase` when the options name one, else the one whose working directory is nearest Next's, else the newest, and looks again every two seconds, so a `sail dev` started or restarted later is used. Then:
 
 - each island's `src` is its app's dev `navigator.js`, its stylesheets the app's Vite server's (removed once the app ran: Vite's hot updates take over);
 - `MarinerRuntime` writes `sail dev`'s `importmap.js?island`, a classic script with the apps' names, React's refresh preamble and Vue's hot updates for every Vue copy on the page, which then loads the island runtime;

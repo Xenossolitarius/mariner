@@ -1,6 +1,6 @@
 # Lighthouse: Shared State and Events
 
-**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads the same state, changes it through the same actions and hears the same events, whatever its framework (Vue, React, Preact, Svelte, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 5 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
+**Lighthouse** (`mariner-fe/lighthouse`) is the page's store and event hub: every microfrontend on a page reads the same state, changes it through the same actions and hears the same events, whatever its framework (Vue, React, Preact, Svelte, Solid, Lit, plain JavaScript) and whichever bundle it came in, and so does the host page. It is small (about 5 kB gzipped, loaded once per page and only when an app uses it), typed by the apps themselves, and checked by [`sail check`](./check) before a deploy.
 
 A piece of shared state is a **beacon**: one value under a key, defined by the app that owns it, with its actions (and [tasks](#tasks-actions-that-wait), the actions that wait for a request).
 
@@ -621,7 +621,7 @@ Exit code 1. With the apps in agreement:
 
 ## On the Server
 
-With [server rendering](./server-rendering#lighthouse-on-the-server) (experimental), an `ssr` app's islands render with Lighthouse on the server. Your code stays the same; what differs:
+With [server rendering](./ssr-state-and-routes#lighthouse-on-the-server) (experimental), an `ssr` app's islands render with Lighthouse on the server. Your code stays the same; what differs:
 
 - **Each app renders as if it were alone on the page**, in a graph of its own per page view: its own beacons (its cargo may write them) and its island's writes. Two visitors never share a value
 - **Another app's beacon reads as its literal `initial`** (what the import map notes), else `undefined`: never that app's current value. Writing to it, or calling its actions, during a server render is dropped, with a development warning. What an island shows from another app's state appears once it runs in the browser

@@ -323,15 +323,15 @@ Before it hydrates, the island removes its `<script type="application/json">` ch
 | It starts again (put back in a later task, another `name` or `src`) | Mounts, with the copy of the server's HTML as its fallback                                                                                                    |
 | The navigator has no `hydrate`                                      | Mounts over the HTML, as without `ssr`                                                                                                                        |
 
-The props are the island's only input: it reads no cargo for the app. From a script, [`mountIsland`](#from-javascript-mountisland) takes `ssr: true`. The HTML is what the [render service](./server-rendering#the-render-service-over-http) gives for the island (or what you render with the app's server module yourself): an app built with `ssr: true` reads the cargo the page embeds.
+The props are the island's only input: it reads no cargo for the app. From a script, [`mountIsland`](#from-javascript-mountisland) takes `ssr: true`. The HTML is what the [render service](./render-service) gives for the island (or what you render with the app's server module yourself): an app built with `ssr: true` reads the cargo the page embeds.
 
 ## Streamed Results: `stream`
 
 ::: warning Experimental
-Streamed pages are part of server rendering, which is experimental: what is here may change in a minor release. The render endpoint streams its results ([NDJSON](./server-rendering#one-call-streamed-ndjson)), and the Laravel package has a [streamed mode](./laravel#streamed-mode).
+Streamed pages are part of server rendering, which is experimental: what is here may change in a minor release. The render endpoint streams its results ([NDJSON](./ssr-streaming#the-streamed-call-ndjson)), and the Laravel package has a [streamed mode](./laravel#streamed-mode).
 :::
 
-A backend may send the page at once, each island with its fallback, and append each microfrontend's server-rendered result as its render finishes ([Server Rendering](./server-rendering#streamed-pages)). The island waits with `stream` and an `id`:
+A backend may send the page at once, each island with its fallback, and append each microfrontend's server-rendered result as its render finishes ([Server Rendering](./ssr-streaming)). The island waits with `stream` and an `id`:
 
 ```html
 <mariner-island id="catalog-1" name="catalog" stream props='{"id":"compass"}'>
@@ -359,7 +359,7 @@ A backend may send the page at once, each island with its fallback, and append e
 
 Load the runtime with `async`: `<script type="module" async src="…/mariner-island.js">`. A module script without it runs only once the whole document has arrived, so nothing would swap before the last result. A runtime that loads late swaps every result already in the page first. There is no inline script: under a CSP the result's tags carry the page's nonce, and moving them is no Trusted Types sink. An older runtime ignores `stream` and mounts every island over its fallback once the document ends.
 
-A `<mariner-swap>` also starts the islands before it that wait for the end of the document (islands without `stream`): their children are complete. That is how a page streamed [in order](./server-rendering#in-order) works: each island is written in place with its server HTML and `ssr`, followed by a bare `<mariner-swap hidden></mariner-swap>` (`inOrderMarkup` writes both), and hydrates there, before the rest of the page has arrived. A bare marker leaves the page once it has started its island, and a result's marker once it has swapped the result in. Every marker is written `hidden`, so it takes no place in the page's layout, a grid or flex container of islands included, even before the runtime runs or without JavaScript. An island the parser has already passed when the runtime loads (it has a next sibling) starts at once.
+A `<mariner-swap>` also starts the islands before it that wait for the end of the document (islands without `stream`): their children are complete. That is how a page streamed [in order](./ssr-streaming#writing-a-page-in-order) works: each island is written in place with its server HTML and `ssr`, followed by a bare `<mariner-swap hidden></mariner-swap>` (`inOrderMarkup` writes both), and hydrates there, before the rest of the page has arrived. A bare marker leaves the page once it has started its island, and a result's marker once it has swapped the result in. Every marker is written `hidden`, so it takes no place in the page's layout, a grid or flex container of islands included, even before the runtime runs or without JavaScript. An island the parser has already passed when the runtime loads (it has a next sibling) starts at once.
 
 ## Instances
 
@@ -540,7 +540,7 @@ Vue, Svelte, Solid and Lit write the `props` attribute. React 19 and Preact set 
 
 ### Plain JavaScript: `islandHtml`
 
-`islandHtml(options)` from `mariner-fe/navigator` is the island's HTML as a string, every value escaped: for a hand-written navigator's [`render`](./server-rendering#plain-javascript-apps), and for its `mount` through `innerHTML`. It takes `MarinerIsland`'s options (`name`, `src`, `props`, `loading`, `timeout`, `id`, `fallback`). New props go to the island's `props`, never into its children:
+`islandHtml(options)` from `mariner-fe/navigator` is the island's HTML as a string, every value escaped: for a hand-written navigator's [`render`](./ssr-apps#plain-javascript-apps), and for its `mount` through `innerHTML`. It takes `MarinerIsland`'s options (`name`, `src`, `props`, `loading`, `timeout`, `id`, `fallback`). New props go to the island's `props`, never into its children:
 
 ```js
 import { defineNavigator, escapeHtml, islandHtml, resolveTarget } from 'mariner-fe/navigator'

@@ -63,7 +63,7 @@ They are off by default: keep `--preview` for checking a build (in CI, or before
 SAIL_RENDER_SECRET=… sail serve --render --render-origin https://cdn.example.com
 ```
 
-See [Server Rendering: the render service over HTTP](./server-rendering#the-render-service-over-http) for what a backend sends and does with the answer, and the [Server API](/api/server#the-render-endpoint) for the status codes.
+See [Server Rendering: the render service over HTTP](./render-service) for what a backend sends and does with the answer, and the [Server API](/api/server#the-render-endpoint) for the status codes.
 
 ## How It Works
 

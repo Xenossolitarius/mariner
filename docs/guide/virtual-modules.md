@@ -1,6 +1,6 @@
-# Virtual Modules
+# Imports Between Apps
 
-Virtual modules let microfrontends import from each other without knowing file paths. Instead of relative or absolute imports, you use the `navigator:` prefix followed by the app name.
+Microfrontends import from each other without knowing file paths. Instead of relative or absolute imports, you use the `navigator:` prefix followed by the app name: a virtual module, which Mariner resolves to the other app.
 
 ## Syntax
 

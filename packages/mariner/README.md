@@ -4,11 +4,14 @@ Mariner is a free and open-source framework offering an intuitive and extendable
 
 It provides a number of ways it can be used while maintaining performance, scale, extendibility by being highly agnostic and only enforcing best practices
 
+- [Standalone app islands](https://xenossolitarius.github.io/mariner/guide/islands), one tag in any HTML page
 - [Backend template language integration](https://xenossolitarius.github.io/mariner/guide/islands#from-a-server-template)
-- [Standalone app islands](https://xenossolitarius.github.io/mariner/guide/islands)
+- [Server rendering](https://xenossolitarius.github.io/mariner/guide/server-rendering) (experimental): in your Node server (Next.js, Nuxt, Express), from your backend (Laravel, Rails, Django, Spring Boot and others), or with Mariner in front of your site
 - [Microfrontend federations](https://xenossolitarius.github.io/mariner/guide/virtual-modules)
 - [Shared state and events across apps and frameworks (Lighthouse)](https://xenossolitarius.github.io/mariner/guide/lighthouse)
 - [Navigation across apps and frameworks (Helm)](https://xenossolitarius.github.io/mariner/guide/helm)
+
+Not sure which one is yours? [Ways to Use Mariner](https://xenossolitarius.github.io/mariner/getting-started/ways-to-use) compares them.
 
 📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Live demo](https://xenossolitarius.github.io/mariner/showcase/) · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli) · [Examples](https://xenossolitarius.github.io/mariner/examples/showcase)
 
@@ -53,7 +56,7 @@ Although not mandatory it offers type generation that you can easily include int
 
 ### Static builds
 
-Mariner makes microfrontends work like SPA meaning it's full client side rendering.
+By default Mariner makes microfrontends work like SPA meaning it's full client side rendering, and any static host can serve them. An app can also [render on the server](https://xenossolitarius.github.io/mariner/guide/server-rendering) (experimental).
 
 ## <a name="getting-started">🚀 Getting Started</a>
 
@@ -121,9 +124,9 @@ Step by step, with `sail create` writing these files for you: see the [Quick Sta
 
 ## <a name="framework-development">💻 Framework Development</a>
 
-Mariner is framework agnostic although it does bundle a Vue and React helpers if you need a XSS safe way to expose your micro apps to the runtime environment. Always be aware when exposing an ES module especially if the DOM is not fully in your control (3rd party integration).
+Mariner is framework agnostic although it does bundle Vue, React, Preact, Svelte, Solid and Lit helpers if you need a XSS safe way to expose your micro apps to the runtime environment. Always be aware when exposing an ES module especially if the DOM is not fully in your control (3rd party integration).
 
-Each adapter has its own entry, so an app installs only its own framework (`vue`, `react` and `react-dom` are optional peer dependencies). Every `mount` creates a new instance of the app with its own state: one page can mount an app several times.
+Each adapter has its own entry, so an app installs only its own framework (they are optional peer dependencies). Every `mount` creates a new instance of the app with its own state: one page can mount an app several times.
 
 **Vue**
 
@@ -219,7 +222,7 @@ const clear = () => lighthouse('cart').clear()
 </script>
 ```
 
-Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`) and plain JavaScript; persistence, sync across tabs, the initial values carried by the import maps, and a section in the dev overlay. See the [Lighthouse guide](https://xenossolitarius.github.io/mariner/guide/lighthouse) and its [API](https://xenossolitarius.github.io/mariner/api/lighthouse).
+Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`), Preact, Svelte, Solid, Lit and plain JavaScript; persistence, sync across tabs, the initial values carried by the import maps, and a section in the dev overlay. See the [Lighthouse guide](https://xenossolitarius.github.io/mariner/guide/lighthouse) and its [API](https://xenossolitarius.github.io/mariner/api/lighthouse).
 
 ## <a name="fleets">🚢 Fleets</a>
 

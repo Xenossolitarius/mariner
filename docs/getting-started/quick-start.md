@@ -1,10 +1,10 @@
 # Quick Start
 
-This guide walks you through creating a Vue microfrontend with Mariner from scratch.
+This guide creates a Vue microfrontend from scratch and puts it on a page in the two simplest [ways to use Mariner](./ways-to-use): from a script, and with an island tag.
 
 ## 1. Create the App
 
-`sail create` writes a new app from a template (Vue, React or plain JavaScript, in TypeScript or JavaScript):
+`sail create` writes a new app from a template (Vue, React, Preact, Svelte, Solid, Lit or plain JavaScript, in TypeScript or JavaScript):
 
 ```bash
 mkdir my-workspace && cd my-workspace
@@ -149,6 +149,7 @@ This allows explicit, type-safe cross-app communication without global variables
 
 ## Next Steps
 
+- Pick how the app gets onto your real page, rendered on the server or not: [Ways to Use Mariner](./ways-to-use).
 - Learn about [Project Structure](./project-structure) to understand how Mariner organizes your code.
 - Check a workspace with [`sail doctor`](../api/cli#sail-doctor): Node, configs, fleets, shared dependencies, dev ports, types.
 - Before deploying some apps, check their imports of the others with [`sail check`](../guide/check).

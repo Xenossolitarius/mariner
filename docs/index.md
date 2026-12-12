@@ -4,11 +4,14 @@ layout: home
 hero:
   name: Mariner
   text: Microfrontend Framework
-  tagline: Built on Vite 8. Framework-agnostic. Zero HTTP framework deps.
+  tagline: Put apps from any team, in any framework, on one page. Built on Vite 8.
   actions:
     - theme: brand
       text: Get Started
       link: /getting-started/
+    - theme: alt
+      text: Ways to Use It
+      link: /getting-started/ways-to-use
     # The Harbor showcase, copied into the build after VitePress: a target, so the router leaves it to the browser
     - theme: alt
       text: Live Demo
@@ -22,14 +25,20 @@ hero:
       link: https://github.com/Xenossolitarius/mariner
 
 features:
+  - title: Fits the Page You Have
+    details: One tag in any HTML, a script, your Node server, a Laravel, Rails or Django backend, or Mariner in front of your site. Pick a way and change it later.
+    link: /getting-started/ways-to-use
+    linkText: Ways to use Mariner
   - title: Framework Agnostic
-    details: Works with Vue, React, or plain JavaScript. If it works with Vite, it works with Mariner.
+    details: Vue, React, Preact, Svelte, Solid, Lit or plain JavaScript, side by side on one page. If it builds with Vite, it works with Mariner.
+  - title: Server Rendering (Experimental)
+    details: The apps' HTML is on the page before their code loads, and the browser takes over from there. With Next.js, Nuxt, Express, and packages for eight other backends.
+    link: /guide/server-rendering
+    linkText: Server rendering
   - title: Dependency Isolation
     details: Each microfrontend gets its own Vite dev server. Different apps can use different versions of the same dependency.
   - title: Cargo - Server-Side Data
     details: Inject server-side data into your microfrontends with useCargo(). Fetch from APIs, databases, or environment variables.
-  - title: Zero HTTP Framework Deps
-    details: Raw node:http server with no Express, Koa, or connect. Minimal footprint, maximum control.
   - title: Fleet Mode
     details: Group microfrontends into fleets with shared or isolated Vite servers. Scale from 2 apps to 1000+.
   - title: Lighthouse - Shared State

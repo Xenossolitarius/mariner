@@ -1,4 +1,109 @@
-import { defineConfig } from 'vitepress'
+import { defineConfig, type DefaultTheme } from 'vitepress'
+
+/** The sidebar of Getting Started and the guide: from the ways to use Mariner to running it in production */
+const guide: DefaultTheme.SidebarItem[] = [
+  {
+    text: 'Start Here',
+    items: [
+      { text: 'Introduction', link: '/getting-started/' },
+      { text: 'Ways to Use Mariner', link: '/getting-started/ways-to-use' },
+      { text: 'Quick Start', link: '/getting-started/quick-start' },
+      { text: 'Project Structure', link: '/getting-started/project-structure' },
+    ],
+  },
+  {
+    text: 'Concepts',
+    items: [
+      { text: 'Navigators', link: '/guide/navigators' },
+      { text: 'Islands', link: '/guide/islands' },
+      { text: 'Cargo (Server-Side Data)', link: '/guide/cargo' },
+      { text: 'Imports Between Apps', link: '/guide/virtual-modules' },
+      { text: 'Shared Dependencies', link: '/guide/shared-dependencies' },
+      { text: 'Fleets', link: '/guide/fleets' },
+    ],
+  },
+  {
+    text: 'Across Apps',
+    items: [
+      { text: 'Lighthouse (Shared State)', link: '/guide/lighthouse' },
+      { text: 'Helm (Navigation)', link: '/guide/helm' },
+    ],
+  },
+  {
+    text: 'Frameworks',
+    items: [
+      { text: 'Vue', link: '/guide/vue' },
+      { text: 'React', link: '/guide/react' },
+      { text: 'Preact', link: '/guide/preact' },
+      { text: 'Svelte', link: '/guide/svelte' },
+      { text: 'Solid', link: '/guide/solid' },
+      { text: 'Lit', link: '/guide/lit' },
+    ],
+  },
+  {
+    text: 'Server Rendering',
+    items: [
+      { text: 'Overview', link: '/guide/server-rendering' },
+      { text: 'Preparing an App', link: '/guide/ssr-apps' },
+      { text: 'State, Routes and Forms', link: '/guide/ssr-state-and-routes' },
+      {
+        text: 'In Your Node Server',
+        collapsed: false,
+        items: [
+          { text: 'Next.js', link: '/guide/next' },
+          { text: 'Nuxt', link: '/guide/nuxt' },
+          { text: 'Express', link: '/guide/express' },
+          { text: 'Any Other Server', link: '/guide/ssr-your-server' },
+        ],
+      },
+      {
+        text: 'From Your Backend',
+        collapsed: false,
+        items: [
+          { text: 'How It Works', link: '/guide/backends' },
+          { text: 'Laravel', link: '/guide/laravel' },
+          { text: 'Python', link: '/guide/python' },
+          { text: 'Rails', link: '/guide/ruby' },
+          { text: 'Spring Boot', link: '/guide/java' },
+          { text: 'ASP.NET Core', link: '/guide/dotnet' },
+          { text: 'Go', link: '/guide/go' },
+          { text: 'Phoenix', link: '/guide/elixir' },
+          { text: 'Axum', link: '/guide/rust' },
+          { text: 'Any Other Language', link: '/guide/render-service' },
+          { text: 'Cargo From the Backend', link: '/guide/ssr-cargo' },
+        ],
+      },
+      { text: 'In Front of Your Site', link: '/guide/proxy' },
+      { text: 'Streamed Pages', link: '/guide/ssr-streaming' },
+      { text: 'Caching per Microfrontend', link: '/guide/ssr-caching' },
+      { text: 'Running a Render Server', link: '/guide/ssr-production' },
+    ],
+  },
+  {
+    text: 'Develop',
+    items: [
+      { text: 'Configuration', link: '/guide/configuration' },
+      { text: 'Environment Variables', link: '/guide/environment' },
+      { text: 'Dev Server', link: '/guide/dev-server' },
+      { text: 'Preview Pages', link: '/guide/preview' },
+      { text: 'Type Generation', link: '/guide/type-generation' },
+      { text: 'Constraints & Rules', link: '/guide/constraints' },
+    ],
+  },
+  {
+    text: 'Ship',
+    items: [
+      { text: 'Building for Production', link: '/guide/building' },
+      { text: 'Serve Mode', link: '/guide/serve-mode' },
+      { text: 'Releases, Rollback and Canary', link: '/guide/releases' },
+      { text: 'Checking Imports Across Apps', link: '/guide/check' },
+      { text: 'Import Maps', link: '/guide/import-maps' },
+      { text: 'Content Security Policy', link: '/guide/csp' },
+      { text: 'Nitro, Route Rules and Deploy', link: '/guide/nitro' },
+      { text: 'Bun and Deno', link: '/guide/runtimes' },
+    ],
+  },
+]
 
 export default defineConfig({
   title: 'Mariner',
@@ -28,138 +133,8 @@ export default defineConfig({
     ],
 
     sidebar: {
-      '/getting-started/': [
-        {
-          text: 'Getting Started',
-          items: [
-            { text: 'Introduction', link: '/getting-started/' },
-            { text: 'Quick Start', link: '/getting-started/quick-start' },
-            { text: 'Project Structure', link: '/getting-started/project-structure' },
-          ],
-        },
-        {
-          text: 'Core Concepts',
-          items: [
-            { text: 'Navigators', link: '/guide/navigators' },
-            { text: 'Islands', link: '/guide/islands' },
-            { text: 'Preview Pages', link: '/guide/preview' },
-            { text: 'Virtual Modules', link: '/guide/virtual-modules' },
-            { text: 'Fleets', link: '/guide/fleets' },
-            { text: 'Cargo', link: '/guide/cargo' },
-            { text: 'Lighthouse (Shared State)', link: '/guide/lighthouse' },
-            { text: 'Helm (Navigation Across Apps)', link: '/guide/helm' },
-            { text: 'Shared Dependencies', link: '/guide/shared-dependencies' },
-            { text: 'Serve Mode', link: '/guide/serve-mode' },
-          ],
-        },
-        {
-          text: 'Framework Guides',
-          items: [
-            { text: 'Vue', link: '/guide/vue' },
-            { text: 'React', link: '/guide/react' },
-            { text: 'Preact', link: '/guide/preact' },
-            { text: 'Svelte', link: '/guide/svelte' },
-            { text: 'Solid', link: '/guide/solid' },
-            { text: 'Lit', link: '/guide/lit' },
-          ],
-        },
-        {
-          text: 'Advanced',
-          items: [
-            { text: 'Configuration', link: '/guide/configuration' },
-            { text: 'Environment Variables', link: '/guide/environment' },
-            { text: 'Type Generation', link: '/guide/type-generation' },
-            { text: 'Dev Server Architecture', link: '/guide/dev-server' },
-            { text: 'Building for Production', link: '/guide/building' },
-            { text: 'Import Maps', link: '/guide/import-maps' },
-            { text: 'Releases, Rollback and Canary', link: '/guide/releases' },
-            { text: 'Nitro, Route Rules and Deploy', link: '/guide/nitro' },
-            { text: 'Bun and Deno', link: '/guide/runtimes' },
-            { text: 'Server Rendering', link: '/guide/server-rendering' },
-            { text: 'Laravel', link: '/guide/laravel' },
-            { text: 'Express', link: '/guide/express' },
-            { text: 'Next.js', link: '/guide/next' },
-            { text: 'Nuxt', link: '/guide/nuxt' },
-            { text: 'Python', link: '/guide/python' },
-            { text: 'Spring Boot', link: '/guide/java' },
-            { text: 'ASP.NET Core', link: '/guide/dotnet' },
-            { text: 'Rails', link: '/guide/ruby' },
-            { text: 'Go', link: '/guide/go' },
-            { text: 'Phoenix', link: '/guide/elixir' },
-            { text: 'Axum', link: '/guide/rust' },
-            { text: 'Mariner in Front of the Site', link: '/guide/proxy' },
-            { text: 'Checking Imports Across Apps', link: '/guide/check' },
-            { text: 'Content Security Policy', link: '/guide/csp' },
-            { text: 'Constraints & Rules', link: '/guide/constraints' },
-          ],
-        },
-      ],
-      '/guide/': [
-        {
-          text: 'Getting Started',
-          items: [
-            { text: 'Introduction', link: '/getting-started/' },
-            { text: 'Quick Start', link: '/getting-started/quick-start' },
-            { text: 'Project Structure', link: '/getting-started/project-structure' },
-          ],
-        },
-        {
-          text: 'Core Concepts',
-          items: [
-            { text: 'Navigators', link: '/guide/navigators' },
-            { text: 'Islands', link: '/guide/islands' },
-            { text: 'Preview Pages', link: '/guide/preview' },
-            { text: 'Virtual Modules', link: '/guide/virtual-modules' },
-            { text: 'Fleets', link: '/guide/fleets' },
-            { text: 'Cargo', link: '/guide/cargo' },
-            { text: 'Lighthouse (Shared State)', link: '/guide/lighthouse' },
-            { text: 'Helm (Navigation Across Apps)', link: '/guide/helm' },
-            { text: 'Shared Dependencies', link: '/guide/shared-dependencies' },
-            { text: 'Serve Mode', link: '/guide/serve-mode' },
-          ],
-        },
-        {
-          text: 'Framework Guides',
-          items: [
-            { text: 'Vue', link: '/guide/vue' },
-            { text: 'React', link: '/guide/react' },
-            { text: 'Preact', link: '/guide/preact' },
-            { text: 'Svelte', link: '/guide/svelte' },
-            { text: 'Solid', link: '/guide/solid' },
-            { text: 'Lit', link: '/guide/lit' },
-          ],
-        },
-        {
-          text: 'Advanced',
-          items: [
-            { text: 'Configuration', link: '/guide/configuration' },
-            { text: 'Environment Variables', link: '/guide/environment' },
-            { text: 'Type Generation', link: '/guide/type-generation' },
-            { text: 'Dev Server Architecture', link: '/guide/dev-server' },
-            { text: 'Building for Production', link: '/guide/building' },
-            { text: 'Import Maps', link: '/guide/import-maps' },
-            { text: 'Releases, Rollback and Canary', link: '/guide/releases' },
-            { text: 'Nitro, Route Rules and Deploy', link: '/guide/nitro' },
-            { text: 'Bun and Deno', link: '/guide/runtimes' },
-            { text: 'Server Rendering', link: '/guide/server-rendering' },
-            { text: 'Laravel', link: '/guide/laravel' },
-            { text: 'Express', link: '/guide/express' },
-            { text: 'Next.js', link: '/guide/next' },
-            { text: 'Nuxt', link: '/guide/nuxt' },
-            { text: 'Python', link: '/guide/python' },
-            { text: 'Spring Boot', link: '/guide/java' },
-            { text: 'ASP.NET Core', link: '/guide/dotnet' },
-            { text: 'Rails', link: '/guide/ruby' },
-            { text: 'Go', link: '/guide/go' },
-            { text: 'Phoenix', link: '/guide/elixir' },
-            { text: 'Axum', link: '/guide/rust' },
-            { text: 'Mariner in Front of the Site', link: '/guide/proxy' },
-            { text: 'Checking Imports Across Apps', link: '/guide/check' },
-            { text: 'Content Security Policy', link: '/guide/csp' },
-            { text: 'Constraints & Rules', link: '/guide/constraints' },
-          ],
-        },
-      ],
+      '/getting-started/': guide,
+      '/guide/': guide,
       '/api/': [
         {
           text: 'API Reference',

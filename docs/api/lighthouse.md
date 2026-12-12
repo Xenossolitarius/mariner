@@ -231,7 +231,7 @@ The same API attributed to `app` (`null`: the page): its definitions, writes, ac
 function serverValue(app: string | null, key: string): { value: unknown } | undefined
 ```
 
-[Server rendering](../guide/server-rendering#lighthouse-on-the-server) (experimental): what the server rendered `app`'s islands with for `key`, from the app's state script in the page's head (`{ value }`; `value` is `undefined` for a persisted beacon, or another app's without a literal `initial`). `undefined` when the server noted nothing: the page's value is what it rendered. The Vue and React bindings (Lighthouse's `useLighthouse`) hydrate an island with it: exactly what its server render read, then the page's value.
+[Server rendering](../guide/ssr-state-and-routes#lighthouse-on-the-server) (experimental): what the server rendered `app`'s islands with for `key`, from the app's state script in the page's head (`{ value }`; `value` is `undefined` for a persisted beacon, or another app's without a literal `initial`). `undefined` when the server noted nothing: the page's value is what it rendered. The Vue and React bindings (Lighthouse's `useLighthouse`) hydrate an island with it: exactly what its server render read, then the page's value.
 
 The page's state itself needs no call: when the core creates the page's runtime, every beacon starts at the value the server's scripts give it (`source: 'server'` in the log), and a definition keeps it. A [streamed result](../guide/islands#streamed-results-stream)'s state arrives later: the island runtime hands it to the runtime's `restore(app, state, seen)`, which does the same then.
 

@@ -303,7 +303,7 @@ dist/
 `cargo-data.js` is not a file in `dist/`. [`sail serve`](./serve-mode) answers it by running `cargo.mjs` for each request: the navigator's code is the same for every request and caches like any build. `cargo-data.js` keeps its stable URL: the link step never pins it. An `inline` app's `navigator.js` is answered with the request's data in place of the marker, never cached, and has no integrity (in the manifest and in the import maps); with `--import-map` it keeps its code (no pointer). On a static host, `runtime` apps do not load and `inline` cargo is `null`: `sail build` names the apps that need `sail serve` (`cargo per request on sail serve: pricing (inline), app1 (runtime)`).
 
 ::: tip
-Use `runtime` or `inline` when your cargo data changes between page loads (time-sensitive data, feature flags). Use `build` when cargo data is static and known at deploy time, or when the build goes to a static host. Use `page` (experimental) when the backend rendering the page has the data and gives it in the [render call](./server-rendering#cargo-from-the-backend) or the page. See [Cargo Modes](./cargo#cargo-modes) for what each costs.
+Use `runtime` or `inline` when your cargo data changes between page loads (time-sensitive data, feature flags). Use `build` when cargo data is static and known at deploy time, or when the build goes to a static host. Use `page` (experimental) when the backend rendering the page has the data and gives it in the [render call](./ssr-cargo) or the page. See [Cargo Modes](./cargo#cargo-modes) for what each costs.
 :::
 
 `--ssr`, 2.x's name for `--cargo runtime`, fails and says so: the name is kept for server rendering.
@@ -486,11 +486,11 @@ This design ensures:
 - No FOUC (flash of unstyled content): styles load with the code
 - No need to configure CSS loading in the host page
 
-An app built with [`ssr: true`](./server-rendering#the-css-file) (experimental) also gets its CSS as a file, `style-[hash].css` in its directory, for a server-rendered page to link (`data-mariner-css="{app}"`); its code still injects the CSS, except on a page with that link.
+An app built with [`ssr: true`](./ssr-apps#the-css-file) (experimental) also gets its CSS as a file, `style-[hash].css` in its directory, for a server-rendered page to link (`data-mariner-css="{app}"`); its code still injects the CSS, except on a page with that link.
 
 ### Server Modules (`ssr: true`)
 
-An app built with `ssr: true` (experimental) has a second build, run first in its build task: its server module, `server-[hash].mjs` in its directory, one self-contained ES module (everything bundled) whose navigator has `render`. See [Server Rendering](./server-rendering#ssr-true-and-the-server-build). The report's sizes leave it out (no page loads it), and `sail serve` answers 404 for it.
+An app built with `ssr: true` (experimental) has a second build, run first in its build task: its server module, `server-[hash].mjs` in its directory, one self-contained ES module (everything bundled) whose navigator has `render`. See [Server Rendering](./ssr-apps#ssr-true-and-the-server-build). The report's sizes leave it out (no page loads it), and `sail serve` answers 404 for it.
 
 ### Assets
 

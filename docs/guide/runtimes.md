@@ -57,7 +57,7 @@ Build for the runtime with its own preset, then run the output on it:
 
 Deno may print one line about `request.signal` in `Deno.serve`. It changes nothing for Mariner.
 
-The [server modules](./server-rendering#ssr-true-and-the-server-build) of `ssr` apps use no Node API, so they render the same on all three.
+The [server modules](./ssr-apps#ssr-true-and-the-server-build) of `ssr` apps use no Node API, so they render the same on all three.
 
 ## What is tested
 

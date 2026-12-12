@@ -136,7 +136,7 @@ const cargo2 = useCargo() // same data — same reference
 
 ### Server-Rendered Apps
 
-An app built with [`ssr: true`](./server-rendering#cargo-one-page-view-one-value) (experimental) renders on a server with one page view's cargo, which the page embeds once in its head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`). In the browser its `useCargo()` reads that script first, and takes its mode's delivery only on a page without it (`runtime` then loads `cargo-data.js` with a dynamic import). On the server, `runtime`, `inline` and `page` cargo are read when `useCargo()` is called, so call it in a component, not at a module's top level: the build warns (`ssr-cargo`) about a top-level call. The backend can give the cargo itself, in the render call, instead of a run: [Cargo from the backend](./server-rendering#cargo-from-the-backend).
+An app built with [`ssr: true`](./ssr-apps#cargo-one-page-view-one-value) (experimental) renders on a server with one page view's cargo, which the page embeds once in its head (`<script type="application/json" data-mariner="cargo" data-app="{app}">`). In the browser its `useCargo()` reads that script first, and takes its mode's delivery only on a page without it (`runtime` then loads `cargo-data.js` with a dynamic import). On the server, `runtime`, `inline` and `page` cargo are read when `useCargo()` is called, so call it in a component, not at a module's top level: the build warns (`ssr-cargo`) about a top-level call. The backend can give the cargo itself, in the render call, instead of a run: [Cargo from the backend](./ssr-cargo).
 
 ## Cargo Modes
 
@@ -258,7 +258,7 @@ Each app's data is a constant of its own module (`inline`), or its own `cargo-da
 
 ### `page`
 
-The page gives the cargo (experimental, with [server rendering](./server-rendering#cargo-from-the-backend)): the backend puts it in the render call (`cargo: { shop: … }`), which renders the app's islands with it and embeds it in the head part, or writes the script itself (the [Laravel package](./laravel#cargo-from-the-backend)'s `Mariner::cargo()` does both). The app needs no `cargo.ts`:
+The page gives the cargo (experimental, with [server rendering](./ssr-cargo)): the backend puts it in the render call (`cargo: { shop: … }`), which renders the app's islands with it and embeds it in the head part, or writes the script itself (the [Laravel package](./laravel#cargo-from-the-backend)'s `Mariner::cargo()` does both). The app needs no `cargo.ts`:
 
 1. `useCargo()` reads the page's `<script type="application/json" data-mariner="cargo" data-app="{app}">`, once; without one it is `null` (JSON that does not parse is `null` too, with a console error). Nothing is imported
 2. On the server (an [`ssr` app](./server-rendering)'s module) it is the render call's value, else the context's, else `null`

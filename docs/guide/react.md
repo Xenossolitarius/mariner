@@ -121,7 +121,7 @@ If HMR is not working in your React app, verify that `@vitejs/plugin-react` is i
 
 ## Server Rendering
 
-With server rendering (`ssr: true`, experimental), a server build uses `mariner-fe/navigator/react/server`, the same `createReactNavigator` with `render`, in place of the browser entry: `navigator.ts` stays as it is, and `hydrate` adopts the server's HTML in the browser ([Server Rendering](./server-rendering)). A React Router app on `createHelmRouter` changes nothing either: on the server its router is the page view's, at the page's URL, its loaders run once per page view, and in the browser the router starts from their data, so no loader runs again before it hydrates ([React Router on the server](./server-rendering#react-router-on-the-server)).
+With server rendering (`ssr: true`, experimental), a server build uses `mariner-fe/navigator/react/server`, the same `createReactNavigator` with `render`, in place of the browser entry: `navigator.ts` stays as it is, and `hydrate` adopts the server's HTML in the browser ([Server Rendering](./server-rendering)). A React Router app on `createHelmRouter` changes nothing either: on the server its router is the page view's, at the page's URL, its loaders run once per page view, and in the browser the router starts from their data, so no loader runs again before it hydrates ([React Router on the server](./ssr-state-and-routes#react-router-on-the-server)).
 
 ## Cross-App Imports
 

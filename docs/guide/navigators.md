@@ -191,7 +191,7 @@ export const navigator = defineNavigator<Props>({
 })
 ```
 
-`defineNavigator` returns the object unchanged and only types it: `defineNavigator<Props>({ … })` types the props, and `defineNavigator({ mount(target, props) { … } })` keeps the object's own type (members beyond `mount` included). This is what `sail create --framework vanilla` writes; with `--ssr` its navigator also has `render` and `hydrate` ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
+`defineNavigator` returns the object unchanged and only types it: `defineNavigator<Props>({ … })` types the props, and `defineNavigator({ mount(target, props) { … } })` keeps the object's own type (members beyond `mount` included). This is what `sail create --framework vanilla` writes; with `--ssr` its navigator also has `render` and `hydrate` ([Plain JavaScript apps](./ssr-apps#plain-javascript-apps)).
 
 ## Typing Props
 
@@ -379,7 +379,7 @@ Server rendering is experimental: what is here may change in a minor release.
 
 A server-rendered app is in two halves. On the server, `render(props)` resolves to the app's HTML for those props; the page sends that HTML inside the app's element. In the browser, `hydrate(target, props)` starts the app on that HTML: the framework adopts the nodes it finds instead of rendering them again, so the visitor sees the app before its code has loaded, and nothing flickers when it has.
 
-The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`, `/preact`, `/svelte`, `/solid`, `/lit`). `render` is in their server entries, `mariner-fe/navigator/vue/server`, `mariner-fe/navigator/react/server`, `mariner-fe/navigator/preact/server`, `mariner-fe/navigator/svelte/server`, `mariner-fe/navigator/solid/server` and `mariner-fe/navigator/lit/server`: the same `createVueNavigator`, `createReactNavigator`, `createPreactNavigator`, `createSvelteNavigator`, `createSolidNavigator` and `createLitNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer`, `react-dom/server`, `preact-render-to-string`, `svelte/server`, Solid's server build or `@lit-labs/ssr`. A hand-written navigator writes both itself: `render` returns the app's HTML as a string, every value through [`escapeHtml`](../api/navigator#escapehtml), and `hydrate` wires up the nodes it finds ([Plain JavaScript apps](./server-rendering#plain-javascript-apps)).
+The adapters have both. `hydrate` is in the browser entries (`mariner-fe/navigator/vue`, `/react`, `/preact`, `/svelte`, `/solid`, `/lit`). `render` is in their server entries, `mariner-fe/navigator/vue/server`, `mariner-fe/navigator/react/server`, `mariner-fe/navigator/preact/server`, `mariner-fe/navigator/svelte/server`, `mariner-fe/navigator/solid/server` and `mariner-fe/navigator/lit/server`: the same `createVueNavigator`, `createReactNavigator`, `createPreactNavigator`, `createSvelteNavigator`, `createSolidNavigator` and `createLitNavigator` with `render` added, which a server build of the app uses in place of the browser entry, so `navigator.ts` stays as it is. The browser entries never import `vue/server-renderer`, `react-dom/server`, `preact-render-to-string`, `svelte/server`, Solid's server build or `@lit-labs/ssr`. A hand-written navigator writes both itself: `render` returns the app's HTML as a string, every value through [`escapeHtml`](../api/navigator#escapehtml), and `hydrate` wires up the nodes it finds ([Plain JavaScript apps](./ssr-apps#plain-javascript-apps)).
 
 ```ts
 // On the server, the app's server module (ssr: true in its mariner.config; sail build writes it as
@@ -402,7 +402,7 @@ Or let an island do it: [`<mariner-island name="app1" ssr>`](./islands#server-re
 - `hydrate` returns the handle `mount` returns and measures `mariner:{app}:hydrate`
 - HTML that does not match what the app renders for these props: the framework renders over what differs, the app runs on, and the adapter reports a `mariner:error` with `phase: 'hydrate'` and `info: 'mismatch'` (Vue only in development builds; React for each error it recovers from)
 - An app that throws while hydrating is unmounted, and the element gets the server's HTML back as it was: a page with server rendering shows what the server sent, whatever the app does
-- On the server, `mariner-fe/lighthouse` and `mariner-fe/helm` give each app a graph and a route per page view (`installServerRuntimes()`, which the render service calls): [Lighthouse](./server-rendering#lighthouse-on-the-server) and [Helm](./server-rendering#helm-on-the-server) on the server
+- On the server, `mariner-fe/lighthouse` and `mariner-fe/helm` give each app a graph and a route per page view (`installServerRuntimes()`, which the render service calls): [Lighthouse](./ssr-state-and-routes#lighthouse-on-the-server) and [Helm](./ssr-state-and-routes#helm-on-the-server) on the server
 
 See the [Server Rendering](./server-rendering) guide for `ssr: true`, the server module, the CSS file, cargo in a render, the render service, apps with routes and streamed pages, and [Server Rendering](../api/navigator#server-rendering-experimental) in the API.
 

@@ -4,7 +4,7 @@
 This is the roadmap's delivery 2 (step 7), and it may change in a minor release. Done: `sail serve --proxy`, `createMarinerHandler({ proxy })` and the Nitro module's `proxy`, buffered pages and pages streamed in order and in any order, whole pages kept, the site's WebSockets, `sail dev --proxy`, and the Laravel package's proxy mode.
 :::
 
-With the [render service](./server-rendering#the-render-service-over-http), your backend calls Mariner while it builds a page. With the proxy it does not call anything: Mariner stands in front of the site, passes every request on to it, and renders the `ssr` islands of the HTML pages that come back. The site writes island tags as it would for client-only islands, with `ssr`, and needs no helper, no secret and no second request.
+With the [render service](./render-service), your backend calls Mariner while it builds a page. With the proxy it does not call anything: Mariner stands in front of the site, passes every request on to it, and renders the `ssr` islands of the HTML pages that come back. The site writes island tags as it would for client-only islands, with `ssr`, and needs no helper, no secret and no second request.
 
 ```bash
 sail build --all --rootBase mfe
@@ -70,7 +70,7 @@ The islands are the tags of the [Islands guide](./islands), with `ssr` and their
 
 - **Props**: the `props` attribute, else a direct `<script type="application/json">` child. `props-from` works in a buffered page; in a streamed one the island is left to the browser (its script may come later in the page)
 - **Left alone**: an island without `ssr`, one inside a `<template>`, one a backend rendered already (`data-mariner-rendered`) or streams itself (`stream`)
-- **Cargo**: an app's [embedded cargo script](./server-rendering#client-only-islands-and-the-embedded-script) (`<script type="application/json" data-mariner="cargo" data-app="shop">`, the first per app outside the islands) is the page view's cargo for that app, as [a call's cargo](./server-rendering#cargo-from-the-backend) is: no run, and no second script in the page
+- **Cargo**: an app's [embedded cargo script](./ssr-cargo#client-only-islands-and-the-embedded-script) (`<script type="application/json" data-mariner="cargo" data-app="shop">`, the first per app outside the islands) is the page view's cargo for that app, as [a call's cargo](./ssr-cargo) is: no run, and no second script in the page
 - **The nonce**: Mariner reads it from the page's `Content-Security-Policy` header and puts it on what it adds
 
 Four response headers tell Mariner how to send the page. It reads them and removes them:
@@ -89,11 +89,11 @@ The default. Mariner reads the page whole (up to 4 MiB: a larger one goes out as
 - Each island gets the result's attributes (its release's pinned `src`, `ssr`) and its HTML. One that could not render keeps its fallback and loses `ssr`, so it mounts in the browser; when the whole call fails, all of them do
 - The head part (each app's CSS file, its cargo script unless the page has one, its Lighthouse state) goes before `</head>`, else after `<body>`, else before the first island
 - `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. The site's `Content-Length` and `ETag` are dropped (the body changed; `sail serve` sends the new length), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
-- An app that redirects while it renders (a route guard, a loader's `redirect()`) has its island left to the browser, where it redirects again. With `--island-redirects`, or the page's `Mariner-Island-Redirects: 1`, the page is a `302` there instead: `Cache-Control: no-store`, no body, the site's other headers and cookies kept, then the render's cookies ([An island's redirect](./server-rendering#an-island-s-redirect)). Such a page is never kept whole
+- An app that redirects while it renders (a route guard, a loader's `redirect()`) has its island left to the browser, where it redirects again. With `--island-redirects`, or the page's `Mariner-Island-Redirects: 1`, the page is a `302` there instead: `Cache-Control: no-store`, no body, the site's other headers and cookies kept, then the render's cookies ([An island's redirect](./ssr-state-and-routes#an-island-s-redirect)). Such a page is never kept whole
 
 ### Forms
 
-With `--island-actions`, a form an app's React Router rendered works before the app runs in the browser, and without JavaScript. The `POST` goes to the site first, with its body; when the site answers with its page (`200`, HTML), the action of the route the URL matches runs, the page's islands render with its data, and its `redirect()` is the page's `303`. Such a page is buffered whatever its mode. [Forms and actions](./server-rendering#forms-and-actions) has the rules: the site's CSRF check comes first, and another site's form runs nothing.
+With `--island-actions`, a form an app's React Router rendered works before the app runs in the browser, and without JavaScript. The `POST` goes to the site first, with its body; when the site answers with its page (`200`, HTML), the action of the route the URL matches runs, the page's islands render with its data, and its `redirect()` is the page's `303`. Such a page is buffered whatever its mode. [Forms and actions](./ssr-state-and-routes#forms-and-actions) has the rules: the site's CSRF check comes first, and another site's form runs nothing.
 
 A page whose form is the site's own says `Mariner-Island-Actions: 0`: its answer passes through untouched, as without the option.
 
@@ -102,7 +102,7 @@ A page whose form is the site's own says `Mariner-Island-Actions: 0`: its answer
 A page can be kept whole, so the next request for it gets the same bytes without asking the site or rendering anything (experimental; `sail serve`, `createMarinerHandler` and the Nitro module; never `sail dev`). Two parties have to say it may be:
 
 - **The site.** Its answer is one a shared cache may keep: `Cache-Control` with `public` or `s-maxage` and a lifetime (`s-maxage`, else `max-age`, less its `Age`), and no `private`, `no-store` or `no-cache`, no `Set-Cookie`, no `Vary: *`. `Expires` alone is not read
-- **Every app rendered on it.** Each keeps its renders ([caching per microfrontend](./server-rendering#caching-per-microfrontend): `ssr: { cache }` in its `mariner.config`), and the render made the page the same for everyone its key covers: every island rendered, no cargo run per request, no canary on and no override chosen (each of those makes the page `no-store`, or would give another visitor another release), no loader run, no cookie to set
+- **Every app rendered on it.** Each keeps its renders ([caching per microfrontend](./ssr-caching): `ssr: { cache }` in its `mariner.config`), and the render made the page the same for everyone its key covers: every island rendered, no cargo run per request, no canary on and no override chosen (each of those makes the page `no-store`, or would give another visitor another release), no loader run, no cookie to set
 
 The page is kept for the shortest of the site's lifetime and the apps' `maxAge`, under a key of its URL, its Helm base, the request headers the site's `Vary` names, and per app the release it rendered and the request headers and cookies its `vary` names. Before the site is asked, the proxy looks the URL up: it knows which apps the last kept page there had, asks the render service for their releases now (a rollback, a promote or a new canary is a new key at once) and answers the kept page with its headers and an `Age`. A request asks the site again with `Cache-Control: no-cache` (or `Pragma: no-cache`), and nothing is looked up or kept for a request with `Authorization`, `Cache-Control: no-store`, or a method other than `GET`.
 
@@ -116,25 +116,25 @@ The cache is in each process (each of `--workers` has its own), 64 MiB by defaul
 
 Page views that ask for the page while its first stream runs each get a stream of their own, with a store too.
 
-**Between processes** (experimental): `sail serve --proxy … --cache-store redis://host:port` (`SAIL_CACHE_STORE`; [the store](./server-rendering#a-store-shared-between-processes), unstorage's, behind the render cache too), `proxy: { cache: { store } }` with an unstorage storage in `createMarinerHandler`, or the name of a Nitro storage mount in the [Nitro module](./nitro)'s `proxy.cache.store`. A process that has no page for the URL asks the store for its descriptor (the apps, the `Vary` names, the base) and then for the page under the same key, so a page one worker kept is answered by every worker without asking the site; a URL the store has nothing for is not asked again for a second. Pages are kept there as their bytes with their status and headers, for the same lifetime, under `mariner:page:v1:p:{SHA-256 of the key}` (the descriptors under `mariner:page:v1:d:`). With a store, the page views of a process asking for a page while it renders it to be kept wait for that render instead of rendering it again. Reads wait 50 ms at most, as the render cache's; the counts are `pageCacheStats().store`.
+**Between processes** (experimental): `sail serve --proxy … --cache-store redis://host:port` (`SAIL_CACHE_STORE`; [the store](./ssr-caching#a-store-shared-between-processes), unstorage's, behind the render cache too), `proxy: { cache: { store } }` with an unstorage storage in `createMarinerHandler`, or the name of a Nitro storage mount in the [Nitro module](./nitro)'s `proxy.cache.store`. A process that has no page for the URL asks the store for its descriptor (the apps, the `Vary` names, the base) and then for the page under the same key, so a page one worker kept is answered by every worker without asking the site; a URL the store has nothing for is not asked again for a second. Pages are kept there as their bytes with their status and headers, for the same lifetime, under `mariner:page:v1:p:{SHA-256 of the key}` (the descriptors under `mariner:page:v1:d:`). With a store, the page views of a process asking for a page while it renders it to be kept wait for that render instead of rendering it again. Reads wait 50 ms at most, as the render cache's; the counts are `pageCacheStats().store`.
 
 ## Pages streamed in order
 
-With `Mariner-Stream: in-order` (or `--proxy-mode in-order`), the page goes out as it comes from the site, and each `ssr` island is held until its app has rendered it; what follows the island waits for it. Each island is written as [`inOrderMarkup`](./server-rendering#in-order) writes it: the app's head part before its first island, the island with its HTML, then a hidden `<mariner-swap>` that begins it before the document ends.
+With `Mariner-Stream: in-order` (or `--proxy-mode in-order`), the page goes out as it comes from the site, and each `ssr` island is held until its app has rendered it; what follows the island waits for it. Each island is written as [`inOrderMarkup`](./ssr-streaming#writing-a-page-in-order) writes it: the app's head part before its first island, the island with its HTML, then a hidden `<mariner-swap>` that begins it before the document ends.
 
 - Renders start as each island's end tag passes, in parallel across apps: one call in flight per app, an app's later islands batched into its next call, every call with the page view's context and seed (each app's release and cargo chosen once)
 - Before the first island still waiting, Mariner writes the early head: each app's stylesheet and a `modulepreload` of its module, known before any render
 - What comes before the first island leaves before any render: Mariner sends it a turn of its event loop ahead of the renders, so an island's CPU does not hold it. On the bench's heavy page (an island of about 30 ms of CPU) the first byte came after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner. Mariner's CPU and the page's total time are unchanged
 - The headers go out before the first byte: `Cache-Control: no-store, private`, `X-Accel-Buffering: no`, and the seed cookie for every visitor without one
 - An island with no `id` gets one (`mariner-1`, …); an island that could not render gets its fallback without `ssr` and its marker, and mounts in the browser
-- A React island's HTML comes in parts: its shell (Suspense fallbacks for what is still loading) with its marker, so it hydrates, then each Suspense part as it resolves, with React's scripts carrying the nonce of the page's `Content-Security-Policy`; what follows the island waits for its last part ([React's HTML in parts](./server-rendering#react-s-html-in-parts)). A buffered page and a page in any order get it whole
+- A React island's HTML comes in parts: its shell (Suspense fallbacks for what is still loading) with its marker, so it hydrates, then each Suspense part as it resolves, with React's scripts carrying the nonce of the page's `Content-Security-Policy`; what follows the island waits for its last part ([React's HTML in parts](./ssr-streaming#react-s-html-in-parts)). A buffered page and a page in any order get it whole
 - Load the island runtime `async` (`<script type="module" async src="/mfe/mariner-island.js">`): a module script without it runs only once the page ended
 
 A failure while streaming (the site's body breaks, or Mariner's own) sends the rest of the page as the site sent it.
 
 ## Pages streamed in any order
 
-With `Mariner-Stream: any-order` (or `--proxy-mode any-order`), nothing in the page waits for a render. Each `ssr` island goes out as a [`stream` island](./islands#streamed-results-stream) with its fallback, and each app's HTML follows at the end of the body, as [`streamedMarkup`](./server-rendering#streamed-pages) writes it, once its render ends. A slow app holds only its own islands: for dashboards, pages of independent widgets, a slow app below the fold.
+With `Mariner-Stream: any-order` (or `--proxy-mode any-order`), nothing in the page waits for a render. Each `ssr` island goes out as a [`stream` island](./islands#streamed-results-stream) with its fallback, and each app's HTML follows at the end of the body, as [`streamedMarkup`](./ssr-streaming) writes it, once its render ends. A slow app holds only its own islands: for dashboards, pages of independent widgets, a slow app below the fold.
 
 - Each island is written as it passes, once its app's early head came (each app's stylesheet and a `modulepreload` of its module, written just before the island, known before any render); an island with no `id` gets one (`mariner-1`, …, never one the page uses)
 - Renders start as each island's end tag passes, as in order: one call in flight per app, every call with the page view's context and seed. What comes before them leaves first, as in order
@@ -232,7 +232,7 @@ A page's renders run on the process's one JavaScript thread, and so does the HTM
 The proxy never forwards `/{rootBase}/_mariner/health` and `/{rootBase}/_mariner/ready`: Mariner answers them itself, before anything goes to the site (experimental; `GET` or `HEAD`, `no-store`, no CORS, no secret):
 
 - `/health`: `200` `{"status":"ok"}` whenever the process answers. It never asks the site.
-- `/ready`: `200` `{"status":"ready"}` once the server modules and the cargo are imported (`--warm`, [Health and readiness](./server-rendering#health-and-readiness)) and the process is not stopping; else `503` `warming` or `stopping`, with `Retry-After: 1`.
+- `/ready`: `200` `{"status":"ready"}` once the server modules and the cargo are imported (`--warm`, [Health and readiness](./ssr-production#health-and-readiness)) and the process is not stopping; else `503` `warming` or `stopping`, with `Retry-After: 1`.
 
 Point the orchestrator's liveness probe at `/health` and its readiness probe at `/ready`, never at a page of the site. A probe through the proxy would fail whenever the site does. A failing liveness probe restarts every Mariner process at once, cold, and the site is still down when they come back. A failing readiness probe takes every one of them out of the load balancer, so the visitors get no answer at all instead of the site's error page or Mariner's `502`. The site has its own probes.
 
@@ -247,7 +247,7 @@ lifecycle:
     sleep: { seconds: 5 }
 ```
 
-On `SIGTERM`, `/ready` turns `stopping` at once, and the pages being sent finish (10 s at most, a streamed page included) before the process exits. The `preStop` pause gives the load balancers time to stop sending new connections first. The [server rendering guide](./server-rendering#health-and-readiness) has the whole Kubernetes example, with a `startupProbe` for `--workers`.
+On `SIGTERM`, `/ready` turns `stopping` at once, and the pages being sent finish (10 s at most, a streamed page included) before the process exits. The `preStop` pause gives the load balancers time to stop sending new connections first. The [server rendering guide](./ssr-production#health-and-readiness) has the whole Kubernetes example, with a `startupProbe` for `--workers`.
 
 ## Nitro
 
