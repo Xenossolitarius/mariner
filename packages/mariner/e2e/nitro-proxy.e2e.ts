@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { NITRO_PROXY_E2E } from './nitro-workspace'
+import { talk } from './site-websocket'
 import { SSR_E2E } from './ssr-workspace'
 import { test, expect } from './setup'
 
@@ -102,4 +103,21 @@ test('passes what is not a page through', async ({ request }) => {
   const missing = await request.get(`${SITE}/nope`)
   expect(missing.status()).toBe(404)
   expect(await missing.text()).toBe('not on the site')
+})
+
+test("passes a WebSocket on to the site, both ways, with the page's cookie", async ({ page }) => {
+  await page.goto(`${SITE}/`)
+  const socket = (path: string) => talk(page, `${SITE.replace('http', 'ws')}${path}`)
+  expect(await socket('/live')).toEqual({
+    greeting: {
+      host: `localhost:${NITRO_PROXY_E2E.site}`,
+      forwardedHost: `localhost:${NITRO_PROXY_E2E.port}`,
+      proxy: '1',
+      cookie: expect.stringContaining('site_session=abc') as unknown,
+    },
+    echo: 'ping',
+  })
+  // Neither opens: the site refuses another path (its 404 passed on), and Mariner's root has no WebSocket
+  expect(await socket('/nowhere')).toEqual({ closed: 1006 })
+  expect(await socket(`${ROOT}/live`)).toEqual({ closed: 1006 })
 })

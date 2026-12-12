@@ -26,7 +26,8 @@
  *   method and the body), `Mariner-Island-Actions: 0` with `?own`; `/orders`, where the action may send the visitor;
  * - `/routed/item/1`: `Mariner-Base: /routed`, vue-routes at its route (the page base for the browser in a script);
  * - `/kept`: `Cache-Control: public, s-maxage=60`, kept-plain (its renders kept, no cargo): the proxy keeps the page
- *   whole; `/kept-hits` (JSON) how often the site was asked for it;
+ *   whole; `/kept/in-order` and `/kept/any-order` the same page streamed in that order, its tail held 300 ms: kept
+ *   once it went out; `/kept-hits` (JSON) how often the site was asked for one of the three;
  * - `/data.json` (JSON with an `ETag`), `/old` (a 302 to `/`), `/missing` (a 404 page with an `ssr` island),
  *   `POST /echo` (the method, the body and the headers the origin got, as JSON);
  * - a WebSocket on `/live` (e2e/site-websocket.ts: a greeting with what the site saw of the handshake, then an echo).
@@ -137,7 +138,7 @@ const html = (response: http.ServerResponse, body: string, headers: http.Outgoin
   response.end(body)
 }
 
-/** How often the site was asked for `/kept` (the proxy keeps it whole) */
+/** How often the site was asked for `/kept` or a streamed one (the proxy keeps them whole) */
 let keptHits = 0
 
 const site = http.createServer((request, response) => {
@@ -148,6 +149,22 @@ const site = http.createServer((request, response) => {
       return html(response, page(island('kept-plain', 'kept', { title: 'Kept <whole>' })), {
         'Cache-Control': 'public, s-maxage=60',
       })
+    case '/kept/in-order':
+    case '/kept/any-order': {
+      keptHits++
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, s-maxage=60',
+        'Mariner-Stream': url.pathname.slice('/kept/'.length),
+      })
+      const whole = page(island('kept-plain', 'kept', { title: 'Kept <whole>' }) + '<!--hold--><p id="tail">tail</p>', {
+        async: true,
+      })
+      const [top, rest] = whole.split('<!--hold-->')
+      response.write(top)
+      setTimeout(() => response.end(rest), 300)
+      return
+    }
     case '/kept-hits':
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       response.end(JSON.stringify({ hits: keptHits }))

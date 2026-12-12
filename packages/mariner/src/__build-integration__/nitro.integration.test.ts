@@ -4,11 +4,12 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { startWorkerd } from './workerd'
 
 // mariner-fe/nitro (experimental), end to end: a workspace of three apps (inline, runtime and build cargo; the
 // build app shares a package) built twice with the built CLI (v1, v2 live, a 50% canary of v1 for the inline
 // app), then a Nitro project around its dist dir built with `nitro build`: the node preset run from
-// `.output/server/index.mjs`, and edge presets built (cloudflare-module run in Node, its Workers module stubbed)
+// `.output/server/index.mjs`, and edge presets built (cloudflare-module run in workerd, Cloudflare's runtime)
 
 const pkgDir = path.resolve(__dirname, '../..')
 const cli = path.join(pkgDir, 'bin/index.mjs')
@@ -362,27 +363,7 @@ describe('mariner-fe/nitro — the node preset, run', () => {
 })
 
 describe('mariner-fe/nitro — edge presets, built', () => {
-  /** The Worker build run in Node: `cloudflare:workers` stubbed, `fetch(request, env, ctx)` called as Workers does */
-  const RUN_WORKER = `import { registerHooks } from 'node:module'
-registerHooks({
-  resolve: (specifier, context, next) =>
-    specifier === 'cloudflare:workers'
-      ? { url: 'data:text/javascript,export class DurableObject {}; export const env = {}', shortCircuit: true }
-      : next(specifier, context),
-})
-const worker = (await import(process.argv[2])).default
-const waits = []
-const ctx = { waitUntil: (promise) => waits.push(promise), passThroughOnException() {} }
-const results = []
-for (const [url, headers] of JSON.parse(process.argv[3])) {
-  const response = await worker.fetch(new Request('https://edge.test' + url, { headers }), {}, ctx)
-  results.push({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
-}
-await Promise.all(waits)
-console.log(JSON.stringify(results))
-`
-
-  it('cloudflare-module: every cargo bundled, no Node-only module, and it answers (Workers stubbed)', () => {
+  it('cloudflare-module: every cargo bundled, no Node-only module, and it answers in workerd', async () => {
     const output = nitroBuild(
       'cloudflare-module',
       { overrides: true, canary: { 'inline-app': null }, preview: true },
@@ -407,36 +388,30 @@ console.log(JSON.stringify(results))
       ).toEqual([])
     }
 
-    write('run-worker.mjs', RUN_WORKER)
-    const requests = [
-      ['/cdn/runtime-app/cargo-data.js', {}],
-      ['/cdn/runtime-app/cargo-data.js', {}],
-      ['/cdn/runtime-app/cargo-data.js', { 'Mariner-Release': 'runtime-app@v1' }],
-      ['/cdn/inline-app/navigator.js', {}],
-      ['/cdn/runtime-app/navigator.js', { Origin: 'https://host.test' }],
-      ['/cdn/_releases/runtime-app/v1/release.json', {}],
-      ['/cdn/_preview/', {}],
-    ]
-    const [first, again, override, inline, navigator, record, preview] = JSON.parse(
-      run([path.join(workspace, 'run-worker.mjs'), path.join(dir, 'index.mjs'), JSON.stringify(requests)])
-        .trim()
-        .split('\n')[0],
-    ) as { status: number; headers: Record<string, string>; body: string }[]
-    const data = (body: string) =>
-      JSON.parse(/^export default (.*);\n$/.exec(body)![1]) as { release: string; run: number }
-    expect(data(first.body).release).toBe('v2')
-    expect(again.headers['x-cache']).toBe('HIT')
-    expect(data(again.body).run).toBe(data(first.body).run)
-    expect(data(override.body).release).toBe('v1')
-    // The canary is off through the module's options: no seed, the live release
-    expect(inline.headers['set-cookie']).toBeUndefined()
-    expect(inline.body).toMatch(/^const __MARINER_CARGO__=\{"release":"v2"/)
-    expect(navigator.headers).toMatchObject({
-      'cache-control': 'no-cache',
-      'access-control-allow-origin': 'https://host.test',
-    })
-    expect(record.status).toBe(404)
-    expect(preview.status).toBe(404)
+    const worker = await startWorkerd(dir)
+    origin = worker.origin
+    try {
+      const first = await get('/runtime-app/cargo-data.js')
+      expect(first.status).toBe(200)
+      const live = await cargoOf(first)
+      expect(live.release).toBe('v2')
+      const again = await get('/runtime-app/cargo-data.js')
+      expect(again.headers.get('x-cache')).toBe('HIT')
+      expect((await cargoOf(again)).run).toBe(live.run)
+      const override = await get('/runtime-app/cargo-data.js', { 'Mariner-Release': 'runtime-app@v1' })
+      expect((await cargoOf(override)).release).toBe('v1')
+      // The canary is off through the module's options: no seed, the live release
+      const inline = await get('/inline-app/navigator.js')
+      expect(inline.headers.getSetCookie()).toEqual([])
+      expect((await inlineCargoOf(inline)).release).toBe('v2')
+      const navigator = await get('/runtime-app/navigator.js', { Origin: 'https://host.test' })
+      expect(navigator.headers.get('cache-control')).toBe('no-cache')
+      expect(navigator.headers.get('access-control-allow-origin')).toBe('https://host.test')
+      expect((await get('/_releases/runtime-app/v1/release.json')).status).toBe(404)
+      expect((await get('/_preview/')).status).toBe(404)
+    } finally {
+      await worker.stop()
+    }
   })
 
   it('deno-server: builds, with every cargo and the preview pages (a Node-compatible preset)', () => {

@@ -579,7 +579,7 @@ Both:
 - **Status 200 always**: a redirect while rendering leaves the island to the browser, whatever a buffered page would do ([An island's redirect](#an-island-s-redirect)): the status has left before the islands render
 - **No inline script**: a result is `<template>`s and the `<mariner-swap>` marker, so a strict CSP with Trusted Types needs nothing more (the tags carry the page's nonce)
 - **The first byte before any render**: Mariner sends a streamed call's first part (the NDJSON start line, the page up to its first island) a turn of its event loop before the islands render. On the bench's heavy page (an island of about 30 ms of CPU) it leaves after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner. Mariner's CPU and the page's total time are unchanged
-- **The cost**: a streamed page is never cached whole, and it costs the backend more CPU. The first part arrives on its own, so the backend reads, writes and flushes it apart from the rest: the Go package measured +0.13–0.16 ms per streamed light page (+40–48%) and +6–7% on the heavy page. A buffered page costs the backend least; a streamed one trades backend CPU for an early first byte
+- **The cost**: no cache between Mariner and the browser may keep a streamed page (behind [`sail serve --proxy`](./proxy#whole-pages-kept) Mariner can keep the finished page itself, for the next visitor), and it costs the backend more CPU. The first part arrives on its own, so the backend reads, writes and flushes it apart from the rest: the Go package measured +0.13–0.16 ms per streamed light page (+40–48%) and +6–7% on the heavy page. A buffered page costs the backend least; a streamed one trades backend CPU for an early first byte
 
 #### The early head
 
@@ -1006,7 +1006,7 @@ The [panel](./preview#server-rendering) shows each instance as server-rendered (
 
 ## What is left
 
-Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)); a step deciding a streamed page's `Cache-Control` before it renders, so a streamed page may be cached. React's HTML streams into its island on pages written in order ([React's HTML in parts](#react-s-html-in-parts)); other pages get it whole. Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order, buffered pages [kept whole](./proxy#whole-pages-kept) in each process and, with a store, between processes). See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
+Left: a helper for each of the Islands guide's other template engines over the endpoint (Twig, Razor, Django, Jinja/Flask, Rails; Laravel's is done: [Laravel](./laravel)). React's HTML streams into its island on pages written in order ([React's HTML in parts](#react-s-html-in-parts)); other pages get it whole. Mariner in front of the site ([`sail serve --proxy`](./proxy), [`sail dev --proxy`](./proxy#in-development-sail-dev-proxy) and the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy`: buffered, in order and in any order) keeps pages [whole](./proxy#whole-pages-kept) in each process and, with a store, between processes, a streamed one once it has gone out. See the [roadmap](https://github.com/xenossolitarius/mariner/blob/main/ROADMAP.md) (step 7).
 
 Limits today:
 

@@ -6,6 +6,7 @@ import { bytesResponse } from '../serve/bytes-response'
 import { createPageBytes, joinedBytes } from './bytes'
 import {
   createPageCache,
+  keptKey,
   type KeptPage,
   type PageDescriptor,
   requestCaching,
@@ -36,10 +37,8 @@ import { attributeOf, createHtmlScanner, type HtmlStartTag, tagAttribute } from 
 import {
   ACTIONS_HEADER,
   BASE_HEADER,
-  HOP_BY_HOP,
   isFormType,
   isPageBase,
-  PROXY_HEADER,
   type ProxyMode,
   type ProxySettings,
   REDIRECTS_HEADER,
@@ -57,6 +56,8 @@ import {
   replaceContent,
   setAttributes,
 } from './page'
+import { connectionHeaders, siteRequestHeaders } from './site-request'
+import { keepStreamed } from './streamed-keep'
 
 // Mariner in front of the page (server rendering, experimental): every request outside `/{rootBase}/` forwarded to the
 // site's server, and its HTML pages sent on with their `ssr` islands rendered by the render service in this process,
@@ -99,17 +100,6 @@ const DECODED = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd'])
 /** Statuses whose responses have no body */
 const NO_BODY = new Set([101, 103, 204, 205, 304])
 
-const HOP_BY_HOP_NAMES: ReadonlySet<string> = new Set(HOP_BY_HOP)
-
-const connectionHeaders = (headers: Headers): ReadonlySet<string> => {
-  const listed = headers.get('connection')
-  // Nearly every message names none: the shared set, nothing made per request
-  if (!listed) return HOP_BY_HOP_NAMES
-  const names = new Set<string>(HOP_BY_HOP)
-  for (const name of listed.split(',')) if (name.trim()) names.add(name.trim().toLowerCase())
-  return names
-}
-
 /** Said once per process */
 const said = new Set<string>()
 const warnOnce = (message: string) => {
@@ -132,20 +122,8 @@ const originRequest = (
   address: string | undefined,
   form?: Uint8Array | ReadableStream<Uint8Array>,
 ) => {
-  const drop = connectionHeaders(request.headers)
-  const headers = new Headers()
-  for (const [name, value] of request.headers) {
-    if (drop.has(name) || name === 'host' || name === 'accept-encoding' || name === PROXY_HEADER) continue
-    headers.append(name, value)
-  }
-  if (!headers.has('x-forwarded-host')) headers.set('x-forwarded-host', url.host)
-  if (!headers.has('x-forwarded-proto')) headers.set('x-forwarded-proto', url.protocol.slice(0, -1))
-  if (address) {
-    const forwarded = request.headers.get('x-forwarded-for')
-    headers.set('x-forwarded-for', forwarded ? `${forwarded}, ${address}` : address)
-  }
+  const headers = siteRequestHeaders(request, url, address)
   headers.set('accept-encoding', 'identity')
-  headers.set(PROXY_HEADER, '1')
   const body = form ?? (request.method === 'GET' || request.method === 'HEAD' ? null : request.body)
   // A stream body needs `duplex: 'half'` (fetch's Request, which the DOM types do not list yet)
   return new Request(new URL(url.pathname + url.search, origin), {
@@ -215,10 +193,6 @@ const pageSettings = (response: Response, settings: ProxySettings) => {
   return { mode, base, redirects: switchOf(response.headers.get(REDIRECTS_HEADER)) ?? settings.islandRedirects }
 }
 
-/** A kept page's key: its URL and base, the request headers the site's `Vary` names, its apps' key */
-const keptKey = (url: string, descriptor: PageDescriptor, headers: Headers, apps: string) =>
-  JSON.stringify([url, descriptor.base ?? null, descriptor.vary.map((name) => headers.get(name)), apps])
-
 /** The page's request as the renders get it: its URL and headers, the form it answers */
 const requestInfo = (request: Request, form?: Uint8Array) => ({
   url: request.url,
@@ -280,7 +254,7 @@ export const createProxy = (context: ProxyContext) => {
     throw new TypeError(`[mariner] proxy: ${settings.origin} needs Node's client (serve/node-fetch.ts nodeSocketFetch)`)
   }
   const fetchOrigin = settings.fetch ?? context.client ?? ((request: Request) => fetch(request))
-  // Whole pages kept (buffered ones the site and the apps let it keep); none in `sail dev` (no releases)
+  // Whole pages kept (those the site and the apps let it keep); none in `sail dev` (no releases)
   const pages = settings.cache && context.releases !== false ? createPageCache(settings.cache) : undefined
 
   /**
@@ -464,7 +438,10 @@ export const createProxy = (context: ProxyContext) => {
    * none), once its app's early head came (written before it); the rest of the page as it comes, up to its last
    * `</body>`, which waits there until the origin's body ended; then each app's result (`streamedMarkup`) as its call
    * ends, then the rest. A result is never written mid-page, where a table or a list would move it. An island whose
-   * result never comes stays a `stream` island: the island runtime mounts it when the document ends
+   * result never comes stays a `stream` island: the island runtime mounts it when the document ends.
+   *
+   * Either way, a page the site and its apps let the cache keep is kept once it went out, in its buffered form
+   * (`streamed-keep.ts`): the next visitor gets it whole
    */
   const streamed = (
     request: Request,
@@ -475,6 +452,21 @@ export const createProxy = (context: ProxyContext) => {
     base?: string,
   ) => {
     const anyOrder = order === 'any-order'
+    const keep =
+      pages && requestCaching(request).keep
+        ? keepStreamed({
+            pages,
+            url: url.href,
+            request,
+            response,
+            headers,
+            base,
+            maxBody: settings.maxBody,
+            overrides: context.overrides,
+            keyOf: async (apps) => (await context.service()).pageKey?.(apps, requestInfo(request)),
+            failed: (error) => console.error(`[mariner] ${label} ${url.pathname}: the page could not be kept:`, error),
+          })
+        : undefined
     headers.set('cache-control', 'no-store, private')
     headers.set('x-accel-buffering', 'no')
     headers.delete('content-length')
@@ -650,6 +642,7 @@ export const createProxy = (context: ProxyContext) => {
           }
           let began = false
           let got = false
+          keep?.asked(app)
           try {
             const service = await context.service()
             for await (const part of service.renderIslandsStream(input, {
@@ -658,6 +651,7 @@ export const createProxy = (context: ProxyContext) => {
             })) {
               if (part.type === 'start') {
                 began = true
+                keep?.head(app, part.head)
                 if (anyOrder) {
                   heads += part.head
                   begin(app)
@@ -676,6 +670,13 @@ export const createProxy = (context: ProxyContext) => {
                   if (result.error !== undefined && result.redirect === undefined)
                     failed.push(`${part.app}: ${result.error}`)
                 }
+                if (keep) {
+                  keep.head(app, part.head)
+                  for (const held of batch) {
+                    const result = part.islands.find((one) => one.id === held.id)
+                    if (result) keep.answer(held.tag.start, result, held.assigned ? held.id : undefined)
+                  }
+                }
                 if (anyOrder) results.push(part.markup)
                 else batch.forEach((held, i) => rendered(held, part, i === 0))
                 flush()
@@ -687,7 +688,10 @@ export const createProxy = (context: ProxyContext) => {
                   if (part.error !== undefined) failed.push(`${part.app}: ${part.error}`)
                   flush()
                 }
-              } else contexts.push(part.context)
+              } else {
+                contexts.push(part.context)
+                keep?.ended(part)
+              }
             }
           } catch (error) {
             if (!controller.signal.aborted) failed.push(`${app} (${describeError(error)})`)
@@ -760,7 +764,10 @@ export const createProxy = (context: ProxyContext) => {
 
         /** The page's next bytes (none: it ended) read: its islands queued, sent to their calls, the page flushed */
         const read = (chunk: Uint8Array | null) => {
-          if (chunk) page.push(chunk)
+          if (chunk) {
+            page.push(chunk)
+            keep?.bytes(chunk)
+          }
           try {
             const tokens = chunk ? scanner.write(chunk) : scanner.end()
             for (const token of tokens) {
@@ -825,9 +832,18 @@ export const createProxy = (context: ProxyContext) => {
             }
             // A visitor who left (closed by `cancel`) took no island to the browser: nothing to report
             if (!closed) report(url.pathname, failed)
+            const whole = !closed && !broken
             if (!closed) {
               closed = true
               output.close()
+            }
+            if (whole && keep) {
+              // The visitor has all of it: the page is made for the next ones, once every call said how it may be
+              // cached (its end part, which comes after its last island went out)
+              if ([...calls.values()].some((one) => one.running)) {
+                await new Promise<void>((resolve) => (callsDone = resolve))
+              }
+              if (failed.length === 0) await keep.keep()
             }
           } catch (error) {
             controller.abort(error)

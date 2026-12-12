@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test'
 import { WebSocketServer } from 'ws'
 
 /**
- * The WebSocket of the proxy projects' sites (e2e/proxy-entry.ts, e2e/proxy-dev-entry.ts), as a site's live reload or
+ * The WebSocket of the proxy projects' sites (e2e/proxy-entry.ts, e2e/proxy-dev-entry.ts, e2e/nitro-proxy-entry.ts), as a site's live reload or
  * socket.io would answer: `/live` greets with what the site saw of the handshake (JSON: `host`, `forwardedHost`,
  * `proxy` (`Mariner-Proxy`), `cookie`) and echoes each message; a handshake to any other path is refused with a 404
  */

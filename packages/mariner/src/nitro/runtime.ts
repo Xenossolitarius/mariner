@@ -1,5 +1,5 @@
 import { MARINER_DIR } from '../constants'
-import type { MarinerProxyOptions } from '../server/proxy/options'
+import { type MarinerProxyOptions, SITE } from '../server/proxy/options'
 import type { ServiceCacheOptions } from '../server/render/cache'
 import type { CacheStore } from '../server/render/store'
 import type { ServerModule, ServerModuleLoader } from '../server/render/service'
@@ -17,6 +17,7 @@ import {
 } from '../server/serve/handler'
 import type { CanaryConfig } from '../server/releases/types'
 import { urlBase } from '../server/utils/url'
+import { type CreateWebSocketProxy, handshakeAnswer, isHandshake, type LoadUpgrade, siteWebSockets } from './websockets'
 
 // What the Nitro module mounts, at run time: the route handler and the middleware in front of it. The module
 // (index.ts) writes virtual modules that import these with the dist dir's files, cargo and server modules bundled in.
@@ -106,6 +107,14 @@ export type MarinerRouteOptions = {
     | (Omit<MarinerProxyOptions, 'fetch' | 'cache'> & {
         cache?: false | { maxSize?: number; store?: string; storeTimeout?: number }
       })
+  /**
+   * With `proxy`: the server hands the app each WebSocket's handshake (Nitro's `features.websocket`), and those to the
+   * site's paths are passed on to it: on Node's own server over the raw connection (`loadUpgrade`,
+   * `dist/nitro/upgrade.mjs`), on Workers by the platform, elsewhere by crossws's proxy
+   */
+  webSockets?: boolean
+  loadUpgrade?: LoadUpgrade
+  createWebSocketProxy?: CreateWebSocketProxy
   /** The render service's module (`dist/nitro/render.mjs`), with `render` or `proxy` */
   loadRender?: HandlerParts['render']
   /** The proxy's module (`dist/nitro/proxy.mjs`), with `proxy` */
@@ -248,9 +257,19 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
   }
   /** The handler, made on the first request, or when the server starts (`createMarinerPlugin`: it warms then) */
   const start = () => (handler ??= createHandler(handlerOptions(), parts))
+  let sockets: ReturnType<typeof siteWebSockets> | undefined
   const route = (event: NitroEventLike) => {
     handler = start()
     const ours = options.proxy === undefined || underRoot(root, event.req)
+    const site = ours || !options.webSockets || !isHandshake(event.req) ? undefined : handler[SITE]
+    if (site) {
+      sockets ??= siteWebSockets({
+        site,
+        ...(options.loadUpgrade && { loadUpgrade: options.loadUpgrade }),
+        ...(options.createWebSocketProxy && { createWebSocketProxy: options.createWebSocketProxy }),
+      })
+      return handshakeAnswer(event.req, sockets.hooks)
+    }
     const request = ours ? (event.context.marinerRequest ?? event.req) : event.req
     const rule = event.context.routeRules?.cache
     const cached =
@@ -261,7 +280,14 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
     const address = ours ? undefined : (event.req as Request & { ip?: string }).ip
     return handler(request, cached || address ? { ...(cached && { cached }), ...(address && { address }) } : undefined)
   }
-  return Object.assign(route, { start })
+  return Object.assign(route, {
+    start,
+    /** The server is stopping: `/ready` says so, and the site's WebSockets joined here end (a close would wait for them) */
+    stopping: () => {
+      handler?.stopping()
+      sockets?.close()
+    },
+  })
 }
 
 /** The signals a Node server stops on (srvx's graceful shutdown, Nitro's node presets) */
@@ -282,10 +308,10 @@ type SignalProcess = {
  * signal nothing else answers ends the process as it would have without the plugin
  */
 export const createMarinerPlugin =
-  (route: { start: () => MarinerHandler }) =>
+  (route: { start: () => MarinerHandler; stopping: () => void }) =>
   (nitroApp: { hooks: { hook: (name: 'close', fn: () => void) => unknown } }) => {
-    const handler = route.start()
-    const stopping = () => handler.stopping()
+    route.start()
+    const { stopping } = route
     nitroApp.hooks.hook('close', stopping)
     const processLike = (globalThis as { process?: Partial<SignalProcess> }).process
     if (typeof processLike?.on !== 'function') return

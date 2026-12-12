@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formModule } from '../../helm/react-router-form.fixture'
 import { contentTag } from '../utils/sha256'
 import { renderScope } from '../render/scope'
-import { type BundledFile, bundledFiles } from '../serve/files'
+import { type BundledFile, bundledFiles, type MarinerFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import type { RenderIslandsInput } from '../render/call'
 import type { RenderService, ServerModule } from '../render/service'
@@ -1029,7 +1029,6 @@ describe('the proxy: whole pages kept', () => {
             'Cache-Control': 'public, max-age=60',
           }),
       ],
-      ['streamed', () => html(page(['keep']), { 'Cache-Control': 'public, max-age=60', 'Mariner-Stream': 'in-order' })],
     ]
     for (const [name, origin] of cases) {
       const { get, asked, handler } = keeping(origin)
@@ -1096,6 +1095,216 @@ describe('the proxy: whole pages kept', () => {
     expect(asked).toHaveLength(1)
     expect(handler.pageCacheStats()).toMatchObject({ misses: 1 })
     gates.delete('kept')
+  })
+
+  describe.each(['in-order', 'any-order'])('streamed %s', (mode) => {
+    /** Two apps' worth of calls: the first island alone in its chunk, so `keep` renders in two calls */
+    const PARTS = [
+      `<html><head><title>t</title></head><body><h1>Ü</h1><mariner-island ssr name="keep" id="a" props='{"name":"A"}'>wait</mariner-island>`,
+      `<p>between</p><mariner-island ssr name="other" id="b" props='{"name":"B"}'>wait</mariner-island>`,
+      `<mariner-island ssr name="keep" id="c" props='{"name":"C"}'>wait</mariner-island><footer>end</footer></body></html>`,
+    ]
+    const OTHER = {
+      ...KEEP,
+      'other/navigator.js': 'export const navigator = "other"\n',
+      'other/mariner-manifest.json': KEEP['keep/mariner-manifest.json'].replaceAll('"keep"', '"other"'),
+      'other/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+      'other/style-Cc22Cc22.css': '.other{}',
+    }
+    const CACHED = { 'Cache-Control': 'public, s-maxage=60', Vary: 'Accept-Language', ETag: '"site"', 'X-Shop': 'yes' }
+    const streaming = (
+      body: () => BodyInit,
+      headers: Record<string, string> = {},
+      proxy: Record<string, unknown> = {},
+      options: Partial<MarinerHandlerOptions> = {},
+    ) =>
+      proxied(
+        () =>
+          new Response(body(), {
+            headers: { 'Content-Type': 'text/html; charset=utf-8', 'Mariner-Stream': mode, ...CACHED, ...headers },
+          }),
+        { files: bundledFiles(table(OTHER)), ...options },
+        proxy,
+      )
+    /** The page a part at a time, each a turn of the event loop after the one before */
+    const parts = () => {
+      const { stream, write, end } = controlled()
+      void (async () => {
+        for (const part of PARTS) {
+          write(part)
+          await pause(5)
+        }
+        end()
+      })()
+      return stream
+    }
+    const keptOne = (handler: ReturnType<typeof proxied>['handler']) =>
+      vi.waitFor(() => expect(handler.pageCacheStats()?.entries).toBe(1))
+
+    it('keeps the page once it went out, as its buffered form: the next visitor gets it whole, the site not asked', async () => {
+      const { handler, get, asked } = streaming(parts)
+      const first = await get('/shop', { headers: { 'Accept-Language': 'de' } })
+      expect(first.headers.get('cache-control')).toBe('no-store, private')
+      expect(first.headers.getSetCookie()).toHaveLength(1)
+      expect(await first.text()).toContain('<mariner-swap hidden>')
+      await keptOne(handler)
+
+      const second = await get('/shop', { headers: { 'Accept-Language': 'de' } })
+      const kept = await second.text()
+      expect(asked).toHaveLength(1)
+      expect(second.headers.get('age')).toBe('0')
+      expect(second.headers.get('cache-control')).toBe('no-cache')
+      expect(second.headers.get('vary')).toBe('Accept-Language, Cookie')
+      expect(second.headers.get('x-shop')).toBe('yes')
+      for (const name of ['etag', 'x-accel-buffering', 'set-cookie', 'mariner-stream']) {
+        expect(second.headers.get(name), name).toBeNull()
+      }
+      expect(handler.pageCacheStats()).toMatchObject({ hits: 1, misses: 1 })
+
+      // What the buffered page is, but for the modules the early heads preload
+      const buffered = await streaming(() => PARTS.join(''), { 'Mariner-Stream': 'buffered' }).get('/shop')
+      const plain = (text: string) => text.replaceAll(/<link rel="modulepreload"[^>]*>/g, '').replaceAll('\n', '')
+      expect(plain(kept)).toBe(plain(await buffered.text()))
+      expect(kept.match(/rel="modulepreload"/g)).toHaveLength(2)
+
+      // Another language is another page
+      await (await get('/shop', { headers: { 'Accept-Language': 'fr' } })).text()
+      expect(asked).toHaveLength(2)
+    })
+
+    it('keeps the ids it gave the islands without one: their HTML was rendered with them', async () => {
+      const { handler, get } = streaming(() => page(['keep', 'keep']))
+      await (await get('/')).text()
+      await keptOne(handler)
+      const kept = await (await get('/')).text()
+      for (const [i, id] of ['mariner-1', 'mariner-2'].entries()) {
+        expect(kept).toMatch(
+          new RegExp(`<mariner-island ssr name="keep"[^>]* id="${id}"[^>]*><p class="keep">keep${i} [^<]*#${id}</p>`),
+        )
+      }
+      expect(kept).not.toContain('mariner-swap')
+      expect(kept).not.toMatch(/ stream[ >]/)
+    })
+
+    it('shares it with another process through the store', async () => {
+      const storage = createStorage()
+      const one = streaming(parts, {}, { cache: { store: storage } })
+      const two = streaming(parts, {}, { cache: { store: storage } })
+      await (await one.get('/')).text()
+      await keptOne(one.handler)
+      await pause(10)
+      expect(await (await two.get('/')).text()).toContain('<p class="keep">C cargo=null')
+      expect(two.asked).toHaveLength(0)
+    })
+
+    it('keeps nothing it may not: the site, an app without a policy, its own cargo, a failure, a redirect, its size', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const island = (props: string) =>
+        `<body><mariner-island ssr name="keep" props='${props}'>x</mariner-island></body>`
+      const cases: [string, string, Record<string, string>?, Record<string, unknown>?][] = [
+        ['private', page(['keep']), { 'Cache-Control': 'private, max-age=60' }],
+        ['a cookie', page(['keep']), { 'Set-Cookie': 's=1' }],
+        ['no policy', page(['keep', 'tags'])],
+        ['runtime cargo', page(['keep', 'shop'])],
+        ['a failure', island('{"fail":true}')],
+        ['a redirect', island('{"go":"/login"}')],
+        ['bad props', island('[1]')],
+        ['no island', '<body><mariner-island name="keep">x</mariner-island></body>'],
+        ['past maxBody', page(['keep']), {}, { maxBody: 60 }],
+        ['no cache', page(['keep']), {}, { cache: false }],
+      ]
+      for (const [name, body, headers, proxy] of cases) {
+        const { get, asked, handler } = streaming(() => body, headers, proxy)
+        for (let i = 0; i < 2; i++) {
+          await (await get('/')).text()
+          await pause(5)
+        }
+        expect(asked, name).toHaveLength(2)
+        expect(handler.pageCacheStats()?.entries ?? 0, name).toBe(0)
+      }
+      // A request that keeps nothing
+      const { get, handler } = streaming(() => page(['keep']))
+      await (await get('/', { headers: { Authorization: 'Bearer x' } })).text()
+      await pause(5)
+      expect(handler.pageCacheStats()?.entries).toBe(0)
+    })
+
+    it("keeps it for what is left of the site's time, the stream's own taken off; a store told whole seconds", async () => {
+      const storage = createStorage()
+      const set = vi.spyOn(storage, 'setItem')
+      const origin = controlled()
+      const headers = { 'Cache-Control': 'public, s-maxage=1' }
+      const { handler, get, asked } = streaming(() => (asked.length > 1 ? PARTS.join('') : origin.stream), headers, {
+        cache: { store: storage },
+      })
+      origin.write(PARTS[0]!)
+      const first = await get('/')
+      await pause(400)
+      for (const part of PARTS.slice(1)) origin.write(part)
+      origin.end()
+      await first.text()
+      await keptOne(handler)
+      expect(set.mock.calls.map(([, , options]) => (options as { ttl: number }).ttl)).toContain(1)
+      await (await get('/')).text()
+      expect(asked).toHaveLength(1)
+      // 400 ms of its second went by while it streamed
+      await pause(650)
+      await (await get('/')).text()
+      expect(asked).toHaveLength(2)
+    })
+
+    it("keeps no page whose app has per-request cargo, though it keeps its renders: the call's end part says so", async () => {
+      const cargo = OTHER['keep/mariner-manifest.json'].replace('"cargo":null', '"cargo":"runtime"')
+      const files = { ...OTHER, 'keep/mariner-manifest.json': cargo, 'keep/cargo.mjs': 'export const cargo = 1' }
+      const { handler, get, runs } = streaming(() => page(['keep']), {}, {}, { files: bundledFiles(table(files)) })
+      expect(await (await get('/')).text()).toContain('cargo={"from":"run"}')
+      await pause(10)
+      expect(runs).toHaveLength(1)
+      expect(handler.pageCacheStats()?.entries).toBe(0)
+    })
+
+    it('keeps no page a visitor left', async () => {
+      const origin = controlled()
+      const { get, handler } = streaming(() => origin.stream)
+      origin.write(PARTS[0]!)
+      const left = await get('/')
+      await left.body!.cancel()
+      await pause(10)
+      expect(handler.pageCacheStats()?.entries).toBe(0)
+    })
+
+    it.each([true, false])(
+      'an app released again while the page went out: %s, the page kept only when not',
+      async (again) => {
+        let live = bundledFiles(table(OTHER))
+        const files: MarinerFiles = {
+          read: (file) => live.read(file),
+          stat: (file) => live.stat(file),
+          list: (dir) => live.list(dir),
+        }
+        const origin = controlled()
+        const { get, handler } = streaming(() => origin.stream, {}, {}, { files })
+        origin.write(PARTS[0]!)
+        const received = receiving(await get('/'))
+        await received.until(mode === 'in-order' ? '<p class="keep">A' : '<mariner-island stream')
+        if (again) {
+          // Live now: another server module of keep's
+          live = bundledFiles(
+            table({
+              ...OTHER,
+              'keep/mariner-manifest.json': OTHER['keep/mariner-manifest.json'].replaceAll('Ss11Ss11', 'Ss33Ss33'),
+              'keep/server-Ss33Ss33.mjs': 'export {}',
+            }),
+          )
+        }
+        for (const part of PARTS.slice(1)) origin.write(part)
+        origin.end()
+        await received.finished
+        await pause(10)
+        expect(received.state.text).toContain('<p class="keep">C cargo=null')
+        expect(handler.pageCacheStats()?.entries).toBe(again ? 0 : 1)
+      },
+    )
   })
 
   it('takes a store object for the page cache; refuses anything else', () => {

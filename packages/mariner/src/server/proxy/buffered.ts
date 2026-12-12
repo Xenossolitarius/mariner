@@ -196,7 +196,7 @@ export const dropRenders = (read: BufferedPage) => {
  * Each answer in place: its attributes, and its HTML where it has some (else `ssr` removed: the app mounts over the
  * fallback). Returns the failures, `{app}: {error}` (a redirect is none)
  */
-export const placeAnswers = (read: BufferedPage, result: RenderIslandsResult) => {
+export const placeAnswers = (read: BufferedPage, result: Pick<RenderIslandsResult, 'islands'>) => {
   const failed: string[] = []
   for (let i = 0; i < read.sent.length; i++) {
     const island = read.sent[i]!

@@ -380,6 +380,70 @@ describe('createMarinerRoute, rendering', () => {
   })
 })
 
+describe('createMarinerRoute, the site`s WebSockets', () => {
+  const handshake = (path: string, headers: Record<string, string> = { Upgrade: 'websocket' }) =>
+    new Request(`http://localhost${path}`, { headers })
+  const proxying = (options: Partial<MarinerRouteOptions> = {}) =>
+    rendering({
+      proxy: 'http://site.test',
+      loadProxy: () => import('../server/proxy/handler-part'),
+      webSockets: true,
+      ...options,
+    })
+  const hooksOf = (response: Response) => (response as Response & { crossws?: { upgrade: unknown } }).crossws
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('answers a handshake to a path of the site`s with the hooks, the same ones each time; the site is not asked', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const route = proxying()
+    const answer = await route(eventOf(handshake('/live')))
+    expect(answer.status).toBe(426)
+    expect(answer.headers.get('upgrade')).toBe('websocket')
+    expect(hooksOf(answer)?.upgrade).toBeTypeOf('function')
+    expect(hooksOf(await route(eventOf(handshake('/other'))))).toBe(hooksOf(answer))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('leaves the rest as requests: Mariner`s paths, another protocol, a server that takes no WebSockets', async () => {
+    const asked: string[] = []
+    vi.stubGlobal('fetch', async (request: Request) => {
+      asked.push(new URL(request.url).pathname)
+      return new Response('from the site', { headers: { 'Content-Type': 'text/plain' } })
+    })
+    const route = proxying()
+    const own = await route(eventOf(handshake('/cdn/shop/navigator.js')))
+    expect(hooksOf(own)).toBeUndefined()
+    expect(await own.text()).toBe('export const navigator = {}\n')
+    const h2c = await route(eventOf(handshake('/page', { Upgrade: 'h2c' })))
+    expect(hooksOf(h2c)).toBeUndefined()
+    expect(await h2c.text()).toBe('from the site')
+    const off = await proxying({ webSockets: false })(eventOf(handshake('/live')))
+    expect(hooksOf(off)).toBeUndefined()
+    expect(await off.text()).toBe('from the site')
+    expect(asked).toEqual(['/page', '/live'])
+  })
+
+  it('stopping() ends the tunnels', async () => {
+    const close = vi.fn()
+    const listener = Object.assign(vi.fn(), { close })
+    const route = proxying({ loadUpgrade: async () => ({ createUpgradeListener: () => listener }) })
+    const request = handshake('/live')
+    const node = { req: {}, upgrade: { socket: { on: vi.fn() }, head: Buffer.alloc(0) } }
+    Object.assign(request, { runtime: { node } })
+    const answer = await route(eventOf(request))
+    const hooks = hooksOf(answer) as { upgrade: (request: Request) => Promise<unknown> }
+    expect(await hooks.upgrade(request)).toEqual({ handled: true })
+    expect(listener).toHaveBeenCalledWith(node.req, node.upgrade.socket, node.upgrade.head)
+    expect(close).not.toHaveBeenCalled()
+    route.stopping()
+    expect(close).toHaveBeenCalledOnce()
+  })
+})
+
 describe('createMarinerMiddleware', () => {
   it('leaves the render endpoint and the probes alone: no preflight, no CORS, nothing kept', async () => {
     const middleware = createMarinerMiddleware({ plainPaths: ['/cdn/_mariner/render', '/cdn/_mariner/ready'] })

@@ -158,6 +158,7 @@ export default defineBuildConfig({
         'src/nitro/preview.ts',
         'src/nitro/render.ts',
         'src/nitro/proxy.ts',
+        'src/nitro/upgrade.ts',
         'src/express/index.ts',
         'src/next/index.ts',
         'src/next/edge.ts',

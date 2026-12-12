@@ -399,6 +399,43 @@ test('a page the site lets shared caches keep, whose apps keep their renders, is
   expect(await hits()).toBe(before + 2)
 })
 
+for (const order of ['in-order', 'any-order']) {
+  test(`a page streamed ${order} is kept whole once it went out: the next visitor gets it at once, hydrated`, async ({
+    page,
+    request,
+  }) => {
+    const hits = async () =>
+      ((await (await request.get(`http://localhost:${PROXY_E2E.site}/kept-hits`)).json()) as { hits: number }).hits
+    const before = await hits()
+    const first = (await page.goto(`${SITE}/kept/${order}`))!
+    expect(first.headers()['cache-control']).toBe('no-store, private')
+    expect(await mounted(page, ['kept'])).toEqual([
+      expect.objectContaining({ type: 'mariner-island:mount', hydrated: true }),
+    ])
+    expect(await first.text()).toContain('<mariner-swap hidden>')
+    await expect(page.locator('#tail')).toHaveText('tail')
+
+    // Whole: its HTML in place, nothing streamed, no seed of the first visitor's; hydrated, interactive
+    const second = (await page.reload())!
+    const headers = await second.allHeaders()
+    expect(headers.age).toMatch(/^\d+$/)
+    expect(headers['cache-control']).toBe('no-cache')
+    expect(headers['set-cookie']).toBeUndefined()
+    expect(headers['x-accel-buffering']).toBeUndefined()
+    const text = await second.text()
+    expect(text).not.toContain('mariner-swap')
+    expect(text).toContain('Kept &lt;whole&gt;')
+    expect(await hits()).toBe(before + 1)
+    expect(await mounted(page, ['kept'])).toEqual([
+      expect.objectContaining({ type: 'mariner-island:mount', hydrated: true }),
+    ])
+    await expect(page.locator('#kept .kept-plain')).toHaveText('Kept <whole>')
+    await page.locator('#kept button').click()
+    await expect(page.locator('#kept button')).toHaveText('kept 1')
+    await expect(page.locator('main > #tail')).toHaveText('tail')
+  })
+}
+
 test('what is not a 200 HTML page passes through untouched: JSON, a redirect, a 404, a POST with its body', async ({
   request,
 }) => {

@@ -91,7 +91,23 @@ On a Node preset Nitro leaves `mariner-fe` to Node (an external, traced into `.o
 
 ### Edge presets
 
-An edge preset bundles the server whole: Nitro's Cloudflare presets resolve `mariner-fe/nuxt/server` by the export's `workerd` condition, Vercel's and Netlify's edge presets by `edge-light`, both an entry that renders over HTTP only (no renderer, no `node:` module). `dist` there renders nothing: the islands mount in the browser, with one warning; `serve` answers 500. Tested with `cloudflare-module`: built, and its worker run in Node (`cloudflare:workers` stubbed), not in workerd itself. On Workers `process.env` holds the bindings only with Node's compatibility on (`nodejs_compat`, a compatibility date from 2025-04-01); without it give `url` and `secret` in the options.
+An edge preset bundles the server whole: Nitro's Cloudflare presets resolve `mariner-fe/nuxt/server` by the export's `workerd` condition, Vercel's and Netlify's edge presets by `edge-light`, both an entry that renders over HTTP only (no renderer, no `node:` module). `dist` there renders nothing: the islands mount in the browser, with one warning; `serve` answers 500. Tested with `cloudflare-module` on Nuxt 4 and 5: built, and run in `workerd`, the runtime Workers run on (not deployed to Cloudflare).
+
+On Workers `process.env` holds the bindings only with Node's compatibility on (`nodejs_compat`, a compatibility date from 2025-04-01); without it give `url` and `secret` in the options. Nuxt 5 turns it on and writes the `wrangler.json` that says so. Nuxt 4 does both when you ask:
+
+```ts
+// nuxt.config.ts (Nuxt 4)
+export default defineNuxtConfig({
+  modules: ['mariner-fe/nuxt'],
+  compatibilityDate: '2026-12-01',
+  nitro: {
+    preset: 'cloudflare_module',
+    cloudflare: { nodeCompat: true, deployConfig: true },
+  },
+})
+```
+
+`MARINER_RENDER_URL` is the endpoint's whole URL (`https://mariner.example.com/mfe/_mariner/render`), as everywhere.
 
 ## Options
 

@@ -3,11 +3,12 @@ import { type CacheStore, guardStore, type StoreStats, storedBytes } from '../re
 import { sha256Hex } from '../utils/sha256'
 
 // The proxy's cache of whole pages (server rendering, experimental): a buffered page as it went out (its bytes, status
-// and headers), kept when the site's answer says a shared cache may keep it and every app rendered on it keeps its
-// renders (`ssr: { cache }`), for the shortest of their times. Looked up before the site is asked: per URL what the
-// last page kept there was made of (its apps, the request headers the site's `Vary` names, its base), then the page
-// under the key those give (the URL, those headers' values, and the render service's key of the apps: their releases,
-// the request parts their `vary` names, the beacons and routes noted). No imports of Node: Workers run it too.
+// and headers), or a streamed one in its buffered form, made once it ended (`streamed-keep.ts`). Kept when the site's
+// answer says a shared cache may keep it and every app rendered on it keeps its renders (`ssr: { cache }`), for the
+// shortest of their times. Looked up before the site is asked: per URL what the last page kept there was made of (its
+// apps, the request headers the site's `Vary` names, its base), then the page under the key those give (the URL, those
+// headers' values, and the render service's key of the apps: their releases, the request parts their `vary` names, the
+// beacons and routes noted). No imports of Node: Workers run it too.
 //
 // With a store (`{ store }`, a cache store shared between processes: `render/store.ts`) both are written there too and
 // read from it when the process has none: the descriptor as JSON text under the URL's SHA-256, the page as bytes (a
@@ -25,6 +26,10 @@ export type PageDescriptor = {
   /** The page's Helm base (the site's `Mariner-Base`, else the proxy's) */
   base?: string
 }
+
+/** A kept page's key: its URL and base, the request headers the site's `Vary` names, its apps' key */
+export const keptKey = (url: string, descriptor: PageDescriptor, headers: Headers, apps: string) =>
+  JSON.stringify([url, descriptor.base ?? null, descriptor.vary.map((name) => headers.get(name)), apps])
 
 /** A page as it went out */
 export type KeptPage = {
@@ -281,7 +286,7 @@ export const createPageCache = (options: { maxSize: number; store?: CacheStore; 
     set: (url: string, descriptor: PageDescriptor, key: string, page: KeptPage, maxAge: number) => {
       const size = sizeOf(key, page)
       if (size > maxSize) return
-      const ttl = Math.max(1, maxAge * 1000)
+      const ttl = Math.max(1, Math.round(maxAge * 1000))
       pages.set(key, page, { ttl, size })
       descriptors.set(url, descriptor, { ttl })
       if (!store) return

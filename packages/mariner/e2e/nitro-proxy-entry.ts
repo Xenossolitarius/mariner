@@ -7,7 +7,7 @@
  * `.output/server/index.mjs` on port 4921.
  *
  * The site's pages: `/` (vue-shop and react-app, buffered), `/stream` (`Mariner-Stream: in-order`, the end of the page
- * held 1 s) and `/data.json`; the island runtime `async`. Every page records `mariner:error`, `mariner-island:error`
+ * held 1 s) and `/data.json`, and a WebSocket on `/live` (e2e/site-websocket.ts); the island runtime `async`. Every page records `mariner:error`, `mariner-island:error`
  * and `mariner-island:mount` (`window.events`) and the islands' first nodes (`window.firstNodes`). SIGTERM (playwright.config.ts) stops both servers and removes the
  * workspace; the build is ssr-entry.ts's.
  */
@@ -17,6 +17,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { NITRO_PROXY_E2E } from './nitro-workspace'
+import { siteWebSocket } from './site-websocket'
 import { SSR_E2E } from './ssr-workspace'
 
 const pkgDir = path.resolve(import.meta.dirname, '..')
@@ -95,6 +96,7 @@ const siteServer = http.createServer((request, response) => {
   response.writeHead(404, { 'Content-Type': 'text/plain' })
   response.end('not on the site')
 })
+const live = siteWebSocket(siteServer)
 await new Promise<void>((resolve) => siteServer.listen(site, 'localhost', resolve))
 
 // The Nitro project: its packages linked as an install would, the module over the ssr build, the site behind it
@@ -141,12 +143,14 @@ console.log(`Nitro proxies http://localhost:${site} on http://localhost:${port},
 
 const stop = () => {
   server.kill('SIGKILL')
+  live.close()
   siteServer.close()
   remove()
   process.exit(0)
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stop)
 server.on('exit', (code) => {
+  live.close()
   siteServer.close()
   remove()
   process.exit(code ?? 1)

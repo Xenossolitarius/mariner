@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import type { Nitro, NitroModule } from 'nitro/types'
 import { FILES } from '../constants'
@@ -88,7 +89,9 @@ export type MarinerNitroOptions = {
    * path (a `rootBase` is needed): Nitro's own routes and public files first, then Mariner's URLs under `/{rootBase}/`,
    * and every other path the site's, its HTML pages sent on with their `ssr` islands rendered. Its `cache` of whole
    * pages (`sail serve --proxy-cache`): 64 MiB by default on the presets whose server listens itself, 8 MiB elsewhere
-   * ({@link EDGE_RENDER_CACHE_SIZE}); its `store`, the name of a Nitro storage mount shared between processes behind it
+   * ({@link EDGE_RENDER_CACHE_SIZE}); its `store`, the name of a Nitro storage mount shared between processes behind it.
+   * The site's WebSockets go to it too, on the presets that take them (Node's, Bun, Deno, Cloudflare's): the module turns
+   * Nitro's `features.websocket` on unless the config says it
    */
   proxy?: string | (Omit<MarinerProxyOptions, 'fetch' | 'cache'> & { cache?: NitroCacheOptions })
   /**
@@ -343,6 +346,19 @@ const SERVER_RUNTIMES = new Set(['node-server', 'node-cluster', 'node-middleware
 export const runsAsServer = (entry: string | undefined) =>
   !!entry && SERVER_RUNTIMES.has(path.basename(entry).replace(/\.[cm]?[jt]s$/, ''))
 
+/**
+ * How a preset's server takes the site's WebSockets (`proxy`), by its runtime: `tunnel` the raw connection (Node's own
+ * server), `platform` (Workers' fetch), `frames` crossws's proxy (Bun, Deno, Node's middleware), `any` (Nitro's dev
+ * server, whose worker may be any of them). Undefined: it takes none
+ */
+export const webSocketsOf = (entry: string | undefined) => {
+  const runtime = path.basename(entry ?? '').replace(/\.[cm]?[jt]s$/, '')
+  if (runtime === 'node-server' || runtime === 'node-cluster') return 'tunnel'
+  if (runtime === 'cloudflare-module' || runtime === 'cloudflare-pages') return 'platform'
+  if (runtime === 'node-middleware' || runtime === 'bun' || runtime === 'deno-server') return 'frames'
+  return runtime === 'nitro-dev' ? 'any' : undefined
+}
+
 /** Whether the server renders (`render` or `proxy`): the server modules go into the build */
 const renders = (options: MarinerNitroOptions) => !!options.render || options.proxy !== undefined
 
@@ -355,7 +371,17 @@ export const routeOptions = (
     server = node,
     cacheDefaults,
   }: { rootDir: string; node: boolean; server?: boolean; cacheDefaults?: CacheRuleLike & Record<string, unknown> },
-): Omit<MarinerRouteOptions, 'files' | 'cargo' | 'loadPreview' | 'serverModules' | 'loadRender' | 'loadProxy'> => {
+): Omit<
+  MarinerRouteOptions,
+  | 'files'
+  | 'cargo'
+  | 'loadPreview'
+  | 'serverModules'
+  | 'loadRender'
+  | 'loadProxy'
+  | 'loadUpgrade'
+  | 'createWebSocketProxy'
+> => {
   const preview = options.preview && node ? (options.preview === true ? {} : options.preview) : null
   const defaults = Object.fromEntries(
     (['varies', 'allowCookies', 'allowQuery', 'allowAuthorization'] as const)
@@ -482,9 +508,21 @@ const VIRTUAL = {
 
 /**
  * A module of mariner-fe's own `dist/nitro/` the virtual modules import: `runtime.mjs`, and lazily `preview.mjs`,
- * `render.mjs`, `proxy.mjs`
+ * `render.mjs`, `proxy.mjs`, `upgrade.mjs`
  */
 const nitroFile = (name: string) => path.join(marinerPackage().root, 'dist', 'nitro', `${name}.mjs`)
+
+/**
+ * crossws as the preset's own runtime imports it: a dependency of Nitro's, which the project need not have (Nitro finds
+ * its dependencies only for its own virtual modules)
+ */
+const crosswsFile = (entry: string | undefined) => {
+  try {
+    return createRequire(entry ?? import.meta.url).resolve('crossws')
+  } catch {
+    return 'crossws'
+  }
+}
 
 /** The options' `proxy`, checked when the server is built (its own `TypeError` otherwise comes on the first request) */
 const checkProxy = (proxy: MarinerNitroOptions['proxy'], rootBase: string | undefined) => {
@@ -572,6 +610,11 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         "[mariner] render and proxy need Node's AsyncLocalStorage on Workers (node:async_hooks): cloudflare.nodeCompat is off, so every render fails and the islands mount in the browser. Turn it on (the nodejs_compat flag)",
       )
     }
+    // The site's WebSockets: Nitro hands its app their handshakes only with `features.websocket`
+    const { features, experimental } = nitro.options
+    const sockets = options.proxy === undefined ? undefined : webSocketsOf(nitro.options.entry)
+    if (sockets && features.websocket === undefined && experimental?.websocket === undefined) features.websocket = true
+    const webSockets = sockets && (features.websocket ?? experimental?.websocket) ? sockets : undefined
     const cacheDefaults = nitro.options.cache?.defaults as CacheRuleLike & Record<string, unknown>
     for (const warning of routeRuleWarnings(nitro.options.routeRules, {
       ...options,
@@ -631,6 +674,9 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         // The proxy's part with either: the proxy, and with `render` the page endpoint (its buffered pages over a
         // posted page)
         ...(rendering ? [`serverModules`, `loadRender: ${lazy('render')}`, `loadProxy: ${lazy('proxy')}`] : []),
+        ...(webSockets ? ['webSockets: true'] : []),
+        ...(webSockets === 'tunnel' || webSockets === 'any' ? [`loadUpgrade: ${lazy('upgrade')}`] : []),
+        ...(webSockets === 'frames' || webSockets === 'any' ? ['createWebSocketProxy'] : []),
       ]
       // A cache's store: a Nitro storage mount, named in the options, given at run time by Nitro's `useKV`
       const storage = rendering && storeNames(options).length > 0
@@ -640,6 +686,9 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         `import { cargo } from ${JSON.stringify(VIRTUAL.cargo)}`,
         ...(rendering ? [`import { serverModules } from ${JSON.stringify(VIRTUAL.serverModules)}`] : []),
         ...(storage ? [`import { useKV } from 'nitro/kv'`] : []),
+        ...(webSockets === 'frames' || webSockets === 'any'
+          ? [`import { createWebSocketProxy } from ${JSON.stringify(crosswsFile(nitro.options.entry))}`]
+          : []),
         `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${[...loads, ...(storage ? ['storage: useKV'] : [])].map((load) => `, ${load}`).join('')} })`,
         '',
       ].join('\n')

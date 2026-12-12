@@ -56,7 +56,7 @@ const server = http.createServer({ shouldUpgradeCallback: upgrade.wants }, toNod
 server.on('upgrade', upgrade)
 ```
 
-The handshake goes to the site with Node's own client, so a `fetch` option in `proxy` is not used for it. The [Nitro module](#nitro) passes no WebSocket on: a Nitro server's WebSockets are its own routes' (crossws).
+The handshake goes to the site with Node's own client, so a `fetch` option in `proxy` is not used for it. The [Nitro module](./nitro#the-site-s-websockets) passes them on too, the way each preset's server allows.
 
 ## What the site writes
 
@@ -99,14 +99,22 @@ A page whose form is the site's own says `Mariner-Island-Actions: 0`: its answer
 
 ### Whole pages kept
 
-A buffered page can be kept whole, so the next request for it gets the same bytes without asking the site or rendering anything (experimental; `sail serve`, `createMarinerHandler` and the Nitro module; never `sail dev`). Two parties have to say it may be:
+A page can be kept whole, so the next request for it gets the same bytes without asking the site or rendering anything (experimental; `sail serve`, `createMarinerHandler` and the Nitro module; never `sail dev`). Two parties have to say it may be:
 
 - **The site.** Its answer is one a shared cache may keep: `Cache-Control` with `public` or `s-maxage` and a lifetime (`s-maxage`, else `max-age`, less its `Age`), and no `private`, `no-store` or `no-cache`, no `Set-Cookie`, no `Vary: *`. `Expires` alone is not read
 - **Every app rendered on it.** Each keeps its renders ([caching per microfrontend](./server-rendering#caching-per-microfrontend): `ssr: { cache }` in its `mariner.config`), and the render made the page the same for everyone its key covers: every island rendered, no cargo run per request, no canary on and no override chosen (each of those makes the page `no-store`, or would give another visitor another release), no loader run, no cookie to set
 
 The page is kept for the shortest of the site's lifetime and the apps' `maxAge`, under a key of its URL, its Helm base, the request headers the site's `Vary` names, and per app the release it rendered and the request headers and cookies its `vary` names. Before the site is asked, the proxy looks the URL up: it knows which apps the last kept page there had, asks the render service for their releases now (a rollback, a promote or a new canary is a new key at once) and answers the kept page with its headers and an `Age`. A request asks the site again with `Cache-Control: no-cache` (or `Pragma: no-cache`), and nothing is looked up or kept for a request with `Authorization`, `Cache-Control: no-store`, or a method other than `GET`.
 
-The cache is in each process (each of `--workers` has its own), 64 MiB by default, the least recently used pages going first: `--proxy-cache <size|off>` (`SAIL_PROXY_CACHE`), `proxy: { cache: false | { maxSize } }`, and `handler.pageCacheStats()` (`{ hits, misses, entries, size, maxSize }`: pages answered from it, pages rendered to be kept). Pages streamed in order or in any order are never kept, and without a store two requests for a page not kept yet both render it.
+The cache is in each process (each of `--workers` has its own), 64 MiB by default, the least recently used pages going first: `--proxy-cache <size|off>` (`SAIL_PROXY_CACHE`), `proxy: { cache: false | { maxSize } }`, and `handler.pageCacheStats()` (`{ hits, misses, entries, size, maxSize }`: pages answered from it, pages rendered to be kept). Without a store, two requests for a page not kept yet both render it.
+
+**A streamed page** (in order or in any order) is kept too, by the same rules, once it has gone out. Its first visitor gets the stream as always (`no-store, private`): the headers leave before Mariner has seen the page's islands, so they cannot promise anything about it. As the page ends, Mariner puts together the buffered page from what it just rendered, with nothing rendered again and nobody waiting for it, and keeps that. The next visitor gets it whole, with a buffered page's headers (`no-cache`, `Age`, `Vary`) and no stream. It is not kept when:
+
+- an island did not render (it failed, took longer than the timeout or redirected), or the visitor left before the end
+- it is larger than `maxBody`, or an app was released again while it streamed
+- the site's lifetime ran out meanwhile: the stream's own duration counts against it
+
+Page views that ask for the page while its first stream runs each get a stream of their own, with a store too.
 
 **Between processes** (experimental): `sail serve --proxy … --cache-store redis://host:port` (`SAIL_CACHE_STORE`; [the store](./server-rendering#a-store-shared-between-processes), unstorage's, behind the render cache too), `proxy: { cache: { store } }` with an unstorage storage in `createMarinerHandler`, or the name of a Nitro storage mount in the [Nitro module](./nitro)'s `proxy.cache.store`. A process that has no page for the URL asks the store for its descriptor (the apps, the `Vary` names, the base) and then for the page under the same key, so a page one worker kept is answered by every worker without asking the site; a URL the store has nothing for is not asked again for a second. Pages are kept there as their bytes with their status and headers, for the same lifetime, under `mariner:page:v1:p:{SHA-256 of the key}` (the descriptors under `mariner:page:v1:d:`). With a store, the page views of a process asking for a page while it renders it to be kept wait for that render instead of rendering it again. Reads wait 50 ms at most, as the render cache's; the counts are `pageCacheStats().store`.
 
@@ -255,7 +263,7 @@ export default defineConfig({
 })
 ```
 
-It mounts on every path; Nitro's route rules still apply to the site's pages, and the module warns about the two that would break them (a storable `Cache-Control`, a cache that does not key the release cookies).
+It mounts on every path; Nitro's route rules still apply to the site's pages, and the module warns about the two that would break them (a storable `Cache-Control`, a cache that does not key the release cookies). The site's [WebSockets](./nitro#the-site-s-websockets) go through as well.
 
 ## Laravel
 
@@ -263,8 +271,9 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 
 ## Limits
 
-- A page is kept whole only when buffered; without a store only in the process that rendered it, and requests that miss at once each render it ([whole pages kept](#whole-pages-kept))
-- The Nitro module passes no WebSocket on to the site; `sail serve`, `sail dev` and a server with `toNodeUpgrade` do ([WebSockets](#websockets))
+- A page is kept whole without a store only in the process that rendered it, and requests that miss at once each render it ([whole pages kept](#whole-pages-kept))
+- A streamed page's own answer is always `no-store`: the browser and any cache in front of Mariner keep nothing of it, even when Mariner keeps the page
+- In the Nitro module, what a WebSocket keeps of its handshake depends on the preset ([the site's WebSockets](./nitro#the-site-s-websockets))
 - A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written
 - A buffered page is read whole: a page that streams on purpose should say `Mariner-Stream: in-order`

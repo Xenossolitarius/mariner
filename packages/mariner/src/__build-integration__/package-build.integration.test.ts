@@ -151,6 +151,8 @@ describe('package build — file structure', () => {
     // With render or proxy (server rendering, experimental), lazily
     expect(fileExists('nitro/render.mjs')).toBe(true)
     expect(fileExists('nitro/proxy.mjs')).toBe(true)
+    // With proxy on Node's own server, for the site's WebSockets
+    expect(fileExists('nitro/upgrade.mjs')).toBe(true)
   })
 
   it('produces CLI bundle', () => {
@@ -1726,6 +1728,7 @@ describe('package build — the serve handler and the Nitro module', () => {
       'nitro/preview.mjs',
       'nitro/render.mjs',
       'nitro/proxy.mjs',
+      'nitro/upgrade.mjs',
     ]) {
       const graph = fullGraph(entry)
       expect(graph.filter(cliCode), entry).toEqual([])
@@ -1780,6 +1783,14 @@ describe('package build — the serve handler and the Nitro module', () => {
     }
     // The proxy never loads the render service itself: the handler hands it the service
     expect(fullGraph('nitro/proxy.mjs')).not.toContain('nitro/render.mjs')
+  })
+
+  it("the tunnel of a site's WebSockets is an entry of its own: node:http and node:https, and no other Nitro entry reaches it", () => {
+    const graph = fullGraph('nitro/upgrade.mjs')
+    expect([...new Set(graph.flatMap(packageImports).filter(notPortable))].sort()).toEqual(['node:http', 'node:https'])
+    for (const entry of ['nitro/runtime.mjs', 'nitro/render.mjs', 'nitro/proxy.mjs']) {
+      expect(fullGraph(entry), entry).not.toContain('nitro/upgrade.mjs')
+    }
   })
 
   it('exports the handler and the Nitro module, with nitro an optional peer at the version it was built with', () => {

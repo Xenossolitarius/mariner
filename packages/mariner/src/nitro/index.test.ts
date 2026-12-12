@@ -15,6 +15,7 @@ import {
   SERVER_MODULES_WARNING_SIZE,
   serverModulesModule,
   serverModulesSizeWarning,
+  webSocketsOf,
 } from './index'
 import { marinerPackage } from '../utils/package-root'
 
@@ -378,6 +379,8 @@ describe('mariner (the module)', () => {
         handlers: [],
         plugins: [],
         cache: {},
+        features: {},
+        experimental: {},
         ...more,
       },
       logger: { warn: (message: string) => warnings.push(message) },
@@ -389,6 +392,7 @@ describe('mariner (the module)', () => {
         virtual: Record<string, () => string>
         handlers: unknown[]
         plugins: string[]
+        features: { websocket?: boolean }
       },
       warnings,
     }
@@ -545,6 +549,74 @@ describe('mariner (the module)', () => {
     })
     expect(off.warnings).toEqual([expect.stringContaining('cloudflare.nodeCompat is off')])
     expect(setup(mariner({ rootBase: 'cdn', render: true }), false).warnings).toEqual([])
+  })
+
+  it('webSocketsOf: how a preset`s server takes the site`s WebSockets, by its runtime', () => {
+    expect(webSocketsOf('/n/dist/presets/node/runtime/node-server')).toBe('tunnel')
+    expect(webSocketsOf('/n/dist/presets/node/runtime/node-cluster.mjs')).toBe('tunnel')
+    expect(webSocketsOf('/n/dist/presets/cloudflare/runtime/cloudflare-module')).toBe('platform')
+    expect(webSocketsOf('/n/dist/presets/cloudflare/runtime/cloudflare-pages')).toBe('platform')
+    for (const runtime of ['node/runtime/node-middleware', 'bun/runtime/bun', 'deno/runtime/deno-server']) {
+      expect(webSocketsOf(`/n/dist/presets/${runtime}`)).toBe('frames')
+    }
+    expect(webSocketsOf('/n/dist/presets/_nitro/runtime/nitro-dev')).toBe('any')
+    expect(webSocketsOf('/n/dist/presets/vercel/runtime/vercel.{format}')).toBeUndefined()
+    expect(webSocketsOf(undefined)).toBeUndefined()
+  })
+
+  it("with proxy: the site's WebSockets, the way the preset's server takes them, unless the config turns them off", () => {
+    const proxied = (preset: string, more = {}, module = mariner({ rootBase: 'cdn', proxy: 'http://site.test' })) => {
+      const { options } = setup(module, preset !== 'cloudflare-module', preset, more)
+      return { features: options.features, handler: options.virtual['#mariner/handler']!() }
+    }
+    const tunnel = /loadUpgrade: \(\) => import\(".*nitro[\\/]upgrade\.mjs"\)/
+    const crossws = /import \{ createWebSocketProxy \} from ".*crossws/
+
+    const node = proxied('node-server')
+    expect(node.features.websocket).toBe(true)
+    expect(node.handler).toContain('webSockets: true')
+    expect(node.handler).toMatch(tunnel)
+    expect(node.handler).not.toContain('crossws')
+
+    const worker = proxied('cloudflare-module')
+    expect(worker.features.websocket).toBe(true)
+    expect(worker.handler).toContain('webSockets: true')
+    expect(worker.handler).not.toMatch(tunnel)
+    expect(worker.handler).not.toContain('crossws')
+
+    const middleware = proxied('node-middleware')
+    expect(middleware.handler).toMatch(crossws)
+    expect(middleware.handler).toContain('webSockets: true, createWebSocketProxy')
+    expect(middleware.handler).not.toMatch(tunnel)
+
+    const dev = proxied('nitro-dev')
+    expect(dev.handler).toMatch(crossws)
+    expect(dev.handler).toMatch(tunnel)
+
+    // crossws is Nitro's dependency, not the project's: the file the preset's own runtime imports
+    const entry = path.join(
+      fs.realpathSync(path.join(marinerPackage().root, 'node_modules/nitro')),
+      'dist/presets/node/runtime/node-middleware',
+    )
+    expect(proxied('node-middleware', { entry }).handler).toMatch(
+      /import \{ createWebSocketProxy \} from ".*crossws[\\/]+dist[\\/]+index\.mjs"/,
+    )
+
+    // The config's own word, in either place Nitro reads it: kept
+    const off = proxied('node-server', { features: { websocket: false } })
+    expect(off.features.websocket).toBe(false)
+    expect(off.handler).not.toContain('webSockets')
+    const experimental = proxied('node-server', { experimental: { websocket: true } })
+    expect(experimental.features.websocket).toBeUndefined()
+    expect(experimental.handler).toContain('webSockets: true')
+
+    // A preset that takes none, and a module without the proxy: nothing turned on
+    const lambda = proxied('aws-lambda')
+    expect(lambda.features.websocket).toBeUndefined()
+    expect(lambda.handler).not.toContain('webSockets')
+    const render = proxied('node-server', {}, mariner({ rootBase: 'cdn', render: true }))
+    expect(render.features.websocket).toBeUndefined()
+    expect(render.handler).not.toContain('webSockets')
   })
 
   it('with an origin and render: the local build`s server modules, none (and says so) without one', () => {
