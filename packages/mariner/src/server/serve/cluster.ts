@@ -91,7 +91,13 @@ export const runServeWorker = async () => {
   try {
     const { createServeServer, listening, stopServer } = await import('./serve')
     stop = stopServer
-    const { servers, handler } = createServeServer(options, { whenWarm: true })
+    // A cache store of its own, from the spec (each worker its own connection)
+    const store = options.cacheStore
+      ? await import('./cache-store').then(({ cacheStoreSpec, openCacheStore }) =>
+          openCacheStore(cacheStoreSpec(options.cacheStore!)),
+        )
+      : undefined
+    const { servers, handler } = createServeServer(options, { whenWarm: true, ...(store && { store }) })
     served = { servers, handler }
     // Every listener (the port, the socket) before it says it listens
     listening(servers).then(() => {

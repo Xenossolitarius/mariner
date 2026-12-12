@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import satisfies from 'semver/functions/satisfies'
 import type { MarinerUserConfig } from '../../config'
@@ -18,6 +19,7 @@ import { servesCargo } from '../../server/build/navigator-output'
 import { navigatorImports } from '../../server/build/server-imports'
 import { releaseMissingFiles } from '../../server/releases/files'
 import { hasInlineCargoLine } from '../../server/serve/inline-cargo'
+import { CacheStoreError, type CacheStoreSpec, cacheStoreSpec, specText } from '../../server/serve/cache-store'
 import {
   readCanary as readCanaryFile,
   readIndexFile,
@@ -66,6 +68,12 @@ export type DoctorContext = DoctorWorkspace & {
   portFree?: (port: number, hostname: string) => Promise<boolean>
   /** The apps `sail dev` ran last (its remembered choices), for the HMR ports; none: every app */
   devSelection?: SelectionFlags
+  /** `SAIL_CACHE_STORE`: the cache store `sail serve` would share the renders in (undefined: none) */
+  cacheStore?: string
+  /** Where mariner-fe is installed (its folder): unstorage, an optional peer, is looked up from it */
+  marinerRoot?: string
+  /** Whether something answers at a host and port (tests pass their own) */
+  reachable?: (host: string, port: number) => Promise<boolean>
 }
 
 /** What the doctor is told rather than finds: the checks' context without the workspace */
@@ -931,6 +939,85 @@ export const ssrCheck = async (context: DoctorContext): Promise<DoctorCheck> => 
   )
 }
 
+/** A TCP connection answered within a second (the cache store's Redis: nothing is sent) */
+const answersAt = (host: string, port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = net.connect({ host, port })
+    const done = (answered: boolean) => {
+      socket.destroy()
+      resolve(answered)
+    }
+    socket.setTimeout(1000, () => done(false))
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
+
+/**
+ * The cache store `sail serve --cache-store` would share the kept renders in, from `SAIL_CACHE_STORE` (experimental):
+ * a spec it cannot read, unstorage (an optional peer) or a Redis spec's ioredis not installed next to mariner-fe (✖:
+ * the serve fails at start); unstorage outside the peer range, a Redis nothing answers at, no app keeping its renders
+ * (▲); – none set
+ */
+export const cacheStoreCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
+  const keeping = context.apps
+    .filter((app) => serverRendered(app.config?.ssr) && ssrCachePolicy(app.config ?? {}))
+    .map((app) => app.name)
+  const value = context.cacheStore?.trim()
+  if (!value) return check('cache-store', 'build', 'skip', M.CACHE_STORE_NONE(keeping))
+  let spec: CacheStoreSpec
+  try {
+    spec = cacheStoreSpec(value, context.cwd)
+  } catch (error) {
+    const message = error instanceof CacheStoreError ? error.message : String(error)
+    return check('cache-store', 'build', 'fail', M.CACHE_STORE_BAD, [message], M.CACHE_STORE_BAD_FIX)
+  }
+  const shown = specText(spec)
+  // As serve imports them: unstorage from mariner-fe's folder, its Redis driver's ioredis from unstorage's
+  const unstorage = context.marinerRoot ? findInstalledPackage('unstorage', context.marinerRoot) : null
+  const ioredis =
+    spec.kind === 'redis' && unstorage ? findInstalledPackage('ioredis', fs.realpathSync(unstorage.dir)) : null
+  const missing = [...(unstorage ? [] : ['unstorage']), ...(spec.kind === 'redis' && !ioredis ? ['ioredis'] : [])]
+  if (missing.length > 0 || !unstorage) {
+    const install = addCommand(packageManager(context.cwd), missing.join(' '))
+    return check(
+      'cache-store',
+      'build',
+      'fail',
+      M.CACHE_STORE_MISSING(shown, missing),
+      [],
+      M.CACHE_STORE_INSTALL(missing, install),
+    )
+  }
+  const range = context.cli.peerDependencies?.unstorage
+  const details = [
+    ...(range && !satisfies(unstorage.version, range, { includePrerelease: true })
+      ? [M.CACHE_STORE_RANGE(unstorage.version, range)]
+      : []),
+  ]
+  if (spec.kind === 'redis') {
+    const url = new URL(spec.url)
+    const host = url.hostname.replace(/^\[(.*)\]$/, '$1') || 'localhost'
+    const port = Number(url.port) || 6379
+    if (!(await (context.reachable ?? answersAt)(host, port))) {
+      return check(
+        'cache-store',
+        'build',
+        'warn',
+        M.CACHE_STORE_UNREACHABLE(shown),
+        details,
+        M.CACHE_STORE_UNREACHABLE_FIX,
+      )
+    }
+  }
+  if (keeping.length === 0) {
+    return check('cache-store', 'build', 'warn', M.CACHE_STORE_UNUSED(shown), details, M.CACHE_STORE_UNUSED_FIX)
+  }
+  if (details.length > 0) {
+    return check('cache-store', 'build', 'warn', details[0]!, [M.CACHE_STORE_OK(shown, unstorage.version, keeping)])
+  }
+  return check('cache-store', 'build', 'ok', M.CACHE_STORE_OK(shown, unstorage.version, keeping))
+}
+
 /** `sail check` over the build: each app's imports of the others (and their canaries') against their exports */
 export const exportsCheck = (context: DoctorContext): DoctorCheck => {
   const dir = relative(context, context.distRoot)
@@ -990,6 +1077,7 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
       islandCheck(context),
       cargoCheck(context),
       await ssrCheck(context),
+      await cacheStoreCheck(context),
       releasesCheck(context),
       exportsCheck(context),
     ],

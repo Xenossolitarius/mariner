@@ -651,11 +651,16 @@ export const createRenderPool = (options: RenderPoolOptions): RenderService => {
   }
 }
 
-/** Each thread's share of the render cache (`createRenderPool`'s): `false` stays `false` */
+/** Each thread's share of the render cache (`createRenderPool`'s) with the store's spec: `false` stays `false` */
 export const threadCache = (cache: RenderCacheOptions | undefined, threads: number): RenderCacheOptions =>
   cache === false
     ? false
-    : { maxSize: Math.max(1024, Math.floor((cache?.maxSize ?? RENDER_CACHE_SIZE) / Math.max(1, Math.floor(threads)))) }
+    : {
+        maxSize: Math.max(1024, Math.floor((cache?.maxSize ?? RENDER_CACHE_SIZE) / Math.max(1, Math.floor(threads)))),
+        // A store's spec: each thread makes its own (a storage object cannot reach a thread)
+        ...(typeof cache?.store === 'string' && { store: cache.store }),
+        ...(cache?.storeTimeout !== undefined && { storeTimeout: cache.storeTimeout }),
+      }
 
 /**
  * A thread's side (`thread.ts`, and the tests' threads): each message the main thread sends answered with the

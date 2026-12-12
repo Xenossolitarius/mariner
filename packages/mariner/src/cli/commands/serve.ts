@@ -1,4 +1,4 @@
-import { program, type Command } from 'commander'
+import { type Command, Option, program } from 'commander'
 import type { ProxyMode } from '../../server/proxy/options'
 import { addExamples } from './help'
 import {
@@ -36,6 +36,8 @@ export type ServeCommandOptions = {
   renderCache?: number | false
   /** `--render-threads <n>`: the render service in n worker threads in each process */
   renderThreads?: number
+  /** `--cache-store <spec>`: a cache store the processes share behind their render and page caches (`redis://…`, `fs:<dir>`) */
+  cacheStore?: string
   /** `--proxy <origin>`: Mariner in front of the site (server rendering, experimental; off by default) */
   proxy?: string
   /** `--proxy-mode <mode>`: a page's mode when its `Mariner-Stream` header says nothing (default `buffered`) */
@@ -83,6 +85,12 @@ command.option(
   "Answer /_mariner/releases: each app's live release, canary and kept releases (names and declarations, no cargo), for sail check --against <url> (off by default)",
 )
 renderOptions(command)
+command.addOption(
+  new Option(
+    '--cache-store <spec>',
+    "A cache store the processes share behind their render caches and the proxy's page caches: redis://host:port or fs:<dir> (needs unstorage)",
+  ).env(ENV.cacheStore),
+)
 proxyOptions(command)
 proxyCacheOption(command)
 workersOption(command)

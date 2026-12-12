@@ -71,6 +71,11 @@ export type LoadTarget = {
   detail?: boolean
   /** Why views failed, from the servers' logs (nginx's last error) */
   why?: () => string
+  /**
+   * The party whose island renders a view caused are counted in the CPU window (`{id}.renders`, renders a view): its
+   * processes preload the counter with BENCH_COUNT_RENDERS (servers/connections.mjs): the cached scenarios
+   */
+  renders?: string
 }
 
 /** What a part of the scenario costs in the budget, besides its own windows (k6's start, the settling) */
@@ -207,10 +212,14 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
   const countersBefore = await processTreesUsage(roots)
   const counted = connections && parties.find((party) => party.name === connections.party)?.pids
   const connectionsBefore = counted && (await connectionCounts(counted))
+  const rendering = target.renders ? parties.find((party) => party.name === target.renders)?.pids : undefined
+  const rendersBefore = rendering && (await connectionCounts(rendering))
   const result = await runK6(plan(target, { window: fixedRate(rate, durations.window) }), { signal })
   const after = await processTreesCpu(roots)
   const countersAfter = countersBefore && (await processTreesUsage(roots))
   const connectionsAfter = counted && connectionsBefore && (await connectionCounts(counted))
+  const rendersAfter = rendering && rendersBefore && (await connectionCounts(rendering))
+  const renders = rendersBefore && rendersAfter ? rendersAfter.renders - rendersBefore.renders : undefined
   const stats = result.scenarios.window!
   const views = Math.max(1, stats.views)
   const clean = kept(stats)
@@ -264,6 +273,8 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
       : undefined
   if (perView !== undefined)
     record(`${id}.connections`, perView, at(metricOf(target.cpuKind, 'conn/view', 'lower', false)))
+  if (renders !== undefined)
+    record(`${id}.renders`, renders / views, at(metricOf(target.cpuKind, 'renders/view', 'lower', false)))
   context.onWindow?.({
     id,
     rate,
@@ -278,6 +289,7 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
     failed: stats.failed,
     kept: clean,
     ...(usage && { usage: Object.fromEntries(usage.map((party) => [party.name, party.usage])) }),
+    ...(renders !== undefined && { renders }),
   })
   const main = parties.findIndex((party) => party.name === target.main)
   record(`${id}.rss`, after[main]!.rssKb / 1024, at(metricOf(target.cpuKind, 'MB', 'lower', false)))
@@ -298,6 +310,7 @@ const cpuWindow = async (context: ScenarioContext, target: LoadTarget) => {
     `    cpu    ${rate} views/s: ${cpu.map((party) => `${party.name} ${(party.ms / views).toFixed(3)}`).join(' + ')}` +
       `${cpu.length > 1 ? ` = ${(total / views).toFixed(3)}` : ''} ms/view` +
       `${instructions === undefined ? '' : ` · ${target.main} ${(instructions / views / 1e6).toFixed(2)} M instructions/view`}` +
+      (renders === undefined ? '' : ` · ${(renders / views).toFixed(3)} island renders/view`) +
       ` · RSS ${(after[main]!.rssKb / 1024).toFixed(0)} MB` +
       (target.detail && peak ? ` (peak ${(peak / 1024 / 1024).toFixed(1)} MB)` : '') +
       ` · ${statsLine(stats)}${clean ? '' : ' ✗ not kept at this rate: not gated'}${clean ? '' : whyOf(target)}`,

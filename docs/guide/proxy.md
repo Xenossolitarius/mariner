@@ -73,7 +73,9 @@ A buffered page can be kept whole, so the next request for it gets the same byte
 
 The page is kept for the shortest of the site's lifetime and the apps' `maxAge`, under a key of its URL, its Helm base, the request headers the site's `Vary` names, and per app the release it rendered and the request headers and cookies its `vary` names. Before the site is asked, the proxy looks the URL up: it knows which apps the last kept page there had, asks the render service for their releases now (a rollback, a promote or a new canary is a new key at once) and answers the kept page with its headers and an `Age`. A request asks the site again with `Cache-Control: no-cache` (or `Pragma: no-cache`), and nothing is looked up or kept for a request with `Authorization`, `Cache-Control: no-store`, or a method other than `GET`.
 
-The cache is in each process (each of `--workers` has its own), 64 MiB by default, the least recently used pages going first: `--proxy-cache <size|off>` (`SAIL_PROXY_CACHE`), `proxy: { cache: false | { maxSize } }`, and `handler.pageCacheStats()` (`{ hits, misses, entries, size, maxSize }`: pages answered from it, pages rendered to be kept). Pages streamed in order or in any order are never kept, and two requests for a page not kept yet both render it.
+The cache is in each process (each of `--workers` has its own), 64 MiB by default, the least recently used pages going first: `--proxy-cache <size|off>` (`SAIL_PROXY_CACHE`), `proxy: { cache: false | { maxSize } }`, and `handler.pageCacheStats()` (`{ hits, misses, entries, size, maxSize }`: pages answered from it, pages rendered to be kept). Pages streamed in order or in any order are never kept, and without a store two requests for a page not kept yet both render it.
+
+**Between processes** (experimental): `sail serve --proxy … --cache-store redis://host:port` (`SAIL_CACHE_STORE`; [the store](./server-rendering#a-store-shared-between-processes), unstorage's, behind the render cache too), `proxy: { cache: { store } }` with an unstorage storage in `createMarinerHandler`, or the name of a Nitro storage mount in the [Nitro module](./nitro)'s `proxy.cache.store`. A process that has no page for the URL asks the store for its descriptor (the apps, the `Vary` names, the base) and then for the page under the same key, so a page one worker kept is answered by every worker without asking the site; a URL the store has nothing for is not asked again for a second. Pages are kept there as their bytes with their status and headers, for the same lifetime, under `mariner:page:v1:p:{SHA-256 of the key}` (the descriptors under `mariner:page:v1:d:`). With a store, the page views of a process asking for a page while it renders it to be kept wait for that render instead of rendering it again. Reads wait 50 ms at most, as the render cache's; the counts are `pageCacheStats().store`.
 
 ## Pages streamed in order
 
@@ -146,15 +148,15 @@ const handler = createMarinerHandler({
 http.createServer(toNodeListener(handler)).listen(3000)
 ```
 
-| Option    | Default                          |                                                                                                    |
-| --------- | -------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `origin`  | (required)                       | The site's origin, or `unix:` and its socket's path ([below](#a-site-on-a-unix-socket))            |
-| `mode`    | `buffered`                       | `buffered`, `in-order` or `any-order` (`ProxyMode`), when the page's `Mariner-Stream` says nothing |
-| `base`    | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                         |
-| `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                            |
-| `maxBody` | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                           |
-| `fetch`   | undici on Node, else `fetch`     | How the site is fetched (a Workers service binding's, a test's)                                    |
-| `cache`   | `{ maxSize: 64 MiB }`            | [Whole pages kept](#whole-pages-kept): `false`, or `{ maxSize }` in bytes (`PROXY_CACHE_SIZE`)     |
+| Option    | Default                          |                                                                                                                                                                                                        |
+| --------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `origin`  | (required)                       | The site's origin, or `unix:` and its socket's path ([below](#a-site-on-a-unix-socket))                                                                                                                |
+| `mode`    | `buffered`                       | `buffered`, `in-order` or `any-order` (`ProxyMode`), when the page's `Mariner-Stream` says nothing                                                                                                     |
+| `base`    | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                                                                                                                             |
+| `timeout` | the `render` option's, else 3000 | A page's renders, in ms                                                                                                                                                                                |
+| `maxBody` | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                                                                                                                               |
+| `fetch`   | undici on Node, else `fetch`     | How the site is fetched (a Workers service binding's, a test's)                                                                                                                                        |
+| `cache`   | `{ maxSize: 64 MiB }`            | [Whole pages kept](#whole-pages-kept): `false`, or `{ maxSize, store, storeTimeout }`: the size in bytes (`PROXY_CACHE_SIZE`), an unstorage storage shared between processes, a read's wait in ms (50) |
 
 `toNodeListener` passes the client's address for `X-Forwarded-For`; another adapter gives it as the handler's context (`handler(request, { address })`).
 
@@ -224,7 +226,7 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 
 ## Limits
 
-- A page is kept whole only when buffered, and only in the process that rendered it: no store shared between processes, and no single render for requests that miss at once ([whole pages kept](#whole-pages-kept))
+- A page is kept whole only when buffered; without a store only in the process that rendered it, and requests that miss at once each render it ([whole pages kept](#whole-pages-kept))
 - WebSocket upgrades are not passed on to the site (`sail dev`'s HMR has its own ports)
 - A page in another charset than UTF-8 passes through without its islands rendered. One that says no charset is read as bytes: its own stay as they came, and the HTML written in is UTF-8, which such a page reads wrong outside ASCII
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written

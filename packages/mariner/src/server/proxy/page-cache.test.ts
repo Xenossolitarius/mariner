@@ -1,5 +1,15 @@
+import { createStorage } from 'unstorage'
 import { describe, expect, it } from 'vitest'
-import { createPageCache, requestCaching, siteFreshness, varyNames } from './page-cache'
+import {
+  createPageCache,
+  descriptorOfStored,
+  PAGE_STORE_PREFIX,
+  pageOfStored,
+  requestCaching,
+  siteFreshness,
+  storedPage,
+  varyNames,
+} from './page-cache'
 
 // The proxy's cache of whole pages: what the site's answer and the request let it keep, and the cache itself
 
@@ -99,5 +109,129 @@ describe('the page cache', () => {
     expect(cache.stats().size).toBeLessThanOrEqual(2048)
     cache.clear()
     expect(cache.stats()).toMatchObject({ entries: 0, size: 0 })
+  })
+})
+
+describe('the page cache with a store shared between processes', () => {
+  const page = (text: string, at = Date.now()) => ({
+    body: new TextEncoder().encode(text),
+    status: 200,
+    statusText: 'OK',
+    headers: [
+      ['content-type', 'text/html'],
+      ['cache-control', 'public, max-age=60'],
+    ] as [string, string][],
+    at,
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+  const descriptor = { apps: ['shop'], vary: ['accept-language'], base: '/shop' }
+
+  it('writes the descriptor as JSON and the page as bytes, each under a SHA-256 key with its time to live', async () => {
+    const written: { key: string; value: unknown; ttl?: number }[] = []
+    const storage = createStorage()
+    const cache = createPageCache({
+      maxSize: 4096,
+      store: {
+        getItem: (key) => storage.getItem(key),
+        setItem: async (key, value, options) => {
+          written.push({ key, value, ttl: (options as { ttl?: number } | undefined)?.ttl })
+        },
+        setItemRaw: async (key, value, options) => {
+          written.push({ key, value, ttl: (options as { ttl?: number } | undefined)?.ttl })
+        },
+      },
+    })
+    expect(cache.shared).toBe(true)
+    const kept = page('<p>kept</p>')
+    cache.set('http://shop.test/?q=a', descriptor, 'the key', kept, 30)
+    await settle()
+    expect(written.map(({ key }) => key)).toEqual([
+      expect.stringMatching(new RegExp(`^${PAGE_STORE_PREFIX}d:[0-9a-f]{2}:[0-9a-f]{62}$`)),
+      expect.stringMatching(new RegExp(`^${PAGE_STORE_PREFIX}p:[0-9a-f]{2}:[0-9a-f]{62}$`)),
+    ])
+    expect(written.map(({ ttl }) => ttl)).toEqual([30, 30])
+    // Neither key carries the URL or the page's key
+    expect(written.some(({ key }) => key.includes('shop.test') || key.includes('the key'))).toBe(false)
+    expect(JSON.parse(written[0]!.value as string)).toEqual({
+      v: 1,
+      e: kept.at + 30_000,
+      a: ['shop'],
+      y: ['accept-language'],
+      b: '/shop',
+    })
+    expect(pageOfStored(written[1]!.value, Date.now())).toEqual({ page: kept, expires: kept.at + 30_000 })
+  })
+
+  it("gives another process's cache the descriptor and the page, kept there for the time they have left", async () => {
+    const storage = createStorage()
+    const one = createPageCache({ maxSize: 4096, store: storage })
+    const two = createPageCache({ maxSize: 4096, store: storage })
+    const kept = page('<p>made in one</p>')
+    one.set('http://shop.test/', descriptor, 'key', kept, 60)
+    await settle()
+    expect(two.describe('http://shop.test/')).toBeUndefined()
+    expect(await two.describeShared('http://shop.test/')).toEqual(descriptor)
+    expect(two.describe('http://shop.test/')).toEqual(descriptor)
+    expect(two.get('key')).toBeUndefined()
+    const found = await two.find('key')
+    expect(found).toEqual(kept)
+    expect(two.get('key')).toEqual(kept)
+    expect(two.stats().store).toMatchObject({ hits: 2, misses: 0, failures: 0 })
+    // Unstored URLs: asked once, then not again for a second
+    expect(await two.describeShared('http://shop.test/none')).toBeUndefined()
+    expect(await two.describeShared('http://shop.test/none')).toBeUndefined()
+    expect(two.stats().store).toMatchObject({ hits: 2, misses: 1 })
+    expect(await two.find('none')).toBeUndefined()
+  })
+
+  it('takes an expired, broken or other version record as none', async () => {
+    const now = Date.now()
+    const kept = page('<p>old</p>', now - 120_000)
+    expect(pageOfStored(storedPage(kept, now + 1000), now)?.page).toEqual(kept)
+    expect(pageOfStored(storedPage(kept, now - 60_000), now)).toBeUndefined()
+    expect(pageOfStored(new Uint8Array([0, 0, 0, 9, 123]), now)).toBeUndefined()
+    expect(pageOfStored('text', now)).toBeUndefined()
+    const head = new TextEncoder().encode(JSON.stringify({ v: 2 }))
+    const otherVersion = new Uint8Array(4 + head.byteLength)
+    new DataView(otherVersion.buffer).setUint32(0, head.byteLength)
+    otherVersion.set(head, 4)
+    expect(pageOfStored(otherVersion, now)).toBeUndefined()
+    expect(descriptorOfStored({ v: 1, e: now + 1, a: ['shop'], y: [] }, now)).toEqual({
+      descriptor: { apps: ['shop'], vary: [] },
+      expires: now + 1,
+    })
+    for (const value of ['{', '[]', { v: 2, e: now + 1, a: [], y: [] }, { v: 1, e: now, a: [], y: [] }, { v: 1 }]) {
+      expect(descriptorOfStored(value, now), JSON.stringify(value)).toBeUndefined()
+    }
+    // Counted as unusable, never a hit: a page kept 60 s two minutes ago
+    const storage = createStorage()
+    createPageCache({ maxSize: 4096, store: storage }).set('http://shop.test/', descriptor, 'key', kept, 60)
+    await settle()
+    const cache = createPageCache({ maxSize: 4096, store: storage })
+    expect(await cache.describeShared('http://shop.test/')).toBeUndefined()
+    expect(await cache.find('key')).toBeUndefined()
+    expect(cache.stats().store).toMatchObject({ hits: 0 })
+  })
+
+  it("lets the page views asking while a page's render is in flight wait for it, with a store only", async () => {
+    const cache = createPageCache({ maxSize: 4096, store: createStorage() })
+    const land = cache.takeOff('http://shop.test/', descriptor, 'key', 60)!
+    expect(land).toBeTypeOf('function')
+    // One flight per key; the URL described meanwhile
+    expect(cache.takeOff('http://shop.test/', descriptor, 'key', 60)).toBeUndefined()
+    expect(cache.describe('http://shop.test/')).toEqual(descriptor)
+    const waiting = [cache.flight('key')!, cache.flight('key')!]
+    const kept = page('<p>once</p>')
+    land(kept)
+    expect(await Promise.all(waiting)).toEqual([kept, kept])
+    expect(cache.flight('key')).toBeUndefined()
+    // A render not kept: the waiting ones get nothing and go on
+    const again = cache.takeOff('http://shop.test/', descriptor, 'key', 60)!
+    const waiter = cache.flight('key')
+    again(undefined)
+    expect(await waiter).toBeUndefined()
+    // Without a store, nothing waits: a page's renders are as they were
+    expect(createPageCache({ maxSize: 4096 }).takeOff('http://shop.test/', descriptor, 'key', 60)).toBeUndefined()
+    expect(createPageCache({ maxSize: 4096 }).shared).toBe(false)
   })
 })

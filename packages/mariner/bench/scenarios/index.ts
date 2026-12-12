@@ -2,6 +2,7 @@ import type { Part, Scenario } from '../lib/scenario'
 import { idMatcher } from '../lib/scenario'
 import { backendScenarios } from './backends'
 import { browserScenarios } from './browser'
+import { cachedScenarios } from './cached'
 import { dev } from './dev'
 import { inProcess } from './in-process'
 import { laravelScenarios } from './laravel'
@@ -24,14 +25,18 @@ export const SCENARIOS: Scenario[] = [
   dev,
   ...laravelScenarios(),
   ...backendScenarios(),
+  ...cachedScenarios(),
 ]
 
 /** What a run does with a scenario: the parts of a load scenario (the others run whole) */
 export type Planned = { scenario: Scenario; parts: ReadonlySet<Part> }
 
-/** The load scenarios with Mariner's server (its own, Laravel's, the backends'): `--profile` and `bench:ab` take them */
+/**
+ * The load scenarios with Mariner's server (its own, Laravel's, the backends', the cached ones'): `--profile` and
+ * `bench:ab` take them
+ */
 export const MARINER_LOAD =
-  /^(mariner\.[^.]+\.(light|heavy)\.w\d+|laravel\.(front|mariner|pipe)-.+|backend\.[^.]+\.[^.]+\.(light|heavy))$/
+  /^(mariner\.[^.]+\.(light|heavy)\.w\d+|laravel\.(front|mariner|pipe)-.+|backend\.[^.]+\.[^.]+\.(light|heavy)|cached\.[^.]+\.(light|heavy)\.w\d+)$/
 
 const WHOLE: ReadonlySet<Part> = new Set(['cpu', 'ramp'])
 const CPU: ReadonlySet<Part> = new Set(['cpu'])

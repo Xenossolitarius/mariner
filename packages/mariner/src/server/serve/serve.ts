@@ -8,6 +8,8 @@ import { builtCargoIn } from '../utils/built-cargo'
 import type { MarinerHandler, MarinerHandlerOptions, MarinerRenderOptions, WarmLevel } from './handler'
 import type { MarinerProxyOptions } from '../proxy/options'
 import type { RenderCacheOptions } from '../render/cache'
+import type { CacheStore } from '../render/store'
+import type { OpenedStore } from './cache-store'
 import { createMarinerHandler } from './mariner-handler'
 import { toNodeListener } from './node-adapter'
 import { nodeCargo, nodeFiles, nodeServerModules } from './node-files'
@@ -80,6 +82,13 @@ export type ServeOptions = {
    */
   renderCache?: RenderCacheOptions
   /**
+   * `--cache-store <spec>` (`SAIL_CACHE_STORE`; server rendering, experimental): a cache store shared between processes
+   * behind each process's render cache and the proxy's page cache (`redis://…`, `fs:<dir>`: `cache-store.ts`), which
+   * each process makes from the spec (`openCacheStore`) and gives `createServeServer` (render threads: the spec, each
+   * thread its own)
+   */
+  cacheStore?: string
+  /**
    * `--render-threads` (`SAIL_RENDER_THREADS`; server rendering, experimental): the render service in this many
    * worker threads in each process (`createMarinerHandler`'s `renderThreads`)
    */
@@ -113,7 +122,7 @@ export const loadAppBundles = (distDir: string): AppBundle[] => {
  * The handler's options for `sail serve`'s: each flag under the same name (`--preview` with its template), and
  * the dir the CLI joined (`{dist}/{rootBase}`) as the files
  */
-export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOptions => ({
+export const serveHandlerOptions = (options: ServeOptions, store?: CacheStore): MarinerHandlerOptions => ({
   // Render threads read the dir from disk themselves: the handler's `dist` (the dir above the root base's)
   ...(options.renderThreads === undefined
     ? {
@@ -132,21 +141,39 @@ export const serveHandlerOptions = (options: ServeOptions): MarinerHandlerOption
   ...(options.releaseIndex && { releaseIndex: true }),
   ...(options.preview && { preview: { ...(options.previewTemplate && { template: options.previewTemplate }) } }),
   ...(options.render && { render: options.render }),
-  ...(options.proxy && { proxy: options.proxy }),
+  // The store behind the proxy's page cache too (none with that cache off)
+  ...(options.proxy && {
+    proxy:
+      store && options.proxy.cache !== false
+        ? { ...options.proxy, cache: { ...options.proxy.cache, store } }
+        : options.proxy,
+  }),
   ...(options.warm && { warm: options.warm }),
   ...(options.renderCache !== undefined && { renderCache: options.renderCache }),
+  // The store behind the render cache (none with the cache off); render threads get its spec: each makes its own
+  ...(store &&
+    options.renderCache !== false && {
+      renderCache: {
+        ...options.renderCache,
+        store: options.renderThreads !== undefined && options.cacheStore !== undefined ? options.cacheStore : store,
+      },
+    }),
 })
 
 /**
  * `sail serve`: the handler of the dist dir behind a node:http server per listener (the TCP port, the Unix socket, or
  * both: one handler), listening at once (`/ready` says `warming` until the handler warmed), or with `whenWarm` once it
  * warmed (a worker: node:cluster hands connections only to listening workers, so none reaches a cold one). `server` is
- * the first of `servers` (the port's when there is one); the handler closes once every server closed
+ * the first of `servers` (the port's when there is one); the handler closes once every server closed, and `store` (the
+ * cache store the caller made from `cacheStore`, the server's from then on) with it
  */
-export const createServeServer = (options: ServeOptions, { whenWarm = false }: { whenWarm?: boolean } = {}) => {
+export const createServeServer = (
+  options: ServeOptions,
+  { whenWarm = false, store }: { whenWarm?: boolean; store?: OpenedStore } = {},
+) => {
   if (options.port === undefined && !options.socket) throw new TypeError('[mariner] serve: a port, a socket, or both')
   const bundles = loadAppBundles(options.distDir)
-  const handler: MarinerHandler = createMarinerHandler(serveHandlerOptions(options))
+  const handler: MarinerHandler = createMarinerHandler(serveHandlerOptions(options, store))
   const listener = toNodeListener(handler)
   const listens: (() => void)[] = []
   const servers: http.Server[] = []
@@ -165,7 +192,9 @@ export const createServeServer = (options: ServeOptions, { whenWarm = false }: {
   let open = servers.length
   for (const server of servers) {
     server.once('close', () => {
-      if (--open === 0) handler.close()
+      if (--open > 0) return
+      handler.close()
+      void store?.dispose().catch(() => {})
     })
   }
   const listen = () => {

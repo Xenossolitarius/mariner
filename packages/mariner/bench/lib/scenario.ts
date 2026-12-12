@@ -79,6 +79,8 @@ export type WindowMeasure = {
   kept: boolean
   /** Each party's counters over the window (macOS: instructions, cycles, the performance cores' CPU), when read */
   usage?: Record<string, Usage>
+  /** The island renders the main party made in the window, when counted (LoadTarget.renders) */
+  renders?: number
 }
 
 /** A knee as a run keeps it: `bound` a lower bound (no window broke the SLO), `below` an upper one (the first did) */

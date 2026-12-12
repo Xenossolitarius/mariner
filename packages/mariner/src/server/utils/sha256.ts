@@ -83,6 +83,19 @@ export const base64urlInJs = (bytes: Uint8Array) => {
  */
 export const contentTag = (content: Uint8Array | string) => base64url(sha256(content)).slice(0, 8)
 
+/** Each byte's two hex digits (here, not `@noble/hashes/utils.js`: the portable graph imports two of its modules) */
+const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
+
+/**
+ * The SHA-256 of bytes, or of a string's UTF-8, as 64 lower-case hex digits: a key a cache store shares between
+ * processes (hex: a directory store on a file system that ignores case keeps keys apart)
+ */
+export const sha256Hex = (input: Uint8Array | string) => {
+  let hex = ''
+  for (const byte of sha256(input)) hex += HEX_BYTES[byte]
+  return hex
+}
+
 /** Two strings are equal, compared in a time that does not depend on where they differ */
 export const constantTimeEqual = (a: string, b: string) => {
   if (a.length !== b.length) return false

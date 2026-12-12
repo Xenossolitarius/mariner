@@ -15,15 +15,18 @@ import { callCargo, type CargoCache, type CargoLoader, createCargoCache } from '
 import { insideDist, type MarinerFileInfo, type MarinerFiles } from '../serve/files'
 import { liveCargoFile, releaseCargoFile, type ServeState, type ServedApp } from '../serve/state'
 import { stronglyConnected } from '../link/graph'
+import { sha256Hex } from '../utils/sha256'
 import { urlBase } from '../utils/url'
 import {
   createRenderCache,
   type IslandRecord,
   islandKey,
-  type RenderCacheOptions,
+  partDigest,
+  type ServiceCacheOptions,
   type RenderCacheStats,
   recordSize,
   renderCacheProblem,
+  storeKey,
 } from './cache'
 import {
   checkRenderInput,
@@ -141,9 +144,10 @@ export type RenderServiceOptions = {
   onCargoRun?: (app: string, run: ServiceCargoRun) => void
   /**
    * The cache of islands' renders, for the apps whose release keeps them (`ssr: { cache }`): `false` none, else its size
-   * in bytes (`{ maxSize }`, default 64 MiB). In the process: each process fills its own
+   * in bytes (`{ maxSize }`, default 64 MiB). In the process: each process fills its own; with `store` (an unstorage
+   * storage shared between processes) a second level behind it, asked when the process has nothing
    */
-  cache?: RenderCacheOptions
+  cache?: ServiceCacheOptions
 }
 
 /** How long a call may take by default (ms): past it, the islands not rendered keep their fallbacks */
@@ -344,6 +348,8 @@ export const createRenderService = (options: RenderServiceOptions) => {
   const cacheProblem = renderCacheProblem(options.cache)
   if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
   const cache = options.cache === false ? undefined : createRenderCache(options.cache ?? {})
+  /** What a store's keys hold of the service: the HTML may name the root base and the origin */
+  const storeService = JSON.stringify([root, origin])
 
   // Each server module, imported once (content-hashed: a new build is a new file), the 64 most recently used kept; a
   // failed import is tried again
@@ -395,9 +401,12 @@ export const createRenderService = (options: RenderServiceOptions) => {
   }
 
   let noted: ServeState | undefined
-  /** What the notes said last (their JSON), and a number that changes when they do: part of a page's key */
+  /**
+   * What the notes said last (their JSON), and its SHA-256: part of a page's key, the same in every process noting the
+   * same (the proxy's page cache's store)
+   */
   let notesText: string | undefined
-  let notesGeneration = 0
+  let notesDigest = ''
   /** The beacons the dir's live apps define and their routes, as their import map notes them (again when it changed) */
   const note = (current: ServeState) => {
     if (current === noted) return
@@ -416,7 +425,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
     }
     if (text !== notesText) {
       notesText = text
-      notesGeneration++
+      notesDigest = sha256Hex(text)
     }
   }
 
@@ -438,7 +447,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
       accept,
     })
     const releases: Record<string, string | null> = Object.create(null)
-    const parts: unknown[] = [notesGeneration]
+    const parts: unknown[] = [notesDigest]
     let maxAge = Infinity
     const queue = [...new Set(apps)]
     const islandApps = queue.length
@@ -861,7 +870,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
         ...(input.base !== undefined && { base: input.base }),
       }
 
-      /** A kept render replayed for an island of the page view: its state in its app's, its HTML as it rendered */
+      /**
+       * A kept render replayed for an island of the page view (kept in the process, or in the store): its state in its
+       * app's, its HTML as it rendered
+       */
       const replayed = (record: IslandRecord, where: { index: number; app: string; id?: string }, begin: number) => {
         if (record.lighthouse) replayIsland(scope, where, record.lighthouse)
         if (record.pinias) replayPinias(scope, where.app, where.index, record.pinias)
@@ -903,21 +915,20 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const varied = (policy.vary?.headers ?? []).map((name) => headers.get(name) ?? null)
         const cookies = varyCookies(headers.get('cookie'), policy.vary?.cookies)
         try {
-          return cache!.part(
-            JSON.stringify([
-              app,
-              file,
-              page?.origin ?? null,
-              route,
-              cargo,
-              inputs.snapshot,
-              inputs.notes,
-              pinia,
-              varied,
-              (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
-              others,
-            ]),
-          )
+          const text = JSON.stringify([
+            app,
+            file,
+            page?.origin ?? null,
+            route,
+            cargo,
+            inputs.snapshot,
+            inputs.notes,
+            pinia,
+            varied,
+            (policy.vary?.cookies ?? []).map((name) => cookies[name] ?? null),
+            others,
+          ])
+          return { id: cache!.part(text), text }
         } catch {
           return undefined
         }
@@ -955,6 +966,8 @@ export const createRenderService = (options: RenderServiceOptions) => {
         const routed = one.ok && one.manifest.helm !== undefined
         const appRequest = policy ? narrowedRequest(input.request?.url, headers, policy.vary, routed) : request
         const part = policy && cache && one.ok ? partOf(app, one.file, policy, routed, needed) : undefined
+        // The part's digest for the store's keys, made once the store is first asked
+        let digest: string | undefined
         const renders = await Promise.all(
           indexes.map(async (index): Promise<IslandRender> => {
             if (failed !== undefined || !one.ok || 'error' in one.module) return { error: failed, ms: one.ms }
@@ -966,8 +979,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
             // with the same props), is replayed as if it had rendered here
             const props = island.props ?? {}
             const key =
-              part !== undefined && jsonLoss(props) === undefined ? islandKey(part, props, island.id) : undefined
+              part !== undefined && jsonLoss(props) === undefined ? islandKey(part.id, props, island.id) : undefined
             let settle: ((record: IslandRecord | undefined, maxAge: number) => void) | undefined
+            /** Its key in the store (none: no store) */
+            let shared: string | undefined
             if (key !== undefined) {
               const kept = cache!.get(key)
               if (kept) return replayed(kept, where, begin)
@@ -975,7 +990,20 @@ export const createRenderService = (options: RenderServiceOptions) => {
               if (waiting) {
                 const record = await within(signal, waiting).catch(() => undefined)
                 if (record) return replayed(record, where, begin)
-              } else settle = cache!.claim(key)
+              } else {
+                settle = cache!.claim(key)
+                if (cache!.shared) {
+                  // Nothing in the process: the store's record, if another process rendered it (the page views
+                  // asking for it meanwhile wait for this lookup, then the render)
+                  digest ??= partDigest(storeService, part!.text)
+                  shared = storeKey(digest, props, island.id)
+                  const stored = await within(signal, cache!.lookup(shared)).catch(() => undefined)
+                  if (stored) {
+                    settle(stored.record, stored.ttl / 1000)
+                    return replayed(stored.record, where, begin)
+                  }
+                }
+              }
               cache!.miss()
             }
             let record: IslandRecord | undefined
@@ -1038,6 +1066,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
               return { error: describeError(error), ms: since(begin) }
             } finally {
               settle?.(record, policy!.maxAge)
+              if (record && shared !== undefined) cache!.keep(shared, record, policy!.maxAge)
             }
           }),
         )

@@ -179,6 +179,10 @@ describe('the Nuxt module', () => {
     expect(() =>
       checkNuxtOptions({ dist: 'dist', rootBase: 'mfe', origin: 'https://cdn.test', base: '' }),
     ).not.toThrow()
+    // A cache's store: a spec, written into the server build as it is
+    expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: 'redis://cache:6379' } })).not.toThrow()
+    expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: {} as never } })).toThrow(/cache.store is a spec/)
+    expect(() => checkNuxtOptions({ dist: 'dist', cache: { store: ' ' } })).toThrow(/cache.store is a spec/)
   })
 })
 

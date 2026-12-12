@@ -54,11 +54,18 @@ const answers = (port: number, path: string, includes?: string) => async () => {
   return answer.status === 200 && (!includes || answer.body.includes(includes))
 }
 
-const sailServe = (name: string, port: number, extra: string[], env: Record<string, string> = {}, cli = CLI) => {
+const sailServe = (
+  name: string,
+  port: number,
+  extra: string[],
+  env: Record<string, string> = {},
+  cli = CLI,
+  dist = DIST,
+) => {
   const server = start(
     name,
     process.execPath,
-    [cli, 'serve', '--rootBase', ROOT_BASE, '--dist', DIST, '--port', String(port), ...extra],
+    [cli, 'serve', '--rootBase', ROOT_BASE, '--dist', dist, '--port', String(port), ...extra],
     { cwd: WORKSPACE, env: serverEnv(env) },
   )
   return server
@@ -77,6 +84,9 @@ export const site = once(async () => {
       ROOT,
       '--slow',
       String(SLOW_DELAY),
+      // The light apps' built cargo: the pages that carry their own (the cached scenarios')
+      '--cargo',
+      path.join(DIST, ROOT_BASE),
     ],
     { env: productionEnv() },
   )
@@ -295,6 +305,99 @@ export const devServer = async () => {
   }
   await waitFor(server, 'a rendered page', rendered, 120_000)
   return server
+}
+
+/** The `redis-server` the cached scenarios run: Homebrew's, else the PATH's; undefined when there is none */
+export const redisBinary = (): string | undefined => {
+  for (const candidate of ['/opt/homebrew/bin/redis-server', '/usr/local/bin/redis-server', '/usr/bin/redis-server'])
+    if (fs.existsSync(candidate)) return candidate
+  const found = spawnSync('which', ['redis-server'], { encoding: 'utf8' })
+  return found.status === 0 && found.stdout.trim() ? found.stdout.trim() : undefined
+}
+
+/**
+ * A Redis server of the bench's own on its port: a plain process saving nothing (`--save ''`, `--appendonly no`), its
+ * dir in the workspace, empty at each start. Ready once it accepts connections
+ */
+export const redisServer = async () => {
+  const binary = redisBinary()
+  if (!binary) throw new Error('no redis-server (Homebrew: brew install redis)')
+  const dir = path.join(WORKSPACE, 'redis')
+  fs.mkdirSync(dir, { recursive: true })
+  const server = start('redis-server', binary, [
+    '--port',
+    String(PORTS.redis),
+    '--bind',
+    '127.0.0.1',
+    '--save',
+    '',
+    '--appendonly',
+    'no',
+    '--dir',
+    dir,
+  ])
+  await waitFor(server, 'connections', async () => server.output().includes('Ready to accept connections'))
+  return server
+}
+
+/** The render cache's size in each process of the cached scenarios (64 MiB by default) */
+const CACHED_SIZE = '256m'
+
+/** Where the cached scenarios' renders are kept: in each process only, also in Redis, or nowhere */
+export type CacheSetup = 'off' | 'local' | 'redis'
+
+/** The cached scenarios' server: Mariner's, with its Redis when it has one (stopped with it) */
+export type CachedServer = Server & { redis?: Server }
+
+/**
+ * Mariner's server for the cached scenarios: `sail serve --render --proxy <site> --workers <n>` over `dist` (a copy of
+ * the bench build whose apps keep their renders), `--render-cache off` for `off`, else a cache of CACHED_SIZE in each
+ * process (the heavy page's renders of one maxAge fit: the processes' own caches never drop what the store keeps), and
+ * `--cache-store redis://…` for `redis` (a Redis of its own, started empty before it and stopped after it); the
+ * connection counter preloaded with the island renders counted (servers/connections.mjs). Ready once every worker
+ * listens and a page came back rendered
+ */
+export const cachedServer = async (
+  workers: number,
+  setup: CacheSetup,
+  dist: string,
+  { profile, cli }: ServerOptions = {},
+): Promise<CachedServer> => {
+  await site()
+  const redis = setup === 'redis' ? await redisServer() : undefined
+  const server = sailServe(
+    `sail serve --workers ${workers} (renders kept: ${setup})${cli && cli !== CLI ? ' (saved build)' : ''}`,
+    PORTS.cached,
+    [
+      '--render',
+      '--proxy',
+      `http://localhost:${PORTS.site}`,
+      '--workers',
+      String(workers),
+      ...['--render-cache', setup === 'off' ? 'off' : CACHED_SIZE],
+      ...(redis ? ['--cache-store', `redis://127.0.0.1:${PORTS.redis}`] : []),
+    ],
+    { SAIL_RENDER_SECRET: RENDER_SECRET, BENCH_COUNT_RENDERS: '1', ...withConnectionCounter(profileEnv(profile)) },
+    cli,
+    dist,
+  )
+  const stop = server.stop
+  const both: CachedServer = {
+    ...server,
+    ...(redis && { redis }),
+    stop: async () => {
+      await stop()
+      await redis?.stop()
+    },
+  }
+  try {
+    const page = answers(PORTS.cached, '/three', 'data-testid="tides-status"')
+    await waitFor(server, 'a rendered page', async () => server.output().includes(`workers: ${workers}`) && page())
+  } catch (error) {
+    await both.stop()
+    throw error
+  }
+  return both
 }
 
 export type { Server }

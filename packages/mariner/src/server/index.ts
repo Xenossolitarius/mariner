@@ -67,6 +67,7 @@ export type { PrepareRoutesOptions } from './render/helm-runtime'
 export { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from './render/renderer'
 /** Server rendering (experimental): the render cache's options and counts (`ssr: { cache }` apps) */
 export { RENDER_CACHE_SIZE, type RenderCacheOptions, type RenderCacheStats } from './render/cache'
+export { type CacheStore, STORE_TIMEOUT, type StoreStats } from './render/store'
 /**
  * Server rendering (experimental): a microfrontend's result as a page streamed in any order appends it, and one island
  * of a page streamed in order

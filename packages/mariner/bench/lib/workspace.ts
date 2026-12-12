@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { APPS, CLI, DIST, HEAVY_APPS, PKG_DIR, REPO_ROOT, ROOT_BASE, SLOW_APP, WORKSPACE } from './config'
 
@@ -273,3 +274,40 @@ export const manifestOf = (app: string) =>
     entry: string
     ssr?: { server: string; css?: string[] }
   }
+
+/** What a copy changes of a manifest: its `ssr` */
+type ManifestJson = { ssr?: Record<string, unknown> }
+
+/** A JSON file of the copy changed by `change` (which returns whether it changed it) */
+const rewriteJson = <T>(file: string, change: (value: T) => boolean) => {
+  const value = JSON.parse(fs.readFileSync(file, 'utf8')) as T
+  if (change(value)) fs.writeFileSync(file, JSON.stringify(value, null, 2))
+}
+
+/**
+ * A copy of the bench build (a new temp dir; the caller removes it) whose `ssr` apps keep their renders with `policy`
+ * (the manifest's `ssr.cache`, as `ssr: { cache }` builds it): the render service reads an app's policy from the
+ * manifest it renders (the live one, or its release record's), so the copy needs no build of its own
+ */
+export const keptCopy = (policy: { maxAge: number; vary?: { headers?: string[]; cookies?: string[] } }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-bench-kept-'))
+  fs.cpSync(DIST, dir, { recursive: true })
+  const root = path.join(dir, ROOT_BASE)
+  let kept = 0
+  const keep = (manifest: ManifestJson | undefined) => {
+    if (!manifest?.ssr) return false
+    manifest.ssr.cache = policy
+    kept++
+    return true
+  }
+  for (const file of fs.readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    const parts = file.split(path.sep)
+    if (parts.length === 2 && parts[1] === 'mariner-manifest.json')
+      rewriteJson<ManifestJson>(path.join(root, file), keep)
+    if (parts.length === 4 && parts[0] === '_releases' && parts[1] !== '_shared' && parts[3] === 'release.json') {
+      rewriteJson<{ manifest?: ManifestJson }>(path.join(root, file), (record) => keep(record.manifest))
+    }
+  }
+  if (kept === 0) throw new Error('the bench build has no ssr app to keep the renders of')
+  return dir
+}

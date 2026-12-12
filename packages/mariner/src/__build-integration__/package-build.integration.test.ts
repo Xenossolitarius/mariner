@@ -227,8 +227,9 @@ describe('package build — bundle sizes', () => {
     console.log(`    📄 CLI first-party code at startup: ${formatKB(size)} (${firstParty.join(', ')})`)
     // ~91 KB: cli/index.mjs, plus the UI, messages, prompts and discovery's parts Rolldown puts in chunks
     // it shares with the lazy ones. ~117,500 bytes now: the serve action and its messages are a lazy chunk (with
-    // `--proxy` it was 122,533); `sail dev --proxy`'s flags and example added ~1 KB
-    expect(size).toBeLessThan(120 * 1024)
+    // `--proxy` it was 122,533); `sail dev --proxy`'s flags and example added ~1 KB. 122,758 bytes until
+    // `sail serve --cache-store` (its flag and variable, 223 bytes: 122,981), past 120 KiB: the limit is 121 KiB since
+    expect(size).toBeLessThan(121 * 1024)
 
     const lazy = {
       'build task list': chunkWith('createBuildPrinter'),

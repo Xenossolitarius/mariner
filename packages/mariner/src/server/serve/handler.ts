@@ -7,7 +7,12 @@ import { type MarinerProxyOptions, proxySettings } from '../proxy/options'
 import type { PageCacheStats } from '../proxy/page-cache'
 import { createRenderEndpoint } from '../render/endpoint'
 import { renderOrigin } from '../render/page'
-import { type RenderCacheOptions, type RenderCacheStats, renderCacheProblem } from '../render/cache'
+import {
+  type RenderCacheOptions,
+  type RenderCacheStats,
+  renderCacheProblem,
+  type ServiceCacheOptions,
+} from '../render/cache'
 import type { RenderService, ServerModuleLoader } from '../render/service'
 import { pageRoutesOf } from '../helm/tables'
 import { pageBeaconsOf } from '../lighthouse/page-beacons'
@@ -41,6 +46,7 @@ import { cargoLiteral, injectInlineCargo } from './inline-cargo'
 import { answerOverride } from './override'
 import type { PreviewFetch, PreviewFetchOptions } from './preview-fetch'
 import { type MarinerOrigin, originFiles } from './remote-files'
+import type { SpecStore } from './spec-store'
 import {
   createStateCache,
   liveCargoFile,
@@ -181,7 +187,10 @@ export type MarinerHandlerOptions = {
   /**
    * The render service's cache of islands' renders (server rendering, experimental), for the apps whose release keeps
    * them (`ssr: { cache }`), used by the render endpoint, the proxy and the preview pages: `false` none, else its size in
-   * bytes (`{ maxSize }`, default 64 MiB). Each process fills its own
+   * bytes (`{ maxSize }`, default 64 MiB). Each process fills its own; `store` (an unstorage storage shared between
+   * processes, `storeTimeout` per read, default 50 ms) is a second level behind it: with `createMarinerHandler` a spec
+   * too (`redis://…`, `fs:<dir>`: made into a store on first use), and with `renderThreads` only a spec (each thread
+   * makes its own)
    */
   renderCache?: RenderCacheOptions
   /**
@@ -343,6 +352,8 @@ export type HandlerParts = {
    * client toward that socket, which the proxy needs
    */
   originFetch?: (socket?: string) => Promise<((request: Request) => Promise<Response>) | undefined>
+  /** A cache store made from a spec on first use (`renderCache.store` as a string: `spec-store.ts`) */
+  specStore?: (spec: string) => SpecStore
 }
 
 /** The render service's module, as the handler loads it */
@@ -404,9 +415,12 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   if (!WARM_LEVELS.includes(warmLevel)) {
     throw new TypeError(`[mariner] warm is one of ${WARM_LEVELS.join(', ')}, not ${String(warmLevel)}`)
   }
-  const cacheProblem = renderCacheProblem(options.renderCache)
-  if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
   const threads = options.renderThreads
+  // A store's spec: made by Node's parts, or by each render thread
+  const cacheProblem = renderCacheProblem(options.renderCache, {
+    specs: parts.specStore !== undefined || threads !== undefined,
+  })
+  if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
   if (threads !== undefined && !(Number.isInteger(threads) && threads >= 1)) {
     throw new TypeError(`[mariner] renderThreads: a whole number from 1, got ${String(threads)}`)
   }
@@ -415,6 +429,22 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       '[mariner] renderThreads needs dist and createMarinerHandler: each thread reads the dir from disk',
     )
   }
+  if (threads !== undefined && options.renderCache && typeof options.renderCache.store === 'object') {
+    throw new TypeError(
+      '[mariner] renderThreads takes renderCache.store as a spec (redis://…, fs:<dir>), not a store: a store object cannot reach the threads (each makes its own from the spec)',
+    )
+  }
+  // The render cache as this thread's service takes it: a spec made into a store (closed with the handler)
+  const specMade =
+    threads === undefined && options.renderCache && typeof options.renderCache.store === 'string'
+      ? parts.specStore!(options.renderCache.store)
+      : undefined
+  const serviceCache: ServiceCacheOptions | undefined =
+    threads !== undefined
+      ? false
+      : specMade && options.renderCache
+        ? { ...options.renderCache, store: specMade }
+        : (options.renderCache as ServiceCacheOptions | undefined)
   const appFile = new RegExp(`^${escapeRegExp(root)}/([^/]+)/(${FILES.navigator}|${FILES.cargoData})\\.js$`)
   const importMapFile = new RegExp(`^${escapeRegExp(root)}/${FILES.importMap}\\.(js|json)$`)
   const appCargoFile = new RegExp(`^${escapeRegExp(root)}/[^/]+/${BUILT_CARGO_PATTERN}$`)
@@ -574,9 +604,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
                   ...(secret && { overrideSecret: secret }),
                   ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
                   ...(renderOptions?.timeout !== undefined && { timeout: renderOptions.timeout }),
-                  ...(threads === undefined
-                    ? options.renderCache !== undefined && { cache: options.renderCache }
-                    : { cache: false }),
+                  ...(serviceCache !== undefined && { cache: serviceCache }),
                   // The preview panel shows each app's last run
                   onCargoRun: (app, run) => lastRuns.set(app, run),
                 }),
@@ -1168,6 +1196,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     close: () => {
       void preview?.then((answering) => answering.close())
       void rendering?.then(({ service }) => service.close())
+      void specMade?.dispose().catch(() => {})
     },
     warmed,
     stopping: () => {

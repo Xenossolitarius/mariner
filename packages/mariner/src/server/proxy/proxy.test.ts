@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { createStorage } from 'unstorage'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contentTag } from '../utils/sha256'
 import { renderScope } from '../render/scope'
@@ -807,6 +808,63 @@ describe('the proxy: whole pages kept', () => {
       expect(asked, name).toHaveLength(2)
       expect(handler.pageCacheStats()?.entries, name).toBe(0)
     }
+  })
+
+  it('answers a page another process kept from the store they share: the site asked once for both', async () => {
+    const storage = createStorage()
+    const one = keeping(undefined, { cache: { store: storage } })
+    const two = keeping(undefined, { cache: { store: storage } })
+    const first = await one.get('/shop?q=1')
+    const body = await first.text()
+    // The store's writes are not waited for
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const second = await two.get('/shop?q=1')
+    expect(await second.text()).toBe(body)
+    expect(second.headers.get('age')).not.toBeNull()
+    expect(one.asked.length + two.asked.length).toBe(1)
+    expect(two.handler.pageCacheStats()).toMatchObject({ hits: 1, misses: 0, store: { hits: 2, failures: 0 } })
+    expect((await storage.getKeys()).sort()).toEqual([
+      expect.stringMatching(/^mariner:page:v1:d:/),
+      expect.stringMatching(/^mariner:page:v1:p:/),
+    ])
+    // Its own copy now: the next answer comes from the process
+    await two.get('/shop?q=1')
+    expect(two.handler.pageCacheStats()).toMatchObject({ hits: 2, store: { hits: 2 } })
+  })
+
+  it("lets a process's page views asking while the page renders wait for it (with a store): one render", async () => {
+    let release!: () => void
+    gates.set('kept', new Promise<void>((resolve) => (release = resolve)))
+    const waiting = `<html><head></head><body><mariner-island ssr name="keep" props='{"name":"keep","wait":"kept"}'>w</mariner-island></body></html>`
+    const origin = () => html(waiting, { 'Cache-Control': 'public, max-age=60' })
+    const { get, asked, handler } = keeping(origin, { cache: { store: createStorage() } })
+    // The first page view's descriptor makes the others find its flight
+    const first = get('/')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const others = [get('/'), get('/')]
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    release()
+    const bodies = await Promise.all([first, ...others].map(async (answer) => (await answer).text()))
+    expect(new Set(bodies).size).toBe(1)
+    expect(bodies[0]).toContain('<p class="keep">keep cargo=null')
+    expect(asked).toHaveLength(1)
+    expect(handler.pageCacheStats()).toMatchObject({ misses: 1 })
+    gates.delete('kept')
+  })
+
+  it('takes a store object for the page cache; refuses anything else', () => {
+    const storage = createStorage()
+    expect(proxySettings({ origin: 'http://a.test', cache: { store: storage, storeTimeout: 20 } }).cache).toEqual({
+      maxSize: 64 * 1024 * 1024,
+      store: storage,
+      storeTimeout: 20,
+    })
+    expect(() => proxySettings({ origin: 'http://a.test', cache: { store: 'redis://x' as never } })).toThrow(
+      'proxy.cache.store: an unstorage storage (getItem, setItem)',
+    )
+    expect(() => proxySettings({ origin: 'http://a.test', cache: { store: storage, storeTimeout: 0 } })).toThrow(
+      'proxy.cache.storeTimeout',
+    )
   })
 
   it('keeps nothing with cache: false; its size checked', async () => {

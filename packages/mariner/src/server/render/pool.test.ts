@@ -13,6 +13,7 @@ import {
   POOL_START_FAILURES,
   THREAD_REPLACED,
   type ThreadSpawner,
+  threadCache,
   type ToThread,
 } from './pool'
 import { createRenderService, type RenderService, type ServerModule } from './service'
@@ -306,5 +307,19 @@ describe('the render pool (server rendering, experimental)', () => {
     expect(threads.spawned).toBe(2)
     pool.close()
     expect(threads.terminated).toBe(2)
+  })
+})
+
+describe('threadCache', () => {
+  it("divides the cache between the threads and gives each a store's spec, never a store object", () => {
+    expect(threadCache(false, 4)).toBe(false)
+    expect(threadCache({ maxSize: 64 * 1024 * 1024, store: 'redis://cache:6379', storeTimeout: 20 }, 4)).toEqual({
+      maxSize: 16 * 1024 * 1024,
+      store: 'redis://cache:6379',
+      storeTimeout: 20,
+    })
+    expect(threadCache({ maxSize: 4096, store: { getItem: async () => null, setItem: async () => {} } }, 2)).toEqual({
+      maxSize: 2048,
+    })
   })
 })

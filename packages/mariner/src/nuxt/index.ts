@@ -85,8 +85,12 @@ export type MarinerNuxtOptions = {
    * `MARINER_RENDER_TIMEOUT` (seconds) at run time, else 1500
    */
   timeout?: number
-  /** The cache of islands' renders (`ssr: { cache }` apps): `false` none, else `{ maxSize }` in bytes (64 MiB) */
-  cache?: NuxtServerOptions['cache']
+  /**
+   * The cache of islands' renders (`ssr: { cache }` apps): `false` none, else `{ maxSize }` in bytes (64 MiB) and
+   * `store`, a spec (`redis://host:port`, `fs:<dir>`; experimental) of a store shared between processes behind each
+   * one's own (unstorage installed; the options go into the server build: a spec, never a store object)
+   */
+  cache?: false | { maxSize?: number; store?: string; storeTimeout?: number }
   /** Render threads (`createMarinerRenderer`'s `threads`) */
   threads?: number
 }
@@ -153,6 +157,12 @@ export const checkNuxtOptions = (options: MarinerNuxtOptions) => {
     renderOrigin(options.origin)
   } catch (error) {
     throw new TypeError(`[mariner] nuxt: ${(error as Error).message}`, { cause: error })
+  }
+  const store = options.cache ? (options.cache as { store?: unknown }).store : undefined
+  if (store !== undefined && (typeof store !== 'string' || !store.trim())) {
+    throw new TypeError(
+      '[mariner] nuxt: cache.store is a spec (redis://host:port, fs:<dir>): the options go into the server build, a store object cannot',
+    )
   }
 }
 

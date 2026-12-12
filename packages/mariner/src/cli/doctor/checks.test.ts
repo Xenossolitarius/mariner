@@ -22,6 +22,7 @@ import {
   nodeCheck,
   portCheck,
   releasesCheck,
+  cacheStoreCheck,
   cargoCheck,
   exportsCheck,
   ssrCheck,
@@ -1152,6 +1153,87 @@ describe('build', () => {
   })
 })
 
+describe('the cache store (SAIL_CACHE_STORE)', () => {
+  const kept = (name: string) => app(name, { config: { mariner: name, ssr: { cache: { maxAge: 30 } } } })
+  const peers = { vite: '^8.0.0', typescript: '>=5', unstorage: '^1.17.0 || ^2.0.0-beta.0' }
+  const store = (overrides: Partial<DoctorContext> = {}) =>
+    cacheStoreCheck(
+      context({
+        apps: [kept('shop'), app('plain')],
+        cli: { peerDependencies: peers },
+        marinerRoot: at('node_modules/mariner-fe'),
+        reachable: async () => true,
+        ...overrides,
+      }),
+    )
+
+  it('is skipped without one, naming the apps each process keeps apart', async () => {
+    expect(await store()).toMatchObject({
+      status: 'skip',
+      title: "No cache store (SAIL_CACHE_STORE): each sail serve process keeps shop's renders apart",
+    })
+    expect(await store({ apps: [app('plain')], cacheStore: ' ' })).toMatchObject({
+      status: 'skip',
+      title: 'No cache store (SAIL_CACHE_STORE)',
+    })
+  })
+
+  it('fails a spec it cannot read', async () => {
+    expect(await store({ cacheStore: 'memcached://localhost' })).toMatchObject({
+      status: 'fail',
+      title: 'SAIL_CACHE_STORE cannot be used',
+      details: [expect.stringContaining('redis://host:port')],
+      fix: expect.stringContaining('fs:<dir>'),
+    })
+  })
+
+  it('fails when unstorage or ioredis is not installed next to mariner-fe', async () => {
+    install('node_modules/mariner-fe', 'placeholder', '1.0.0')
+    expect(await store({ cacheStore: 'redis://:secret@localhost:6390/1' })).toMatchObject({
+      status: 'fail',
+      title:
+        'Cache store redis://:***@localhost:6390/1: unstorage and ioredis are not installed next to mariner-fe (sail serve --cache-store fails at start)',
+      fix: 'install unstorage and ioredis next to mariner-fe (npm install unstorage ioredis)',
+    })
+    install('', 'unstorage', '1.17.6')
+    expect(await store({ cacheStore: 'redis://localhost:6390' })).toMatchObject({
+      status: 'fail',
+      fix: 'install ioredis next to mariner-fe (npm install ioredis)',
+    })
+    // A directory needs unstorage alone
+    expect(await store({ cacheStore: 'fs:.cache/mariner' })).toMatchObject({
+      status: 'ok',
+      title: `Cache store fs:${at('.cache/mariner')} (unstorage 1.17.6): shop's renders shared between processes`,
+    })
+  })
+
+  it('warns about a Redis nothing answers at, an unstorage outside the range and no app keeping renders', async () => {
+    install('', 'unstorage', '1.17.6')
+    install('', 'ioredis', '5.11.1')
+    const asked: [string, number][] = []
+    const nobody = async (host: string, port: number) => (asked.push([host, port]), false)
+    expect(await store({ cacheStore: 'redis://[::1]', reachable: nobody })).toMatchObject({
+      status: 'warn',
+      title: 'Cache store redis://[::1]: nothing answers there (sail serve renders without it until it does)',
+    })
+    expect(asked).toEqual([['::1', 6379]])
+    expect(await store({ cacheStore: 'redis://localhost:6390', apps: [app('plain')] })).toMatchObject({
+      status: 'warn',
+      title: expect.stringContaining('no app keeps its renders'),
+    })
+    install('', 'unstorage', '1.9.0')
+    expect(await store({ cacheStore: 'redis://localhost:6390' })).toMatchObject({
+      status: 'warn',
+      title: "unstorage 1.9.0 is outside mariner-fe's range ^1.17.0 || ^2.0.0-beta.0",
+    })
+    install('', 'unstorage', '2.0.0-beta.0')
+    expect(await store({ cacheStore: 'redis://localhost:6390' })).toMatchObject({
+      status: 'ok',
+      title: "Cache store redis://localhost:6390 (unstorage 2.0.0-beta.0): shop's renders shared between processes",
+    })
+  })
+})
+
 describe('DOCTOR_GROUPS', () => {
   it('runs every check once, group by group', async () => {
     const checks = []
@@ -1184,6 +1266,7 @@ describe('DOCTOR_GROUPS', () => {
       'island',
       'cargo',
       'ssr',
+      'cache-store',
       'releases',
       'exports',
     ])

@@ -52,12 +52,14 @@ export const SERVE_READY = (
   workers?: number,
   probes?: { health?: string; ready?: string; warm: WarmSummary },
   socket?: { path: string; mode: string; root: string; alone: boolean },
+  store?: { spec: string; kept: string },
 ) =>
   readyBox('Mariner Serve', 'cyan', url, navigators, preview, [
     ...(overrides ? [OVERRIDES_ON(overrides)] : []),
     ...(socket ? [SOCKET_ON(socket.path, socket.mode, socket.alone)] : []),
     ...(render ? [RENDER_ON(render.endpoint, render.secret)] : []),
     ...(proxy ? [PROXY_ON(proxy.origin, proxy.mode, proxy.root)] : []),
+    ...(store ? [CACHE_STORE_ON(store.spec, store.kept)] : []),
     ...(workers
       ? [WORKERS_ON(workers, socket ? (socket.alone ? 'the socket' : 'the port and the socket') : 'the port')]
       : []),
@@ -107,6 +109,10 @@ export type WarmSummary = {
   rendered: number
   failures: { app: string; what: string; error: string }[]
 }
+
+/** `--cache-store`: the store the processes keep their renders (and with the proxy their pages) in, behind their own */
+export const CACHE_STORE_ON = (spec: string, kept: string) =>
+  `cache store: ${spec} (the kept ${kept}, shared between processes behind each one's own; experimental)`
 
 /** The health and readiness probes (experimental) */
 export const PROBES_ON = (health: string, ready: string) =>

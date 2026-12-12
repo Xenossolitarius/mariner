@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import { createRuntime } from '../../lighthouse/runtime'
 import { createScopedRuntime, noteBeacons, pageState, type ScopedRuntime } from './runtimes'
 import { renderIsland, runRender, type RenderScope } from './scope'
+import { sha256Hex } from '../utils/sha256'
 
 const KEY = Symbol.for('mariner.lighthouse')
 const holder = globalThis as unknown as Record<symbol, unknown>
@@ -579,15 +580,20 @@ describe('recorded islands (the render cache, server rendering, experimental)', 
     })
   })
 
-  it("gives an app's islands' inputs: its snapshot, and the notes' version, which changes with what is noted", async () => {
+  it("gives an app's islands' inputs: its snapshot, and the notes' digest, which changes with what is noted", async () => {
     shopModule()
     noteBeacons({ initial: { cart: [] }, actions: {} })
     const scope: RenderScope = { state: { shop: { cart: ['x'] } } }
     const inputs = await runRender(scope, async () => runtime.islandInputs(scope, 'shop'))
     expect(inputs.snapshot).toEqual({ cart: ['x'] })
+    // The SHA-256 of the notes' JSON: the same in every process that noted the same (a store shared between them)
+    expect(inputs.notes).toBe(sha256Hex(JSON.stringify({ initial: { cart: [] }, actions: {} })))
     noteBeacons({ initial: { cart: [] }, actions: {} })
     expect(runtime.islandInputs({}, 'shop')).toEqual({ snapshot: {}, notes: inputs.notes })
     noteBeacons({ initial: { cart: ['other'] }, actions: {} })
-    expect(runtime.islandInputs({}, 'shop').notes).toBe(inputs.notes + 1)
+    const other = runtime.islandInputs({}, 'shop').notes
+    expect(other).not.toBe(inputs.notes)
+    noteBeacons({ initial: { cart: [] }, actions: {} })
+    expect(runtime.islandInputs({}, 'shop').notes).toBe(inputs.notes)
   })
 })

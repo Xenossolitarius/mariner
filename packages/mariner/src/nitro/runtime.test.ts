@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { createStorage } from 'unstorage'
 import { signOverride } from '../server/releases/signing'
 import type { BundledFile } from '../server/serve/files'
 import { contentTag } from '../server/utils/sha256'
@@ -293,6 +294,41 @@ describe('createMarinerRoute, rendering', () => {
     })
     // Never served: the server module is the server's
     expect((await route(eventOf(new Request('http://localhost/cdn/shop/server-Ss00Ss00.mjs')))).status).toBe(404)
+  })
+
+  it("gives a cache's store from Nitro's storage by the mount's name: another server's render is replayed", async () => {
+    process.env.SAIL_RENDER_SECRET = 'nitro-secret'
+    // The shop keeping its renders: a minute, nothing varied
+    const kept = JSON.stringify({
+      ...JSON.parse(SSR_MANIFEST),
+      ssr: { server: 'server-Ss00Ss00.mjs', css: [], cache: { maxAge: 60 } },
+    })
+    const files = { ...SSR_FILES, 'shop/mariner-manifest.json': text(kept) }
+    const storage = createStorage()
+    const asked: string[] = []
+    const useKV = (name: string) => {
+      asked.push(name)
+      return storage
+    }
+    const call = renderCall(
+      { islands: [{ app: 'shop', props: { name: 'Kai' } }] },
+      { Authorization: 'Bearer nitro-secret' },
+    )
+    const first = rendering({ files, render: true, renderCache: { store: 'renders' }, storage: useKV })
+    const one = (await (await first(eventOf(call.clone()))).json()) as { islands: { html?: string; cached?: true }[] }
+    expect(one.islands[0]).toMatchObject({ html: '<p>Kai</p>' })
+    expect(one.islands[0]!.cached).toBeUndefined()
+    // Another server (another process, another isolate): its own memory empty, the store's record replayed
+    const second = rendering({ files, render: true, renderCache: { store: 'renders' }, storage: useKV })
+    const two = (await (await second(eventOf(call.clone()))).json()) as { islands: { html?: string; cached?: true }[] }
+    expect(two.islands[0]).toMatchObject({ html: '<p>Kai</p>', cached: true })
+    expect(asked).toEqual(['renders', 'renders'])
+    expect((await storage.getKeys()).some((key) => key.startsWith('mariner:render:v1:'))).toBe(true)
+    // Without Nitro's storage (a handler built before the store was named): said when the handler is made
+    const unbuilt = rendering({ files, render: true, renderCache: { store: 'renders' } })
+    await expect(async () => unbuilt(eventOf(call.clone()))).rejects.toThrow(
+      `the cache store "renders" needs Nitro's storage (build the server again)`,
+    )
   })
 
   it('says once when the render endpoint has no secret; the option`s secret is used before the environment`s', async () => {

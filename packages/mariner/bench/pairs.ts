@@ -17,7 +17,9 @@
 // that window's). Each window measures every party's CPU and instructions per view, the stack's CPU, the first byte's
 // (of every view: `firstByte`) and the whole view's p50 and p95, and the backend's peak memory (Laravel's scenarios:
 // PHP's, `memory`); each measure's change is the mean of the pairs' `after / before − 1` with a 95% interval (Student's
-// t), `lower`/`higher` when the whole interval is on one side of 0.
+// t), `lower`/`higher` when the whole interval is on one side of 0. A party only one scenario has (the cached
+// scenarios' Redis) is in that one's stack CPU and shown apart with its own costs; the island renders a view where the
+// scenario counts them (`renders`).
 process.env.NODE_ENV ??= 'production'
 
 import fs from 'node:fs'
@@ -30,7 +32,15 @@ import { BACKGROUND_SAMPLE, createForeignGuard, FOREIGN_MARGIN, sampleForeign } 
 import { k6Missing, k6Version } from './lib/k6'
 import { acquireBenchLock } from './lib/lock'
 import { commit, machine } from './lib/machine'
-import { pairLine, pairMeasures, pairResults, type PairMeasure, type PairResult } from './lib/pairs'
+import {
+  commonParties,
+  onlyParties,
+  pairLine,
+  pairMeasures,
+  pairResults,
+  type OnlyParty,
+  type PairResult,
+} from './lib/pairs'
 import { PHP_PORTS } from './lib/php-stack'
 import { ensureFree, stopAll } from './lib/processes'
 import { createServerPool, duration, type Scenario, type WindowMeasure } from './lib/scenario'
@@ -70,6 +80,8 @@ type PairsResult = {
   durations: { warmup: number; window: number }
   windows: Record<VariantName, Array<WindowMeasure | undefined>>
   measures: PairResult[]
+  /** The parties only one setup has (the cached scenarios' Redis): their costs a view, compared with nothing */
+  only?: Array<OnlyParty & { in: VariantName[] }>
   notKept?: number
   contaminated?: string
 }
@@ -138,8 +150,13 @@ const main = async () => {
   const shared = scenarios.before.servers.filter((key) => scenarios.after.servers.includes(key))
   const pool = createServerPool()
   const guard = createForeignGuard(bound, log)
-  // The measures by the parties the first window names (the backend, then Mariner)
-  let measures: PairMeasure[] = []
+  // Each window's own measures for its line; the comparison's by the parties every window has (computed at the end)
+  const measuresOf = (window: WindowMeasure) =>
+    pairMeasures(
+      window.main,
+      Object.keys(window.cpu).filter((party) => party !== window.main),
+      window.memory,
+    )
   const windows: Record<VariantName, Array<WindowMeasure | undefined>> = { before: [], after: [] }
 
   const runOnce = async (variant: VariantName) => {
@@ -182,12 +199,7 @@ const main = async () => {
     const window = await runOnce(variant)
     if (!window) throw new Error(`no CPU window measured (${variant}, pair ${pair + 1})`)
     windows[variant][pair] = window
-    if (!measures.length)
-      measures = pairMeasures(
-        window.main,
-        Object.keys(window.cpu).filter((party) => party !== window.main),
-        window.memory,
-      )
+    const measures = measuresOf(window)
     const value = (key: string) => measures.find((measure) => measure.key === key)?.of(window)
     const shown = (key: string, digits: number, unit: string) => {
       const got = value(key)
@@ -196,7 +208,7 @@ const main = async () => {
     log(
       `    ${pair + 1} ${variant.padEnd(6)}` +
         measures
-          .filter((measure) => /\.(cpu|peak)$|^ttfb\.p50$|^p50$/.test(measure.key))
+          .filter((measure) => /\.(cpu|peak)$|^ttfb\.p50$|^p50$|^renders$/.test(measure.key))
           .map((measure) => shown(measure.key, measure.digits, measure.unit === 'MB' ? ' MB' : ''))
           .join('') +
         `  ${window.views} views` +
@@ -208,7 +220,21 @@ const main = async () => {
   await stopAll()
 
   const both = Array.from({ length: pairs }, (_, pair) => [windows.before[pair], windows.after[pair]] as const)
+  const all = [...windows.before, ...windows.after].filter((window): window is WindowMeasure => !!window)
+  const first = all[0]!
+  const common = commonParties(all)
+  const measures = pairMeasures(
+    first.main,
+    common.filter((party) => party !== first.main),
+    first.memory,
+  )
   const results = pairResults(measures, both)
+  const only = onlyParties(all).map((entry) => ({
+    ...entry,
+    in: (['before', 'after'] as const).filter((variant) =>
+      windows[variant].some((window) => window && entry.party in window.cpu),
+    ),
+  }))
   const notKept = both.filter(([before, after]) => !before?.kept || !after?.kept).length
   const result: PairsResult = {
     version: 1,
@@ -222,6 +248,7 @@ const main = async () => {
     durations: { warmup: durations.warmup, window: durations.window },
     windows,
     measures: results,
+    ...(only.length > 0 && { only }),
     ...(notKept && { notKept }),
     ...(load.cpu > bound && { contaminated: `${Math.round(load.cpu)}% (${foreignLine(load)})` }),
   }
@@ -231,6 +258,13 @@ const main = async () => {
   const width = Math.max(...results.map((entry) => entry.label.length))
   for (const entry of results)
     log(`  ${pairLine(entry, measures.find((measure) => measure.key === entry.key)!.digits, width)}`)
+  for (const entry of only)
+    log(
+      `  ${entry.party} (${entry.in.map((variant) => (variant === 'before' ? beforeId : afterId)).join(', ')} only)` +
+        `  CPU ${entry.cpu.toFixed(3)} ms/view` +
+        (entry.instructions === undefined ? '' : `, ${entry.instructions.toFixed(2)} M instructions/view`) +
+        ` (${entry.windows} windows; in the stack's CPU)`,
+    )
   if (notKept) log(`  (${notKept} pair${notKept > 1 ? 's' : ''} left out: a window broke the SLO at this rate)`)
   if (result.contaminated) log(`  ⚠ contaminated: other processes used ${result.contaminated} of a core while it ran`)
   fs.mkdirSync(PAIRS_DIR, { recursive: true })

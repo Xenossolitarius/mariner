@@ -10,6 +10,7 @@ import {
   contentTag,
   hmacSha256,
   sha256,
+  sha256Hex,
 } from './sha256'
 
 // The pure SHA-256 the serve handler uses (it runs where there is no node:crypto), against Node's
@@ -25,6 +26,13 @@ describe('sha256', () => {
     expect(Buffer.from(sha256(bytesOf('héllo ☃'))).toString('hex')).toBe(
       crypto.createHash('sha256').update('héllo ☃').digest('hex'),
     )
+  })
+
+  it('writes the hex digest as node:crypto does, of bytes and of a string`s UTF-8', () => {
+    const bytes = crypto.randomBytes(300)
+    expect(sha256Hex(bytes)).toBe(crypto.createHash('sha256').update(bytes).digest('hex'))
+    expect(sha256Hex('héllo ☃')).toBe(crypto.createHash('sha256').update('héllo ☃').digest('hex'))
+    expect(sha256Hex('')).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('signs as node:crypto`s HMAC does, short and long keys alike', () => {

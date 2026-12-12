@@ -104,15 +104,36 @@ const STYLE = 'body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:6
 export const PAGE_PARTS = { recorder: RECORDER, nav, paragraphs, style: STYLE }
 
 /**
- * A page: the recorder, Mariner's `importmap.js` and island runtime (`async`, as a streamed page needs) from `root`
- * on the page's own origin, the islands among the site's text
+ * An app's cargo as a backend embeds it in the page (`<script type="application/json" data-mariner="cargo"
+ * data-app>`, `<` escaped): the proxy sends it as the render call's cargo, runs none and writes no second script
  */
-/** @type {(options: { islands: BenchIsland[], ssr: boolean, root: string, title?: string }) => string} */
-export const pageHtml = ({ islands, ssr, root, title = 'Mariner bench' }) =>
+/** @type {(app: string, data: unknown) => string} */
+export const cargoScript = (app, data) =>
+  `<script type="application/json" data-mariner="cargo" data-app="${app}">` +
+  `${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
+
+/**
+ * The cached scenarios' islands (scenarios/cached.ts): a page's islands with props that differ by `variant` (one of a
+ * few hundred: each its own key in the render cache), the light page's three apps or the heavy page's two
+ */
+/** @type {(islands: BenchIsland[], variant: number) => BenchIsland[]} */
+export const variedIslands = (islands, variant) =>
+  islands.map((island) => ({
+    ...island,
+    props:
+      island.app === 'buoy' ? { ...island.props, station: `Bench · Pier ${variant}` } : { ...island.props, variant },
+  }))
+
+/**
+ * A page: the recorder, Mariner's `importmap.js` and island runtime (`async`, as a streamed page needs) from `root`
+ * on the page's own origin, the islands among the site's text; `cargo`: the apps' cargo scripts in its head
+ */
+/** @type {(options: { islands: BenchIsland[], ssr: boolean, root: string, title?: string, cargo?: string }) => string} */
+export const pageHtml = ({ islands, ssr, root, title = 'Mariner bench', cargo = '' }) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
   `<title>${title}</title>${RECORDER}<script src="${root}/importmap.js"></script>` +
   `<script type="module" async src="${root}/mariner-island.js"></script>` +
-  `<style>${STYLE}</style></head>` +
+  `<style>${STYLE}</style>${cargo}</head>` +
   `<body><header><h1>${title}</h1>${nav}</header><main>\n` +
   islands.map((island, i) => `<section>${islandTag(island, ssr)}</section>\n${i < 2 ? paragraphs : ''}`).join('\n') +
   `\n</main><footer><p>The site's footer.</p></footer></body></html>`

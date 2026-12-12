@@ -1,7 +1,8 @@
-import type { RenderCacheOptions, RenderCacheStats } from './cache'
+import { type RenderCacheOptions, type RenderCacheStats, renderCacheProblem, type ServiceCacheOptions } from './cache'
 import { createCargoCache, type CargoLoader } from '../serve/cargo-cache'
 import type { MarinerFiles } from '../serve/files'
 import { onDisk } from '../serve/on-disk'
+import { type SpecStore, specStore } from '../serve/spec-store'
 import { createStateCache, loadServeState, servedCargoFiles, unchangingFiles } from '../serve/state'
 import type { CanaryConfig } from '../releases/types'
 import {
@@ -54,7 +55,9 @@ export type MarinerRendererOptions = {
   onCargoRun?: (app: string, run: ServiceCargoRun) => void
   /**
    * The cache of islands' renders, for the apps whose release keeps them (`ssr: { cache }`): `false` none, else its size
-   * in bytes (`{ maxSize }`, default 64 MiB)
+   * in bytes (`{ maxSize }`, default 64 MiB), and `store`, an unstorage storage shared between processes behind it, or
+   * a spec (`redis://…`, `fs:<dir>`: `sail serve --cache-store`'s) the renderer makes it from, unstorage imported then
+   * (with `threads` only a spec: each thread makes its own); `storeTimeout`: how long a read of it may take (50 ms)
    */
   cache?: RenderCacheOptions
   /**
@@ -111,7 +114,15 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
   if (threads !== undefined && options.files) {
     throw new TypeError('[mariner] createMarinerRenderer with threads needs dist: each thread reads the dir from disk')
   }
-  const { service, state } = rendererService(threads === undefined ? options : { ...options, cache: false })
+  const cacheProblem = renderCacheProblem(options.cache, { specs: true })
+  if (cacheProblem)
+    throw new TypeError(`[mariner] createMarinerRenderer's ${cacheProblem.replace(/^renderCache/, 'cache')}`)
+  if (threads !== undefined && options.cache && options.cache.store && typeof options.cache.store !== 'string') {
+    throw new TypeError(
+      "[mariner] createMarinerRenderer with threads takes a store's spec, not a store: a store object cannot reach the threads (each makes its own from the spec)",
+    )
+  }
+  const { service, state, dispose } = rendererService(threads === undefined ? options : { ...options, cache: false })
   const rendering =
     threads === undefined
       ? service
@@ -140,7 +151,10 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
     renderIslands: rendering.renderIslands,
     renderIslandsStream: rendering.renderIslandsStream,
     cacheStats: rendering.cacheStats,
-    close: rendering.close,
+    close: () => {
+      rendering.close()
+      void dispose()
+    },
   }
 }
 
@@ -164,6 +178,13 @@ export const rendererService = (options: MarinerRendererOptions) => {
     caches.releases.keep(kept.releases)
     return read
   }, options.releaseTtl)
+  // A store's spec: made here (unstorage imported on first use), closed with the renderer
+  const spec: SpecStore | undefined =
+    options.cache && typeof options.cache.store === 'string' ? specStore(options.cache.store) : undefined
+  const cache: ServiceCacheOptions | undefined =
+    options.cache && options.cache.store !== undefined
+      ? { ...options.cache, store: spec ?? (options.cache.store as Exclude<typeof options.cache.store, string>) }
+      : (options.cache as ServiceCacheOptions | undefined)
   const service = createRenderService({
     files,
     state: state.get,
@@ -176,7 +197,7 @@ export const rendererService = (options: MarinerRendererOptions) => {
     ...(options.overrideSecret !== undefined && { overrideSecret: options.overrideSecret }),
     ...(options.timeout !== undefined && { timeout: options.timeout }),
     ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
-    ...(options.cache !== undefined && { cache: options.cache }),
+    ...(cache !== undefined && { cache }),
   })
-  return { service, state: state.get }
+  return { service, state: state.get, dispose: () => spec?.dispose() ?? Promise.resolve() }
 }

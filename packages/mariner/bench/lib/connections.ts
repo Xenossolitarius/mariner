@@ -10,7 +10,8 @@ import { processTable, treeOf } from './cpu'
 // front: its calls to nginx). The system cannot say: on macOS 27 a process pnpm 12 started gets no socket from netstat
 // (its counters read 0 too), and lsof sees no connection once closed
 
-export type ConnectionCounts = { accepted: number; opened: number }
+/** The connections accepted and opened; `renders`: the island renders, counted where asked (BENCH_COUNT_RENDERS) */
+export type ConnectionCounts = { accepted: number; opened: number; renders: number }
 
 /**
  * The counts of every process in the trees of `roots`, summed; undefined when one did not answer within `timeout` ms
@@ -35,10 +36,14 @@ export const connectionCounts = async (
     if (Date.now() > until) return undefined
     await sleep(10)
   }
-  const counts = files.map((file) => JSON.parse(fs.readFileSync(file, 'utf8')) as ConnectionCounts)
+  const counts = files.map((file) => JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<ConnectionCounts>)
   for (const file of files) fs.rmSync(file, { force: true })
-  return counts.reduce((sum, one) => ({ accepted: sum.accepted + one.accepted, opened: sum.opened + one.opened }), {
-    accepted: 0,
-    opened: 0,
-  })
+  return counts.reduce<ConnectionCounts>(
+    (sum, one) => ({
+      accepted: sum.accepted + (one.accepted ?? 0),
+      opened: sum.opened + (one.opened ?? 0),
+      renders: sum.renders + (one.renders ?? 0),
+    }),
+    { accepted: 0, opened: 0, renders: 0 },
+  )
 }

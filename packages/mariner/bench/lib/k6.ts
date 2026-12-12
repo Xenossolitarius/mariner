@@ -23,6 +23,11 @@ export type ViewPart = {
   body?: string
   status?: number
   expect?: string[]
+  /**
+   * The path asked with `?v={n}` (`&v=` after a query), `n` drawn at random from 0 to `variants − 1` per view: a page
+   * whose props vary over that many values (the cached scenarios' site)
+   */
+  variants?: number
 }
 
 /** A page view: its parts sent together; `ttfb`: the first part's first byte measured (a streamed page's) */

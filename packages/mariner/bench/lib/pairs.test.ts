@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pairLine, pairMeasures, pairResults, pairVerdict } from './pairs'
+import { commonParties, onlyParties, pairLine, pairMeasures, pairResults, pairVerdict } from './pairs'
 import type { WindowMeasure } from './scenario'
 
 const window = (scale: number, options: Partial<WindowMeasure> = {}): WindowMeasure => ({
@@ -76,5 +76,36 @@ describe('pairResults', () => {
     ])
     expect(results.map((result) => result.key)).not.toContain('ttfb.p50')
     expect(results.map((result) => result.key)).toContain('p50')
+  })
+})
+
+describe('parties only one setup has', () => {
+  const redis = (scale: number) =>
+    window(scale, {
+      cpu: { go: 600 * scale, mariner: 900, redis: 50 },
+      usage: {
+        go: { cpuMs: 620 * scale, pCpuMs: 600, instructions: 3e9 * scale, cycles: 1, peakBytes: 1 },
+        mariner: { cpuMs: 950, pCpuMs: 900, instructions: 4.6e9, cycles: 1, peakBytes: 1 },
+        redis: { cpuMs: 40, pCpuMs: 40, instructions: 2e8, cycles: 1, peakBytes: 1 },
+      },
+      renders: 120,
+    })
+
+  it('compares the common parties, counts the other in the stack’s CPU and shows it apart', () => {
+    const all = [window(1, { renders: 300 }), redis(0.8), redis(0.8), window(1, { renders: 300 })]
+    expect(commonParties(all)).toEqual(['go', 'mariner'])
+    expect(onlyParties(all)).toEqual([{ party: 'redis', windows: 2, cpu: 0.04, instructions: 0.2 }])
+    const measures = pairMeasures('go', ['mariner'])
+    const total = measures.find((measure) => measure.key === 'cpu.total')!
+    expect(total.of(redis(1))).toBeCloseTo(0.62 + 0.95 + 0.04, 6)
+    const renders = measures.find((measure) => measure.key === 'renders')!
+    expect(renders.of(redis(1))).toBe(0.12)
+    expect(renders.of(window(1))).toBeUndefined()
+    const results = pairResults(measures, [
+      [all[0]!, all[1]!],
+      [all[3]!, all[2]!],
+    ])
+    expect(results.map((result) => result.key)).toContain('renders')
+    expect(results.find((result) => result.key === 'renders')!.stats.change).toBeCloseTo(-0.6, 6)
   })
 })

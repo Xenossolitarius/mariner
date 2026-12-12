@@ -120,7 +120,7 @@ Both give the same page: one page view per request (each app's calls chained by 
 
 ## `createMariner(options)`
 
-In a module of its own (`app/mariner.js`), so every page uses the same one. In process it takes [`createMarinerRenderer`'s options](../api/server#createmarinerrenderer) (`dist`, `rootBase`, `origin`, `overrides`, `canary`, `releaseTtl`, `timeout`, `cache`, `threads`, …). Over HTTP:
+In a module of its own (`app/mariner.js`), so every page uses the same one. In process it takes [`createMarinerRenderer`'s options](../api/server#createmarinerrenderer) (`dist`, `rootBase`, `origin`, `overrides`, `canary`, `releaseTtl`, `timeout`, `cache`, `threads`, …); `cache: { store: 'redis://…' }` shares the kept renders between the Next server's processes ([a store shared between processes](./server-rendering#a-store-shared-between-processes), experimental; a spec keeps one renderer per process for every `createMariner` with the same options, a store object one each). Over HTTP:
 
 | Option           | Environment variable           | Default                                                      |                                                                                                                                              |
 | ---------------- | ------------------------------ | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |

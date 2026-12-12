@@ -71,6 +71,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const serviceOnly = [
     ...(options.renderCache !== undefined ? ['--render-cache'] : []),
     ...(options.renderThreads !== undefined ? ['--render-threads'] : []),
+    ...(options.cacheStore !== undefined ? ['--cache-store'] : []),
   ]
   if (serviceOnly.length > 0 && !options.render && !options.proxy && !options.preview) {
     ui.warn(OPTIONS_UNUSED(serviceOnly, 'the render service', '--render, --proxy <origin> or --preview'))
@@ -81,6 +82,32 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     ...(options.proxyCache !== undefined ? ['--proxy-cache'] : []),
   ]
   if (!options.proxy && proxyOnly.length > 0) ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
+
+  // A cache store the processes share behind their render caches and the proxy's page caches (none with both off);
+  // render threads get the spec, each its own store
+  const { cacheStoreSpec, CacheStoreError, openCacheStore, specText } = await import('../../server/serve/cache-store')
+  let storeSpec: ReturnType<typeof cacheStoreSpec> | undefined
+  if (options.cacheStore !== undefined) {
+    try {
+      storeSpec = cacheStoreSpec(options.cacheStore)
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error))
+    }
+    const pageCache = Boolean(options.proxy) && options.proxyCache !== false
+    if (options.renderCache === false && !pageCache) {
+      ui.warn(OPTIONS_UNUSED(['--cache-store'], 'the render cache', '--render-cache <size>'))
+      storeSpec = undefined
+    }
+  }
+  /** The store made from the spec (a missing package: its message, no stack trace) */
+  const openStore = async () => {
+    try {
+      return await openCacheStore(storeSpec!)
+    } catch (error) {
+      if (error instanceof CacheStoreError) throw new CliError(error.message)
+      throw error
+    }
+  }
 
   handOver(session, command, STARTING_SERVE)
   const serveOptions: ServeOptions = {
@@ -116,6 +143,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
       renderCache: options.renderCache === false ? false : { maxSize: options.renderCache },
     }),
     ...(options.renderThreads !== undefined && { renderThreads: options.renderThreads }),
+    ...(storeSpec && { cacheStore: options.cacheStore }),
   }
   const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   // The serve server loads only when it starts: the fetch handler behind node:http (no Vite: a built cargo.mjs
@@ -124,7 +152,9 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   let bundles: ReturnType<typeof loadAppBundles>
   let warm: WarmSummary
   if (workers > 1) {
-    // node:cluster: the workers each run the whole server on the port; this process watches them
+    // node:cluster: the workers each run the whole server on the port; this process watches them. Each makes its own
+    // store from the spec: made here once first, so a missing package is said before any worker starts
+    if (storeSpec) await (await openStore()).dispose()
     const { serveCluster } = await import('../../server/serve/cluster')
     bundles = loadAppBundles(distDir)
     const cluster = await serveCluster(serveOptions, {
@@ -154,7 +184,8 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     warm = summary(cluster.warm)
   } else {
     // It listens at once: /ready answers 503 `warming` until the handler warmed
-    const { servers, bundles: served, handler } = createServeServer(serveOptions)
+    const store = storeSpec ? await openStore() : undefined
+    const { servers, bundles: served, handler } = createServeServer(serveOptions, { ...(store && { store }) })
     await listening(servers).catch((error: unknown) => {
       // The port taken: the socket closed too (its file removed)
       for (const server of servers) if (server.listening) server.close()
@@ -202,8 +233,16 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
         warm,
       },
       socket ? { path: socket.path, mode: modeText(socket.mode), root, alone: port === undefined } : undefined,
+      storeSpec ? { spec: specText(storeSpec), kept: storeKeeps(options) } : undefined,
     ),
   )
+}
+
+/** What the cache store keeps: the render caches' renders, the proxy's pages, or both */
+const storeKeeps = (options: ServeCommandOptions) => {
+  const pages = Boolean(options.proxy) && options.proxyCache !== false
+  if (options.renderCache === false) return 'pages'
+  return pages ? 'renders and pages' : 'renders'
 }
 
 /** The workers' warming as one: the slowest's time, the most each imported, each failure once */

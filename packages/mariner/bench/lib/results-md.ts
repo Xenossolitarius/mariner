@@ -82,13 +82,14 @@ const FAMILIES: Record<string, string> = {
   dev: '`sail dev`',
   laravel: 'Laravel',
   backend: 'A backend in front of the page endpoint',
+  cached: 'Renders kept, in each process and shared',
   ratios: 'Ratios',
 }
 const familyOf = (id: string) => id.split('.')[0]!
 const familyTitle = (family: string) => FAMILIES[family] ?? `\`${family}\``
 
 /** The parties' order in a load scenario's columns (lib/load-scenario.ts's `parties`), the others after them */
-const PARTIES = ['mariner', 'nitro', 'site', 'php', 'nginx', 'go', 'python']
+const PARTIES = ['mariner', 'nitro', 'site', 'php', 'nginx', 'go', 'python', 'redis']
 
 /** A load scenario's metrics a row shows, by the part of the id after the scenario's */
 type LoadColumn = { name: string; suffix: string; digits: number; scale?: number }

@@ -1,5 +1,6 @@
 import { createHandler, type MarinerHandler, type MarinerHandlerOptions } from './handler'
 import { onDisk } from './on-disk'
+import { specStore } from './spec-store'
 
 /**
  * Node itself, whose `navigator.userAgent` is `Node.js/{major}`: not Bun, Deno or Workers, whose `node:http` (when
@@ -37,4 +38,6 @@ export const createMarinerHandler = (options: MarinerHandlerOptions): MarinerHan
         : onNode()
           ? (await import('./node-fetch')).nodeFetch
           : undefined,
+    // A render cache's store given as a spec: unstorage imported when first used
+    specStore,
   })

@@ -192,6 +192,9 @@ export default defineBuildConfig({
           /^next(\/|$)/,
           'mariner-fe/lighthouse',
           'mariner-fe/helm',
+          // A cache store shared between processes (`sail serve --cache-store`): the project's own, never bundled
+          /^unstorage(\/|$)/,
+          'ioredis',
         ],
         transform: { define: { __MARINER_VERSION__: JSON.stringify(pkgVersion) } },
       },
@@ -235,6 +238,9 @@ export default defineBuildConfig({
         external: [
           'mariner-fe/lighthouse',
           'mariner-fe/helm',
+          // `--cache-store`'s unstorage (an optional peer) and its Redis client: the project's own, never bundled
+          /^unstorage(\/|$)/,
+          'ioredis',
           'vite',
           'rolldown',
           'rolldown-plugin-dts',

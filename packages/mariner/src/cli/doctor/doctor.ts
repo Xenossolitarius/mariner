@@ -92,6 +92,8 @@ export const doctor = async (options: DoctorOptions) => {
         rootBase: options.rootBase,
         now: Date.now(),
         devSelection: rememberedDevSelection(cwd),
+        cacheStore: process.env.SAIL_CACHE_STORE,
+        marinerRoot: cliPackage().root,
       },
       printer,
     )

@@ -4,7 +4,14 @@ import type { RenderService } from '../render/service'
 import { marinerCookies, newSeed, pageSeedCookie, SEED_COOKIE } from '../releases/choice'
 import { bytesResponse } from '../serve/bytes-response'
 import { createPageBytes, joinedBytes } from './bytes'
-import { createPageCache, type PageDescriptor, requestCaching, siteFreshness, varyNames } from './page-cache'
+import {
+  createPageCache,
+  type KeptPage,
+  type PageDescriptor,
+  requestCaching,
+  siteFreshness,
+  varyNames,
+} from './page-cache'
 import {
   addVary,
   type BufferedPage,
@@ -260,15 +267,23 @@ export const createProxy = (context: ProxyContext) => {
   // Whole pages kept (buffered ones the site and the apps let it keep); none in `sail dev` (no releases)
   const pages = settings.cache && context.releases !== false ? createPageCache(settings.cache) : undefined
 
-  /** The page kept for the request (undefined: none, or the request or its apps' releases rule it out) */
+  /**
+   * The page kept for the request (undefined: none, or the request or its apps' releases rule it out): the process's,
+   * else the one in flight (with a store), else the store's
+   */
   const keptPage = async (request: Request, url: URL) => {
     if (!pages || !requestCaching(request).lookup) return undefined
-    const descriptor = pages.describe(url.href)
+    const descriptor = pages.describe(url.href) ?? (pages.shared ? await pages.describeShared(url.href) : undefined)
     if (!descriptor) return undefined
     const service = await context.service()
     const keyed = await service.pageKey?.(descriptor.apps, requestInfo(request))
     if (!keyed) return undefined
-    const page = pages.get(keptKey(url.href, descriptor, request.headers, keyed.key))
+    const key = keptKey(url.href, descriptor, request.headers, keyed.key)
+    let page = pages.get(key)
+    if (!page && pages.shared) {
+      const flight = pages.flight(key)
+      page = flight ? await flight : await pages.find(key)
+    }
     if (!page) return undefined
     pages.hit()
     const headers = new Headers(page.headers)
@@ -316,6 +331,8 @@ export const createProxy = (context: ProxyContext) => {
     const input = bufferedInput(page, requestInfo(request), base, nonceOf(headers))
     let result: Awaited<ReturnType<ProxyRenderer['renderIslands']>>
     let keyed: Awaited<ReturnType<NonNullable<ProxyRenderer['pageKey']>>>
+    let descriptor: PageDescriptor | undefined
+    let land: ((page: KeptPage | undefined) => void) | undefined
     try {
       const service = await context.service()
       // A page the cache may keep (the request and the site's answer let it): its apps' key, before they render
@@ -324,10 +341,25 @@ export const createProxy = (context: ProxyContext) => {
         freshness === undefined
           ? undefined
           : await service.pageKey?.([...new Set(page.asked.map((island) => island.app))], input.request!)
-      if (keyed) keyed.maxAge = Math.min(keyed.maxAge, freshness!)
+      if (keyed) {
+        keyed.maxAge = Math.min(keyed.maxAge, freshness!)
+        // With a store: the page views of this process asking for this page meanwhile wait for this render
+        descriptor = {
+          apps: Object.keys(keyed.releases),
+          vary: varyNames(response.headers),
+          ...(base !== undefined && { base }),
+        }
+        land = pages!.takeOff(
+          url.href,
+          descriptor,
+          keptKey(url.href, descriptor, request.headers, keyed.key),
+          keyed.maxAge,
+        )
+      }
       // One call for the page: no context token for a next one
       result = await service.renderIslands(input, { signal: request.signal, timeout: context.timeout, context: false })
     } catch (error) {
+      land?.(undefined)
       // The call failed (never for what an app does): every island mounts in the browser
       report(url.pathname, [`every island (${describeError(error)})`])
       dropRenders(page)
@@ -346,6 +378,7 @@ export const createProxy = (context: ProxyContext) => {
     const kept = keyed
     if (
       !kept ||
+      !descriptor ||
       failed.length > 0 ||
       result.cookies.length > 0 ||
       directives(cacheControl).has('no-store') ||
@@ -357,23 +390,27 @@ export const createProxy = (context: ProxyContext) => {
           (answer.release ?? null) === kept.releases[answer.app],
       )
     ) {
+      land?.(undefined)
       return changed(result.head)
     }
     pages!.miss()
-    return changed(result.head, (body) => {
-      const descriptor: PageDescriptor = {
-        apps: Object.keys(kept.releases),
-        vary: varyNames(response.headers),
-        ...(base !== undefined && { base }),
-      }
-      pages!.set(
-        url.href,
-        descriptor,
-        keptKey(url.href, descriptor, request.headers, kept.key),
-        { body, status: status.status, statusText: status.statusText, headers: [...headers], at: Date.now() },
-        kept.maxAge,
-      )
-    })
+    const made = descriptor
+    try {
+      return changed(result.head, (body) => {
+        const stored: KeptPage = {
+          body,
+          status: status.status,
+          statusText: status.statusText,
+          headers: [...headers],
+          at: Date.now(),
+        }
+        pages!.set(url.href, made, keptKey(url.href, made, request.headers, kept.key), stored, kept.maxAge)
+        land?.(stored)
+      })
+    } finally {
+      // Landed already, or the page could not be made: the waiting ones go on to the site
+      land?.(undefined)
+    }
   }
 
   /**

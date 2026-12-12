@@ -488,6 +488,30 @@ describe('in process (dist)', () => {
     current = new Headers({ host: 'shop.test' })
     await again.MarinerIsland({ name: 'shop' })
     expect(renderers.made).toHaveLength(3)
+    again.close()
+  })
+
+  it('shares a renderer for a cache store`s spec, never for a store object (its methods are no JSON)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const before = renderers.made.length
+    const spec = { dist: '/nowhere/dist', rootBase: 'kept', cache: { store: 'fs:/nowhere/cache' } }
+    const one = createMariner(spec)
+    const two = createMariner({ ...spec, cache: { ...spec.cache } })
+    await one.MarinerIsland({ name: 'shop' })
+    current = new Headers({ host: 'shop.test' })
+    await two.MarinerIsland({ name: 'shop' })
+    expect(renderers.made).toHaveLength(before + 1)
+    const store = { getItem: async () => null, setItem: async () => {} }
+    const objects = [
+      createMariner({ dist: '/nowhere/dist', rootBase: 'kept', cache: { store } }),
+      createMariner({ dist: '/nowhere/dist', rootBase: 'kept', cache: { store: { ...store } } }),
+    ]
+    for (const mariner of objects) {
+      current = new Headers({ host: 'shop.test' })
+      await mariner.MarinerIsland({ name: 'shop' })
+    }
+    expect(renderers.made).toHaveLength(before + 3)
+    for (const mariner of [one, ...objects]) mariner.close()
   })
 })
 

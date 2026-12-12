@@ -1,6 +1,7 @@
 import { MARINER_DIR } from '../constants'
 import type { MarinerProxyOptions } from '../server/proxy/options'
-import type { RenderCacheOptions } from '../server/render/cache'
+import type { ServiceCacheOptions } from '../server/render/cache'
+import type { CacheStore } from '../server/render/store'
 import type { ServerModule, ServerModuleLoader } from '../server/render/service'
 import type { CargoLoader, CargoModule } from '../server/serve/cargo-cache'
 import { bundledFiles, type BundledFile } from '../server/serve/files'
@@ -96,14 +97,26 @@ export type MarinerRouteOptions = {
   render?: boolean | MarinerRenderOptions
   /** The environment variable the render secret is read from at run time (default `SAIL_RENDER_SECRET`) */
   renderSecretEnv?: string
-  /** Mariner in front of the page (`sail serve --proxy`): the site's origin, or the options (no `fetch`) */
-  proxy?: string | Omit<MarinerProxyOptions, 'fetch'>
+  /**
+   * Mariner in front of the page (`sail serve --proxy`): the site's origin, or the options (no `fetch`; the page
+   * cache's `store` the name of a Nitro storage mount)
+   */
+  proxy?:
+    | string
+    | (Omit<MarinerProxyOptions, 'fetch' | 'cache'> & {
+        cache?: false | { maxSize?: number; store?: string; storeTimeout?: number }
+      })
   /** The render service's module (`dist/nitro/render.mjs`), with `render` or `proxy` */
   loadRender?: HandlerParts['render']
   /** The proxy's module (`dist/nitro/proxy.mjs`), with `proxy` */
   loadProxy?: HandlerParts['proxy']
-  /** The render service's cache of islands' renders (`false`: none; default the handler's, 64 MiB) */
-  renderCache?: RenderCacheOptions
+  /**
+   * The render service's cache of islands' renders (`false`: none; default the handler's, 64 MiB); its `store` the name
+   * of a Nitro storage mount, given by `storage`
+   */
+  renderCache?: false | { maxSize?: number; store?: string; storeTimeout?: number }
+  /** Nitro's storage (`useKV` from `nitro/kv`): the mounts the caches' `store` names (the generated code gives it) */
+  storage?: (name: string) => CacheStore
   /**
    * Warming (`/{rootBase}/_mariner/ready`): the handler's `warm`. The module gives a Node preset's `modules` (or the
    * option's) and starts the handler when the server starts (`createMarinerPlugin`); `none` elsewhere, where the
@@ -114,6 +127,29 @@ export type MarinerRouteOptions = {
 
 /** The environment of the process (Node, Bun, Deno's compat, Workers with `nodejs_compat`); empty where there is none */
 const environment = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+
+/** A cache's options as the module writes them: its `store` a Nitro storage mount's name */
+type NamedCache = false | { maxSize?: number; store?: string; storeTimeout?: number }
+
+/** A cache's options with the storage mount its `store` names made a store (Nitro's `useKV(name)`) */
+const cacheWithStore = (
+  cache: NamedCache,
+  storage: ((name: string) => CacheStore) | undefined,
+): ServiceCacheOptions => {
+  if (!cache || cache.store === undefined) return cache as ServiceCacheOptions
+  if (!storage)
+    throw new Error(`[mariner] the cache store "${cache.store}" needs Nitro's storage (build the server again)`)
+  return { ...cache, store: storage(cache.store) }
+}
+
+/** The proxy's options with its page cache's store made (`cacheWithStore`) */
+const proxyWithStore = (
+  proxy: NonNullable<MarinerRouteOptions['proxy']>,
+  storage: ((name: string) => CacheStore) | undefined,
+): string | Omit<MarinerProxyOptions, 'fetch'> =>
+  typeof proxy === 'string' || proxy.cache === undefined
+    ? (proxy as string | Omit<MarinerProxyOptions, 'fetch'>)
+    : { ...proxy, cache: cacheWithStore(proxy.cache, storage) }
 
 /** A cargo loader over the bundled cargo modules */
 const bundledCargo =
@@ -199,8 +235,8 @@ export const createMarinerRoute = (options: MarinerRouteOptions) => {
         serverModules: bundledServerModules(options.serverModules, options.serverModulesScope),
       }),
       ...(render && { render: { ...render, ...(renderSecret && { secret: renderSecret }) } }),
-      ...(options.proxy !== undefined && { proxy: options.proxy }),
-      ...(options.renderCache !== undefined && { renderCache: options.renderCache }),
+      ...(options.proxy !== undefined && { proxy: proxyWithStore(options.proxy, options.storage) }),
+      ...(options.renderCache !== undefined && { renderCache: cacheWithStore(options.renderCache, options.storage) }),
       warm: options.warm ?? 'none',
       cors: false,
     }

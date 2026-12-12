@@ -1073,6 +1073,43 @@ describe('createHandler: the render endpoint (server rendering, experimental)', 
     // Without the endpoint, neither is needed (the preview pages render nothing on the server then)
     expect(() => createHandler({ files })).not.toThrow()
   })
+
+  it("takes a store's spec only with createMarinerHandler's part (or threads), a store object not with threads", () => {
+    const files = bundledFiles(table(RENDER_DIST))
+    expect(() =>
+      createHandler({ files, render: true, serverModules, renderCache: { store: 'redis://cache:6379' } }, RENDER_PART),
+    ).toThrow('[mariner] renderCache.store: a spec (a string) is made into a store by createMarinerRenderer')
+    const made: string[] = []
+    const handler = createHandler(
+      { files, render: true, serverModules, renderCache: { store: 'fs:kept' } },
+      {
+        ...RENDER_PART,
+        specStore: (spec) => {
+          made.push(spec)
+          return { getItem: async () => null, setItem: async () => {}, dispose: async () => {} }
+        },
+      },
+    )
+    expect(made).toEqual(['fs:kept'])
+    handler.close()
+    // Each thread makes its own store: from a spec, never a store object
+    const onDisk = {
+      ...RENDER_PART,
+      disk: () => ({ files, cargo: async () => ({}), serverModules }),
+      renderPool: async () => ({}) as never,
+    }
+    expect(() =>
+      createHandler(
+        {
+          dist: 'dist',
+          render: true,
+          renderThreads: 2,
+          renderCache: { store: { getItem: async () => null, setItem: async () => {} } },
+        },
+        onDisk,
+      ),
+    ).toThrow('[mariner] renderThreads takes renderCache.store as a spec (redis://…, fs:<dir>), not a store')
+  })
 })
 
 describe('createHandler: health and readiness (experimental)', () => {

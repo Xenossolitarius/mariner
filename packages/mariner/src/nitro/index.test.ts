@@ -555,4 +555,44 @@ describe('mariner (the module)', () => {
     expect(none.options.virtual['#mariner/server-modules']()).toBe('export const serverModules = {\n}\n')
     expect(none.warnings).toEqual([expect.stringContaining('and no server modules: no island is rendered')])
   })
+
+  it('names a storage mount as a cache`s store: useKV in the handler, a warning for a mount the config lacks', () => {
+    const named = setup(
+      mariner({ rootBase: 'cdn', render: true, renderCache: { store: 'renders' } }),
+      true,
+      'node-server',
+      {
+        storage: {},
+      },
+    )
+    expect(named.warnings).toEqual([expect.stringContaining('the cache store "renders" is no storage mount')])
+    const handler = named.options.virtual['#mariner/handler']()
+    expect(handler).toContain(`import { useKV } from 'nitro/kv'`)
+    expect(handler).toContain(', storage: useKV })')
+    expect(handler).toContain('"renderCache":{"store":"renders"}')
+    // A mount of the config, the page cache's too: no warning
+    const mounted = setup(
+      mariner({
+        rootBase: 'cdn',
+        proxy: { origin: 'http://site', cache: { store: 'pages' } },
+        renderCache: { store: 'renders' },
+      }),
+      true,
+      'node-server',
+      { storage: { renders: { driver: 'redis' } }, dev: true, devStorage: { pages: { driver: 'memory' } } },
+    )
+    expect(mounted.warnings).toEqual([])
+    expect(mounted.options.virtual['#mariner/handler']()).toContain('storage: useKV')
+    // No store named: no import of Nitro's storage
+    expect(setup(mariner({ rootBase: 'cdn', render: true })).options.virtual['#mariner/handler']()).not.toContain(
+      'nitro/kv',
+    )
+    // A store is a mount's name, never a spec or an object
+    expect(() => setup(mariner({ rootBase: 'cdn', render: true, renderCache: { store: 'redis://x' } }))).toThrow(
+      '[mariner] renderCache.store: the name of a Nitro storage mount',
+    )
+    expect(() =>
+      setup(mariner({ rootBase: 'cdn', proxy: { origin: 'http://site', cache: { store: {} as never } } })),
+    ).toThrow('proxy.cache.store: the name of a Nitro storage mount')
+  })
 })

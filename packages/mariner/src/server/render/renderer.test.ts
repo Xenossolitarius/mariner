@@ -103,3 +103,69 @@ describe('createMarinerRenderer', () => {
     expect(result.cacheControl).toBe('no-cache')
   })
 })
+
+describe('createMarinerRenderer with a store shared between processes', () => {
+  let dist: string
+  let storeDir: string
+  /** A server module naming the renderer it ran in (`globalThis.rendererName`) */
+  const NAMING = [
+    'export const navigator = {',
+    '  render: async (props) => ({ html: `<p>${props.name} by ${globalThis.rendererName}</p>` }),',
+    '}',
+    '',
+  ].join('\n')
+  beforeAll(() => {
+    dist = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-renderer-store-'))
+    storeDir = path.join(dist, 'store')
+    const app = path.join(dist, 'mfe', 'kept')
+    fs.mkdirSync(app, { recursive: true })
+    fs.writeFileSync(path.join(app, 'navigator.js'), 'export const navigator = {}\n')
+    fs.writeFileSync(
+      path.join(app, 'mariner-manifest.json'),
+      JSON.stringify(
+        manifest({
+          name: 'kept',
+          entry: 'navigator.js',
+          cargo: null,
+          ssr: { server: 'server-abcd1234.mjs', css: [], cache: { maxAge: 60 } },
+        }),
+      ),
+    )
+    fs.writeFileSync(path.join(app, 'server-abcd1234.mjs'), NAMING)
+  })
+  afterAll(() => {
+    delete (globalThis as { rendererName?: string }).rendererName
+    fs.rmSync(dist, { recursive: true, force: true })
+  })
+
+  it("takes a store's spec, made on first use: another renderer finds what one rendered", async () => {
+    const spec = `fs:${storeDir}`
+    const one = createMarinerRenderer({ dist, rootBase: 'mfe', cache: { store: spec } })
+    const two = createMarinerRenderer({ dist, rootBase: 'mfe', cache: { store: spec } })
+    const globals = globalThis as { rendererName?: string }
+    globals.rendererName = 'one'
+    const first = await one.renderIslands({ islands: [{ app: 'kept', props: { name: 'Compass' } }] })
+    expect(first.islands[0]).toMatchObject({ html: '<p>Compass by one</p>' })
+    expect(first.islands[0]!.cached).toBeUndefined()
+    // The store's write is not waited for
+    for (let i = 0; i < 50 && !fs.existsSync(path.join(storeDir, 'mariner')); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    globals.rendererName = 'two'
+    const second = await two.renderIslands({ islands: [{ app: 'kept', props: { name: 'Compass' } }] })
+    expect(second.islands[0]).toMatchObject({ html: '<p>Compass by one</p>', cached: true })
+    expect(two.cacheStats()).toMatchObject({ hits: 1, store: { hits: 1 } })
+    one.close()
+    two.close()
+  })
+
+  it('refuses a store object with threads (each thread makes its own from a spec), and an empty spec', () => {
+    const store = { getItem: async () => null, setItem: async () => {} }
+    expect(() => createMarinerRenderer({ dist, rootBase: 'mfe', threads: 2, cache: { store } })).toThrow(
+      "with threads takes a store's spec, not a store",
+    )
+    expect(() => createMarinerRenderer({ dist, rootBase: 'mfe', cache: { store: ' ' } })).toThrow(
+      "createMarinerRenderer's cache",
+    )
+  })
+})

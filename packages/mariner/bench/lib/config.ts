@@ -59,6 +59,13 @@ export const PORTS = {
   nitro: 4973,
   /** `sail dev --proxy` on the workspace in front of the site (its render endpoint too) */
   dev: 4974,
+  /**
+   * `sail serve --render --proxy --workers <n>` in front of the site over a copy of the bench build whose apps keep
+   * their renders: the cached scenarios (scenarios/cached.ts), started again per setup
+   */
+  cached: 4975,
+  /** The cached scenarios' Redis (a plain `redis-server`, saving nothing): the store the processes share */
+  redis: 4976,
   /** `sail serve --render --proxy --workers <n>` in front of the site: Mariner's scenarios (started again per worker count) */
   capacity: 4978,
   /** The Nitro module's proxy, node-cluster preset (NITRO_CLUSTER_WORKERS) */

@@ -5,8 +5,11 @@ import type { WindowMeasure } from './scenario'
 // backend's client: `backend.go.json.light` against `backend.go.buffered.light`) compared in alternating CPU windows at
 // one rate, as `bench:ab` compares two builds of Mariner (lib/ab.ts: the order, Student's t over the pairs). Each window
 // gives every measure below; a pair's change is `after / before − 1` per measure, and each measure's mean change gets
-// its 95% interval. Every measure is a cost (lower is better): the CPU and instructions per view of each party, the
-// stack's CPU per view, the first byte's and the whole view's p50 and p95, the main party's peak memory.
+// its 95% interval. Every measure is a cost (lower is better): the CPU and instructions per view of each party both
+// setups have, the stack's CPU per view (every party of the window: one only a setup has counts there, as nothing in the
+// other), the island renders a view (where counted: the cached scenarios), the first byte's and the whole view's p50
+// and p95, the main party's peak memory. A party only one setup has (the cached scenarios' Redis) is shown as its own
+// values (`onlyParties`).
 
 export type PairMeasure = {
   key: string
@@ -48,11 +51,18 @@ export const pairMeasures = (main: string, others: readonly string[], memory = m
     unit: 'ms/view',
     digits: 3,
     of: (window) => {
-      const parties = [main, ...others].map((party) => cpuOf(window, party))
+      const parties = Object.keys(window.cpu).map((party) => cpuOf(window, party))
       return parties.every((value) => value !== undefined)
         ? parties.reduce((sum, value) => sum! + value!, 0)
         : undefined
     },
+  },
+  {
+    key: 'renders',
+    label: 'island renders',
+    unit: '/view',
+    digits: 3,
+    of: (window) => perView(window, window.renders),
   },
   { key: 'ttfb.p50', label: 'first byte p50', unit: 'ms', digits: 2, of: (window) => window.ttfb?.p50 },
   { key: 'ttfb.p95', label: 'first byte p95', unit: 'ms', digits: 2, of: (window) => window.ttfb?.p95 },
@@ -69,6 +79,38 @@ export const pairMeasures = (main: string, others: readonly string[], memory = m
     },
   },
 ]
+
+/** The parties every window has (the main one first, as the first window names them) */
+export const commonParties = (windows: readonly WindowMeasure[]) => {
+  const [first, ...rest] = windows
+  if (!first) return []
+  return Object.keys(first.cpu).filter((party) => rest.every((window) => party in window.cpu))
+}
+
+/** A party only some windows have: its mean CPU and instructions a view over them */
+export type OnlyParty = { party: string; windows: number; cpu: number; instructions?: number }
+
+/** The parties not every window has (the cached scenarios' Redis), each with its mean costs a view where it ran */
+export const onlyParties = (windows: readonly WindowMeasure[]): OnlyParty[] => {
+  const common = new Set(commonParties(windows))
+  const parties = [...new Set(windows.flatMap((window) => Object.keys(window.cpu)))].filter(
+    (party) => !common.has(party),
+  )
+  return parties.map((party) => {
+    const ran = windows.filter((window) => party in window.cpu)
+    const cpu = ran.map((window) => cpuOf(window, party) ?? 0)
+    const instructions = ran.map((window) => window.usage?.[party]?.instructions)
+    const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
+    return {
+      party,
+      windows: ran.length,
+      cpu: mean(cpu),
+      ...(instructions.every((value) => value !== undefined) && {
+        instructions: mean(ran.map((window, index) => instructions[index]! / Math.max(1, window.views) / 1e6)),
+      }),
+    }
+  })
+}
 
 /** One measure's pairs and what they say */
 export type PairResult = { key: string; label: string; unit: string; pairs: Pair[]; stats: AbStats }

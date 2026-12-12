@@ -148,6 +148,8 @@ const shared = () =>
 const plainKey = (options: MarinerRendererOptions) => {
   for (const value of Object.values(options)) if (typeof value === 'function') return undefined
   if (options.files || options.cargo || options.serverModules) return undefined
+  // A store object (its methods are no JSON): a renderer of its own; a spec (a string) is JSON
+  if (options.cache && options.cache.store !== undefined && typeof options.cache.store !== 'string') return undefined
   return JSON.stringify(options)
 }
 

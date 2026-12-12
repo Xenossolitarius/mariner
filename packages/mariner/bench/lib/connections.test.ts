@@ -45,8 +45,45 @@ describe('connectionCounts', () => {
     for (let index = 0; index < 4; index++) await get(agent)
     agent.destroy()
     const after = await connectionCounts([server.pid!], { dir })
-    expect(before).toEqual({ accepted: 0, opened: 0 })
-    expect(after).toEqual({ accepted: 5, opened: 0 })
+    expect(before).toEqual({ accepted: 0, opened: 0, renders: 0 })
+    expect(after).toEqual({ accepted: 5, opened: 0, renders: 0 })
+  })
+
+  it("counts the island renders where asked: each run of the render global for an island's scope", async () => {
+    // As mariner-fe's render scope installs its storage on the global, then runs a page view (no island) and each
+    // island in it
+    const renderer = spawn(
+      process.execPath,
+      [
+        `--import=${counter}`,
+        '--input-type=module',
+        '-e',
+        `import { AsyncLocalStorage } from 'node:async_hooks'
+         const global = globalThis[Symbol.for('mariner.render')]
+         const storage = new AsyncLocalStorage()
+         global.scope = () => storage.getStore()
+         global.run = (scope, render) => storage.run(scope, render)
+         const page = { cargo: {} }
+         await global.run(page, async () => {
+           for (const index of [0, 1, 2]) await global.run({ ...page, parent: page, island: { index } }, async () => global.scope().island.index)
+         })
+         console.log(global.protocol, JSON.stringify(global.scope() ?? null))
+         setTimeout(() => {}, 10000)`,
+      ],
+      {
+        env: { ...process.env, BENCH_CONNECTIONS_DIR: dir, BENCH_COUNT_RENDERS: '1' },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    )
+    try {
+      const line = await new Promise<string>((resolve) =>
+        renderer.stdout.once('data', (data: Buffer) => resolve(String(data))),
+      )
+      expect(line.trim()).toBe('1 null')
+      expect(await connectionCounts([renderer.pid!], { dir })).toEqual({ accepted: 0, opened: 0, renders: 3 })
+    } finally {
+      renderer.kill()
+    }
   })
 
   it('says nothing for a process without the counter', async () => {

@@ -384,6 +384,40 @@ export const SSR_CACHED = (app: string, policy: SsrCachePolicy) => {
 export const SSR_CACHE_STALE = (dir: string, apps: string[]) =>
   `${dir} has ${apps.join(', ')} built with another ssr.cache than ${apps.length === 1 ? 'its config says' : 'their configs say'} (the render service keeps ${apps.length === 1 ? 'its' : 'their'} renders as built)`
 
+// The cache store (sail serve --cache-store, SAIL_CACHE_STORE)
+
+export const CACHE_STORE_NONE = (keeping: string[]) =>
+  keeping.length > 0
+    ? `No cache store (SAIL_CACHE_STORE): each sail serve process keeps ${keeping.join(', ')}'s renders apart`
+    : 'No cache store (SAIL_CACHE_STORE)'
+
+export const CACHE_STORE_BAD = 'SAIL_CACHE_STORE cannot be used'
+
+export const CACHE_STORE_BAD_FIX =
+  'set SAIL_CACHE_STORE to redis://host:port (Redis), or fs:<dir> or a path (a directory)'
+
+export const CACHE_STORE_MISSING = (spec: string, packages: string[]) =>
+  `Cache store ${spec}: ${packages.join(' and ')} ${packages.length === 1 ? 'is' : 'are'} not installed next to mariner-fe (sail serve --cache-store fails at start)`
+
+export const CACHE_STORE_INSTALL = (packages: string[], install: string) =>
+  `install ${packages.join(' and ')} next to mariner-fe (${install})`
+
+export const CACHE_STORE_RANGE = (version: string, range: string) =>
+  `unstorage ${version} is outside mariner-fe's range ${range}`
+
+export const CACHE_STORE_UNREACHABLE = (spec: string) =>
+  `Cache store ${spec}: nothing answers there (sail serve renders without it until it does)`
+
+export const CACHE_STORE_UNREACHABLE_FIX = 'start Redis, or point SAIL_CACHE_STORE at the one that runs'
+
+export const CACHE_STORE_UNUSED = (spec: string) =>
+  `Cache store ${spec}: no app keeps its renders (ssr: { cache } in its mariner.config), so the store gets nothing`
+
+export const CACHE_STORE_UNUSED_FIX = 'give the apps whose renders may be kept ssr: { cache: { maxAge, vary } }'
+
+export const CACHE_STORE_OK = (spec: string, version: string, keeping: string[]) =>
+  `Cache store ${spec} (unstorage ${version}): ${keeping.join(', ')}'s renders shared between processes`
+
 // Releases
 
 export const RELEASES_NONE = (dir: string) => `${dir}: no releases (sail build records one per app)`

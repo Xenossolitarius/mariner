@@ -32,6 +32,8 @@ export const ENV = {
   renderCache: 'SAIL_RENDER_CACHE',
   /** `sail serve --render-threads`: how many worker threads render in each process */
   renderThreads: 'SAIL_RENDER_THREADS',
+  /** `sail serve --cache-store`: a cache store the processes share (`redis://…`, `fs:<dir>`) */
+  cacheStore: 'SAIL_CACHE_STORE',
   /** `sail serve --proxy`, `sail dev --proxy`: the site's origin Mariner stands in front of */
   proxy: 'SAIL_PROXY',
   /** `--proxy-mode`: `buffered`, `in-order` or `any-order` */

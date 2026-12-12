@@ -12,6 +12,7 @@ import { BEACON_MEMBERS, LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from '../../li
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import { createScopedHelm, type PrepareRoutesOptions, type ScopedHelm } from './helm-runtime'
 import { PINIA_STATE } from '../../constants/render'
+import { sha256Hex } from '../utils/sha256'
 import { hasKeys, jsonLoss, sameValue } from './json'
 import { pagePinia } from './pinia'
 import { development, type PageIsland, renderScope, type RenderScope } from './scope'
@@ -161,9 +162,10 @@ export type IslandState = {
 /**
  * What an app's islands render from in a page view, besides their props (`islandInputs`): its prepared state's
  * snapshot (the state the page view's earlier calls carried, and what the app wrote before its islands) and the
- * version of the beacons the process has noted (another app's beacon reads as its noted `initial`)
+ * digest of the beacons the process has noted (another app's beacon reads as its noted `initial`): the same in every
+ * process that noted the same, so a store shared between processes keys by it too
  */
-export type IslandInputs = { snapshot: Record<string, unknown>; notes: number }
+export type IslandInputs = { snapshot: Record<string, unknown>; notes: string }
 
 /** The scoped runtime: Lighthouse's runtime object (protocol 1) and what the renderers use of it */
 export type ScopedRuntime = LighthouseRuntime & {
@@ -193,10 +195,10 @@ const ownersOf = (owner: Options['owner']) => (owner === undefined ? null : type
 export const createScopedRuntime = (): ScopedRuntime => {
   /** The initial values and action names the browser's import map notes (`noteBeacons`) */
   const notes = { initial: {} as Record<string, unknown>, actions: {} as Record<string, string[]> }
-  /** The notes' version: a new one each time `noteBeacons` changes them (what a cached render was read with) */
-  let notesVersion = 0
-  /** What the notes were made from, as JSON: a call with the same notes keeps the version */
+  /** What the notes were made from, as JSON: a call with the same notes keeps the digest */
   let notedText = 'null'
+  /** The notes' digest (what a cached render was read with): their JSON's SHA-256, made when they change */
+  let notesDigest = sha256Hex(notedText)
   /**
    * The process's own graph: what is read outside any page view, and where every definition meets the others once
    * (its problems, owners and actions, reported once for the process)
@@ -579,11 +581,15 @@ export const createScopedRuntime = (): ScopedRuntime => {
       }
     }
     if (development()) raced(view, app, appView, writers)
+    // A kept render replayed (`replayIsland`) says which beacons were its app's own when it rendered: a process that
+    // never rendered the app (its definition made in a render, a store shared between processes) takes its word
+    const replayedOwn = new Set<string>()
+    for (const one of graphs) if (one.recorded) for (const key of one.own) replayedOwn.add(key)
     const state: Record<string, unknown> = {}
     const changed: Record<string, unknown> = {}
     for (const [key, value] of merged) {
       touch(appView.prepared, key)
-      if (!kept(key) || !appView.prepared.own.has(key)) continue
+      if (!kept(key) || !(appView.prepared.own.has(key) || replayedOwn.has(key))) continue
       const lost = jsonLoss(value)
       if (lost !== undefined) {
         warn(
@@ -641,7 +647,7 @@ export const createScopedRuntime = (): ScopedRuntime => {
     const text = JSON.stringify(beacons ?? null)
     if (text !== notedText) {
       notedText = text
-      notesVersion++
+      notesDigest = sha256Hex(text)
     }
     notes.initial = beacons?.initial ?? {}
     notes.actions = beacons?.actions ?? {}
@@ -652,12 +658,12 @@ export const createScopedRuntime = (): ScopedRuntime => {
   const islandInputs = (scope: RenderScope, app: string): IslandInputs => {
     const page = scope.parent ?? scope
     const appView = views.get(page)?.apps.get(app)
-    if (appView) return { snapshot: snapshotOf(appView), notes: notesVersion }
+    if (appView) return { snapshot: snapshotOf(appView), notes: notesDigest }
     // Nothing of this page view touched the app's Lighthouse yet and nothing it keeps was carried: its islands start
     // from nothing, as `snapshotOf` would say, with no graph made for it (a runtime per app per page view, about 1 µs)
     const carried = page.state?.[app]
-    if (!isRecord(carried) || !Object.keys(carried).some(kept)) return { snapshot: {}, notes: notesVersion }
-    return { snapshot: snapshotOf(appViewOf(viewOf(page), app)), notes: notesVersion }
+    if (!isRecord(carried) || !Object.keys(carried).some(kept)) return { snapshot: {}, notes: notesDigest }
+    return { snapshot: snapshotOf(appViewOf(viewOf(page), app)), notes: notesDigest }
   }
 
   /**

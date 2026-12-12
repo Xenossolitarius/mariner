@@ -1,6 +1,9 @@
+import { type CacheStore, storeProblem, storeTimeoutProblem } from '../render/store'
+
 // Mariner in front of the page (server rendering, experimental): the proxy's options as `createMarinerHandler({ proxy })`
-// and `sail serve --proxy` take them, checked, and the headers it speaks with the origin. Import-free but for types:
-// the serve handler imports it statically, the proxy itself is a part loaded on first use
+// and `sail serve --proxy` take them, checked, and the headers it speaks with the origin. Imports only the store's
+// checks (import-free themselves): the serve handler imports it statically, the proxy itself is a part loaded on first
+// use
 
 /**
  * How a page with `ssr` islands goes out: `buffered`, read whole (up to `maxBody`), its islands rendered in one call,
@@ -40,13 +43,18 @@ export type MarinerProxyOptions = {
   /**
    * The cache of whole pages (default on, {@link PROXY_CACHE_SIZE} bytes; `false`: none): a buffered page is kept when
    * the site's answer says a shared cache may keep it (`public` or `s-maxage`, no `private`, `no-store`, `no-cache` or
-   * `Set-Cookie`) and every app rendered on it keeps its renders (`ssr: { cache }`), for the shortest of their times
+   * `Set-Cookie`) and every app rendered on it keeps its renders (`ssr: { cache }`), for the shortest of their times;
+   * with `store`, in a cache store shared between processes too
    */
   cache?: ProxyCacheOptions
 }
 
-/** The proxy's cache of whole pages: `false` none, else its size in bytes (default {@link PROXY_CACHE_SIZE}) */
-export type ProxyCacheOptions = false | { maxSize?: number }
+/**
+ * The proxy's cache of whole pages: `false` none, else its size in bytes (default {@link PROXY_CACHE_SIZE}), and
+ * `store`, an unstorage storage shared between processes behind it (`storeTimeout`: how long a read of it may take,
+ * default 50 ms)
+ */
+export type ProxyCacheOptions = false | { maxSize?: number; store?: CacheStore; storeTimeout?: number }
 
 /** The proxy's page cache's size by default, in bytes */
 export const PROXY_CACHE_SIZE = 64 * 1024 * 1024
@@ -58,8 +66,8 @@ export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody
     origin: string
     /** The site's Unix domain socket (a `unix:` origin): each request goes there with the visitor's `Host` */
     socket?: string
-    /** The page cache's size in bytes; `false`: none */
-    cache: false | { maxSize: number }
+    /** The page cache's size in bytes and its store; `false`: none */
+    cache: false | { maxSize: number; store?: CacheStore; storeTimeout?: number }
   }
 
 /** The request header the proxy sends the origin: the page is Mariner's to render (`1`) */
@@ -124,21 +132,34 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
   const cache = options.cache
   if (cache !== undefined && cache !== false) {
     if (typeof cache !== 'object' || cache === null || Array.isArray(cache)) {
-      throw new TypeError('proxy.cache: false or { maxSize }')
+      throw new TypeError('proxy.cache: false or { maxSize, store }')
     }
-    const other = Object.keys(cache).find((key) => key !== 'maxSize')
-    if (other !== undefined) throw new TypeError(`proxy.cache has no option ${other}: false or { maxSize }`)
+    const other = Object.keys(cache).find((key) => key !== 'maxSize' && key !== 'store' && key !== 'storeTimeout')
+    if (other !== undefined) {
+      throw new TypeError(`proxy.cache has no option ${other}: false or { maxSize, store, storeTimeout }`)
+    }
     const size = cache.maxSize
     if (size !== undefined && !(typeof size === 'number' && Number.isFinite(size) && size >= 1024)) {
       throw new TypeError('proxy.cache.maxSize: a number of bytes from 1024')
     }
+    const problem =
+      (cache.store !== undefined ? storeProblem(cache.store, 'proxy.cache.store') : undefined) ??
+      storeTimeoutProblem(cache.storeTimeout, 'proxy.cache.storeTimeout')
+    if (problem) throw new TypeError(problem)
   }
   return {
     origin,
     ...(socket !== undefined && { socket }),
     mode,
     maxBody: options.maxBody ?? PROXY_MAX_BODY,
-    cache: cache === false ? false : { maxSize: Math.floor(cache?.maxSize ?? PROXY_CACHE_SIZE) },
+    cache:
+      cache === false
+        ? false
+        : {
+            maxSize: Math.floor(cache?.maxSize ?? PROXY_CACHE_SIZE),
+            ...(cache?.store && { store: cache.store }),
+            ...(cache?.storeTimeout !== undefined && { storeTimeout: cache.storeTimeout }),
+          },
     ...(options.base !== undefined && { base: options.base }),
     ...(options.timeout !== undefined && { timeout: options.timeout }),
     ...(options.fetch && { fetch: options.fetch }),

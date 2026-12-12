@@ -56,9 +56,15 @@ export const options = {
   insecureSkipTLSVerify: true,
 }
 
+/** A part's path, with `variants` one of that many values of `v` drawn per view (the cached scenarios' pages) */
+const pathOf = (part) =>
+  part.variants
+    ? `${part.path}${part.path.includes('?') ? '&' : '?'}v=${Math.floor(Math.random() * part.variants)}`
+    : part.path
+
 const requestOf = (part) => [
   part.method ?? 'GET',
-  plan.base + part.path,
+  plan.base + pathOf(part),
   part.body ?? null,
   {
     // The server's name as the bench's other clients send it (the base may be an address: lib/k6.ts)

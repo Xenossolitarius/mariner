@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { createMarinerRenderer, type RenderIslandsInput } from 'mariner-fe/server'
 import { createHtmlScanner } from '../../src/server/proxy/html'
@@ -8,6 +7,7 @@ import { APPS, DIST, ROOT_BASE } from '../lib/config'
 import { HEAVY, MEDIUM, scannerPage, TEN, THREE } from '../lib/pages.mjs'
 import { median, percentile, Samples } from '../lib/stats'
 import type { Scenario, ScenarioContext } from '../lib/scenario'
+import { keptCopy } from '../lib/workspace'
 
 // In process: the proxy's HTML scanner (and the page reader over its tokens) on big pages, fed in 16 KiB chunks as a
 // response arrives, and the render service (`createMarinerRenderer` from the built `mariner-fe/server`) over the bench
@@ -67,42 +67,6 @@ const CASES = 16
 
 /** The policy the kept cases' copy of the build gives every app: kept an hour, varying on the language */
 const KEPT_POLICY = { maxAge: 3600, vary: { headers: ['accept-language'] } }
-
-/** What the copy changes of a manifest: its `ssr` */
-type ManifestJson = { ssr?: Record<string, unknown> }
-
-/** A JSON file of the copy changed by `change` (which returns whether it changed it) */
-const rewriteJson = <T>(file: string, change: (value: T) => boolean) => {
-  const value = JSON.parse(fs.readFileSync(file, 'utf8')) as T
-  if (change(value)) fs.writeFileSync(file, JSON.stringify(value, null, 2))
-}
-
-/**
- * A copy of the bench build whose `ssr` apps keep their renders: the render service reads an app's policy from the
- * manifest it renders (the live one, or its release record's), so the copy needs no build of its own
- */
-const keptCopy = () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-bench-kept-'))
-  fs.cpSync(DIST, dir, { recursive: true })
-  const root = path.join(dir, ROOT_BASE)
-  let kept = 0
-  const keep = (manifest: ManifestJson | undefined) => {
-    if (!manifest?.ssr) return false
-    manifest.ssr.cache = KEPT_POLICY
-    kept++
-    return true
-  }
-  for (const file of fs.readdirSync(root, { recursive: true, encoding: 'utf8' })) {
-    const parts = file.split(path.sep)
-    if (parts.length === 2 && parts[1] === 'mariner-manifest.json')
-      rewriteJson<ManifestJson>(path.join(root, file), keep)
-    if (parts.length === 4 && parts[0] === '_releases' && parts[1] !== '_shared' && parts[3] === 'release.json') {
-      rewriteJson<{ manifest?: ManifestJson }>(path.join(root, file), (record) => keep(record.manifest))
-    }
-  }
-  if (kept === 0) throw new Error('the bench build has no ssr app to keep the renders of')
-  return dir
-}
 
 export const inProcess: Scenario = {
   id: 'in-process',
@@ -183,7 +147,7 @@ export const inProcess: Scenario = {
       ms('in-process.stream.three.end.p50', end, true)
 
       // The kept renders: the same calls over a copy whose apps keep their renders
-      const copy = keptCopy()
+      const copy = keptCopy(KEPT_POLICY)
       const keeping = createMarinerRenderer({ dist: copy, rootBase: ROOT_BASE, timeout: 10_000 })
       try {
         const kept: [string, RenderIslandsInput, boolean][] = [

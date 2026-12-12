@@ -1,12 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createStorage } from 'unstorage'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forApp as helmForApp } from '../../helm/index'
 import { forApp } from '../../lighthouse/index'
 import type { AnyProps, RenderContext } from '../../navigator/types'
 import { canaryBucket, SEED_COOKIE } from '../releases/choice'
 import { signOverride } from '../releases/signing'
 import type { CanaryConfig } from '../releases/types'
+import { cacheStoreSpec, openCacheStore, type OpenedStore } from '../serve/cache-store'
 import type { CargoModule } from '../serve/cargo-cache'
 import { type BundledFile, bundledFiles } from '../serve/files'
+import { redisServerBinary, startRedis, type RedisDouble } from '../serve/redis-double'
 import { createStateCache, loadServeState } from '../serve/state'
 import { base64url, contentTag } from '../utils/sha256'
 import { decodeContext, decodeContexts } from './call'
@@ -20,6 +23,7 @@ import {
   type RenderServiceOptions,
   type ServerModule,
 } from './service'
+import type { CacheStore } from './store'
 import type { RenderStreamPart } from './stream'
 
 // The render service alone (server rendering, experimental): a dist dir as a bundled table, its cargo and server
@@ -1546,6 +1550,258 @@ describe('the render cache (server rendering, experimental)', () => {
     expect((await service.renderIslands(other)).islands[0]!.cached).toBeUndefined()
     expect(renders.map((render) => render.name)).toEqual(['a', 'b', 'c', 'c'])
   })
+  describe('with a store shared between processes', () => {
+    /**
+     * keep's module as a process of its own sees it: its source its own (the process's Lighthouse keeps definitions
+     * by app and module), its beacons defined while it renders, so a process that never rendered it has none
+     */
+    const processModule = (process: string): ServerModule => {
+      const own = `file:///${process}/dist/keep/server-k1.mjs`
+      return {
+        __mariner_source__: own,
+        navigator: {
+          render: async (props: AnyProps, context: RenderContext) => {
+            const name = String(props.name)
+            renders.push({ name, ...(context.request && { request: context.request }) })
+            await keepRender?.(props)
+            const lighthouse = forApp('keep', { source: own })
+            const seen = lighthouse.defineBeacon('keep:seen', { initial: [] as string[], owner: 'keep' })
+            const theme = lighthouse.defineBeacon('keep:theme', { initial: 'light', owner: 'keep', persist: 'local' })
+            seen.update((list) => [...list, name])
+            const cart = JSON.stringify(lighthouse.lighthouse('shop:cart').get())
+            const data = JSON.stringify(renderScope()?.cargo?.keep ?? null)
+            return {
+              html: `<p>keep ${name} ${data} ${cart} ${String(theme.get())}${context.id ? ` #${context.id}` : ''}</p>`,
+              head: `<meta name="keep" content="${name}">`,
+            }
+          },
+        },
+      }
+    }
+    /** A service as a process of its own sees it (its own module), over the store */
+    const processService = (process: string, store: CacheStore, policy?: unknown, options: Setup = {}) =>
+      keepService(policy, {
+        cache: { store },
+        ...options,
+        modules: { 'keep/server-k1.mjs': async () => processModule(process), ...options.modules },
+      })
+
+    /** A store over a map: what it was asked, the ttl each write gave; `answer` stands in for its reads */
+    const mapStore = (answer?: (key: string) => Promise<unknown>) => {
+      const items = new Map<string, string>()
+      const writes: { key: string; ttl?: number }[] = []
+      let reads = 0
+      const store: CacheStore = {
+        getItem: async (key) => {
+          reads++
+          return answer ? answer(key) : (items.get(key) ?? null)
+        },
+        setItem: async (key, value, options) => {
+          writes.push({ key, ...(options?.ttl !== undefined && { ttl: options.ttl }) })
+          items.set(key, value)
+        },
+      }
+      return { store, items, writes, reads: () => reads }
+    }
+    const input: RenderIslandsInput = {
+      islands: [
+        { app: 'keep', props: { name: 'a' }, id: 'k1' },
+        { app: 'shop', props: { name: 's' }, id: 's1' },
+        { app: 'keep', props: { name: 'b' }, id: 'k2' },
+      ],
+      request: { url: 'https://shop.test/p' },
+      nonce: 'n1',
+    }
+    /** Until the writes no one waits for are done */
+    const written = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+    it('replays a render of another process from the store: the page of a kept render, byte for byte, its Lighthouse state too, though this process never rendered the app', async () => {
+      const storage = createStorage()
+      const one = processService('one', storage)
+      const first = await one.service.renderIslands(input)
+      const kept = await one.service.renderIslands(input)
+      await written()
+      expect(renders.map((render) => render.name)).toEqual(['a', 'b'])
+
+      const two = processService('two', storage)
+      const replayed = await two.service.renderIslands(input)
+      // Not rendered in the second process: both islands from the store
+      expect(renders.map((render) => render.name)).toEqual(['a', 'b'])
+      expect(replayed.islands.map((island) => island.cached)).toEqual([true, undefined, true])
+      expect(replayed.islands.map(plain)).toEqual(kept.islands.map(plain))
+      expect(replayed.head).toBe(kept.head)
+      expect(replayed.context).toBe(kept.context)
+      expect(replayed.cacheControl).toBe(kept.cacheControl)
+      // What the render gave (its state: keep:seen as its islands wrote it, though no definition of it was made here)
+      expect(kept.head).toBe(first.head)
+      expect(scripts(replayed.head)).toContain(
+        '<script type="application/json" data-mariner="lighthouse" data-app="keep" nonce="n1">{"state":{"keep:seen":["b"]},"seen":[["keep:theme"],["shop:cart",[]]]}</script>',
+      )
+      expect(decodeContext(replayed.context)?.state).toEqual({ keep: { 'keep:seen': ['b'] } })
+      expect(two.service.cacheStats()).toMatchObject({
+        hits: 2,
+        misses: 0,
+        entries: 2,
+        store: { hits: 2, misses: 0, failures: 0 },
+      })
+      // Kept in the second process too: its next page view asks the store nothing
+      await two.service.renderIslands(input)
+      expect(two.service.cacheStats()?.store).toMatchObject({ hits: 2, misses: 0 })
+    })
+
+    it('writes each record once, under a key that is a digest (no input in it), kept its maxAge in whole seconds', async () => {
+      const { store, items, writes } = mapStore()
+      const { service } = processService('one', store, { ...VARY, maxAge: 1.5 })
+      await service.renderIslands({
+        islands: [{ app: 'keep', props: { name: 'a' }, id: 'k1' }],
+        request: { url: 'https://shop.test/p', headers: { cookie: 'region=secret-eu' } },
+      })
+      await written()
+      expect(writes).toEqual([{ key: expect.stringMatching(/^mariner:render:v1:[0-9a-f]{2}:[0-9a-f]{62}$/), ttl: 2 }])
+      const [text] = [...items.values()]
+      expect(text).not.toContain('secret-eu')
+      expect(JSON.parse(text!)).toMatchObject({ v: 1, h: '<p>keep a {"region":"eu"} [] undefined #k1</p>' })
+    })
+
+    it('asks the store once per island when the process has nothing, never when it has the render', async () => {
+      const { store, reads } = mapStore()
+      const { service } = processService('one', store)
+      await service.renderIslands(input)
+      expect(reads()).toBe(2)
+      await service.renderIslands(input)
+      expect(reads()).toBe(2)
+      // In flight: the page views asking for an island meanwhile wait for the one lookup (and its render)
+      keepRender = () => new Promise((resolve) => setTimeout(resolve, 10))
+      const other = { islands: [{ app: 'keep', props: { name: 'c' } }] }
+      await Promise.all([service.renderIslands(other), service.renderIslands(other)])
+      expect(reads()).toBe(3)
+    })
+
+    it('renders again once the record is past its expiry, though the store still gives it', async () => {
+      const { store } = mapStore()
+      const one = processService('one', store, { maxAge: 0.02 })
+      const island = { islands: [{ app: 'keep', props: { name: 'a' } }] }
+      await one.service.renderIslands(island)
+      await written()
+      expect(
+        (await processService('two', store, { maxAge: 0.02 }).service.renderIslands(island)).islands[0]!.cached,
+      ).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      const three = processService('three', store, { maxAge: 0.02 })
+      expect((await three.service.renderIslands(island)).islands[0]!.cached).toBeUndefined()
+      expect(three.service.cacheStats()?.store).toMatchObject({ hits: 0, misses: 1 })
+      expect(renders).toHaveLength(2)
+    })
+
+    it("takes what is not a record of this version as a miss: another version's, not JSON, not a record", async () => {
+      for (const value of ['{"v":2,"e":9e15,"h":"<p>old</p>"}', 'not json', '{"v":1,"e":9e15}', 42, { v: 1 }]) {
+        const { store } = mapStore(async () => value)
+        const { service } = processService('one', store)
+        const result = await service.renderIslands({ islands: [{ app: 'keep', props: { name: 'a' } }] })
+        expect(result.islands[0], JSON.stringify(value)).toMatchObject({
+          html: '<p>keep a {"region":"eu"} [] undefined</p>',
+        })
+        expect(result.islands[0]!.cached).toBeUndefined()
+        expect(service.cacheStats()?.store).toMatchObject({ hits: 0, misses: 1, failures: 0 })
+      }
+    })
+
+    it('renders when the store fails or answers late: a warning once per problem, the page on time', async () => {
+      const warn = vi.mocked(console.warn)
+      const failing = mapStore(async () => {
+        throw new Error('ECONNREFUSED 127.0.0.1:6379\nat stack')
+      })
+      const one = processService('one', failing.store)
+      for (const name of ['a', 'b']) {
+        const result = await one.service.renderIslands({ islands: [{ app: 'keep', props: { name } }] })
+        expect(result.islands[0]!.html).toBe(`<p>keep ${name} {"region":"eu"} [] undefined</p>`)
+      }
+      const said = () => warn.mock.calls.map(([message]) => String(message)).filter((line) => line.includes('store'))
+      expect(said()).toEqual([
+        '[mariner] render cache store: a read failed: ECONNREFUSED 127.0.0.1:6379 (the page goes on without it)',
+      ])
+      expect(one.service.cacheStats()?.store).toMatchObject({ failures: 2 })
+
+      // An answer that never comes: the island renders after the store's timeout
+      const late = mapStore(() => new Promise(() => {}))
+      const two = processService('two', late.store, undefined, { cache: { store: late.store, storeTimeout: 20 } })
+      const begin = performance.now()
+      const result = await two.service.renderIslands({ islands: [{ app: 'keep', props: { name: 'c' } }] })
+      expect(performance.now() - begin).toBeLessThan(500)
+      expect(result.islands[0]!.html).toBe('<p>keep c {"region":"eu"} [] undefined</p>')
+      expect(said()).toContain(
+        '[mariner] render cache store: a read took longer than 20 ms (the page goes on without it)',
+      )
+    })
+
+    it('leaves a store alone after 5 failures in a row, asks it again 10 s later', async () => {
+      const failing = mapStore(async () => {
+        throw new Error('down')
+      })
+      const now = vi.spyOn(Date, 'now')
+      now.mockReturnValue(1_000_000)
+      const { service } = processService('one', failing.store)
+      for (let i = 0; i < 7; i++) await service.renderIslands({ islands: [{ app: 'keep', props: { name: `n${i}` } }] })
+      expect(failing.reads()).toBe(5)
+      // Skipped: the last two islands' reads, and the writes of the renders once it was left alone
+      expect(service.cacheStats()?.store).toMatchObject({ failures: 5, skipped: 5, writes: 4 })
+      now.mockReturnValue(1_010_001)
+      await service.renderIslands({ islands: [{ app: 'keep', props: { name: 'n8' } }] })
+      expect(failing.reads()).toBe(6)
+      // It failed again: left alone at once
+      await service.renderIslands({ islands: [{ app: 'keep', props: { name: 'n9' } }] })
+      expect(failing.reads()).toBe(6)
+    })
+
+    it('takes a store only with getItem and setItem, a storeTimeout from 1 to 60000 ms', () => {
+      expect(() => keepService(undefined, { cache: { store: {} as CacheStore } })).toThrow(
+        'renderCache.store: an unstorage storage (getItem, setItem), got an object without them',
+      )
+      expect(() => keepService(undefined, { cache: { store: createStorage(), storeTimeout: 0 } })).toThrow(
+        'renderCache.storeTimeout: a number of ms from 1 to 60000, got 0',
+      )
+    })
+
+    describe.skipIf(!redisServerBinary())('over Redis (a redis-server of the test’s own)', () => {
+      let redis: RedisDouble
+      const stores: OpenedStore[] = []
+      beforeAll(async () => {
+        redis = await startRedis()
+      })
+      afterAll(async () => {
+        await Promise.all(stores.map((store) => store.dispose()))
+        await redis?.stop()
+      })
+      /** A store as `sail serve --cache-store redis://…` makes it in each process */
+      const opened = async () => {
+        const store = await openCacheStore(cacheStoreSpec(redis.url))
+        stores.push(store)
+        return store
+      }
+
+      it('replays the render of another process byte for byte, each record kept its maxAge in Redis', async () => {
+        const { Redis } = await import('ioredis')
+        const client = new Redis(redis.url)
+        try {
+          const one = processService('one', await opened(), VARY)
+          const rendered = await one.service.renderIslands(input)
+          await vi.waitFor(async () => expect(await client.keys('mariner:render:v1:*')).toHaveLength(2))
+          for (const key of await client.keys('mariner:render:v1:*')) expect(await client.ttl(key)).toBe(60)
+          renders = []
+          const two = processService('two', await opened(), VARY)
+          const replayed = await two.service.renderIslands(input)
+          expect(renders).toEqual([])
+          expect(replayed.islands.map((island) => island.cached)).toEqual([true, undefined, true])
+          expect(replayed.islands.map(plain)).toEqual(rendered.islands.map(plain))
+          expect(replayed.head).toBe(rendered.head)
+          expect(replayed.context).toBe(rendered.context)
+          expect(two.service.cacheStats()?.store).toMatchObject({ hits: 2, misses: 0, failures: 0 })
+        } finally {
+          client.disconnect()
+        }
+      })
+    })
+  })
 })
 
 describe('the render cache and Helm (server rendering, experimental)', () => {
@@ -1914,7 +2170,8 @@ describe("a page's key for the proxy's cache of whole pages (server rendering, e
     expect(keyed).toMatchObject({ maxAge: 20, releases: { tile: 't1', side: null } })
     expect(Object.keys(keyed!.releases)).toEqual(['tile', 'side'])
     expect(JSON.parse(keyed!.key)).toEqual([
-      expect.any(Number),
+      // The notes' digest: the same in every process noting the same (a store shared between processes)
+      expect.stringMatching(/^[0-9a-f]{64}$/),
       ['tile', 't1', 'server-t1.mjs', ['de'], ['eu']],
       ['side', null, 'server-s1.mjs', [], []],
       ['part', 'p1', 'server-p1.mjs'],

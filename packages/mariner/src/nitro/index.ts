@@ -8,7 +8,7 @@ import { type AppManifest, SERVER_MODULE_FILE, serverOnlyFiles } from '../server
 import { type MarinerProxyOptions, proxySettings } from '../server/proxy/options'
 import { RELEASE_COOKIE, RELEASE_HEADER, SEED_COOKIE } from '../server/releases/choice'
 import type { CanaryConfig, ReleaseRecord } from '../server/releases/types'
-import { type RenderCacheOptions, renderCacheProblem } from '../server/render/cache'
+import { renderCacheProblem } from '../server/render/cache'
 import { renderOrigin } from '../server/render/page'
 import { previewPanelFile } from '../server/preview/panel-file'
 import { isBuiltCargoName } from '../server/serve/cargo-file'
@@ -88,9 +88,9 @@ export type MarinerNitroOptions = {
    * path (a `rootBase` is needed): Nitro's own routes and public files first, then Mariner's URLs under `/{rootBase}/`,
    * and every other path the site's, its HTML pages sent on with their `ssr` islands rendered. Its `cache` of whole
    * pages (`sail serve --proxy-cache`): 64 MiB by default on the presets whose server listens itself, 8 MiB elsewhere
-   * ({@link EDGE_RENDER_CACHE_SIZE})
+   * ({@link EDGE_RENDER_CACHE_SIZE}); its `store`, the name of a Nitro storage mount shared between processes behind it
    */
-  proxy?: string | Omit<MarinerProxyOptions, 'fetch'>
+  proxy?: string | (Omit<MarinerProxyOptions, 'fetch' | 'cache'> & { cache?: NitroCacheOptions })
   /**
    * Which `ssr` server modules go into the server build with `render` or `proxy`: `all` (default) every one the
    * dir's live apps and kept releases name, so an override, a rollback or a promotion renders without building the
@@ -112,10 +112,40 @@ export type MarinerNitroOptions = {
    * With `render` or `proxy` (server rendering, experimental): the render service's cache of islands' renders, for
    * the apps whose release keeps them (`ssr: { cache }` in their `mariner.config`), in each process or isolate (`sail
    * serve --render-cache`): `false` none, else `{ maxSize }` in bytes. Default 64 MiB on the presets whose server
-   * listens itself, 8 MiB elsewhere (a Workers isolate has 128 MB in all)
+   * listens itself, 8 MiB elsewhere (a Workers isolate has 128 MB in all). `store`: the name of a Nitro storage mount
+   * (`storage: { [name]: { driver: 'redis', … } }` in the Nitro config; `useKV(name)` at run time) shared between
+   * processes behind it (`sail serve --cache-store`); `storeTimeout`: how long a read of it may take, default 50 ms
    */
-  renderCache?: RenderCacheOptions
+  renderCache?: NitroCacheOptions
 }
+
+/**
+ * A cache's options in the Nitro module (the render cache's, the proxy's page cache's): `false` none, else its size in
+ * bytes, and `store`, the name of the Nitro storage mount behind it (a store object cannot go into the server build)
+ */
+export type NitroCacheOptions = false | { maxSize?: number; store?: string; storeTimeout?: number }
+
+/** What is wrong with a cache's `store` in the Nitro module, in words (undefined: nothing) */
+const storeNameProblem = (store: unknown, name: string) =>
+  store === undefined || (typeof store === 'string' && /^[\w.-]+(?::[\w.-]+)*$/.test(store))
+    ? undefined
+    : `${name}: the name of a Nitro storage mount (storage: { [name]: { driver } } in the Nitro config), got ${JSON.stringify(store) ?? typeof store}`
+
+/** A cache's options without the store's name: what the handler's own checks take */
+const withoutStore = (
+  cache: NitroCacheOptions | undefined,
+): false | { maxSize?: number; storeTimeout?: number } | undefined => {
+  if (!cache || typeof cache !== 'object') return cache
+  const { store: _store, ...rest } = cache
+  return rest
+}
+
+/** The storage mounts a module's caches name (the render cache's, the proxy's page cache's) */
+const storeNames = (options: MarinerNitroOptions) =>
+  [
+    options.renderCache ? options.renderCache.store : undefined,
+    typeof options.proxy === 'object' && options.proxy.cache ? options.proxy.cache.store : undefined,
+  ].filter((name): name is string => typeof name === 'string')
 
 /**
  * The render cache's size by default on serverless and edge presets, in bytes: an isolate's memory is small (the
@@ -463,8 +493,14 @@ const checkProxy = (proxy: MarinerNitroOptions['proxy'], rootBase: string | unde
     throw new TypeError('[mariner] proxy.fetch cannot go into the server build: the proxy fetches the site with fetch')
   }
   let settings: ReturnType<typeof proxySettings>
+  if (typeof proxy === 'object' && proxy.cache) {
+    const problem = storeNameProblem(proxy.cache.store, 'proxy.cache.store')
+    if (problem) throw new TypeError(`[mariner] ${problem}`)
+  }
   try {
-    settings = proxySettings(proxy)
+    settings = proxySettings(
+      typeof proxy === 'object' && proxy.cache ? { ...proxy, cache: withoutStore(proxy.cache) } : (proxy as string),
+    )
   } catch (error) {
     throw new TypeError(`[mariner] ${(error as Error).message}`, { cause: error })
   }
@@ -499,7 +535,9 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
     const rendering = renders(options)
     const scope = options.serverModules ?? 'all'
     checkProxy(options.proxy, options.rootBase)
-    const cacheProblem = renderCacheProblem(options.renderCache)
+    const cacheProblem =
+      (options.renderCache ? storeNameProblem(options.renderCache.store, 'renderCache.store') : undefined) ??
+      renderCacheProblem(withoutStore(options.renderCache))
     if (cacheProblem) throw new TypeError(`[mariner] ${cacheProblem}`)
     if (options.serverModules !== undefined && scope !== 'all' && scope !== 'live') {
       throw new TypeError(`[mariner] serverModules: all or live, got "${String(options.serverModules)}"`)
@@ -513,6 +551,15 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
       nitro.logger.warn(
         '[mariner] warm applies to presets whose server listens itself (node, node-cluster, bun, deno-server): this one warms nothing and its /_mariner/ready answers as /health (the platform owns readiness)',
       )
+    }
+    // A cache's store names a storage mount: one Nitro has no mount for is its default, in each process's memory
+    for (const name of rendering ? storeNames(options) : []) {
+      const mounts = { ...nitro.options.storage, ...(nitro.options.dev ? nitro.options.devStorage : {}) }
+      if (!Object.hasOwn(mounts, name)) {
+        nitro.logger.warn(
+          `[mariner] the cache store "${name}" is no storage mount of the Nitro config (storage: { ${JSON.stringify(name)}: { driver: 'redis', … } }): Nitro's default storage takes it, in each process's memory, shared with no other process`,
+        )
+      }
     }
     if (options.preview && !nitro.options.node) {
       nitro.logger.warn('[mariner] preview needs a Node preset (it reads the host template from disk): left out')
@@ -585,12 +632,15 @@ export const mariner = (options: MarinerNitroOptions = {}): NitroModule => ({
         // posted page)
         ...(rendering ? [`serverModules`, `loadRender: ${lazy('render')}`, `loadProxy: ${lazy('proxy')}`] : []),
       ]
+      // A cache's store: a Nitro storage mount, named in the options, given at run time by Nitro's `useKV`
+      const storage = rendering && storeNames(options).length > 0
       return [
         `import { createMarinerRoute } from ${runtime}`,
         `import { files } from ${JSON.stringify(VIRTUAL.files)}`,
         `import { cargo } from ${JSON.stringify(VIRTUAL.cargo)}`,
         ...(rendering ? [`import { serverModules } from ${JSON.stringify(VIRTUAL.serverModules)}`] : []),
-        `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${loads.map((load) => `, ${load}`).join('')} })`,
+        ...(storage ? [`import { useKV } from 'nitro/kv'`] : []),
+        `export default createMarinerRoute({ ...${JSON.stringify(route)}, files, cargo${[...loads, ...(storage ? ['storage: useKV'] : [])].map((load) => `, ${load}`).join('')} })`,
         '',
       ].join('\n')
     }
