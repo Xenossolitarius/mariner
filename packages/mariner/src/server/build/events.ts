@@ -208,12 +208,14 @@ export type PrerenderedAppReport = {
   /** The app's dir has them (false: `--no-promote`, they are in the release's dir until it goes live) */
   live: boolean
   files: PrerenderedFileReport[]
+  /** Why it has none: its list of renders could not be made (`ssr: { prerender }` is a function that failed) */
+  error?: string
 }
 
 /**
  * `--prerender` (server rendering, experimental): each `ssr` app built, rendered by the build and written as HTML
- * (`{app}/prerendered/{name}.html`) and as data (`{name}.json`). `failed`: a render failed (its file's `error`), or the
- * step did (`error`). `skipped`: the link step or the releases failed
+ * (`{app}/prerendered/{name}.html`) and as data (`{name}.json`). `failed`: a render failed (its file's `error`), an
+ * app's list of them (the app's `error`), or the step (`error`). `skipped`: the link step or the releases failed
  */
 export type PrerenderReport = {
   status: 'written' | 'failed' | 'skipped'

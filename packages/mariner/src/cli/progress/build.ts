@@ -575,6 +575,7 @@ const prerenderedCargo = (report: BuildReport) => {
 /** Each render that failed, with why; or why the step did */
 const prerenderFailures = (prerender: PrerenderReport) => [
   ...(prerender.error === undefined ? [] : [PRERENDER_STEP_FAILED(prerender.error)]),
+  ...prerender.apps.flatMap((app) => (app.error === undefined ? [] : [PRERENDER_FAILED(app.name, app.error)])),
   ...prerender.apps.flatMap((app) =>
     app.files.flatMap((file) => (file.error === undefined ? [] : [PRERENDER_FAILED(file.file, file.error)])),
   ),

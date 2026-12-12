@@ -19,6 +19,31 @@ export const cargo = async () => {
 
 The `cargo` function has full Node.js access — you can fetch from APIs, query databases, read environment variables, or perform any server-side logic. (Deployed with the [Nitro module](./nitro) to an edge preset, it has what that runtime gives: on Cloudflare Workers, Node's APIs through `nodejs_compat`.)
 
+### Using npm Packages
+
+Import what you need: Node's own modules, and packages such as `pg`, `mysql2`, `mongodb`, `ioredis` or `undici`. For `runtime` and `inline` cargo, `sail build` puts the packages into one file, `cargo.mjs`, so the server needs no `node_modules`:
+
+```ts
+// cargo.ts
+import { readFile } from 'node:fs/promises'
+import pg from 'pg'
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
+
+export const cargo = async () => {
+  const { rows } = await pool.query('select id, name from products')
+  const notice = await readFile('/etc/shop/notice.txt', 'utf8')
+  return { products: rows, notice }
+}
+```
+
+Two kinds of packages cannot go into one file, because they load other files next to them when they run:
+
+- **A compiled add-on** (a `.node` file): `better-sqlite3`, `sharp`. Use a package in plain JavaScript (Node has `node:sqlite`), or ask a service of yours that uses the add-on.
+- **A package that reads its own data files** from its folder in `node_modules`.
+
+`build` cargo has neither limit: it runs in the build, with your `node_modules`. So does `sail dev`, so try a package you are unsure about with `sail build` and [`sail serve`](./serve-mode).
+
 ### Export Formats
 
 The cargo file supports two export styles:

@@ -40,14 +40,21 @@ export type SsrPrerenderEntry = {
 }
 
 /**
+ * An app's renders for `sail build --prerender` (`ssr: { prerender }`): a list, or a function that gives it, async when
+ * it asks a database or an API for it. The function runs only when the files are written (and when a page asks
+ * `sail dev` for one); a list is made each time a command reads the config
+ */
+export type SsrPrerender = boolean | SsrPrerenderEntry[] | (() => SsrPrerenderEntry[] | Promise<SsrPrerenderEntry[]>)
+
+/**
  * The `ssr` field of an app's `mariner.config`: `true` makes `sail build` also build the app's server module
  * (`server-[hash].mjs`, `navigator.render()`) and its CSS file (`style-[hash].css`). An object does the same, with
  * `cache` letting the render service keep its islands' renders (`cache: true` with the defaults) and `prerender` the
- * renders `sail build --prerender` writes: a list, `true` (the default: one, named `default`, without props) or
- * `false` (none). Vite's own `ssr` options have no use in Mariner's builds: `environments.ssr` sets them for the server
- * build
+ * renders `sail build --prerender` writes: a list or a function that gives it, `true` (the default: one, named `default`,
+ * without props) or `false` (none). Vite's own `ssr` options have no use in Mariner's builds: `environments.ssr` sets
+ * them for the server build
  */
-export type SsrConfig = boolean | { cache?: true | SsrCacheConfig; prerender?: boolean | SsrPrerenderEntry[] }
+export type SsrConfig = boolean | { cache?: true | SsrCacheConfig; prerender?: SsrPrerender }
 
 /** An `ssr` app's cache policy as its manifest records it (`AppSsr.cache`): `maxAge` set, names lower case, sorted */
 export type SsrCachePolicy = {

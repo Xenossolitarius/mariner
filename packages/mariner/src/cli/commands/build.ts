@@ -13,7 +13,7 @@ import {
   commandEnv,
   ENV,
   jsonOption,
-  parsePageBase,
+  prerenderBaseOption,
   parseReleaseId,
   publicUrlOption,
   selectionOptions,
@@ -172,11 +172,9 @@ command.option(
   '--prerender',
   'Render each app built with ssr: true and write its HTML next to its code ({app}/prerendered/{name}.html and .json), for any page to include (experimental)',
 )
-command.addOption(
-  new Option(
-    '--prerender-base <path>',
-    "With --prerender: the path the pages are under (/shop), which the apps' routes match below and link with",
-  ).argParser(parsePageBase),
+prerenderBaseOption(
+  command,
+  "With --prerender: the path the pages are under (/shop), which the apps' routes match below and link with",
 )
 jsonOption(command, 'Print the build report as JSON on stdout (the progress goes to stderr), for CI')
 yesOption(command)

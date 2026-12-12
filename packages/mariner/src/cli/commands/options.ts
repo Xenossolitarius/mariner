@@ -355,6 +355,10 @@ export const parsePageBase = (value: string) => {
   return base
 }
 
+/** `--prerender-base`, of `sail build --prerender` and `sail dev`. No env var: what a build writes is the command's */
+export const prerenderBaseOption = (command: Command, description: string) =>
+  command.addOption(new Option('--prerender-base <path>', description).argParser(parsePageBase))
+
 /**
  * `sail serve --proxy <origin>` and `sail dev --proxy <origin>` (server rendering, experimental): Mariner in front of
  * the site, with `--proxy-mode` and `--proxy-base`, each with its variable (`SAIL_PROXY`, `SAIL_PROXY_MODE`,

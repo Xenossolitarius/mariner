@@ -3,18 +3,17 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { SsrPrerenderEntry } from '../../config/ssr'
 import { FILES } from '../../constants'
-import { RENDERED_ATTRIBUTE } from '../../constants/render'
-import { escapeHtml } from '../../navigator/escape'
 import type { PrerenderedAppReport, PrerenderedFileReport } from '../build/events'
 import type { AppManifest } from '../build/manifest'
 import { readAppManifest, readRecord, readRecords, releaseDir, writeRecord } from '../releases/records'
-import type { RenderedIsland, RenderIslandsResult } from '../render/call'
+import type { RenderIslandsResult } from '../render/call'
 import { jsonLoss } from '../render/json'
 import { describeError } from '../render/page'
 import { createRenderPool } from '../render/pool'
 import { nodeSpawner } from '../render/pool-node'
 import { rendererService } from '../render/renderer'
 import { placePrerendered, prerenderedDir } from './files'
+import { keptResult, PRERENDER_TIMEOUT, prerenderedHtml, prerenderInput, propsProblem } from './rendered'
 import { writeLivePrerendered } from './settle'
 
 // `sail build --prerender` (server rendering, experimental): each `ssr` app built now is rendered once per entry of its
@@ -22,17 +21,11 @@ import { writeLivePrerendered } from './settle'
 // written beside the app's other files: `{name}.html`, the island ready to include in any page, and `{name}.json`, the
 // same as the render endpoint answers it. After the releases are recorded, so the HTML names the release's module
 
-/** How long one render may take, its cargo and loaders included: a build waits longer than a visitor */
-export const PRERENDER_TIMEOUT = 30_000
-
 /**
- * The site of a prerendered page's URL: no visitor asks for it, so a render that reads the request's origin reads this
- * one. Its path (and the page base) is what routes match
+ * An app to prerender: its renders (none: the files it had go), and the release the build recorded of it (none:
+ * `--no-release`). `error`: its list could not be made, so nothing of it is written
  */
-const PRERENDER_ORIGIN = 'http://localhost'
-
-/** An app to prerender: its renders, and the release the build recorded of it (none: `--no-release`) */
-export type PrerenderTarget = { app: string; entries: SsrPrerenderEntry[]; release?: string }
+export type PrerenderTarget = { app: string; entries: SsrPrerenderEntry[]; release?: string; error?: string }
 
 export type PrerenderOptions = {
   /** `dist/{rootBase}`, linked, its releases recorded */
@@ -48,53 +41,6 @@ export type PrerenderOptions = {
   targets: PrerenderTarget[]
   /** A line the apps' code printed while it rendered */
   onOutput?: (line: string) => void
-}
-
-const attributesOf = (attributes: Record<string, string>) =>
-  Object.entries(attributes)
-    .map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${escapeHtml(value)}"`))
-    .join('')
-
-/**
- * The island of a render as a page includes it: the head part (its stylesheets, its cargo and state as JSON scripts),
- * then the tag with the app's HTML. No script that runs: the page loads Mariner's runtime itself, once
- */
-export const prerenderedHtml = ({ head, islands }: Pick<RenderIslandsResult, 'head' | 'islands'>) => {
-  const [{ app, id, attributes, html }] = islands as [RenderedIsland]
-  const tag = attributesOf({ ...(id !== undefined && { id }), name: app, ...attributes })
-  return `${head}${head ? '\n' : ''}<mariner-island${tag}>${html ?? ''}</mariner-island>\n`
-}
-
-/**
- * A render as its file keeps it: the render endpoint's answer, with everything the tag needs in `attributes` (the
- * entry's props and `loading`, and the mark of an island that is rendered already: a page that passes a proxy or a
- * backend's package later is not rendered again for it), and nothing of the call it came from (a page that includes it depends on no request,
- * and two builds of the same code write the same file)
- */
-const keptResult = (entry: SsrPrerenderEntry, result: RenderIslandsResult): RenderIslandsResult => {
-  const [island] = result.islands as [RenderedIsland]
-  const { app, id, html, attributes, release } = island
-  return {
-    islands: [
-      {
-        app,
-        ...(id !== undefined && { id }),
-        html: html!,
-        attributes: {
-          ...(entry.props !== undefined && { props: JSON.stringify(entry.props) }),
-          ...(entry.loading !== undefined && { loading: entry.loading }),
-          ...attributes,
-          [RENDERED_ATTRIBUTE]: '',
-        },
-        ...(release !== undefined && { release }),
-        ms: 0,
-      },
-    ],
-    head: result.head,
-    context: '',
-    cacheControl: 'no-cache',
-    cookies: [],
-  }
 }
 
 /** The apps whose cargo a render of `app` reads: its own, and those of the apps its server module imports or bundles */
@@ -176,25 +122,20 @@ export const prerenderApps = async (options: PrerenderOptions): Promise<Prerende
     const failed = (error: string) => ({
       file: { ...file, bytes: 0, ms: Math.round(performance.now() - started), error },
     })
-    const loss = entry.props === undefined ? undefined : jsonLoss(entry.props)
-    if (loss !== undefined) return failed(`its props are JSON only (${loss} is not)`)
+    const problem = propsProblem(entry)
+    if (problem !== undefined) return failed(problem)
     // The cargo of the apps rendered before, run once: the same data in every file of the build
     const cargo: Record<string, unknown> = {}
     for (const [name, run] of runs)
       if (run.error === undefined && jsonLoss(run.data) === undefined) cargo[name] = run.data
-    if (entry.cargo !== undefined) cargo[app] = entry.cargo
     let result: RenderIslandsResult
     try {
       result = await pool.renderIslands(
-        {
-          islands: [{ app, id: entry.id ?? `${app}-${entry.name}`, ...(entry.props && { props: entry.props }) }],
-          request: {
-            url: `${PRERENDER_ORIGIN}${base}${entry.url ?? '/'}`,
-            ...(release !== undefined && { headers: { 'mariner-release': `${app}@${release}` } }),
-          },
-          cargo,
+        prerenderInput(app, entry, {
           base,
-        },
+          cargo,
+          ...(release !== undefined && { headers: { 'mariner-release': `${app}@${release}` } }),
+        }),
         { context: false },
       )
     } catch (error) {
@@ -218,17 +159,14 @@ export const prerenderApps = async (options: PrerenderOptions): Promise<Prerende
   try {
     return await Promise.all(
       options.targets.map(async (target) => {
+        const named = { name: target.app, ...(target.release !== undefined && { release: target.release }) }
+        if (target.error !== undefined) return { ...named, live: false, files: [], error: target.error }
         const [first, ...others] = target.entries
         const rendered = first ? [await turn(() => render(target, first))] : []
         rendered.push(...(await Promise.all(others.map((entry) => turn(() => render(target, entry))))))
         const results = rendered.flatMap(({ file, result }) => (result ? [{ file, result }] : []))
         const live = await writeResults(distRoot, target, results)
-        return {
-          name: target.app,
-          ...(target.release !== undefined && { release: target.release }),
-          live,
-          files: rendered.map(({ file }) => file),
-        }
+        return { ...named, live, files: rendered.map(({ file }) => file) }
       }),
     )
   } finally {

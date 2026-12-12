@@ -201,7 +201,25 @@ beforeAll(async () => {
 }
 `,
   )
-  write('tide-app/cargo.js', "export const cargo = () => ({ tide: 'high' })\n")
+  // As a cargo that asks a server of its own: Node's built-ins by both their names, one from a CommonJS package
+  write('tide.txt', 'high\n')
+  write(
+    'tide-app/cargo.js',
+    `import { readFile } from 'fs/promises'
+import { EOL } from 'node:os'
+import lines from 'old-lines'
+
+export const cargo = async () => ({ tide: lines(await readFile(${JSON.stringify(path.join(workspace, 'tide.txt'))}, 'utf-8'), EOL) })
+`,
+  )
+  write('tide-app/node_modules/old-lines/package.json', '{ "name": "old-lines", "main": "index.js" }')
+  write(
+    'tide-app/node_modules/old-lines/index.js',
+    "const assert = require('assert')\nmodule.exports = (text, end) => (assert(end && require('ws')), text.trim())\n",
+  )
+  // A package Bun has a built-in of the same name for: bundled by every runtime's build
+  write('tide-app/node_modules/ws/package.json', '{ "name": "ws", "main": "index.js" }')
+  write('tide-app/node_modules/ws/index.js', 'exports.bundled = true\n')
   write('tide-app/navigator.js', navigator("'tide ' + useCargo().tide + ' ' + props.name"))
   write('note-app/mariner.config.js', "export default { mariner: 'note-app', ssr: true }\n")
   write('note-app/navigator.js', navigator("(useCargo()?.note ?? 'a note')"))

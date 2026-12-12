@@ -235,12 +235,12 @@ In every way, the browser loads the apps' code from somewhere. A static host or 
 
 [`sail dev`](../guide/dev-server) takes the place of the build and of the Mariner server:
 
-| Way                           | In development                                                                                                             |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| An island tag, or JavaScript  | Load the scripts from `http://localhost:3000`, [`importmap.js`](../guide/dev-server#the-dev-import-map) first              |
-| HTML from the build           | `sail dev` writes no files: show the app with an island tag. Its [preview page](../guide/preview) renders it on the server |
-| Your Node server renders      | Next.js and Nuxt find the running `sail dev` themselves. For Express, put `sail dev --proxy` in front                      |
-| Your backend calls Mariner    | Give the package [`sail dev`'s address](../guide/backends#while-you-develop) instead of the Mariner server's               |
-| Mariner in front of your site | [`sail dev --proxy http://localhost:8000`](../guide/proxy#in-development-sail-dev-proxy)                                   |
+| Way                           | In development                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| An island tag, or JavaScript  | Load the scripts from `http://localhost:3000`, [`importmap.js`](../guide/dev-server#the-dev-import-map) first        |
+| HTML from the build           | Include the same file from `sail dev`'s URL: it is [rendered when you load it](../guide/prerendering#in-development) |
+| Your Node server renders      | Next.js and Nuxt find the running `sail dev` themselves. For Express, put `sail dev --proxy` in front                |
+| Your backend calls Mariner    | Give the package [`sail dev`'s address](../guide/backends#while-you-develop) instead of the Mariner server's         |
+| Mariner in front of your site | [`sail dev --proxy http://localhost:8000`](../guide/proxy#in-development-sail-dev-proxy)                             |
 
 You can also work on an app with no page of your own: every app has a [preview page](../guide/preview).

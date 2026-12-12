@@ -49,6 +49,7 @@ import {
 } from './dev-client'
 import { type DevEventListener, SERVER_SOURCE, SHARED_SOURCE } from './events'
 import { createFleetNavServers } from './fleet'
+import { answerPrerendered, type PrerenderedAnswer, type PrerenderedFile, prerenderedFile } from './prerendered'
 import { createDevRenderer } from './render'
 import { setupCrossAppHmr } from './hmr-bridge'
 import { startHTTPSServer } from './https'
@@ -236,6 +237,15 @@ export type HandlerOptions = {
    */
   route?: { path: string; answer: (query: URLSearchParams) => Promise<{ status: number; body: string }> }
   /**
+   * The files `sail build --prerender` writes (`/{rootBase}/{app}/prerendered/{name}.html`, `.json`; server rendering,
+   * experimental), rendered when asked for, GET and HEAD, `no-store`: those of an app `renders` says yes to (any
+   * other's Vite server has its URLs alone)
+   */
+  prerendered?: {
+    renders: (app: string) => boolean
+    answer: (app: string, file: PrerenderedFile) => Promise<PrerenderedAnswer>
+  }
+  /**
    * The preview pages (`/{rootBase}/_preview/…`): asked after the apps and the fleet mounts, so an app
    * named `_preview` keeps its URLs (and hides the previews)
    */
@@ -268,7 +278,7 @@ const DEV_CHOICE = JSON.stringify({ version: 1, entries: {}, releases: {} })
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
   const { sharedDev, index, island, overlay, devClient, choice, route: lookup } = options
-  const { preview, render, page, proxy, onEvent, requestLog } = options
+  const { prerendered, preview, render, page, proxy, onEvent, requestLog } = options
   const renderEndpoint = render && toNodeListener(render.fetch)
   const pageEndpoint = page && toNodeListener(page.fetch)
   const proxyListener = proxy && toNodeListener(proxy.fetch)
@@ -388,6 +398,18 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
     const route = routes.find((r) => isUnder(url, r.base))
     if (route) {
       const rest = url.slice(route.base.length) || '/'
+      const file = prerenderedFile(rest.split('?')[0]!)
+      if (file && prerendered?.renders(route.name) && (req.method === 'GET' || req.method === 'HEAD')) {
+        answeredBy(route.name)
+        void prerendered
+          .answer(route.name, file)
+          .then(({ status, type, body }) =>
+            res
+              .writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' })
+              .end(req.method === 'HEAD' ? undefined : body),
+          )
+        return
+      }
       req.url = route.viteBase + (rest === '/navigator.js' ? `/${route.navigator}` : rest)
       answeredBy(route.name)
       route.vite.middlewares(req, res)
@@ -829,6 +851,21 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
               { origin: url, ...given },
             ),
           ),
+      },
+      prerendered: {
+        renders: (app) => rendersInDev(current.projects.find((project) => project.mariner === app)),
+        answer: (app, file) =>
+          answerPrerendered({
+            app,
+            file,
+            config: current.projects.find((project) => project.mariner === app)?.configFile?.config,
+            renderer,
+            base: options.prerenderBase,
+            onError: (message) =>
+              options.onEvent
+                ? options.onEvent({ type: 'log', source: app, level: 'error', message })
+                : console.error(`[mariner] ${app}: ${message}`),
+          }),
       },
       render: { path: `${root}/${MARINER_DIR}/render`, fetch: renderEndpoint },
       page: { path: `${root}/${MARINER_DIR}/page`, fetch: pageFetch },

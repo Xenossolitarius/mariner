@@ -319,15 +319,11 @@ describe('buildServerModule', () => {
     expect(config).not.toHaveProperty('cargo')
     expect(config.build).not.toHaveProperty('lib')
     expect(config.build!.rolldownOptions).not.toHaveProperty('output.dir')
-    const external = config.build!.rolldownOptions!.external as (id: string) => boolean
-    expect([external('node:crypto'), external('fs'), external('vue'), external('react-dom/server')]).toEqual([
-      true,
-      true,
-      false,
-      false,
-    ])
+    // Nothing is left out but Node's built-ins (mariner-node-builtins)
+    expect(config.build!.rolldownOptions).not.toHaveProperty('external')
     const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
     expect(names).toEqual([
+      'mariner-node-builtins',
       'app-plugin',
       'mariner-app-adapters',
       'mariner-vue-types',
@@ -368,6 +364,7 @@ describe('buildServerModule', () => {
     // Vue's scoped style ids hash the path from the root: the fleet's, as its browser build has
     expect(config.root).toBe('/ws')
     expect((config.plugins as { name: string }[]).map((plugin) => plugin.name)).toEqual([
+      'mariner-node-builtins',
       'mariner-fleet-aliases',
       'vue',
       'only-/ws/shop',

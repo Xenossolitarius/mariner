@@ -3,6 +3,7 @@ import { prerenderEntries } from '../../config/ssr-prerender'
 import type { MarinerProject } from '../../setup'
 import type { BuildWarning, PrerenderedAppReport, ReleasesReport } from '../build/events'
 import { readAppManifest, readRecords } from '../releases/records'
+import { describeError } from '../render/page'
 import { readAppManifests } from '../shared/shared-dir'
 import { removePrerendered } from './files'
 import type { PrerenderTarget } from './prerender'
@@ -22,7 +23,10 @@ export const PRERENDER_NEEDS_RELEASE = (app: string) =>
   `${app} has releases in this dir and --no-release records none of this build, so it cannot be rendered: build it without --no-release`
 
 export const PRERENDERED_GONE = (app: string) =>
-  `${app} was built without --prerender: its prerendered HTML (the release's before) is gone from ${app}/prerendered/`
+  `its prerendered HTML (the release's before) is gone from ${app}/prerendered/: this build wrote none of it (--prerender)`
+
+/** `prerender: []`, or a function that gave no render */
+export const PRERENDER_NO_RENDERS = 'its ssr.prerender lists no render: no HTML is written'
 
 export const PRERENDERED_OUTDATED = (app: string, others: string[]) =>
   `its prerendered HTML holds ${others.join(', ')} as before this build: build ${app} with --prerender too`
@@ -38,24 +42,42 @@ export const emptyWarnings = (apps: PrerenderedAppReport[]): AppWarning[] =>
     return empty.length > 0 ? [warningOf(name, PRERENDERED_EMPTY(empty))] : []
   })
 
-/** The apps this build prerenders, with their renders and releases, and what it says about the others */
-export const prerenderTargets = (
+/**
+ * The apps this build prerenders, with their renders (a config's function is called here, the apps' at once) and
+ * releases, and what it says about the others. A list that cannot be made is its app's failure alone
+ */
+export const prerenderTargets = async (
   distRoot: string,
   projects: MarinerProject[],
   built: string[],
   releases: ReleasesReport | null,
-): { targets: PrerenderTarget[]; warnings: AppWarning[] } => {
-  const targets: PrerenderTarget[] = []
+): Promise<{ targets: PrerenderTarget[]; warnings: AppWarning[] }> => {
   const recorded = readRecords(distRoot)
-  for (const app of built) {
-    const project = projects.find((one) => one.mariner === app)
-    const entries = prerenderEntries(project?.configFile?.config ?? {})
-    if (entries.length === 0) continue
-    const release = releases?.apps.find((one) => one.name === app)?.id
-    if (release === undefined && recorded.has(app)) throw new Error(PRERENDER_NEEDS_RELEASE(app))
-    targets.push({ app, entries, ...(release !== undefined && { release }) })
+  const found = await Promise.all(
+    built.map(async (app): Promise<PrerenderTarget | undefined> => {
+      const config = projects.find((one) => one.mariner === app)?.configFile?.config ?? {}
+      const release = releases?.apps.find((one) => one.name === app)?.id
+      const target = { app, ...(release !== undefined && { release }) }
+      try {
+        const entries = await prerenderEntries(config)
+        return entries && { ...target, entries }
+      } catch (error) {
+        return { ...target, entries: [], error: describeError(error) }
+      }
+    }),
+  )
+  const targets = found.filter((target) => target !== undefined)
+  const homeless = targets.find((target) => target.release === undefined && recorded.has(target.app))
+  if (homeless) throw new Error(PRERENDER_NEEDS_RELEASE(homeless.app))
+  return {
+    targets,
+    warnings:
+      targets.length === 0
+        ? [warningOf('--prerender', NOTHING_TO_PRERENDER)]
+        : targets.flatMap(({ app, entries, error }) =>
+            entries.length === 0 && error === undefined ? [warningOf(app, PRERENDER_NO_RENDERS)] : [],
+          ),
   }
-  return { targets, warnings: targets.length > 0 ? [] : [warningOf('--prerender', NOTHING_TO_PRERENDER)] }
 }
 
 /**

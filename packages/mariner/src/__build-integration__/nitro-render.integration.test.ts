@@ -87,6 +87,34 @@ const count = ref(0)
 </style>
 `
 
+/**
+ * Its cargo, as one that asks a database: Node's built-ins by both their names, and a driver in CommonJS that extends
+ * one, tries an add-on that is not installed, and has another build for browsers
+ */
+const CARGO = `import { createHash } from 'crypto'
+import { promisify } from 'node:util'
+import { Client } from 'old-driver'
+
+export const cargo = async () => {
+  const client = new Client()
+  const greeting = await promisify(client.get.bind(client))('greeting')
+  return createHash('sha256').update(greeting).digest('hex').length === 64 ? { greeting } : null
+}
+`
+const OLD_DRIVER = `const EventEmitter = require('events')
+const { Buffer } = require('node:buffer')
+let native = null
+try {
+  native = require('old-driver-native')
+} catch {}
+exports.Client = class Client extends EventEmitter {
+  get(key, callback) {
+    this.once('answer', (bytes) => callback(null, bytes.toString('utf-8')))
+    queueMicrotask(() => this.emit('answer', Buffer.from(native ? '' : 'cnVudGltZSBjYXJnbw==', 'base64')))
+  }
+}
+`
+
 /** A plain JavaScript app: its HTML a string on the server, the release it was built in */
 const PLAIN_NAVIGATOR = `import { defineNavigator, escapeHtml, resolveTarget } from 'mariner-fe/navigator'
 
@@ -232,7 +260,13 @@ export const navigator = createVueNavigator(App, { name: 'vue-app' })
 `,
   )
   write('vue-app/App.vue', APP_VUE)
-  write('vue-app/cargo.ts', "export const cargo = () => ({ greeting: 'runtime cargo' })\n")
+  write('vue-app/cargo.ts', CARGO)
+  write(
+    'vue-app/node_modules/old-driver/package.json',
+    '{ "name": "old-driver", "main": "node.js", "browser": "web.js" }',
+  )
+  write('vue-app/node_modules/old-driver/node.js', OLD_DRIVER)
+  write('vue-app/node_modules/old-driver/web.js', 'module.exports = {}\n')
   write('plain-app/mariner.config.js', "export default { mariner: 'plain-app', ssr: true }\n")
   write('plain-app/navigator.js', PLAIN_NAVIGATOR)
 

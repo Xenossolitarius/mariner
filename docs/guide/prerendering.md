@@ -102,7 +102,30 @@ export default defineMarinerConfig({
 })
 ```
 
-Every `sail` command reads the config, `sail dev` too, so keep the list quick to make: a file, not a database.
+### A List From a Database
+
+Every `sail` command reads the config, so a list made there is made every time. Give a function instead, and it is called only when the files are written:
+
+```ts
+import postgres from 'postgres'
+
+export default defineMarinerConfig({
+  mariner: 'catalog',
+  ssr: {
+    prerender: async () => {
+      const sql = postgres(process.env.DATABASE_URL!)
+      try {
+        const products = await sql`select id from products`
+        return products.map(({ id }) => ({ name: `product-${id}`, props: { id } }))
+      } finally {
+        await sql.end()
+      }
+    },
+  },
+})
+```
+
+Close what you open, as here: an open connection keeps the build running after it is done. When the function fails, that app gets no files, the other apps get theirs, and the build exits with `1`.
 
 `prerender: false` leaves an app out of `--prerender`, and an app without `ssr` is never part of it.
 
@@ -221,6 +244,14 @@ Upload `dist/{rootBase}` as for [any build](./building). Two kinds of files are 
 
 Serve `prerendered/` with `Cache-Control: no-cache`, like `navigator.js`: the names stay and the content changes. [`sail serve`](./serve-mode#caching) does.
 
+## In Development
+
+[`sail dev`](./dev-server) answers the same URLs, `http://localhost:3000/mfe/catalog/prerendered/default.html` and `.json`. It writes nothing: each request renders the app from its source, so a page that includes the file by URL shows your last edit after a reload.
+
+- For apps with routes, start it with the base your build has: `sail dev --all --rootBase mfe --prerender-base /shop`.
+- A name that is not in the list answers `404` with the names that are. A render that fails answers `500` with the reason, which is in the terminal too.
+- A page that reads the files from disk finds none. Let it fetch the URL in development, or show the app there with a plain [island tag](./islands).
+
 ## When Something Fails
 
 A render that throws, or takes more than 30 seconds, writes no file. So does a cargo that throws: a page could not say that its data is missing. The other files are written, the build says what went wrong, and it exits with `1`.
@@ -229,7 +260,6 @@ A page whose file is missing can still show the app: write a plain [island tag](
 
 ## Good to Know
 
-- **`sail dev` does not write or serve these files.** Work on the app with its [preview page](./preview), which renders it on the server on every load.
 - **The app renders as if on its own page**: it sees other apps' [Lighthouse](./lighthouse) beacons at their first value, as in [every server render](./ssr-state-and-routes#lighthouse-on-the-server).
 - **An island inside the app** has its fallback in the HTML, and starts in the browser.
 - **Canaries and overrides** do not change prerendered HTML: it is the live release, for every visitor. Other islands of the app on the page follow them as always, so leave an app you are testing this way out of it (`prerender: false`).

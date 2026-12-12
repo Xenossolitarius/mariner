@@ -61,6 +61,11 @@ export type DevServerOptions = ServerOptions & {
    */
   proxy?: string | MarinerProxyOptions
   /**
+   * The path the pages are under that include a prerendered file (`/{app}/prerendered/{name}.html`, rendered when asked
+   * for; server rendering, experimental): `sail build --prerender-base`'s in development
+   */
+  prerenderBase?: string
+  /**
    * `sail dev --socket <path>`: the render and page endpoints on a Unix domain socket too, for a backend on this host
    * (any other path there a 404: the browser's modules and the preview pages stay on the port). The caller claimed the
    * path (`serve/socket.ts` `claimSocket`); the file goes when the server closes

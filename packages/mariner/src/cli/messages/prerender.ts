@@ -25,7 +25,9 @@ export const PRERENDERED = (prerender: PrerenderReport) => {
   ])
 }
 
-export const PRERENDER_FAILED = (file: string, error: string) => `${file} not written: ${error}`
+/** A file that was not written, or an app none was written of (its list failed) */
+export const PRERENDER_FAILED = (fileOrApp: string, error: string) =>
+  `${fileOrApp.includes('/') ? fileOrApp : `the HTML of ${fileOrApp}`} not written: ${error}`
 
 export const PRERENDER_STEP_FAILED = (error: string) => `prerendering failed: ${error}`
 

@@ -34,7 +34,6 @@ import { CSS_INJECTION } from '../utils/csp'
 import type { LinkMode } from '../link/types'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
-import { buildCargo } from './build-cargo'
 import {
   type AppBuildReport,
   type BuildEventListener,
@@ -323,7 +322,10 @@ const builtRouteWarnings = (appDir: string) => {
  */
 const replaceBuiltCargo = async (project: MarinerProject, appDir: string, customLogger: Logger | undefined) => {
   await removeBuiltCargo(appDir)
-  if (builtServingCargo(appDir)) await buildCargo(project, appDir, customLogger)
+  if (!builtServingCargo(appDir)) return
+  // Loaded for these apps alone (a static import would put its plugin, the server build's too, in every build worker)
+  const { buildCargo } = await import('./build-cargo')
+  await buildCargo(project, appDir, customLogger)
 }
 
 /** The Vite logger of a cargo build (runtime, inline): its lines are its app's */
@@ -712,7 +714,7 @@ const prerenderStep = async (
     if (!linked || (releases && releases.status !== 'recorded')) {
       prerender = { status: 'skipped', apps: [], ms: since(started) }
     } else {
-      const found = prerenderTargets(distRoot, options.projects, built, releases)
+      const found = await prerenderTargets(distRoot, options.projects, built, releases)
       warnings.push(...found.warnings)
       const { prerenderApps } = await import('../prerender/prerender')
       const apps = await prerenderApps({
@@ -726,7 +728,7 @@ const prerenderStep = async (
         onOutput: (message) => emit({ type: 'log', task: PRERENDER_TASK, level: 'info', message }),
       })
       warnings.push(...emptyWarnings(apps))
-      const failed = apps.some((app) => app.files.some((file) => file.error !== undefined))
+      const failed = apps.some((app) => app.error !== undefined || app.files.some((file) => file.error !== undefined))
       prerender = { status: failed ? 'failed' : 'written', apps, ms: since(started) }
     }
   } catch (error) {

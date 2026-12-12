@@ -11,9 +11,16 @@ import { currentRelease, readRecord } from '../releases/records'
 import { promoteRelease, ReleaseError } from '../releases/restore'
 import type { RenderIslandsResult } from '../render/call'
 import { prerenderedFiles, prerenderedUses, withEntry } from './files'
-import { prerenderedHtml } from './prerender'
+import { prerenderedHtml } from './rendered'
 import { settlePrerendered } from './settle'
-import { emptyWarnings, outdatedWarnings, prerenderTargets, PRERENDERED_GONE, removeOutdated } from './step'
+import {
+  emptyWarnings,
+  outdatedWarnings,
+  PRERENDER_NO_RENDERS,
+  prerenderTargets,
+  PRERENDERED_GONE,
+  removeOutdated,
+} from './step'
 
 // The files `sail build --prerender` writes, in a synthetic dist dir: what a release keeps, what goes live with it, and
 // which module the HTML names. The renders themselves: `prerender.integration.test.ts`, with the built CLI
@@ -218,30 +225,46 @@ describe('the step', () => {
       ms: 1,
     }) as unknown as ReleasesReport
 
-  it('renders the ssr apps built, each from its release; with none it says so', () => {
+  it('renders the ssr apps built, each from its release; with none it says so', async () => {
     const projects = [
       project('app1', true),
       project('app2'),
       project('app3', { prerender: false }),
       project('app4', true),
     ]
-    expect(prerenderTargets(dist, projects, ['app1', 'app2', 'app3'], releases('app1', 'app2', 'app3'))).toEqual({
+    expect(await prerenderTargets(dist, projects, ['app1', 'app2', 'app3'], releases('app1', 'app2', 'app3'))).toEqual({
       targets: [{ app: 'app1', entries: [{ name: 'default' }], release: 'v1' }],
       warnings: [],
     })
-    expect(prerenderTargets(dist, projects, ['app2'], releases('app2'))).toMatchObject({
+    expect(await prerenderTargets(dist, projects, ['app2'], releases('app2'))).toMatchObject({
       targets: [],
       warnings: [{ app: '--prerender', warning: { code: 'prerender' } }],
     })
     // --no-release: the app's dir, unless the dir has releases of it (its renders would take the live one)
-    expect(prerenderTargets(dist, projects, ['app1'], null).targets).toEqual([
+    expect((await prerenderTargets(dist, projects, ['app1'], null)).targets).toEqual([
       { app: 'app1', entries: [{ name: 'default' }] },
     ])
   })
 
+  it("asks a config's function for its list; one that fails is its app's failure, an empty one a warning", async () => {
+    const projects = [
+      project('app1', { prerender: async () => [{ name: 'a' }, { name: 'b', url: '/b' }] }),
+      project('app2', { prerender: () => Promise.reject(new Error('no such table')) }),
+      project('app3', { prerender: async () => [] }),
+    ]
+    expect(await prerenderTargets(dist, projects, ['app1', 'app2', 'app3'], null)).toEqual({
+      targets: [
+        { app: 'app1', entries: [{ name: 'a' }, { name: 'b', url: '/b' }] },
+        { app: 'app2', entries: [], error: 'ssr.prerender() failed: no such table' },
+        { app: 'app3', entries: [] },
+      ],
+      warnings: [{ app: 'app3', warning: { code: 'prerender', message: PRERENDER_NO_RENDERS } }],
+    })
+  })
+
   it('--no-release in a dir whose app has releases is refused', async () => {
     await release('v1')
-    expect(() => prerenderTargets(dist, [project('app1', true)], ['app1'], null)).toThrow(
+    await expect(prerenderTargets(dist, [project('app1', true)], ['app1'], null)).rejects.toThrow(
       'app1 has releases in this dir and --no-release records none of this build',
     )
   })

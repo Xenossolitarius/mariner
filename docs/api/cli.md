@@ -299,36 +299,39 @@ Start the development server.
 sail dev [options]
 ```
 
-| Option                    | Description                                              | Env                  | Default       |
-| ------------------------- | -------------------------------------------------------- | -------------------- | ------------- |
-| `-p, --port <port>`       | Server port (a busy one: see below)                      | `SAIL_PORT`          | `3000`        |
-| `-h, --hostname <host>`   | Server hostname                                          | `SAIL_HOSTNAME`      | `localhost`   |
-| `--origin <url>`          | Where browsers reach it (see below)                      | `SAIL_ORIGIN`        | —             |
-| `--https`                 | Serve over HTTPS with a self-signed cert                 | —                    | `false`       |
-| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)                          | `SAIL_MODE`          | `development` |
-| `-a, --all`               | Run every app                                            | —                    | —             |
-| `-n, --navigator <names>` | Run these apps (`app1,app2`)                             | —                    | —             |
-| `-f, --fleet [fleet]`     | Run a fleet's apps                                       | `SAIL_FLEET`         | —             |
-| `-b, --rootBase <base>`   | Base path prefix for serving                             | `SAIL_ROOT_BASE`     | `''`          |
-| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles)                 | —                    | `false`       |
-| `-o, --open [url]`        | Open a page in the browser once ready                    | `SAIL_OPEN`          | —             |
-| `--no-types`              | Do not regenerate types on file changes                  | —                    | types on      |
-| `--no-ssr`                | Preview pages render in the browser only                 | `SAIL_SSR=0`         | ssr on        |
-| `--proxy <origin>`        | Stand in front of the site (see below)                   | `SAIL_PROXY`         | off           |
-| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default                 | `SAIL_PROXY_MODE`    | `buffered`    |
-| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base                     | `SAIL_PROXY_BASE`    | none          |
-| `--island-redirects`      | With `--proxy`: an island's redirect is the page's `302` |                      | off           |
-| `--island-actions`        | With `--proxy`: an app's form runs its route's action    |                      | off           |
-| `--socket <path>`         | The endpoints on a Unix socket too                       | `SAIL_SOCKET`        | none          |
-| `--socket-mode <mode>`    | With `--socket`: the file's mode, octal                  | `SAIL_SOCKET_MODE`   | `660`         |
-| `--socket-buffer <size>`  | With `--socket`: its buffers at least this               | `SAIL_SOCKET_BUFFER` | `128k`        |
-| `-y, --yes`               | Never prompt                                             | —                    | —             |
+| Option                    | Description                                                                                             | Env                  | Default       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------- | ------------- |
+| `-p, --port <port>`       | Server port (a busy one: see below)                                                                     | `SAIL_PORT`          | `3000`        |
+| `-h, --hostname <host>`   | Server hostname                                                                                         | `SAIL_HOSTNAME`      | `localhost`   |
+| `--origin <url>`          | Where browsers reach it (see below)                                                                     | `SAIL_ORIGIN`        | —             |
+| `--https`                 | Serve over HTTPS with a self-signed cert                                                                | —                    | `false`       |
+| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)                                                                         | `SAIL_MODE`          | `development` |
+| `-a, --all`               | Run every app                                                                                           | —                    | —             |
+| `-n, --navigator <names>` | Run these apps (`app1,app2`)                                                                            | —                    | —             |
+| `-f, --fleet [fleet]`     | Run a fleet's apps                                                                                      | `SAIL_FLEET`         | —             |
+| `-b, --rootBase <base>`   | Base path prefix for serving                                                                            | `SAIL_ROOT_BASE`     | `''`          |
+| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles)                                                                | —                    | `false`       |
+| `-o, --open [url]`        | Open a page in the browser once ready                                                                   | `SAIL_OPEN`          | —             |
+| `--no-types`              | Do not regenerate types on file changes                                                                 | —                    | types on      |
+| `--no-ssr`                | Preview pages render in the browser only                                                                | `SAIL_SSR=0`         | ssr on        |
+| `--proxy <origin>`        | Stand in front of the site (see below)                                                                  | `SAIL_PROXY`         | off           |
+| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default                                                                | `SAIL_PROXY_MODE`    | `buffered`    |
+| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base                                                                    | `SAIL_PROXY_BASE`    | none          |
+| `--prerender-base <path>` | The path of the pages that include a [prerendered file](../guide/prerendering#in-development) (`/shop`) | —                    | none          |
+| `--island-redirects`      | With `--proxy`: an island's redirect is the page's `302`                                                |                      | off           |
+| `--island-actions`        | With `--proxy`: an app's form runs its route's action                                                   |                      | off           |
+| `--socket <path>`         | The endpoints on a Unix socket too                                                                      | `SAIL_SOCKET`        | none          |
+| `--socket-mode <mode>`    | With `--socket`: the file's mode, octal                                                                 | `SAIL_SOCKET_MODE`   | `660`         |
+| `--socket-buffer <size>`  | With `--socket`: its buffers at least this                                                              | `SAIL_SOCKET_BUFFER` | `128k`        |
+| `-y, --yes`               | Never prompt                                                                                            | —                    | —             |
 
 A port in use is checked before the servers start: in a terminal, `sail dev` offers the next free one; with `--yes` it takes it; otherwise it fails and names a free port to pass.
 
 Imports of other apps and shared packages are full URLs on the dev server's origin. It is `--hostname` and `--port`, but a hostname that binds every interface (`0.0.0.0`, `::`) gives the machine's network address (`http://192.168.1.20:3000`), so other devices can load the apps; `--origin <url>` (`SAIL_ORIGIN`, an origin without a path) sets it instead, for a proxy or a tunnel. See [Port and Host Configuration](../guide/dev-server#port-and-host-configuration).
 
 `--no-ssr` (experimental [server rendering](../guide/ssr-apps#in-the-dev-preview-pages)): the [preview pages](../guide/preview#server-rendering) render the islands of apps built with `ssr: true` on the server by default; with it they render in the browser only. A page's `?ssr=1` still renders it on the server, `?ssr=0` turns it off for a page.
+
+Prerendered files (experimental): `sail dev` answers `GET /{rootBase}/{app}/prerendered/{name}.html` and `.json`, the files [`sail build --prerender`](../guide/prerendering#in-development) writes for an app with `ssr`, rendered from the app's source on each request. `--prerender-base` is the build's option of that name.
 
 The render endpoint (experimental): `sail dev` answers `POST /{rootBase}/_mariner/render` as [`sail serve --render`](#render-endpoint) does, with the same JSON, from the apps' sources, so a backend's helper works against the dev server: each island's `src` is the app's dev `navigator.js`, no releases, no secret (`SAIL_RENDER_SECRET` is not read), `no-store`. `--no-ssr` does not turn it off. It answers the [page endpoint](./server#the-page-endpoint), `POST /{rootBase}/_mariner/page`, alike. See [The endpoint in `sail dev`](../guide/render-service#the-endpoint-in-sail-dev).
 
@@ -494,7 +497,7 @@ It then compares what each app imports from the other apps' navigators with what
 
 With `--types` it also writes each TypeScript app's declarations (`navigator-[hash].d.ts`) and the ones of the apps it imports or takes types from, as it was built against them (`imports-[hash].d.ts`), names them in the manifest's `types`, and compares the types as `sail check --types` does: an app it built that changed the type of a name another app imports (or a navigator's props) gets a `breaking-type` warning. It costs a type generation of those apps (on the playground, 0.65 s → 1.15 s for `--all`); see [Checking Imports Across Apps: Types](../guide/check#types).
 
-With `--prerender` (experimental) it then renders each app built with `ssr: true`, once per entry of its config's `ssr: { prerender }`, and writes `{app}/prerendered/{name}.html` and `{name}.json` ([Prerendering](../guide/prerendering)). A render that fails has no file and makes the build exit `1`. A `prerender` warning says when there was nothing to render, when an app rendered nothing for a path, and when a build without the flag removed an app's earlier HTML.
+With `--prerender` (experimental) it then renders each app built with `ssr: true`, once per entry of its config's `ssr: { prerender }` (a list, or a function called here that gives it), and writes `{app}/prerendered/{name}.html` and `{name}.json` ([Prerendering](../guide/prerendering)). A render that fails has no file, and an app whose list fails has none at all; both make the build exit `1`. A `prerender` warning says when there was nothing to render, when an app rendered nothing for a path, and when a build without the flag removed an app's earlier HTML.
 
 ### Progress
 

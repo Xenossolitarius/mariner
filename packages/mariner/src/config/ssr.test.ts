@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { rendersOnServer, withoutSsrFlag } from './ssr'
 import { serverRendered, ssrCachePolicy, ssrConfigProblem } from './ssr-cache'
 import { prerenderEntries } from './ssr-prerender'
@@ -91,7 +91,7 @@ describe('ssr (server rendering, experimental)', () => {
       problem([{ name: 'a', props: { n: 1 }, url: '/', cargo: null, id: 'top', loading: 'visible' }]),
     ).toBeUndefined()
     expect(problem('/')).toBe(
-      'ssr.prerender must be true, false or a list of renders ({ name, props?, url? }), got "/"',
+      'ssr.prerender must be true, false, a list of renders ({ name, props?, url? }) or a function that gives one, got "/"',
     )
     expect(problem(['/shop'])).toBe('ssr.prerender[0] must be { name, props?, url?, cargo?, id?, loading? }')
     expect(problem([{ name: 'a' }, { name: 'b', path: '/b' }])).toBe(
@@ -113,17 +113,42 @@ describe('ssr (server rendering, experimental)', () => {
     expect(problem([{ name: 'Home' }, { name: 'home' }])).toBe('ssr.prerender names "home" twice')
   })
 
-  it('gives the renders of an app: its list, else one named default; none with prerender: false or without ssr', () => {
-    const list = [{ name: 'a' }, { name: 'b', url: '/b' }]
-    expect(prerenderEntries({ ssr: true })).toEqual([{ name: 'default' }])
-    expect(prerenderEntries({ ssr: {} })).toEqual([{ name: 'default' }])
-    expect(prerenderEntries({ ssr: { cache: true, prerender: true } })).toEqual([{ name: 'default' }])
-    expect(prerenderEntries({ ssr: { prerender: list } })).toEqual(list)
-    expect(prerenderEntries({ ssr: { prerender: [] } })).toEqual([])
-    expect(prerenderEntries({ ssr: { prerender: false } })).toEqual([])
-    expect(prerenderEntries({ ssr: false })).toEqual([])
-    expect(prerenderEntries({})).toEqual([])
-    expect(() => prerenderEntries({ ssr: { prerender: [{ name: 'a/b' }] } })).toThrow(TypeError)
+  it('gives the renders of an app: its list, else one named default; none with prerender: false or without ssr', async () => {
+    const list = [{ name: 'home' }, { name: 'shop-42', url: '/shop/42', props: { tab: 'all' }, loading: 'idle' }]
+    expect(await prerenderEntries({ ssr: true })).toEqual([{ name: 'default' }])
+    expect(await prerenderEntries({ ssr: {} })).toEqual([{ name: 'default' }])
+    expect(await prerenderEntries({ ssr: { cache: true, prerender: true } })).toEqual([{ name: 'default' }])
+    expect(await prerenderEntries({ ssr: { prerender: list } })).toEqual(list)
+    expect(await prerenderEntries({ ssr: { prerender: [] } })).toEqual([])
+    expect(await prerenderEntries({ ssr: { prerender: false } })).toBeUndefined()
+    expect(await prerenderEntries({ ssr: false })).toBeUndefined()
+    expect(await prerenderEntries({})).toBeUndefined()
+    await expect(prerenderEntries({ ssr: { prerender: [{ name: 'a/b' }] } })).rejects.toThrow(TypeError)
+  })
+
+  it('takes a function for the list, called for the renders alone, and checks what it gives', async () => {
+    const list = vi.fn(async () => [{ name: 'one' }, { name: 'two' }])
+    const given = (prerender: () => unknown) => prerenderEntries({ ssr: { prerender } })
+    // What every command does with a config
+    expect(ssrConfigProblem({ prerender: list })).toBeUndefined()
+    expect(serverRendered({ prerender: list })).toBe(true)
+    expect(ssrCachePolicy({ ssr: { prerender: list } })).toBeUndefined()
+    expect(list).not.toHaveBeenCalled()
+
+    expect(await given(list)).toEqual([{ name: 'one' }, { name: 'two' }])
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(await given(() => [])).toEqual([])
+    await expect(given(() => ({ name: 'one' }))).rejects.toThrow(
+      'ssr.prerender() must give a list of renders ({ name, props?, url? }), got {"name":"one"}',
+    )
+    await expect(given(() => [{ name: 'one' }, { name: 'One' }])).rejects.toThrow('ssr.prerender() names "One" twice')
+    await expect(given(() => [{ path: '/' }])).rejects.toThrow('ssr.prerender()[0] has no option path')
+    await expect(given(() => Promise.reject(new Error('no such table')))).rejects.toThrow(
+      'ssr.prerender() failed: no such table',
+    )
+    // A refused connection, as Node gives it: its message is in the errors it holds
+    const refused = new AggregateError([new Error('connect ECONNREFUSED ::1:5432')])
+    await expect(given(() => Promise.reject(refused))).rejects.toThrow('failed: connect ECONNREFUSED ::1:5432')
   })
 
   it("leaves Mariner's flag out of a config Vite takes, and anything else as it is", () => {

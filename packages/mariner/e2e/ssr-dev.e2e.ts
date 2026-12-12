@@ -644,6 +644,52 @@ test.describe('server rendering in sail dev — the render endpoint', () => {
     await expect(page.locator('#box-1 button')).toHaveText('clicked 1')
   })
 
+  test('a page that includes the files of sail build --prerender by URL: rendered when asked for, it hydrates', async ({
+    page,
+    request,
+  }) => {
+    const file = async (path: string) => {
+      const response = await request.get(`${DEV}/${path}`)
+      expect(response.status(), await response.text()).toBe(200)
+      expect(response.headers()).toMatchObject({ 'cache-control': 'no-store', 'access-control-allow-origin': '*' })
+      return response.text()
+    }
+    // vue-shop lists none: its `default`; react-app's list is a function's
+    const shop = await file('vue-shop/prerendered/default.html')
+    const box = await file('react-app/prerendered/boxed.html')
+    expect(box).toContain('name="react-app" props="{&quot;title&quot;:&quot;Boxed&quot;}" loading="visible"')
+    expect(JSON.parse(await file('react-app/prerendered/boxed.json'))).toMatchObject({
+      islands: [{ app: 'react-app', id: 'box-1', attributes: { 'data-mariner-rendered': '' } }],
+    })
+    const missing = await request.get(`${DEV}/react-app/prerendered/default.html`)
+    expect(missing.status()).toBe(404)
+    expect(await missing.text()).toContain('react-app has no prerendered default')
+
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await record(page)
+    await page.context().grantPermissions(['local-network-access'])
+    await page.route(`${HOST}/included`, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><meta charset="utf-8"><script src="${DEV}/importmap.js"></script><script type="module" src="${DEV}/mariner-island.js"></script></head><body>${shop}${box}</body></html>`,
+      }),
+    )
+    await page.goto(`${HOST}/included`)
+    await mounted(page, 2)
+    expect((await events(page)).map(({ type, island, hydrated }) => ({ type, island, hydrated }))).toEqual(
+      expect.arrayContaining([
+        { type: 'mariner-island:mount', island: 'vue-shop-default', hydrated: true },
+        { type: 'mariner-island:mount', island: 'box-1', hydrated: true },
+      ]),
+    )
+    expect(pageErrors).toEqual([])
+    await expect(page.locator('#box-1 label')).toHaveText('Boxed inline cargo')
+    await page.locator('#box-1 button').click()
+    await expect(page.locator('#box-1 button')).toHaveText('clicked 1')
+    await expect(page.locator('#vue-shop-default .shop')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  })
+
   test('a second call with the context runs no cargo and leaves out the head part it gave', async ({ request }) => {
     const first = await renderCall(request, { islands: [{ app: 'vue-shop', id: 's-1' }] })
     const second = await renderCall(request, {

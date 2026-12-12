@@ -352,16 +352,28 @@ process.stdout.write(JSON.stringify({ results, renders: globalThis.cacheRenders,
   write(
     'page-ssr/navigator.js',
     `import { defineNavigator, escapeHtml, resolveTarget, useCargo } from 'mariner-fe/navigator'
-const user = () => useCargo()?.user ?? 'no cargo'
+const user = (none) => useCargo()?.user ?? none
 export const navigator = defineNavigator({
   mount(target) {
     const element = resolveTarget(target)
-    element.textContent = user()
+    element.textContent = user('no cargo')
     return { update() {}, unmount: () => element.replaceChildren() }
   },
-  render: async () => ({ html: \`<p class="page-ssr">\${escapeHtml(user())}</p>\` }),
+  render: async () => {
+    const none = import.meta.env.SSR ? (await import('old-words')).default.none() : ''
+    return { html: \`<p class="page-ssr">\${escapeHtml(user(none))}</p>\` }
+  },
   hydrate: () => ({ update() {}, unmount() {} }),
 })
+`,
+  )
+  // A CommonJS package for the server alone, which requires one of Node's built-ins
+  write('page-ssr/node_modules/old-words/package.json', '{ "name": "old-words", "main": "index.js" }')
+  write(
+    'page-ssr/node_modules/old-words/index.js',
+    `const EventEmitter = require('events')
+class Words extends EventEmitter {}
+exports.none = () => (new Words().listenerCount('word') === 0 ? 'no cargo' : '')
 `,
   )
   // page-ssr, plain-ssr (runtime) and vue-build (build) given cargo by the call, then page-ssr given none

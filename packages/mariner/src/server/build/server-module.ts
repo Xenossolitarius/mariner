@@ -1,5 +1,4 @@
 import { readFile, stat } from 'node:fs/promises'
-import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import { build, normalizePath, type Logger, type Plugin, type PluginOption, type Rolldown, type UserConfig } from 'vite'
 import { withoutSsrFlag } from '../../config/ssr'
@@ -16,6 +15,7 @@ import { normalizePublicUrl } from '../import-map/public-url'
 import { lighthouseFacade, lighthouseFacadeId, LIGHTHOUSE_FACADE_PREFIX } from '../lighthouse/facade'
 import type { BuildServerOptions } from '../options'
 import { appAdapters } from '../plugins/app-adapters'
+import { nodeBuiltins } from '../plugins/node-builtins'
 import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
 import { fleetResolve } from '../plugins/fleet-resolve'
@@ -370,9 +370,6 @@ export const serverModuleSource = (project: MarinerProject): Plugin => {
  */
 export const SERVER_CONDITIONS = ['edge-light', 'module', 'browser', 'development|production'] as const
 
-/** Node's built-ins, the only imports a server module keeps */
-const nodeBuiltin = (id: string) => id.startsWith('node:') || isBuiltin(id)
-
 /**
  * Builds an `ssr` app's server module into its dir: `server-[hash].mjs` (and its map when the app's build makes maps),
  * the file name relative to the app's dir. Its own Vite build of the navigator entry with the app's config loaded
@@ -435,6 +432,8 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
     // As the browser build's: `import.meta.env.BASE_URL` is the same in both
     base: servedBase(options.rootBase, module.fleet ? undefined : app, publicUrl),
     plugins: [
+      // The only imports a server module keeps
+      nodeBuiltins(),
       ...plugins,
       appAdapters(projects),
       vueTypes(),
@@ -468,7 +467,6 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
       target: 'es2022',
       rolldownOptions: {
         input: entry,
-        external: nodeBuiltin,
         preserveEntrySignatures: 'exports-only',
         output: {
           format: 'es',

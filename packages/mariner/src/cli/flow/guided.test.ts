@@ -144,6 +144,7 @@ describe('guidedFlow', () => {
       ...project(name),
       configFile: { path: '', config: { mariner: name, ssr }, dependencies: [] },
     })
+    const list = vi.fn(() => [])
     const question = { message: expect.stringContaining('--prerender') }
     const asked = () => vi.mocked(clack.confirm).mock.calls.map(([options]) => options)
     const run = async (apps: string[], ...confirm: boolean[]) => {
@@ -156,6 +157,7 @@ describe('guidedFlow', () => {
         project('plain'),
         withSsr('shown', true),
         withSsr('listed', { prerender: [{ name: 'one' }] }),
+        withSsr('asked', { prerender: list }),
         withSsr('live', { prerender: false }),
       ],
       global: { fleet: null },
@@ -168,6 +170,9 @@ describe('guidedFlow', () => {
     expect(asked()[1]).toMatchObject({ ...question, initialValue: false })
     await run(['listed'], false)
     expect(asked()[1]).toMatchObject({ ...question, initialValue: true })
+    await run(['asked'], false)
+    expect(asked()[1]).toMatchObject({ ...question, initialValue: true })
+    expect(list).not.toHaveBeenCalled()
 
     // The last answer, over what the configs say
     remember({ commands: { build: { prerender: false } } })

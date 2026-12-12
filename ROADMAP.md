@@ -15,7 +15,8 @@ Added 2026-12-12, in this order. What each needs decided is under it, to settle 
 **Done** (2026-12-12, experimental): `sail build --prerender` renders each `ssr` app and writes its HTML beside its code, for any page to include with no Mariner server running. Guide: `docs/guide/prerendering.md`.
 
 - **The unit is the app, not the page** (the user's direction). `{app}/prerendered/{name}.html` is the island's tag with the app's HTML, its stylesheet and data before it. `{name}.json` is the same render as the render endpoint answers it. No stream: everything is ready.
-- **The list is in the app's config**, `ssr: { prerender: [{ name, props?, url?, cargo?, id?, loading? }] }`; without one, a single render named `default`; `prerender: false` leaves the app out. `--prerender-base` is the path the pages are under.
+- **The list is in the app's config**, `ssr: { prerender: [{ name, props?, url?, cargo?, id?, loading? }] }`; without one, a single render named `default`; `prerender: false` leaves the app out. A list from a database is a function, called only when the files are written. `--prerender-base` is the path the pages are under.
+- **`sail dev` answers the same URLs**, rendered from the source on each request, so a page that includes the files works while developing.
 - **Cargo meant to run per request** (`runtime`, `inline`) runs once in the build and is embedded; the build names those apps. `page` cargo comes from the list.
 - **Releases.** Each release keeps its files, and the HTML names its code. A rollback or a promote puts its HTML back, and prune deletes it with the release.
 - **The showcase uses it:** 18 pages, 34 prerendered islands on GitHub Pages.
@@ -23,8 +24,6 @@ Added 2026-12-12, in this order. What each needs decided is under it, to settle 
 Left, each when someone needs it:
 
 - **Mariner's own servers taking the JSON in place of a render**, so one page mixes prerendered apps with apps rendered for the visitor, without the backend including the file.
-- **The list as a function** (`prerender: async () => [...]`). A list from a database would otherwise be read by every `sail` command, since each one loads the config.
-- **`sail dev` serving the files**, for a page that includes them while developing.
 - **Canaries and overrides.** The HTML is the live release's for everyone.
 - **Filling in a folder of finished pages**: not planned until someone's site cannot include a file.
 

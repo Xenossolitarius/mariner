@@ -186,7 +186,9 @@ export const cargo = () => ({ greeting: 'runtime cargo', run: (runs.__vueShopRun
 write(
   'react-app/mariner.config.js',
   `import react from '@vitejs/plugin-react'
-export default { mariner: 'react-app', ssr: true, cargo: { mode: 'inline' }, plugins: [react()], cacheDir: 'node_modules/.vite' }
+// sail dev answers what --prerender would write (ssr-dev.e2e.ts): the list from a function, as one that asks a database
+const prerender = async () => [{ name: 'boxed', props: { title: 'Boxed' }, id: 'box-1', loading: 'visible' }]
+export default { mariner: 'react-app', ssr: { prerender }, cargo: { mode: 'inline' }, plugins: [react()], cacheDir: 'node_modules/.vite' }
 `,
 )
 write(

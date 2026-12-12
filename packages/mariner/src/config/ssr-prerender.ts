@@ -30,35 +30,57 @@ const entryProblem = (entry: unknown, at: string): string | undefined => {
   return undefined
 }
 
-/** What is wrong with a config's `ssr.prerender` (undefined: nothing) */
-export const prerenderProblem = (prerender: unknown): string | undefined => {
-  if (prerender === undefined || typeof prerender === 'boolean') return undefined
-  if (!Array.isArray(prerender)) {
-    return `ssr.prerender must be true, false or a list of renders ({ name, props?, url? }), got ${JSON.stringify(prerender)}`
-  }
+/** What is wrong with a list of renders (undefined: nothing); `at`: what gave it, for the message */
+const listProblem = (list: unknown[], at: string): string | undefined => {
   const names = new Set<string>()
-  for (const [index, entry] of (prerender as unknown[]).entries()) {
-    const problem = entryProblem(entry, `ssr.prerender[${index}]`)
+  for (const [index, entry] of list.entries()) {
+    const problem = entryProblem(entry, `${at}[${index}]`)
     if (problem) return problem
     // Two names that differ in case alone are one file on macOS and Windows
     const name = (entry as SsrPrerenderEntry).name.toLowerCase()
-    if (names.has(name)) return `ssr.prerender names ${JSON.stringify((entry as SsrPrerenderEntry).name)} twice`
+    if (names.has(name)) return `${at} names ${JSON.stringify((entry as SsrPrerenderEntry).name)} twice`
     names.add(name)
   }
   return undefined
 }
 
 /**
- * The renders `sail build --prerender` makes of an app: its list, one named `default` without props when it has none
- * (`ssr: true`, `prerender: true`), nothing with `prerender: false` or for an app that does not render on the server.
- * Throws on a list `prerenderProblem` refuses
+ * What is wrong with a config's `ssr.prerender` (undefined: nothing). A function is not called: its list is checked when
+ * it gives one (`prerenderEntries`)
  */
-export const prerenderEntries = (config: { ssr?: unknown }): SsrPrerenderEntry[] => {
+export const prerenderProblem = (prerender: unknown): string | undefined => {
+  if (prerender === undefined || typeof prerender === 'boolean' || typeof prerender === 'function') return undefined
+  return Array.isArray(prerender)
+    ? listProblem(prerender as unknown[], 'ssr.prerender')
+    : `ssr.prerender must be true, false, a list of renders ({ name, props?, url? }) or a function that gives one, got ${JSON.stringify(prerender)}`
+}
+
+/**
+ * The renders `sail build --prerender` makes of an app: its list, or what its function gives (called here), one named
+ * `default` without props when it has neither (`ssr: true`, `prerender: true`). Undefined: none, with `prerender: false`
+ * or for an app that does not render on the server. Rejects with what is wrong with the list, or why the function failed
+ */
+export const prerenderEntries = async (config: { ssr?: unknown }): Promise<SsrPrerenderEntry[] | undefined> => {
   const { ssr } = config
   if (ssr === true) return [{ name: PRERENDER_DEFAULT }]
-  if (!isPlainObject(ssr)) return []
-  const problem = prerenderProblem(ssr.prerender)
+  if (!isPlainObject(ssr)) return undefined
+  const { prerender } = ssr
+  const problem = prerenderProblem(prerender)
   if (problem) throw new TypeError(problem)
-  if (ssr.prerender === false) return []
-  return Array.isArray(ssr.prerender) ? (ssr.prerender as SsrPrerenderEntry[]) : [{ name: PRERENDER_DEFAULT }]
+  if (prerender === false) return undefined
+  if (Array.isArray(prerender)) return prerender as SsrPrerenderEntry[]
+  if (typeof prerender !== 'function') return [{ name: PRERENDER_DEFAULT }]
+  let given: unknown
+  try {
+    given = await (prerender as () => unknown)()
+  } catch (error) {
+    // A refused connection is an AggregateError without a message of its own
+    const { message, errors } = error as { message?: string; errors?: { message?: string }[] }
+    throw new Error(`ssr.prerender() failed: ${message || errors?.[0]?.message || String(error)}`, { cause: error })
+  }
+  const wrong = Array.isArray(given)
+    ? listProblem(given as unknown[], 'ssr.prerender()')
+    : `ssr.prerender() must give a list of renders ({ name, props?, url? }), got ${JSON.stringify(given)}`
+  if (wrong) throw new TypeError(wrong)
+  return given as SsrPrerenderEntry[]
 }

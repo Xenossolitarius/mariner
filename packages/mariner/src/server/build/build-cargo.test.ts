@@ -67,6 +67,18 @@ describe('buildCargo', () => {
     expect(output.codeSplitting).toBe(false)
   })
 
+  it("builds it for Node, with every dependency in it, Node's built-ins left out", async () => {
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
+
+    await buildCargo(makeProject('app1'), '/dist/app1')
+
+    const callArgs = vi.mocked(build).mock.calls[0][0]!
+    // A browser build would have empty stubs for node:fs, net and the others
+    expect(callArgs.ssr).toEqual({ target: 'node', noExternal: true })
+    expect(callArgs.build).toMatchObject({ ssr: '/projects/app1/cargo.ts', copyPublicDir: false })
+    expect(callArgs.plugins).toEqual([expect.objectContaining({ name: 'mariner-node-builtins' })])
+  })
+
   it("reports through the build's logger, with Rolldown's reporter quiet", async () => {
     vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
     const customLogger = { info: vi.fn() } as never
@@ -84,8 +96,6 @@ describe('buildCargo', () => {
     await buildCargo(makeProject('app1'), '/dist/app1')
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
-    // Vite's client build would replace process.env (and globalThis.process.env) with {}
-    expect(callArgs.environments).toEqual({ client: { keepProcessEnv: true } })
     const value = JSON.stringify(process.env.NODE_ENV || 'production')
     expect(callArgs.define).toEqual({
       'process.env.NODE_ENV': value,

@@ -170,14 +170,18 @@ const askImportMap: Ask = ({ session, remembered }) =>
 
 /**
  * Prerendering (`--prerender`): asked only when a selected app renders on the server and does not refuse it
- * (`ssr: { prerender: false }`); preselected when one lists its renders
+ * (`ssr: { prerender: false }`); preselected when one lists its renders (a
+ * function is not called for it)
  */
 const askPrerender: Ask = async ({ session, remembered, ssr }) => {
   const lists = ssr.filter((field) => !!field).map((field) => (field === true ? undefined : field.prerender))
   return lists.some((prerender) => prerender !== false)
     ? session.confirm({
         message: PRERENDER_QUESTION,
-        initialValue: typeof remembered.prerender === 'boolean' ? remembered.prerender : lists.some(Array.isArray),
+        initialValue:
+          typeof remembered.prerender === 'boolean'
+            ? remembered.prerender
+            : lists.some((prerender) => prerender !== undefined && typeof prerender !== 'boolean'),
       })
     : undefined
 }

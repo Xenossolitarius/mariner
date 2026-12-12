@@ -20,6 +20,7 @@ import {
   openOption,
   originOption,
   portOption,
+  prerenderBaseOption,
   proxyOptions,
   selectionOptions,
   socketOptions,
@@ -47,6 +48,8 @@ export type DevCommandOptions = SelectionOptions & {
   proxyBase?: string
   islandRedirects?: boolean
   islandActions?: boolean
+  /** `--prerender-base <path>`: the path the pages including a prerendered file are under, as the build's */
+  prerenderBase?: string
   /**
    * `--socket <path>`: the render and page endpoints on a Unix domain socket too, with `--socket-mode` and
    * `--socket-buffer` (checked when the command runs)
@@ -123,6 +126,7 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
         ...(options.islandActions && { islandActions: true }),
       },
     }),
+    ...(options.prerenderBase !== undefined && { prerenderBase: options.prerenderBase }),
     ...(socket && { socket }),
     // next dev and nuxt dev on this machine find it (mariner-fe/next and mariner-fe/nuxt in development)
     note: true,
@@ -175,6 +179,10 @@ command
     '--no-ssr',
     `Render the preview pages' islands of apps built with ssr: true in the browser only (env: ${ENV.ssr}=0; a page's ?ssr=1 still renders)`,
   )
+prerenderBaseOption(
+  command,
+  "The path of the pages that include {app}/prerendered/{name}.html (/shop), which the apps' routes match below and link with (experimental)",
+)
 openOption(command)
 yesOption(command)
 addExamples(command, [

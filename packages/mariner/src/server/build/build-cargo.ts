@@ -3,13 +3,13 @@ import { MARINER_ENV_PREFIX } from '../../constants'
 import { BUILT_CARGO } from '../../constants/built-cargo'
 import type { MarinerProject } from '../../setup'
 import { findCargoFile } from '../cargo'
+import { nodeBuiltins } from '../plugins/node-builtins'
 
 /**
  * `cargo.mjs` is server code: it runs in `sail serve`, the render service or a Nitro server, per request, so
  * `process.env` (and `global.process.env`, `globalThis.process.env`) stays as written and reads the server's
- * environment when the cargo runs. Vite's client build would make it `{}`, so `process.env.API_URL` was always
- * undefined. `process.env.NODE_ENV` is still replaced as the build's (Vite's value: the build process's
- * `NODE_ENV`, else the mode), so a bundled library's development branches stay out of the file
+ * environment when the cargo runs. `process.env.NODE_ENV` is still replaced as the build's (Vite's value: the build
+ * process's `NODE_ENV`, else the mode), so a bundled library's development branches stay out of the file
  */
 export const cargoEnvOptions = (nodeEnv = process.env.NODE_ENV || 'production') => {
   const value = JSON.stringify(nodeEnv)
@@ -19,14 +19,15 @@ export const cargoEnvOptions = (nodeEnv = process.env.NODE_ENV || 'production') 
       'global.process.env.NODE_ENV': value,
       'globalThis.process.env.NODE_ENV': value,
     },
-    environments: { client: { keepProcessEnv: true } },
   } satisfies InlineConfig
 }
 
 /**
  * Runtime and inline cargo: bundles the app's cargo into `cargo.mjs` for `sail serve` to run per request: one file
- * (its dynamic imports inlined), an ES module whatever the nearest `package.json` says. `process.env` is read when it
- * runs (`cargoEnvOptions`); `import.meta.env` (the `MARINER_` variables, the mode) is the build's.
+ * (its dynamic imports inlined), an ES module whatever the nearest `package.json` says. Vite's server build for Node:
+ * every dependency bundled in its Node build (a deployed dist dir has no `node_modules`), Node's built-ins left as
+ * imports, so a cargo reads files and asks databases as it does in `sail dev`. `process.env` is read when it runs
+ * (`cargoEnvOptions`); `import.meta.env` (the `MARINER_` variables, the mode) is the build's.
  * `customLogger`: Vite's logger for it (`sail build` reports the lines as its app's)
  */
 export const buildCargo = async (project: MarinerProject, outDir: string, customLogger?: Logger) => {
@@ -42,10 +43,18 @@ export const buildCargo = async (project: MarinerProject, outDir: string, custom
     envPrefix: MARINER_ENV_PREFIX,
     configFile: false,
     root: project.root,
+    plugins: [nodeBuiltins()],
+    ssr: { target: 'node', noExternal: true },
+    // Vite's own list is the runtime's the build runs on, with Bun's packages on Bun (`nodeBuiltinName`)
+    environments: { ssr: { resolve: { builtins: [/^(?:node|bun|npm):/, 'bun'] } } },
     build: {
+      ssr: entry,
       outDir,
       emptyOutDir: false,
-      modulePreload: { polyfill: false },
+      // The app's own build has copied its public dir
+      copyPublicDir: false,
+      // What every supported runtime runs, as the server modules
+      target: 'es2022',
       rolldownOptions: {
         input: entry,
         output: {

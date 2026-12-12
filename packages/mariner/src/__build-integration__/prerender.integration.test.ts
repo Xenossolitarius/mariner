@@ -108,9 +108,10 @@ beforeAll(() => {
   write('runtime-app/app.css', '.runtime-app { color: rgb(1, 2, 3); }\n')
   write(
     'runtime-app/cargo.js',
-    // Not an import: the build of cargo.mjs takes node:fs for a browser's
-    `export const cargo = () => {
-  process.getBuiltinModule('node:fs').appendFileSync(${JSON.stringify(path.join(workspace, 'runs.txt'))}, '.')
+    `import fs from 'node:fs'
+
+export const cargo = () => {
+  fs.appendFileSync(${JSON.stringify(path.join(workspace, 'runs.txt'))}, '.')
   if (process.env.API_DOWN) throw new Error('API down')
   return { note: process.env.NOTE ?? '</script> from runtime' }
 }
@@ -138,6 +139,22 @@ beforeAll(() => {
     config('broken-app', "ssr: { prerender: [{ name: 'fine' }, { name: 'bad', props: { fail: true } }] }"),
   )
   write('broken-app/navigator.js', plain('broken-app'))
+  write(
+    'listed-app/mariner.config.js',
+    `import fs from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const prerender = async () => {
+  if (process.env.TIDES === 'down') throw new Error('no tide table')
+  if (process.env.TIDES === 'none') return []
+  fs.appendFileSync(${JSON.stringify(path.join(workspace, 'asked.txt'))}, '.')
+  await sleep(5)
+  return [1, 2].map((id) => ({ name: 'tide-' + id, props: { title: 'Tide ' + id } }))
+}
+export default { mariner: 'listed-app', ssr: { prerender } }
+`,
+  )
+  write('listed-app/navigator.js', plain('listed-app'))
 
   write(
     'routes-app/mariner.config.js',
@@ -380,7 +397,7 @@ describe('builds after it', () => {
     write('runtime-app/navigator.js', source.replace("label = 'runtime-app'", "label = 'runtime-app 2'"))
     const changed = build(['runtime-app'], [...args, '--release', 'v2']).report
     expect(changed.apps[0].warnings).toEqual([
-      { code: 'prerender', message: expect.stringContaining('runtime-app was built without --prerender') },
+      { code: 'prerender', message: expect.stringContaining('is gone from runtime-app/prerendered/') },
     ])
     // reader-app holds runtime-app as it was
     expect(changed.warnings).toEqual([
@@ -435,6 +452,44 @@ describe('other builds', () => {
     expect(files.exists('broken-app/prerendered/bad.html')).toBe(false)
     expect(files.manifest('broken-app').ssr!.prerendered).toEqual([{ name: 'fine' }])
   }, 60_000)
+
+  it('a list from a function: called once, by --prerender alone; when it fails, its app has no file, the others theirs', () => {
+    const calls = () => (fs.existsSync(path.join(workspace, 'asked.txt')) ? 'asked' : 'not asked')
+    // Every command reads the configs: none of these asks the function for the list
+    sail(['doctor', '--json'])
+    build(['listed-app'], ['--rootBase', 'list'])
+    expect(calls()).toBe('not asked')
+
+    const { report } = build(['listed-app'], ['--rootBase', 'list', '--prerender'])
+    expect(report.prerender!.apps[0].files.map((file) => file.name)).toEqual(['tide-1', 'tide-2'])
+    expect(site('list').html('listed-app', 'tide-2')).toContain('<b>Tide 2</b>')
+    expect(fs.readFileSync(path.join(workspace, 'asked.txt'), 'utf-8')).toBe('.')
+
+    const down = build(['listed-app', 'inline-app'], ['--rootBase', 'list', '--prerender'], {
+      status: 1,
+      env: { TIDES: 'down' },
+    })
+    expect(down.report.prerender).toMatchObject({
+      status: 'failed',
+      apps: expect.arrayContaining([
+        expect.objectContaining({ name: 'listed-app', files: [], error: 'ssr.prerender() failed: no tide table' }),
+        expect.objectContaining({ name: 'inline-app', files: [expect.objectContaining({ name: 'default' })] }),
+      ]),
+    })
+    expect(down.stderr).toContain('the HTML of listed-app not written: ssr.prerender() failed: no tide table')
+    expect(site('list').exists('inline-app/prerendered/default.html')).toBe(true)
+    // The same code: its files are still the release's
+    expect(site('list').exists('listed-app/prerendered/tide-1.html')).toBe(true)
+
+    // None now: the files go, and the build says so
+    const none = build(['listed-app'], ['--rootBase', 'list', '--prerender'], { env: { TIDES: 'none' } })
+    expect(none.report.prerender).toMatchObject({ status: 'written', apps: [{ name: 'listed-app', files: [] }] })
+    expect(none.report.apps[0].warnings.map((warning) => warning.message)).toContain(
+      'its ssr.prerender lists no render: no HTML is written',
+    )
+    expect(site('list').exists('listed-app/prerendered')).toBe(false)
+    expect(site('list').manifest('listed-app').ssr).not.toHaveProperty('prerendered')
+  }, 120_000)
 
   it('cargo that fails leaves no file: a page cannot say its data is missing', () => {
     const { report } = build(['runtime-app'], ['--rootBase', 'down', '--prerender'], {

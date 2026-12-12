@@ -432,6 +432,43 @@ describe('createHandler', () => {
     })
   })
 
+  describe('prerendered files ({app}/prerendered/{name}.html)', () => {
+    const asked = (url: string, method = 'GET') => {
+      const route = mockRoute('/cdn/app1')
+      const answer = vi.fn(async () => ({ status: 200, type: 'text/html; charset=utf-8', body: '<p>app</p>' }))
+      const res = mockRes()
+      const prerendered = { renders: (app: string) => app === route.name, answer }
+      createHandler([route, { ...mockRoute('/cdn/app2'), name: 'client-only' }], { prerendered })(
+        mockReq(url, method),
+        res,
+      )
+      return { res, answer, route }
+    }
+
+    it("answers an ssr app's, rendered when asked for and kept by no cache", async () => {
+      const { res, answer, route } = asked('/cdn/app1/prerendered/shop-42.html?x=1')
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalledWith('<p>app</p>'))
+      expect(answer).toHaveBeenCalledWith(route.name, { name: 'shop-42', extension: 'html' })
+      expect(res.writeHead).toHaveBeenCalledWith(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      })
+      const head = asked('/cdn/app1/prerendered/shop-42.json', 'HEAD')
+      await vi.waitFor(() => expect(head.res.end).toHaveBeenCalledWith(undefined))
+    })
+
+    it("leaves the app's other URLs, and an app without ssr, to Vite", () => {
+      for (const [url, method] of [
+        ['/cdn/app1/prerendered/a.css', 'GET'],
+        ['/cdn/app1/src/prerendered/a.html', 'GET'],
+        ['/cdn/app1/prerendered/a.html', 'POST'],
+        ['/cdn/app2/prerendered/a.html', 'GET'],
+      ]) {
+        expect(asked(url, method).answer, url).not.toHaveBeenCalled()
+      }
+    })
+  })
+
   describe('route lookup (_mariner/route)', () => {
     const answered = async (url: string, method = 'GET') => {
       const res = mockRes()
