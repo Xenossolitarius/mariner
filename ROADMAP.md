@@ -12,34 +12,21 @@ Added 2026-12-12, in this order. What each needs decided is under it, to settle 
 
 ### 1. Prerendering: an app's HTML, made by the build
 
-The last mode Mariner does not support yet. `sail build` already writes each app as static files: its code, its CSS and, with `ssr: true`, its server module. With `--prerender` it also runs that server module once and writes the HTML beside them. Any page can then have a server-rendered app with no Mariner server running: a static site, a CMS, a template that includes a file.
+**Done** (2026-12-12, experimental): `sail build --prerender` renders each `ssr` app and writes its HTML beside its code, for any page to include with no Mariner server running. Guide: `docs/guide/prerendering.md`.
 
-```
-dist/cdn/catalog/
-  navigator.js
-  style-Vb2kq0sT.css
-  prerendered/
-    default.html     the island's tag with the app's HTML, its stylesheet and state before it
-    default.json     the same as data
-```
+- **The unit is the app, not the page** (the user's direction). `{app}/prerendered/{name}.html` is the island's tag with the app's HTML, its stylesheet and data before it. `{name}.json` is the same render as the render endpoint answers it. No stream: everything is ready.
+- **The list is in the app's config**, `ssr: { prerender: [{ name, props?, url?, cargo?, id?, loading? }] }`; without one, a single render named `default`; `prerender: false` leaves the app out. `--prerender-base` is the path the pages are under.
+- **Cargo meant to run per request** (`runtime`, `inline`) runs once in the build and is embedded; the build names those apps. `page` cargo comes from the list.
+- **Releases.** Each release keeps its files, and the HTML names its code. A rollback or a promote puts its HTML back, and prune deletes it with the release.
+- **The showcase uses it:** 18 pages, 34 prerendered islands on GitHub Pages.
 
-- **The unit is the app, not the page** (the user's direction, 2026-12-12; the first plan was a command that fills in a folder of finished pages). It fits what a build is, and the page stays the host's.
-- **HTML is the main format.** The file is ready to include as it is: PHP's `readfile`, an nginx or CDN include (SSI, ESI), Hugo, Astro, a CMS block. Nothing has to parse it.
-- **JSON is the same render as data,** in the render endpoint's answer: for a backend that puts the stylesheets in the `<head>` itself, and for Mariner's own servers, which can take it in place of a render. So a page can mix prerendered apps with apps rendered for the visitor.
-- **No streaming of its own.** A stream sends what is ready while the rest still renders, and here everything is ready. On a streamed page a prerendered app goes out at once, and the others follow as they do today.
-- **More than one render of an app.** With no list, the app is rendered once without props. An app that has several (a product each, a route each) lists them in its config, each with a name, its props and its URL.
-- **Releases.** The HTML names the release's own code, so the two always match. The files belong to the release: a rollback or a promote puts that release's HTML back. A page that copied the HTML at its own build keeps what it copied until it is built again.
-- **Tried** (2026-12-12) on Harbor's build with `createMarinerRenderer` and no change to Mariner: header, promo and two routes of catalog written as such files (0.5 to 5 kB each), included in two pages on a plain static file server. Every island hydrated with no error, the cart and a page navigation worked, and the text is there without JavaScript.
-- **First user: the showcase,** which runs in the browser only today, because a static host renders nothing.
-- **Also:** a sixth way in "Ways to Use Mariner", `sail create`, `sail doctor`, `sail link --prune`, and E2E on a plain static server.
+Left, each when someone needs it:
 
-Decided: a flag of `sail build`, not a command of its own.
-
-To decide:
-
-- **How an app lists its renders:** in its config (`ssr: { prerender: [{ name, props, url }] }`), or a file beside it that can fetch the list, such as `prerender.ts`, as `cargo.ts` does.
-- **Cargo meant to run per request** (`runtime`, `inline`). The proposal: the build runs it once, as it runs `build` cargo, and embeds the value with the HTML. The browser reads the embedded value first, so the app hydrates with what was rendered and never asks for `cargo-data.js`. The data is then as old as the build, so `sail build` names these apps. The cargo runs with the build's environment, so its URLs and secrets have to be there. `page` cargo has no function to run: its value goes in the list of renders.
-- **Whether filling in a folder of finished pages is still wanted** on top of this. The proposal: no, until someone's site cannot include a file.
+- **Mariner's own servers taking the JSON in place of a render**, so one page mixes prerendered apps with apps rendered for the visitor, without the backend including the file.
+- **The list as a function** (`prerender: async () => [...]`). A list from a database would otherwise be read by every `sail` command, since each one loads the config.
+- **`sail dev` serving the files**, for a page that includes them while developing.
+- **Canaries and overrides.** The HTML is the live release's for everyone.
+- **Filling in a folder of finished pages**: not planned until someone's site cannot include a file.
 
 ### 2. A fleet config that configures everything
 

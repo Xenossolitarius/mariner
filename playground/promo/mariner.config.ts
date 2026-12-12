@@ -6,6 +6,7 @@ import { defineMarinerConfig } from 'mariner-fe'
 export default defineMarinerConfig({
   mariner: 'promo',
   // Rendered on the server too (experimental): `pnpm client:harbor:ssr` puts Mariner in front of Harbor's page. The
-  // showcase, a static host, builds Harbor client-only (HARBOR_CLIENT_ONLY=1: no server module published)
-  ssr: process.env.HARBOR_CLIENT_ONLY !== '1',
+  // showcase, a static host, leaves it to the browser: `?mariner=promo@v2` picks its release there, and prerendered
+  // HTML always runs the release it was rendered with
+  ssr: { prerender: false },
 })

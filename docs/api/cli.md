@@ -481,6 +481,8 @@ sail build [options]
 | `--overrides`             | The import map takes [overrides](../guide/releases#overrides): `?mariner=` and the release list                   | —                 | `false`      |
 | `--overlay`               | Write `mariner-overlay.js`: the import map opens the [overlay](../guide/building#the-overlay-on-a-build)          | —                 | `false`      |
 | `--types`                 | Write each TypeScript app's [declarations](../guide/building#declarations-types), for `sail check --types`        | —                 | `false`      |
+| `--prerender`             | Write each `ssr` app's [HTML](../guide/prerendering) next to its code, for a page to include (experimental)       | —                 | `false`      |
+| `--prerender-base <path>` | With `--prerender`: the path the pages are under (`/shop`), for apps with routes                                  | —                 | `''`         |
 | `--json`                  | Print the build report as JSON on stdout (the progress goes to stderr)                                            | —                 | —            |
 | `-y, --yes`               | Never prompt                                                                                                      | —                 | —            |
 
@@ -491,6 +493,8 @@ Every build writes the [island runtime](../guide/islands#the-runtime) at the roo
 It then compares what each app imports from the other apps' navigators with what they export (as [`sail check`](#sail-check) does over the dir): an app it built that no longer exports a name another app (or its canary) imports, or that imports a name another app does not export, gets a `breaking-export` warning. An app it built whose [Lighthouse](../guide/lighthouse) beacon definition a page with another app of the dir would refuse gets a `lighthouse-owner` warning, one that calls a beacon's action a definer lacks (or defines a beacon without an action another app calls) `lighthouse-action`, and a definition whose `initial` is no JSON literal `lighthouse-initial`. [Helm](../guide/helm#sail-check-and-the-build)'s warnings: `helm-conflict` (an app it built claims URLs another app's routes match), `helm-query` (it owns a query key another app owns too), `helm-link` (a link by name that breaks, on the linking app or the target it built), `helm-table` (routes the build could not read) and `helm-pattern` (a route a pattern cannot say: skipped or loosened).
 
 With `--types` it also writes each TypeScript app's declarations (`navigator-[hash].d.ts`) and the ones of the apps it imports or takes types from, as it was built against them (`imports-[hash].d.ts`), names them in the manifest's `types`, and compares the types as `sail check --types` does: an app it built that changed the type of a name another app imports (or a navigator's props) gets a `breaking-type` warning. It costs a type generation of those apps (on the playground, 0.65 s → 1.15 s for `--all`); see [Checking Imports Across Apps: Types](../guide/check#types).
+
+With `--prerender` (experimental) it then renders each app built with `ssr: true`, once per entry of its config's `ssr: { prerender }`, and writes `{app}/prerendered/{name}.html` and `{name}.json` ([Prerendering](../guide/prerendering)). A render that fails has no file and makes the build exit `1`. A `prerender` warning says when there was nothing to render, when an app rendered nothing for a path, and when a build without the flag removed an app's earlier HTML.
 
 ### Progress
 
@@ -512,6 +516,7 @@ dist/{rootBase}/{appname}/mariner-manifest.json    # Entry, files, integrity, na
 dist/{rootBase}/{appname}/.vite/manifest.json      # Vite asset manifest
 dist/{rootBase}/{appname}/cargo.mjs                # Only for runtime and inline cargo (if cargo.ts exists)
 dist/{rootBase}/{appname}/navigator-[hash].d.ts    # --types: its declarations (and imports-[hash].d.ts: what it was built against)
+dist/{rootBase}/{appname}/prerendered/             # --prerender: its HTML ({name}.html) and the same as data ({name}.json)
 dist/{rootBase}/_shared/                           # Shared dependencies (if any app has `shared`), content-hashed
 dist/{rootBase}/mariner-island.js                  # The <mariner-island> runtime, at a stable URL
 ```

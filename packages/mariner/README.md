@@ -56,7 +56,7 @@ Although not mandatory it offers type generation that you can easily include int
 
 ### Static builds
 
-By default Mariner makes microfrontends work like SPA meaning it's full client side rendering, and any static host can serve them. An app can also [render on the server](https://xenossolitarius.github.io/mariner/guide/server-rendering) (experimental).
+By default Mariner makes microfrontends work like SPA meaning it's full client side rendering, and any static host can serve them. An app's HTML can also come [from the build](https://xenossolitarius.github.io/mariner/guide/prerendering), still on a static host, or [from a server](https://xenossolitarius.github.io/mariner/guide/server-rendering) (both experimental).
 
 ## <a name="getting-started">🚀 Getting Started</a>
 

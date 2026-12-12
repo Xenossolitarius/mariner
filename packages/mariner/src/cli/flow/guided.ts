@@ -1,6 +1,7 @@
 import type { Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { SsrConfig } from '../../config/ssr'
 import { normalizePublicUrl } from '../../server/import-map/public-url'
 import { readAppManifests } from '../../server/shared/shared-dir'
 import { commandEnv, normalizeRootBase, parsePort } from '../commands/options'
@@ -15,6 +16,7 @@ import {
   PORT_INVALID,
   PORT_QUESTION,
   PORT_QUESTION_BUSY,
+  PRERENDER_QUESTION,
   PREVIEW_QUESTION,
   PUBLIC_URL_QUESTION,
   RENDER_QUESTION,
@@ -23,7 +25,7 @@ import {
 } from '../messages'
 import { readChoices, saveChoices } from '../prompt/choices'
 import { toArgv, type Values } from '../prompt/command-line'
-import { answerOf, askSelection, rememberedSelection, runnableNames } from '../prompt/selection'
+import { answerOf, askSelection, rememberedSelection, runnableNames, selectedApps } from '../prompt/selection'
 import { Session } from '../prompt/session'
 import { findFreePort, isPortFree } from '../steps/port'
 import { setup } from '../steps/setup'
@@ -94,8 +96,17 @@ const toPort = (value?: string) => {
   }
 }
 
-/** `values`: the answers so far (a question may depend on one: `render` on `dist`) */
-type Context = { session: Session; command: Command; remembered: Values; values: Values }
+/**
+ * `values`: the answers so far (a question may depend on one: `render` on `dist`); `ssr`: the selected apps' `ssr`
+ * fields (dev, build and generate)
+ */
+type Context = {
+  session: Session
+  command: Command
+  remembered: Values
+  values: Values
+  ssr: (SsrConfig | undefined)[]
+}
 
 /** A question for one option; what it returns is the option's value (undefined: not asked, the flag left out) */
 type Ask = (context: Context) => Promise<unknown>
@@ -157,6 +168,20 @@ const askRender: Ask = async ({ session, command, remembered, values }) =>
 const askImportMap: Ask = ({ session, remembered }) =>
   session.confirm({ message: IMPORT_MAP_QUESTION, initialValue: remembered.importMap === true })
 
+/**
+ * Prerendering (`--prerender`): asked only when a selected app renders on the server and does not refuse it
+ * (`ssr: { prerender: false }`); preselected when one lists its renders
+ */
+const askPrerender: Ask = async ({ session, remembered, ssr }) => {
+  const lists = ssr.filter((field) => !!field).map((field) => (field === true ? undefined : field.prerender))
+  return lists.some((prerender) => prerender !== false)
+    ? session.confirm({
+        message: PRERENDER_QUESTION,
+        initialValue: typeof remembered.prerender === 'boolean' ? remembered.prerender : lists.some(Array.isArray),
+      })
+    : undefined
+}
+
 const askPublicUrl: Ask = async ({ session, remembered }) => {
   const answer = await session.text({
     message: PUBLIC_URL_QUESTION,
@@ -200,6 +225,7 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
   build: [
     ['cargo', askCargo],
     ['importMap', askImportMap],
+    ['prerender', askPrerender],
     ['publicUrl', askPublicUrl],
   ],
   serve: [
@@ -240,6 +266,7 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
   if (!command) throw new Error(`sail has no ${name} command`)
   const remembered = choices.commands[name] ?? {}
   const values: Values = {}
+  let ssr: Context['ssr'] = []
 
   if (selects(name) && !fromEnv(command, 'fleet')) {
     const apps = await setup(commandEnv(name, valueOf(command, 'mode')))
@@ -247,10 +274,12 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
     if (runnableNames(apps.projects).length > 1) {
       Object.assign(values, answerOf(await askSelection(session, apps, rememberedSelection(apps, remembered))))
     }
+    const selected = new Set(selectedApps(apps, values))
+    ssr = apps.projects.flatMap((app) => (app.mariner && selected.has(app.mariner) ? [app.configFile?.config.ssr] : []))
   }
 
   for (const [key, ask] of QUESTIONS[name]) {
-    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered, values })
+    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered, values, ssr })
   }
 
   const argv = [name, ...toArgv(command, values)]

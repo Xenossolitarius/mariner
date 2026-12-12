@@ -10,13 +10,16 @@
  *    `importmap.js`, the island runtime, releases, the overlay) is under `/mariner/showcase/`. `--overrides`: the map
  *    applies `?mariner=` in the browser (a static host has no server to); `--overlay`: Alt+Shift+M. Every app is
  *    release `v1`, then promo again from `.env.v2` as `v2`, not promoted: v1 stays live, v2 is `?mariner=promo@v2` away.
- *    Client-only (`HARBOR_CLIENT_ONLY=1`, which the apps' `ssr` reads): a static host has no server to render on, so no
- *    server module is built or published (checked); `pnpm client:harbor:ssr` shows Harbor rendered on the server
+ *    `--prerender --prerender-base /mariner/showcase`: the header, the catalog, the orders and the help rendered by the
+ *    build, one file per entry of their configs (`ssr: { prerender }`); promo, chaos, the cart and the checkout are the
+ *    browser's
  * 2. The site, in `docs/.vitepress/dist/showcase/` (copied after VitePress built: it never sees it): the build (without
- *    Vite's `.vite/` manifests), the host page with its one setting swapped (`src` of `#harbor-mariner` and its
- *    `data-base`) and its Under the hood panel, and the page again for every route the shop links to
- *    (`{route}/index.html`, the routes from the apps' manifests, the params from their data): GitHub Pages has no
- *    fallback to one page
+ *    Vite's `.vite/` manifests and the server modules, which no browser loads: checked), the host page with its one
+ *    setting swapped (`src` of `#harbor-mariner` and its `data-base`) and its Under the hood panel, as a page for every
+ *    route the shop links to (`{route}/index.html`, the routes from the apps' manifests, the params from their data):
+ *    GitHub Pages has no fallback to one page. In each, the islands whose app has HTML for that route are replaced by
+ *    its file (`{app}/prerendered/{name}.html`, the route its manifest names); the page as it is, every island the
+ *    browser's, is `shell/index.html`
  * 3. The docs site's `404.html`: any other path under `/mariner/showcase/` (a placed order reloaded, an unknown path)
  *    goes to the showcase with the path kept (`?p=/orders/H1001`, the query after it), which the page puts back with
  *    `history.replaceState` before Helm and the islands start. Other paths keep the docs' own 404
@@ -58,6 +61,8 @@ const PROMO = { app: 'promo', mode: 'v2', release: 'v2' }
 
 const buildDir = path.join(playground, 'dist', ROOT_BASE)
 const out = path.join(siteDir, DIR)
+/** The host page with every island the browser's: what a path without a page of its own gets */
+const SHELL = '/shell'
 const MARKER = '<!-- harbor-showcase: 404 -->'
 /** Held while this script writes `buildDir` (see `holdBuildDir`) */
 const lock = path.join(playground, 'dist', '.showcase-build.lock')
@@ -71,13 +76,7 @@ const fail = (message) => {
 
 const sail = (...args) => {
   console.log(`$ sail ${args.join(' ')}   (in playground/)`)
-  // Client-only: the apps' configs turn `ssr` off with HARBOR_CLIENT_ONLY (a static host has no server to render on,
-  // and no server module is published with the site; `pnpm client:harbor:ssr` renders Harbor on the server)
-  const run = spawnSync(process.execPath, [cli, ...args], {
-    cwd: playground,
-    stdio: 'inherit',
-    env: { ...process.env, HARBOR_CLIENT_ONLY: '1' },
-  })
+  const run = spawnSync(process.execPath, [cli, ...args], { cwd: playground, stdio: 'inherit' })
   if (run.status !== 0) fail(`sail ${args[0]} failed (exit ${run.status ?? run.signal})`)
 }
 
@@ -168,7 +167,7 @@ step(`Building the ${FLEET} fleet under /${ROOT_BASE}/ (${shown(buildDir)})`)
 // A fresh dir: the releases are this build's, v1 and v2
 fs.rmSync(buildDir, { recursive: true, force: true })
 const common = ['--rootBase', ROOT_BASE, '--overrides', '--overlay']
-sail('build', '-n', fleet.apps.join(','), ...common, '--release', 'v1')
+sail('build', '-n', fleet.apps.join(','), ...common, '--release', 'v1', '--prerender', '--prerender-base', BASE)
 sail('build', '-n', PROMO.app, '--mode', PROMO.mode, ...common, '--release', PROMO.release, '--no-promote')
 
 step('Checking the build')
@@ -181,9 +180,9 @@ const releases = readJson(path.join(buildDir, '_releases/mariner-releases.json')
 for (const app of fleet.apps) if (releases[app]?.current !== 'v1') fail(`${app}'s live release is not v1`)
 if (!releases[PROMO.app].releases.some((release) => release.id === PROMO.release))
   fail(`${PROMO.app} has no release ${PROMO.release}`)
-// Client-only: no app built for the server, no server module in the site
-for (const app of fleet.apps)
-  if (readJson(path.join(buildDir, app, 'mariner-manifest.json')).ssr) fail(`${app} was built for the server too`)
+const manifests = Object.fromEntries(
+  fleet.apps.map((app) => [app, readJson(path.join(buildDir, app, 'mariner-manifest.json'))]),
+)
 
 /** Every file under a dir, relative to it, with `/` */
 const filesOf = (dir) =>
@@ -202,15 +201,20 @@ for (const file of filesOf(buildDir).filter((name) => /\.m?js$/.test(name) && !n
     if (!url.startsWith(`${BASE}/`)) outside.add(`${file}: ${url}`)
 }
 if (outside.size) fail(`URLs outside ${BASE}/:\n  ${[...outside].join('\n  ')}`)
-const serverModules = filesOf(buildDir).filter((name) => /(^|\/)server-[\w-]+\.mjs(\.map)?$/.test(name))
-if (serverModules.length) fail(`server modules in the site:\n  ${serverModules.join('\n  ')}`)
 
 // ── 2. The site ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 step(`Writing the site into ${shown(out)}/`)
 fs.rmSync(out, { recursive: true, force: true })
-// The build without Vite's manifests (.vite/): nothing on a page reads them
-fs.cpSync(buildDir, out, { recursive: true, filter: (source) => path.basename(source) !== '.vite' })
+/** The module `sail build --prerender` rendered an app with, or its map: no page loads it, and the site has no server */
+const SERVER_MODULE = /^server-[\w-]+\.mjs(\.map)?$/
+// The build without Vite's manifests (.vite/) and the server modules: nothing on a page reads them
+fs.cpSync(buildDir, out, {
+  recursive: true,
+  filter: (source) => path.basename(source) !== '.vite' && !SERVER_MODULE.test(path.basename(source)),
+})
+const left = filesOf(out).filter((name) => name.endsWith('.mjs'))
+if (left.length) fail(`server code in the site:\n  ${left.join('\n  ')}`)
 
 // The host page, its one setting swapped: Mariner's dir and the page's base
 const setting = /(<script id="harbor-mariner" src=")[^"]*(" data-base=")[^"]*(")/
@@ -239,8 +243,7 @@ const params = {
 
 const routes = new Set(['/'])
 for (const app of fleet.apps) {
-  const manifest = readJson(path.join(buildDir, app, 'mariner-manifest.json'))
-  for (const table of manifest.helm?.tables ?? []) {
+  for (const table of manifests[app].helm?.tables ?? []) {
     for (const [name, pattern] of Object.entries(table.routes)) {
       const full = `${table.base ?? ''}${pattern}`.replace(/\/{2,}/g, '/')
       if (!full.includes(':')) {
@@ -260,28 +263,62 @@ for (const app of fleet.apps) {
   }
 }
 
-for (const route of routes) {
+/** The host page's island of an app: its tag and all it holds */
+const islandOf = (app) => new RegExp(`<mariner-island name="${app}"[^>]*>[\\s\\S]*?</mariner-island>`)
+for (const app of fleet.apps)
+  if (!islandOf(app).test(page)) fail(`client/harbor/index.html has no <mariner-island name="${app}">`)
+
+// header's props are the page's: its config gives the prerendered one a copy of them
+const pageProps = /<script type="application\/json">([\s\S]*?)<\/script>/.exec(islandOf('header').exec(page)[0])
+const headerProps = readJson(path.join(buildDir, 'header/prerendered/catalog.json')).islands[0].attributes.props
+if (JSON.stringify(JSON.parse(pageProps[1])) !== headerProps)
+  fail(`header's props differ: the page has ${pageProps[1].trim()}, playground/header/mariner.config.ts ${headerProps}`)
+
+/** An app's prerendered file for a route: the one its config lists with that path; header's, which every page has, also
+ * for the paths below it */
+const prerenderedFor = (app, route) => {
+  const files = (manifests[app].ssr?.prerendered ?? []).filter(
+    ({ url }) => url === route || (app === 'header' && route.startsWith(`${url}/`)),
+  )
+  return files.sort((a, b) => b.url.length - a.url.length)[0]
+}
+let included = 0
+/** The page at a route: each island whose app has HTML for it replaced by its file, as any static site includes one */
+const pageAt = (route) =>
+  fleet.apps.reduce((html, app) => {
+    const file = prerenderedFor(app, route)
+    if (!file) return html
+    included++
+    const island = fs.readFileSync(path.join(buildDir, app, 'prerendered', `${file.name}.html`), 'utf8').trimEnd()
+    return html.replace(islandOf(app), () => island)
+  }, page)
+
+// No app has a route at the root: the page opens on the catalog, whose HTML it has
+const pages = new Map([...routes].map((route) => [route, pageAt(route === '/' ? '/catalog' : route)]))
+// A path without a page of its own comes here through 404.html: no app's HTML, as it would be another route's
+pages.set(SHELL, page)
+for (const [route, html] of pages) {
   const file = path.join(out, route, 'index.html')
   if (fs.existsSync(file)) fail(`the route ${route} would replace ${path.relative(out, file)}`)
   if (fs.existsSync(path.join(out, route)) && !fs.statSync(path.join(out, route)).isDirectory())
     fail(`the route ${route} is a file of the build`)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, page)
+  fs.writeFileSync(file, html)
 }
-console.log(`  ${routes.size} pages: ${[...routes].sort().join(' ')}`)
+console.log(`  ${routes.size} pages, ${included} islands prerendered in them: ${[...routes].sort().join(' ')}`)
 
 // ── 3. The site's 404 page ─────────────────────────────────────────────────────────────────────────────────────────
 
 const notFound = path.join(siteDir, '404.html')
 step(`Sending the showcase’s other paths through ${shown(notFound)}`)
-// A path under the showcase without a page goes back to it, with the path as ?p= and its query after (?mariner=… is
+// A path under the showcase without a page goes to its shell, with the path as ?p= and its query after (?mariner=… is
 // read there by importmap.js); ?p= already there (the showcase itself missing) stops
 const redirect = `${MARKER}<script>(function () {
   var base = ${JSON.stringify(BASE)}
   var path = location.pathname
   if (path.indexOf(base + '/') !== 0 || /^\\?p=/.test(location.search)) return
   var query = location.search.slice(1)
-  location.replace(base + '/?p=' + encodeURIComponent(path.slice(base.length)) + (query ? '&' + query : '') + location.hash)
+  location.replace(base + '${SHELL}/?p=' + encodeURIComponent(path.slice(base.length)) + (query ? '&' + query : '') + location.hash)
 })()</script>`
 if (!fs.existsSync(notFound)) {
   // A site of its own (--site): a minimal page, with the redirect and nothing else of the docs

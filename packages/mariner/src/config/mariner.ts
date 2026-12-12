@@ -34,7 +34,8 @@ export type MarinerUserConfig = {
    * Server rendering (experimental): `true` makes `sail build` also build the app's server module,
    * `server-[hash].mjs` in its dir (`navigator.render(props, context)`, one self-contained ESM file for Node, Bun,
    * Deno and Workers), and write its CSS as `style-[hash].css` for the page's `<link data-mariner-css>`; its
-   * manifest's `ssr` names both. The app's code may not import another app (`navigator:*`) yet. Dev is unchanged.
+   * manifest's `ssr` names both. An object sets what else it can do: `{ cache }` (the render service keeps its
+   * renders) and `{ prerender }` (the renders `sail build --prerender` writes as HTML files).
    * Vite's own `ssr` options have no use here (`environments.ssr` sets them for the server build)
    */
   ssr?: SsrConfig

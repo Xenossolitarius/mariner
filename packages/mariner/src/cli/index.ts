@@ -3,7 +3,6 @@ import { program, type Command } from 'commander'
 import { opensGuidedFlow, unknownCommand } from './args'
 import './commands'
 import { reportError } from './errors'
-import { guidedFlow } from './flow/guided'
 import { asksItself, fromGuidedFlow } from './flow/handoff'
 import { NEXT_TIME, WORKING_IN } from './messages'
 import { commandLine, typedValues } from './prompt/command-line'
@@ -24,7 +23,8 @@ export const run = async (argv: string[] = process.argv.slice(2)) => {
   if (unknown) program.error(unknown, { code: 'commander.unknownCommand' })
 
   try {
-    const args = opensGuidedFlow(argv) ? await guidedFlow(program) : argv
+    // Its questions are code of their own: only plain `sail` in a terminal loads it
+    const args = opensGuidedFlow(argv) ? await (await import('./flow/guided')).guidedFlow(program) : argv
     await program.parseAsync(args, { from: 'user' })
   } catch (error) {
     reportError(error)

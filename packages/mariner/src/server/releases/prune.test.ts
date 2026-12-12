@@ -176,6 +176,39 @@ describe('pruneDist', () => {
     expect(exists('app1/navigator-11111111.js')).toBe(false)
   })
 
+  it("keeps what prerendered HTML loads: another app's stylesheet from the build it was rendered with", async () => {
+    // app1's v3 was prerendered with cart inside (its server module imports it); cart was built again since
+    write('cart/style-01dStyle.css', '.cart{}')
+    write('cart/style-Unused01.css', '.cart{}')
+    write('_releases/cart/v1/release.json', {
+      version: 1,
+      app: 'cart',
+      id: 'v1',
+      at: daysAgo(30).toISOString(),
+      live: daysAgo(30).toISOString(),
+      replaced: daysAgo(20).toISOString(),
+      manifest: {
+        ...manifest('navigator-Cart0001.js', ['style-01dStyle.css', 'style-Unused01.css']),
+        name: 'cart',
+      },
+    } satisfies ReleaseRecord)
+    const html =
+      '<link rel="stylesheet" href="/cdn/cart/style-01dStyle.css"><mariner-island name="app1"></mariner-island>'
+    const ssr = { server: 'server-Ssssssss.mjs', prerendered: [{ name: 'default' }] }
+    write('app1/prerendered/default.html', html, 30)
+    write('_releases/app1/v3/prerendered/default.html', html, 30)
+    for (const file of ['app1/mariner-manifest.json', '_releases/app1/v3/release.json']) {
+      const value = JSON.parse(fs.readFileSync(at(file), 'utf8'))
+      write(file, value.manifest ? { ...value, manifest: { ...value.manifest, ssr } } : { ...value, ssr }, 1)
+    }
+    const report = await pruneDist({ distRoot: dist, rootBase: 'cdn', keep: 0, graceMs: 7 * 86_400_000, now })
+    expect(report.files).toContain('cart/style-Unused01.css')
+    expect(report.files).not.toContain('cart/style-01dStyle.css')
+    expect(exists('cart/style-01dStyle.css')).toBe(true)
+    expect(exists('app1/prerendered/default.html')).toBe(true)
+    expect(exists('_releases/app1/v3/prerendered/default.html')).toBe(true)
+  })
+
   it("deletes the island runtime's copies before the current one (its record's) past the grace period", async () => {
     write('mariner-island-Cur12345.js', 'current')
     write('mariner-island-Cur12345.js.map', '{}')

@@ -1026,6 +1026,21 @@ describe('what the server rendered (server rendering, experimental)', () => {
     expect(seen.at(-1)).toMatchObject({ params: { id: '4' }, data: 'browser 4' })
   })
 
+  it('takes it with a trailing slash more or less too, which patterns ignore: a static host adds one', async () => {
+    for (const [rendered, page] of [
+      ['/shop/3', '/shop/3/'],
+      ['/shop/3/', '/shop/3'],
+    ]) {
+      history.replaceState(null, '', page)
+      restoring({ path: rendered, search: '', base: '', loaded: { product: 'server 3' } })
+      const loader = vi.fn(async () => 'browser')
+      const { seen } = live('shop', { product: '/shop/:id' }, { load: { product: loader } })
+      await tasks(1)
+      expect(loader).not.toHaveBeenCalled()
+      expect(seen).toEqual([{ name: 'product', params: { id: '3' }, search: '', data: 'server 3' }])
+    }
+  })
+
   it('runs the loader where the page is not where the server rendered (another path, another search)', async () => {
     history.replaceState(null, '', '/shop/3')
     restoring({ path: '/shop/3', search: '?tab=specs', base: '', loaded: { product: 'server 3' } })

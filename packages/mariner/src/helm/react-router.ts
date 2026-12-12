@@ -275,6 +275,9 @@ export const serverAnswer = (
   return error === undefined ? undefined : { error }
 }
 
+/** A path without its trailing slash, as patterns match it: a static host serves `/item/1` at `/item/1/` */
+const unslashed = (path: string | null) => path?.replace(/(.)\/$/, '$1')
+
 /**
  * Server rendering (experimental): React Router's hydration data the server rendered the app with (its
  * `HelmServerData`, `mariner:helm:data` in its state script), while the page is where the server rendered (path and
@@ -286,7 +289,7 @@ const serverRendered = (app: string | null | undefined): ServerData | undefined 
   const data = serverValue(app, 'mariner:helm:data')?.value as HelmServerData | undefined
   const route = forApp(app).route()
   const router = data?.router as ServerData | undefined
-  return router && data!.path === route.path && data!.search === route.search
+  return router && unslashed(data!.path) === unslashed(route.path) && data!.search === route.search
     ? { ...router, errors: revivedErrors(router.errors) }
     : undefined
 }

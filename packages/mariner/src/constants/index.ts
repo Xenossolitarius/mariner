@@ -48,6 +48,11 @@ export const FILES = {
   releaseRecord: 'release.json',
   /** An app's canary, next to its releases (`_releases/{app}/canary.json`): which release, for what share */
   canary: 'canary.json',
+  /**
+   * An app's prerendered HTML (`sail build --prerender`), in its dir (the live release's:
+   * `{app}/prerendered/{name}.html` and `.json`) and in each release's (`_releases/{app}/{id}/prerendered/`)
+   */
+  prerenderedDir: 'prerendered',
 }
 
 /** A content-hashed copy of the island runtime at the root of a build (`mariner-island-[hash].js`), or its map */

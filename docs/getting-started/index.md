@@ -4,15 +4,16 @@ Mariner is an open-source microfrontend framework built on [Vite 8](https://vite
 
 ## How You Use It
 
-You keep your page, and Mariner adds apps to it, in one of five ways:
+You keep your page, and Mariner adds apps to it, in one of six ways:
 
 - [An island tag](./ways-to-use#_1-an-island-tag), `<mariner-island name="app1">`, in any HTML page
 - [A script of your own](./ways-to-use#_2-mounted-from-javascript) that mounts the app where and when you like
-- [Your Node server](./ways-to-use#_3-your-node-server-renders) renders the apps into its pages: Next.js, Nuxt, Express
-- [Your backend](./ways-to-use#_4-your-backend-calls-mariner) asks a Mariner server for the apps' HTML: Laravel, Rails, Django, Spring Boot and others
-- [Mariner in front of your site](./ways-to-use#_5-mariner-in-front-of-your-site) renders the apps into its pages as they pass
+- [HTML from the build](./ways-to-use#_3-html-from-the-build), a file your page includes
+- [Your Node server](./ways-to-use#_4-your-node-server-renders) renders the apps into its pages: Next.js, Nuxt, Express
+- [Your backend](./ways-to-use#_5-your-backend-calls-mariner) asks a Mariner server for the apps' HTML: Laravel, Rails, Django, Spring Boot and others
+- [Mariner in front of your site](./ways-to-use#_6-mariner-in-front-of-your-site) renders the apps into its pages as they pass
 
-The first two run in the browser only, and need nothing but a static host. The last three render on the server too, which is experimental. [Ways to Use Mariner](./ways-to-use) compares them and helps you pick.
+The first two run in the browser only. The other four put the app's HTML on the page first, which is experimental. The first three need nothing but a static host. [Ways to Use Mariner](./ways-to-use) compares them and helps you pick.
 
 ## Why Mariner?
 

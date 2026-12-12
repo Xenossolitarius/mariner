@@ -134,7 +134,15 @@ export type AppSsr = {
    * their cargo for the page view. Absent: none
    */
   bundles?: string[]
+  /**
+   * Its renders `sail build --prerender` wrote: `{app}/prerendered/{name}.html` and `{name}.json`, each naming the
+   * release's module (a rollback or a promote puts the release's files back). Absent: none
+   */
+  prerendered?: AppPrerendered[]
 }
+
+/** One prerendered file of an app: its name, and the path it was rendered for (an app with routes; absent: none given) */
+export type AppPrerendered = { name: string; url?: string }
 
 /** What `sail build --types` records of an app's declarations (paths relative to its dir, as `files`) */
 export type AppTypes = {

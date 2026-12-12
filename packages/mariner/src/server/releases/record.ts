@@ -6,6 +6,7 @@ import { readJsonSync } from '../../utils/json'
 import { type AppManifest, contentHash, servesCargo, subresourceIntegrity } from '../build/navigator-output'
 import { inlineSourceMap, SOURCEMAP_COMMENT } from '../link/sourcemap'
 import { builtCargoIn, removeBuiltCargo } from '../utils/built-cargo'
+import { placePrerendered } from '../prerender/files'
 import { removeLiveFiles, writeLiveFiles } from './restore'
 import {
   defaultReleaseId,
@@ -177,7 +178,9 @@ export const adoptLiveReleases = async (distRoot: string, apps: string[]) => {
 
 /**
  * Writes a record and, for a release whose cargo `sail serve` runs (runtime, inline), its cargo next to it, under
- * the name the app's dir has it (`cargo.mjs`; `cargo.js` when adopting a dir an earlier mariner-fe built)
+ * the name the app's dir has it (`cargo.mjs`; `cargo.js` when adopting a dir an earlier mariner-fe built). The
+ * prerendered HTML of a live app adopted goes with it; a build's is rendered after its release is recorded, so one
+ * recorded again under its id starts without
  */
 const saveRecord = async (distRoot: string, record: ReleaseRecord) => {
   await writeRecord(distRoot, record)
@@ -187,6 +190,12 @@ const saveRecord = async (distRoot: string, record: ReleaseRecord) => {
     await removeBuiltCargo(dir)
     await fsp.copyFile(cargo, path.join(dir, path.basename(cargo)))
   }
+  await placePrerendered({
+    manifest: record.manifest,
+    from: path.join(distRoot, record.app),
+    to: releaseDir(distRoot, record.app, record.id),
+    entry: record.manifest.entry,
+  })
 }
 
 /** The apps live with their own shared modules (`sail rollback --with-shared`): their manifest says `ownPins` */

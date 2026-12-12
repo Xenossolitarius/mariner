@@ -21,6 +21,7 @@ const report = (ok: boolean): BuildReport => ({
   importMap: null,
   releases: null,
   types: null,
+  prerender: null,
   warnings: [],
   totals: { apps: 0, built: 0, failed: 0, warnings: 0, errors: ok ? 0 : 1 },
 })

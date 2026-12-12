@@ -66,6 +66,10 @@ export const PREVIEW_QUESTION = 'Also serve preview pages of the apps (/_preview
 export const RENDER_QUESTION =
   'Also answer POST /_mariner/render, the render service a backend calls for its ssr islands (experimental)?'
 
+/** `sail build --prerender`, asked when a selected app has `ssr` */
+export const PRERENDER_QUESTION =
+  'Also write the HTML of the ssr apps, for a page to include (--prerender, experimental)?'
+
 export const IMPORT_MAP_QUESTION = 'Write an import map (stable pointers instead of linked code)?'
 
 export const PUBLIC_URL_QUESTION = 'Public URL the files are served from? (empty: the page origin)'

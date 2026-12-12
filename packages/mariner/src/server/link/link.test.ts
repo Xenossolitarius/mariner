@@ -551,8 +551,22 @@ describe('linkDist (pinned, the default)', () => {
       app: 'app1',
       id: 'v1',
       at: '2026-12-01T00:00:00.000Z',
-      manifest: { ...live, entry, files: [entry], integrity: { [entry]: subresourceIntegrity(code) } },
+      manifest: {
+        ...live,
+        entry,
+        files: [entry],
+        integrity: { [entry]: subresourceIntegrity(code) },
+        ssr: { server: 'server-Ss00Ss00.mjs', prerendered: [{ name: 'default' }] },
+      },
     })
+    // Its prerendered HTML names its module
+    write('_releases/app1/v1/prerendered/default.json', {
+      islands: [{ app: 'app1', html: '<p>one</p>', attributes: { src: `/app1/${entry}`, ssr: '' }, ms: 0 }],
+    })
+    write(
+      '_releases/app1/v1/prerendered/default.html',
+      `<mariner-island name="app1" src="/app1/${entry}" ssr><p>one</p></mariner-island>\n`,
+    )
     // An older release whose package the dir no longer has: its import stays, and is no problem of the dir's
     const gone = 'import "/_shared/gone@1/index-Gg00Gg00.js"\nexport const navigator = 0\n'
     const goneEntry = hashed('navigator', gone)
@@ -580,6 +594,10 @@ describe('linkDist (pinned, the default)', () => {
     expect(read(`app1/${record.entry}`)).toContain(`from "/_shared/${newVue}"`)
     expect(record).toMatchObject({ files: [record.entry], pins: { '/_shared/vue@3/index.js': `/_shared/${newVue}` } })
     expect(record.integrity[record.entry]).toBe(subresourceIntegrity(read(`app1/${record.entry}`)))
+    expect(read('_releases/app1/v1/prerendered/default.html')).toBe(
+      `<mariner-island name="app1" src="/app1/${record.entry}" ssr><p>one</p></mariner-island>\n`,
+    )
+    expect(read('_releases/app1/v1/prerendered/default.json')).toContain(`"src": "/app1/${record.entry}"`)
     // The old module stays (served: a page may still load it; a prune takes it), and so does v0's import
     expect(exists(`app1/${entry}`)).toBe(true)
     expect(read(`app1/${goneEntry}`)).toBe(gone)

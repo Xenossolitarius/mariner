@@ -1,3 +1,4 @@
+import { RENDERED_ATTRIBUTE } from '../../constants/render'
 import type { RenderedIsland, RenderIslandsInput, RenderIslandsResult, RenderRequestInfo } from '../render/call'
 import { describeError } from '../render/page'
 import { attributeOf, createHtmlScanner, type HtmlStartTag, mentionsTag, tagAttribute } from './html'
@@ -25,10 +26,10 @@ export const withoutSsr = (attributes: Readonly<Record<string, string>> | undefi
   return rest
 }
 
-/** An island rendered here: `ssr`, not one a backend rendered (`data-mariner-rendered`) or streams (`stream`) */
+/** An island rendered here: `ssr`, not one the page has rendered (`data-mariner-rendered`) or streams (`stream`) */
 export const rendersHere = (tag: HtmlStartTag) =>
   tagAttribute(tag, 'ssr') !== undefined &&
-  tagAttribute(tag, 'data-mariner-rendered') === undefined &&
+  tagAttribute(tag, RENDERED_ATTRIBUTE) === undefined &&
   tagAttribute(tag, 'stream') === undefined
 
 /**

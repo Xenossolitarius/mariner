@@ -50,12 +50,13 @@ Then open its [preview page](./ssr-apps#in-the-dev-preview-pages), `http://local
 
 ## Pick a Setup
 
-Who renders the islands of your real page depends on your server ([Ways to Use Mariner](../getting-started/ways-to-use) compares the three):
+Who renders the islands of your real page depends on where it comes from ([Ways to Use Mariner](../getting-started/ways-to-use) compares them):
 
 | Your page comes from                            | Setup                                                                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | A Node server                                   | It renders the islands in its own process: [Next.js](./next), [Nuxt](./nuxt), [Express](./express) or [your own server](./ssr-your-server) |
 | A backend in another language                   | It asks a Mariner server: [From Your Backend](./backends), with a package for eight of them                                                |
+| Anywhere, and the HTML can be the same for all  | No server: [the build writes it](./prerendering), and your page includes the file                                                          |
 | Any site, with as little work in it as possible | [Mariner stands in front of it](./proxy) and renders the islands of the pages that pass                                                    |
 
 ## Find What You Need

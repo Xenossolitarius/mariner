@@ -36,6 +36,13 @@ export const PINIA_STATE = 'mariner:pinia'
  */
 export const CARGO_PAGE_PARAMETER = { name: 'mariner_cargo', value: 'page' } as const
 
+/**
+ * An island whose HTML is in the page already (`sail build --prerender`'s files, the Laravel package's
+ * `Mariner::island()`): what renders a page's `ssr` islands on its way (the proxy, the page endpoint, Express, the
+ * packages) leaves it as it is
+ */
+export const RENDERED_ATTRIBUTE = 'data-mariner-rendered'
+
 /** The attribute of the `<link rel="stylesheet">` of an `ssr` app's CSS file (`data-mariner-css="{app}"`) */
 export const CSS_LINK_ATTRIBUTE = 'data-mariner-css'
 

@@ -9,6 +9,7 @@ import { serverOnlyFiles } from '../build/manifest'
 import { parseSpecifier, sharedPointerPath } from '../shared/packages'
 import { findRangeMismatches, rangeMismatchMessage, type RangeMismatch } from '../shared/ranges'
 import { indexSharedDir, readSharedPackageManifests } from '../shared/shared-dir'
+import { settlePrerendered } from '../prerender/settle'
 import { readRecords, recordFile } from '../releases/records'
 import type { ReleaseRecord } from '../releases/types'
 import type { SharedManifest, SharedPackageManifest } from '../shared/types'
@@ -282,7 +283,7 @@ const renameSourceMap = (code: string, file: string) =>
  *
  * The releases the dir keeps (`_releases/{app}/{id}/release.json`) are linked with it: their modules are in
  * the app dirs, so an earlier release a page is given loads the same shared modules as the live apps, and
- * its record follows what the link renamed.
+ * its record and its prerendered HTML follow what the link renamed.
  *
  * Each manifest records what its modules pin (`pins`: stable URL → hashed URL), so a later link finds a
  * pinned import again after its target was rebuilt. Linking a linked dir changes nothing.
@@ -706,6 +707,8 @@ export const linkDist = async (options: LinkOptions): Promise<LinkResult> => {
     await fsp.rm(path.join(distRoot, file), { force: true })
     await fsp.rm(path.join(distRoot, `${file}.map`), { force: true })
   }
+  // Prerendered HTML (`sail build --prerender`) names its release's module
+  if (Object.keys(renamed).length > 0) await settlePrerendered(distRoot)
   return result
 }
 

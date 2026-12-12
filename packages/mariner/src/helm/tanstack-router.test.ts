@@ -327,6 +327,23 @@ describe('server rendering (experimental): the matches the server rendered with'
     mounted.unmount()
   })
 
+  it('hydrates at the path with a trailing slash too (a static host adds one)', async () => {
+    at('/shop/orders/7/', '/shop')
+    rendered('ts-ssr-slash', { path: '/orders/7', search: '', base: '/shop', router: { matches: orderMatches() } })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter({ routeTree: orderTree(load), app: 'ts-ssr-slash' })
+    const { element, errors, consoleError, mounted } = hydrated('ts-ssr-slash', router, ORDER_HTML)
+    const first = element.querySelector('p')
+    await mounted.ready
+    await tasks()
+    expect(element.innerHTML).toBe(ORDER_HTML)
+    expect(element.querySelector('p')).toBe(first)
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+
   it("hydrates the error component the server rendered for a loader that threw: the error made again, the failed match's boundary rendered again", async () => {
     at('/shop/orders/8', '/shop')
     rendered('ts-ssr-error', { path: '/orders/8', search: '', base: '/shop', router: { matches: orderErrorMatches() } })

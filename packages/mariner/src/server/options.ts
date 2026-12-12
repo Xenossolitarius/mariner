@@ -118,6 +118,13 @@ export type BuildServerOptions = ServerOptions & {
    * (`breaking-type`) when an app it built changes the type of a name another app of the dir imports
    */
   types?: boolean
+  /**
+   * `--prerender` (server rendering, experimental): each app built with `ssr: true` is rendered too, and its HTML
+   * written next to its code (`{app}/prerendered/{name}.html`, `.json`), for a page that includes it: its config's
+   * `ssr: { prerender }` lists its renders. `base` (`--prerender-base`): the path the pages are under (`/shop`), which
+   * the apps' routes match below and link with
+   */
+  prerender?: boolean | { base?: string }
   /** Build worker threads */
   threads?: number
   /**

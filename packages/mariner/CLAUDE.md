@@ -68,10 +68,10 @@ Output is ESM (`.mjs`) via package.json `exports` field. Uses `rolldownOptions` 
 ## Testing
 
 ```bash
-pnpm test                  # Unit tests (3350 tests, 280 files)
+pnpm test                  # Unit tests (3375 tests, 281 files)
 pnpm test:coverage         # With V8 coverage
 pnpm test:integration      # Build integration tests (544 tests, 35 files)
-pnpm test:e2e              # Playwright E2E (438 tests, 30 projects, Chromium; CI builds the playground first and runs them all)
+pnpm test:e2e              # Playwright E2E (442 tests, 31 projects, Chromium; CI builds the playground first and runs them all)
 pnpm test:e2e:browsers     # Opt-in: shared deps + import map E2E in Firefox and WebKit (E2E_BROWSERS=1)
 pnpm test:all              # All vitest tests combined
 ```

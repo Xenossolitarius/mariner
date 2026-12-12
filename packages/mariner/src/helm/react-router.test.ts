@@ -461,6 +461,16 @@ describe('server rendering (experimental): the hydration data the server rendere
     router.dispose()
   })
 
+  it('takes it at the path with a trailing slash too (a static host adds one)', () => {
+    at('/shop/orders/7/', '/shop')
+    rendered('rr-ssr3', { path: '/orders/7', search: '', base: '/shop', router: ORDER_DATA })
+    const load = vi.fn(async (id: string): Promise<Order> => ({ id, total: 0 }))
+    const router = createHelmRouter(orderRoutes(load), { app: 'rr-ssr3' })
+    expect(router.state).toMatchObject({ initialized: true, loaderData: ORDER_DATA.loaderData })
+    expect(load).not.toHaveBeenCalled()
+    router.dispose()
+  })
+
   it("takes none where the page is not where the server rendered; the app's own hydrationData wins", async () => {
     at('/shop/orders/9', '/shop')
     rendered('rr-ssr2', { path: '/orders/7', search: '', base: '/shop', router: ORDER_DATA })

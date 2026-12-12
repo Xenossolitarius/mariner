@@ -18,7 +18,8 @@
       - src: the dir's importmap.js (sail dev's on :3000 here). Everything else of Mariner comes from that dir: the
         island runtime (mariner-island.js next to it) and each island's {dir}/{name}/navigator.js.
       - data-base: the path this page is served under ('' at the root), Helm's page base: the apps' routes are under it.
-      The showcase serves this same page from a static build: it swaps these two values and nothing else.
+      The showcase serves this same page from a static build: it swaps these two values, and on each route's page the
+      islands that have HTML for it (sail build --prerender).
       A classic script, before any module: it adds the import map, notes the apps' routes and the cart's initial value
       for Helm and Lighthouse, and (sail dev) React Fast Refresh's preamble.
     -->

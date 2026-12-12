@@ -1,6 +1,7 @@
 // Server rendering's cache policy (experimental): `ssr: { cache }` checked and made the manifest's policy. Loaded by the
 // build only for an `ssr: { … }` app (the build worker of every other app stays as small)
 import { isPlainObject, SSR_CACHE_MAX_AGE, type SsrCacheConfig, type SsrCachePolicy, ssrFieldProblem } from './ssr'
+import { prerenderProblem } from './ssr-prerender'
 
 /** A header's or a cookie's name: an HTTP token */
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
@@ -41,11 +42,12 @@ const cacheProblem = (cache: unknown): string | undefined => {
   return namesProblem(vary.headers, 'headers') ?? namesProblem(vary.cookies, 'cookies')
 }
 
-/** What is wrong with a config's `ssr` field, its `cache` too (undefined: nothing; absent is fine) */
+/** What is wrong with a config's `ssr` field, its `cache` and `prerender` too (undefined: nothing; absent is fine) */
 export const ssrConfigProblem = (ssr: unknown): string | undefined =>
-  ssrFieldProblem(ssr) ?? (isPlainObject(ssr) ? cacheProblem(ssr.cache) : undefined)
+  ssrFieldProblem(ssr) ??
+  (isPlainObject(ssr) ? (cacheProblem(ssr.cache) ?? prerenderProblem(ssr.prerender)) : undefined)
 
-/** A config's `ssr` says the app renders on the server (`true`, or a valid `{ cache }`); never throws */
+/** A config's `ssr` says the app renders on the server (`true`, or a valid `{ cache, prerender }`); never throws */
 export const serverRendered = (ssr: unknown) =>
   ssr === true || (isPlainObject(ssr) && ssrConfigProblem(ssr) === undefined)
 

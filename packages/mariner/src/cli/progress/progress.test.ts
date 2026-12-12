@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { PassThrough } from 'node:stream'
-import type { AppBuildReport, BuildEvent, BuildReport } from '../../server/build/events'
+import type {
+  AppBuildReport,
+  BuildEvent,
+  BuildReport,
+  PrerenderedFileReport,
+  PrerenderReport,
+} from '../../server/build/events'
 import type { GenerateEvent, GenerateReport } from '../../server/generate-types/events'
 import { appColumns, createBuildPrinter, serverColumn, sizeColumns } from './build'
 import { createGeneratePrinter } from './generate'
@@ -174,11 +180,29 @@ const report = (apps: AppBuildReport[], overrides: Partial<BuildReport> = {}): B
     importMap: null,
     releases: null,
     types: null,
+    prerender: null,
     warnings: [],
     totals: { apps: apps.length, built: apps.length - failed, failed, warnings, errors: failed },
     ...overrides,
   }
 }
+
+const rendered = (name: string, overrides: Partial<PrerenderedFileReport> = {}): PrerenderedFileReport => ({
+  name,
+  file: `tides/prerendered/${name}.html`,
+  bytes: 900,
+  ms: 4,
+  ...overrides,
+})
+const prerenderEnd = (
+  files: PrerenderedFileReport[],
+  overrides: Partial<PrerenderReport> = {},
+  live = true,
+): Extract<BuildEvent, { type: 'prerender-end' }> => ({
+  type: 'prerender-end',
+  prerender: { status: 'written', apps: [{ name: 'tides', release: 'v1', live, files }], ms: 97, ...overrides },
+  warnings: [],
+})
 
 const LINKED_ENTRY = { file: 'navigator.js', bytes: 6612, gzip: 3091 }
 const cargoWarning = { code: 'cargo' as const, message: 'cargo failed in 12 ms, useCargo() returns null: API down' }
@@ -512,6 +536,31 @@ describe('createBuildPrinter, live', () => {
     ])
   })
 
+  it('--prerender: a running line while the apps render, then what was written; a failure under it, and its output', () => {
+    const { printer, screen } = live()
+    printer.event({ type: 'start', threads: 1, apps: [{ name: 'tides' }] })
+    printer.event({ type: 'link', link: linked, warnings: [], apps: [app('tides')] })
+    printer.event({ type: 'prerender-start' })
+    vi.advanceTimersByTime(80)
+    expect(screen()).toContain('prerender  rendering the apps')
+    printer.event(prerenderEnd([rendered('default')]))
+    expect(screen().split('\n')).toContain('◇  prerendered: tides · 97 ms')
+
+    printer.event({ type: 'prerender-start' })
+    printer.event({ type: 'log', task: '_prerender', level: 'info', message: 'loading the tides' })
+    printer.event(
+      prerenderEnd([rendered('default'), rendered('compass', { bytes: 0, error: 'its cargo failed: API down' })], {
+        status: 'failed',
+      }),
+    )
+    printer.stop()
+    expect(screen().split('\n').slice(-3)).toEqual([
+      '✖  prerendered: tides · 97 ms',
+      '│      loading the tides',
+      '│      tides/prerendered/compass.html not written: its cargo failed: API down',
+    ])
+  })
+
   it('prints a line a worker printed before any task above the list', () => {
     const { printer, screen } = live()
     printer.event({ type: 'start', threads: 1, apps: [{ name: 'app1' }] })
@@ -613,6 +662,47 @@ describe('createBuildPrinter, plain', () => {
     })
     failed.printer.event(typed[6])
     expect(failed.err()).toBe('error: declarations failed: no worker\n')
+  })
+
+  it('--prerender: the apps and their files on stdout, failures and warnings on stderr; per-request cargo in them', () => {
+    const { out, err, printer } = plain()
+    printer.event(prerenderEnd([rendered('default'), rendered('compass')]))
+    printer.event(prerenderEnd(['a', 'b', 'c', 'd', 'e'].map((name) => rendered(name))))
+    printer.event(prerenderEnd([rendered('default')], {}, false))
+    printer.event(prerenderEnd([rendered('default', { error: 'timed out' })], { status: 'failed' }))
+    printer.event(prerenderEnd([], { status: 'skipped', apps: [] }))
+    printer.event(prerenderEnd([], { status: 'failed', apps: [], error: 'no thread' }))
+    // A build without the flag: only what it found about the files there were
+    printer.event({
+      type: 'prerender-end',
+      prerender: null,
+      warnings: [{ app: 'tides', warning: { code: 'prerender', message: 'gone' } }],
+    })
+    expect(out()).toBe(
+      [
+        'prerendered: tides (default, compass) · 97 ms',
+        'prerendered: tides (5 files) · 97 ms',
+        'prerendered: tides · not live (--no-promote) · 97 ms',
+        'prerendered: nothing · 97 ms',
+        '',
+      ].join('\n'),
+    )
+    expect(err()).toBe(
+      [
+        'error: tides/prerendered/default.html not written: timed out',
+        'warning: nothing prerendered: the apps were not linked, or their releases not recorded',
+        'error: prerendering failed: no thread',
+        'warning: tides: gone',
+        '',
+      ].join('\n'),
+    )
+
+    const done = plain()
+    const { prerender } = prerenderEnd([rendered('default')])
+    done.printer.finish(report([app('tides', { cargo: 'runtime' }), app('app2', { cargo: 'runtime' })], { prerender }))
+    expect(done.out()).toContain(
+      'cargo in the prerendered HTML: tides (runtime) (run once, now: build again for newer data)\nDone in',
+    )
   })
 
   it("names the shared fleet, the shared packages' versions and the link step", () => {

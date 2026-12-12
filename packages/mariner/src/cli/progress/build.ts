@@ -7,6 +7,8 @@ import {
   type BuildReport,
   type BuildWarning,
   type LinkReport,
+  PRERENDER_TASK,
+  type PrerenderReport,
   SHARED_TASK,
   type SharedBuildReport,
   type SourcedWarning,
@@ -42,6 +44,14 @@ import {
   SSR_NOTE,
   WAITING,
 } from '../messages'
+import {
+  PRERENDERED,
+  PRERENDERED_CARGO,
+  PRERENDER_FAILED,
+  PRERENDERING,
+  PRERENDER_SKIPPED,
+  PRERENDER_STEP_FAILED,
+} from '../messages/prerender'
 import { RELEASES_FAILED, RELEASES_RECORDED, RELEASES_RECORDED_IN, RELEASES_SKIPPED } from '../messages/releases'
 import { style } from '../ui'
 import { formatBytes, formatDuration, SYMBOLS } from './format'
@@ -332,6 +342,32 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         }
         return
       }
+      case 'prerender-start':
+        outputs.start(PRERENDER_TASK)
+        list.start(PRERENDER_TASK, PRERENDERING)
+        return
+      case 'prerender-end': {
+        const kept = outputs.take(PRERENDER_TASK)
+        const { prerender } = event
+        const lines: string[] = []
+        if (prerender?.status === 'skipped') {
+          lines.push(`${s('yellow', SYMBOLS.warn)}  ${s('yellow', PRERENDER_SKIPPED)}`)
+        } else if (prerender) {
+          const failures = prerenderFailures(prerender)
+          const symbol = failures.length > 0 ? s('red', SYMBOLS.fail) : s('green', S_STEP_SUBMIT)
+          if (prerender.error === undefined && prerender.apps.length > 0) {
+            lines.push(`${symbol}  ${PRERENDERED(prerender)}`)
+          }
+          if (failures.length > 0) lines.push(...kept.map((line) => `${bar}      ${s('dim', line)}`))
+          for (const failure of failures) {
+            lines.push(...indented(failure, '      ').map((line) => `${bar}${s('red', line)}`))
+          }
+        }
+        for (const { app, warning } of event.warnings) lines.push(...warningLines([warning], app))
+        if (prerender) list.end(PRERENDER_TASK, lines.join('\n') || undefined)
+        else if (lines.length > 0) list.print(lines.join('\n'))
+        return
+      }
       case 'import-map': {
         const lines: string[] = []
         if (shared?.status === 'skipped') lines.push(`${s('yellow', SYMBOLS.warn)}  ${s('yellow', SHARED_SKIPPED)}`)
@@ -364,6 +400,8 @@ const liveBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       if (served.length > 0) output.write(`${bar}\n${s('green', S_STEP_SUBMIT)}  ${CARGO_PER_REQUEST(served)}\n`)
       const fromPage = pageCargo(report)
       if (fromPage.length > 0) output.write(`${bar}\n${s('green', S_STEP_SUBMIT)}  ${CARGO_FROM_PAGE(fromPage)}\n`)
+      const snapshot = prerenderedCargo(report)
+      if (snapshot.length > 0) output.write(`${bar}\n${s('green', S_STEP_SUBMIT)}  ${PRERENDERED_CARGO(snapshot)}\n`)
       const { failed, apps, warnings } = report.totals
       const summary = report.ok
         ? BUILD_DONE(report.ms, warnings)
@@ -472,6 +510,22 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
         else if (releases.apps.length > 0) say(RELEASES_RECORDED_IN(releases))
         return
       }
+      case 'prerender-start':
+        outputs.start(PRERENDER_TASK)
+        return
+      case 'prerender-end': {
+        const kept = outputs.take(PRERENDER_TASK)
+        const { prerender } = event
+        if (prerender?.status === 'skipped') complain(`warning: ${PRERENDER_SKIPPED}`)
+        else if (prerender) {
+          const failures = prerenderFailures(prerender)
+          if (prerender.error === undefined && prerender.apps.length > 0) say(PRERENDERED(prerender))
+          if (failures.length > 0) for (const line of kept) complain(`  ${line}`)
+          for (const failure of failures) complain(indented(failure, 'error: ', '  ').join('\n'))
+        }
+        for (const { app, warning } of event.warnings) warn(app, warning)
+        return
+      }
       case 'import-map':
         if (shared?.status === 'skipped') complain(`warning: ${SHARED_SKIPPED}`)
         else if (event.importMap.status === 'skipped') say(IMPORT_MAP_SKIPPED)
@@ -492,6 +546,8 @@ const plainBuildPrinter = (options: BuildPrinterOptions): BuildPrinter => {
       if (served.length > 0) say(CARGO_PER_REQUEST(served))
       const fromPage = pageCargo(report)
       if (fromPage.length > 0) say(CARGO_FROM_PAGE(fromPage))
+      const snapshot = prerenderedCargo(report)
+      if (snapshot.length > 0) say(PRERENDERED_CARGO(snapshot))
       const { failed, apps, warnings } = report.totals
       if (report.ok) say(BUILD_DONE(report.ms, warnings))
       else complain(BUILD_FAILED(failed, apps, report.ms, warnings))
@@ -505,6 +561,24 @@ const servedCargo = (report: BuildReport) =>
   report.apps
     .filter((app) => app.status === 'built' && (app.cargo === 'runtime' || app.cargo === 'inline'))
     .map((app) => `${app.name} (${app.cargo})`)
+
+/** The apps with prerendered HTML holding the data of a cargo `sail serve` runs per request: `app1 (runtime)` */
+const prerenderedCargo = (report: BuildReport) => {
+  const prerendered = new Set(
+    report.prerender?.apps.filter((app) => app.files.some((file) => !file.error)).map((app) => app.name),
+  )
+  return report.apps
+    .filter((app) => prerendered.has(app.name) && (app.cargo === 'runtime' || app.cargo === 'inline'))
+    .map((app) => `${app.name} (${app.cargo})`)
+}
+
+/** Each render that failed, with why; or why the step did */
+const prerenderFailures = (prerender: PrerenderReport) => [
+  ...(prerender.error === undefined ? [] : [PRERENDER_STEP_FAILED(prerender.error)]),
+  ...prerender.apps.flatMap((app) =>
+    app.files.flatMap((file) => (file.error === undefined ? [] : [PRERENDER_FAILED(file.file, file.error)])),
+  ),
+]
 
 /** The apps built whose cargo the page gives (`page`): no `sail serve` run, a render call's or the backend's */
 const pageCargo = (report: BuildReport) =>

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { FILES, HASHED_ISLAND } from '../../constants'
 import { readIslandRecord } from '../island'
 import { importSpecifiers, loadParser } from '../link/specifiers'
+import { prerenderedUses } from '../prerender/files'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { urlBase } from '../utils/paths'
 import { manifestFiles } from './files'
@@ -151,6 +152,8 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
   for (const manifest of manifests) {
     need(`${manifest.name}/${FILES.navigator}.js`)
     manifestFiles(manifest.name, manifest).forEach(need)
+    // What its prerendered HTML loads: the stylesheet of another app it imports, of the build it was rendered with
+    prerenderedUses(distRoot, path.join(distRoot, manifest.name), manifest, base).forEach(need)
   }
   // The shared releases each package keeps: as an app's, and those a kept release pins as built (`own`)
   const sharedRecords = readSharedRecords(distRoot)
@@ -158,6 +161,7 @@ export const pruneDist = async (options: PruneOptions): Promise<PruneReport> => 
   for (const { app, id } of kept) {
     const record = records.get(app)!.find((one) => one.id === id)!
     manifestFiles(app, record.manifest).forEach(need)
+    prerenderedUses(distRoot, releaseDir(distRoot, app, id), record.manifest, base).forEach(need)
     if (record.own) {
       manifestFiles(app, record.own).forEach(need)
       for (const [pkg, shared] of Object.entries(record.own.shared)) pinnedShared.add(`${pkg}\0${shared}`)

@@ -130,6 +130,9 @@ const normalize = (base = '') => {
   return trimmed && !trimmed.startsWith('/') ? `/${trimmed}` : trimmed
 }
 
+/** A path without its trailing slash, as patterns match it: a static host serves `/item/1` at `/item/1/` */
+const unslashed = (path: string | null) => path?.replace(/(.)\/$/, '$1')
+
 const sameParams = (a: Params, b: Params) => {
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
@@ -491,12 +494,13 @@ export const createRuntime = ({
     entryOf(app).tables.unshift(table)
     // What the server rendered the app's islands with (its state script's `seen`; a server's page view's): the first
     // app's gives the page its base when it has none of its own, and while the page is where it rendered (the same
-    // path under the base, the same search), its loaders' data is the table's: rendered as on the server, no loader run
+    // path under the base, but for a trailing slash, the same search), its loaders' data is the table's: rendered as on the server, no loader run
     const data = server ? server.data : (serverValue(app, SERVER_DATA)?.value as HelmServerData | undefined)
     if (data) {
       if (!base) setBase(data.base)
       const at = route.peek()
-      const found = data.path === at.path && data.search === at.search && find(table, segmentsOf(at.path))
+      const here = unslashed(data.path) === unslashed(at.path) && data.search === at.search
+      const found = here && find(table, segmentsOf(at.path))
       const own = data.loaded
       if (found && own && Object.hasOwn(own, found[1]))
         loaded.set(at, new Map(loaded.get(at)).set(table, own[found[1]]))

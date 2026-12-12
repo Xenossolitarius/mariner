@@ -74,6 +74,7 @@ const guide: DefaultTheme.SidebarItem[] = [
         ],
       },
       { text: 'In Front of Your Site', link: '/guide/proxy' },
+      { text: 'In the Build (Static Pages)', link: '/guide/prerendering' },
       { text: 'Streamed Pages', link: '/guide/ssr-streaming' },
       { text: 'Caching per Microfrontend', link: '/guide/ssr-caching' },
       { text: 'Running a Render Server', link: '/guide/ssr-production' },

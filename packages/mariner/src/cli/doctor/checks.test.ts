@@ -683,10 +683,10 @@ describe('build', () => {
     expect(failed).toMatchObject({
       status: 'fail',
       title: 'Apps with ssr: true whose server module cannot be built',
-      fix: 'Set ssr to true, false or { cache }; give later ssr: true, or drop its import from the apps with ssr: true; export { a, b } from "navigator:…" in place of export * from it',
+      fix: 'Set ssr to true, false or { cache, prerender }; give later ssr: true, or drop its import from the apps with ssr: true; export { a, b } from "navigator:…" in place of export * from it',
     })
     expect(failed.details).toEqual([
-      "apps/vite-ssr/mariner.config.ts: ssr has no option noExternal: true, false or { cache } (server rendering). Vite's ssr options go in environments.ssr",
+      "apps/vite-ssr/mariner.config.ts: ssr has no option noExternal: true, false or { cache?, prerender? } (server rendering). Vite's ssr options go in environments.ssr",
       'tides: apps/tides/src/all.ts has export * from "navigator:shop", which a server module cannot have (sail build fails it): re-export the names one by one',
       'tides: apps/tides/src/lazy.ts imports "navigator:later", and later has no ssr: true: its renders load later\'s server module, which is not built (they fail, the islands mount in the browser)',
     ])
@@ -707,7 +707,7 @@ describe('build', () => {
     )
     expect(await ssrCheck(context({ apps: [vite] }))).toMatchObject({
       status: 'fail',
-      fix: 'Set ssr to true, false or { cache }',
+      fix: 'Set ssr to true, false or { cache, prerender }',
     })
   })
 

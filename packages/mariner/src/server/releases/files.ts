@@ -5,6 +5,7 @@ import { FILES } from '../../constants'
 import type { AppManifest } from '../build/navigator-output'
 import { readAppManifests, readSharedPackageManifests } from '../shared/shared-dir'
 import { BUILT_CARGO } from '../../constants/built-cargo'
+import { prerenderedFiles } from '../prerender/files'
 import { builtCargoIn } from '../utils/built-cargo'
 import { urlBase } from '../utils/paths'
 import { readRecords, recordFile } from './records'
@@ -71,8 +72,8 @@ const sharedFileOfUrl = (url: string, rootBase: string | undefined) => {
 
 /**
  * The files a release needs that the dist dir does not have, relative to it: its entry, the chunks and
- * assets it lists, the shared modules it pins, the shared packages it loads (by their manifest) and the cargo
- * of a release `sail serve` runs it for (runtime, inline). Empty: it can go live
+ * assets it lists, the shared modules it pins, the shared packages it loads (by their manifest), the cargo
+ * of a release `sail serve` runs it for (runtime, inline) and its prerendered HTML. Empty: it can go live
  */
 export const releaseMissingFiles = (distRoot: string, record: ReleaseRecord, rootBase?: string) => {
   const needed = new Set(manifestFiles(record.app, record.manifest))
@@ -89,6 +90,11 @@ export const releaseMissingFiles = (distRoot: string, record: ReleaseRecord, roo
   const dir = path.dirname(recordFile(distRoot, record.app, record.id))
   if (record.cargo && !builtCargoIn(dir)) {
     missing.push(path.relative(distRoot, path.join(dir, BUILT_CARGO)).split(path.sep).join('/'))
+  }
+  for (const file of prerenderedFiles(record.manifest)) {
+    if (!fs.existsSync(path.join(dir, file))) {
+      missing.push(path.relative(distRoot, path.join(dir, file)).split(path.sep).join('/'))
+    }
   }
   return missing.sort()
 }

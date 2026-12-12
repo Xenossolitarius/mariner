@@ -339,7 +339,7 @@ export const SSR_IMPORTS = (app: string, loaded: string[], bundled: string[]) =>
 export const SSR_IMPORT_ELSEWHERE = (app: string, others: string[]) =>
   `${app} imports ${others.map((other) => `navigator:${other}`).join(', ')}, not in this workspace: the dist dir the render service reads needs ${others.length === 1 ? 'its' : 'their'} server ${others.length === 1 ? 'module' : 'modules'}`
 
-export const SSR_CONFIG_FIX = 'set ssr to true, false or { cache }'
+export const SSR_CONFIG_FIX = 'set ssr to true, false or { cache, prerender }'
 
 /** An app with `ssr: true` whose framework renders on the server with a package it has not installed */
 export const SSR_RENDERER_MISSING = (app: string, folder: string, framework: string, renderer: string) =>

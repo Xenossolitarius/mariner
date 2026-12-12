@@ -16,8 +16,9 @@ import { pageScreenshot } from './helpers'
  * as `pnpm client:harbor` serves them: development, the map of :3000) and against the static showcase
  * (`e2e/showcase-entry.ts`: `scripts/build-showcase.mjs --site <temp dir>`, as the docs deploy it under
  * `/mariner/showcase/`, served on :4801 the way GitHub Pages serves the docs: production, `--overrides --overlay`,
- * promo v2 recorded but not live). The showcase alone: its deep links and 404 route, `?mariner=promo@v2`, the
- * overlay's releases, and the page's screenshot (`e2e/screenshots/harbor-page.jpeg`)
+ * promo v2 recorded but not live, each route's page with the HTML `sail build --prerender` wrote for its islands:
+ * hydrated, where sail dev mounts them). The showcase alone: its pages as HTML, its deep links and 404 route,
+ * `?mariner=promo@v2`, the overlay's releases, and the page's screenshot (`e2e/screenshots/harbor-page.jpeg`)
  */
 
 const HARBOR = path.resolve(import.meta.dirname, '../../../playground/client/harbor')
@@ -276,6 +277,13 @@ const navigationsOf = async (page: Page, target: Target) =>
     ({ app, type, to }) => `${app ?? 'page'} ${type} ${new URL(to).pathname.slice(target.base.length)}`,
   )
 
+/**
+ * How the panel says an island on the catalog's page started: the header and the catalog from their prerendered HTML
+ * in the showcase, every other one (and all of them in sail dev, which prerenders nothing) mounted
+ */
+const started = (target: Target, name: string) =>
+  !target.dev && ['header', 'catalog'].includes(name) ? 'hydrated' : 'mounted'
+
 /** The refusal of a `set` of the cart by orders (the catalog owns it) */
 const REFUSED = 'mariner lighthouse: "harbor:cart" is owned by catalog: orders may not set it (its actions it may call)'
 
@@ -309,7 +317,8 @@ for (const target of [DEV, SHOWCASE]) {
       await expect(island(page, 'chaos').getByRole('heading', { name: 'Rough seas' })).toBeVisible({ timeout: 20000 })
       await expect(island(page, 'chaos').getByTestId('waves')).toHaveText('Waves ridden: 0')
       expect((await recorded(page)).mounts.sort()).toEqual([...ABOVE, 'chaos'].sort())
-      await expect(hood(page, 'loads').locator('tbody .hood-state')).toHaveText(Array(6).fill('mounted'))
+      for (const name of [...ABOVE, 'chaos'])
+        await expect(loadsRow(page, name).locator('.hood-state')).toHaveText(started(target, name))
       // The showcase notes each app's release (all v1); sail dev has none
       await expect(hood(page, 'loads').locator('tbody .hood-release')).toHaveText(target.dev ? [] : Array(6).fill('v1'))
 
@@ -573,7 +582,7 @@ for (const target of [DEV, SHOWCASE]) {
       expect(asked).toHaveLength(2)
 
       // A reload finds the order again (this tab's sessionStorage). The showcase has no page for it: its 404 page
-      // sends the path back to the showcase (?p=), which puts it back before Helm starts
+      // sends the path to the showcase's page without HTML (?p=), which puts it back before Helm starts
       const documents = documentsOf(page)
       await page.reload()
       await expect(heading(page, 'orders')).toHaveText('Order H1001', { timeout: 20000 })
@@ -582,7 +591,7 @@ for (const target of [DEV, SHOWCASE]) {
       expect(documents).toEqual(
         target.dev
           ? ['200 /orders/H1001']
-          : ['404 /mariner/showcase/orders/H1001', '200 /mariner/showcase/?p=%2Forders%2FH1001'],
+          : ['404 /mariner/showcase/orders/H1001', '200 /mariner/showcase/shell/?p=%2Forders%2FH1001'],
       )
       await expect(badge(page)).toHaveText('0')
       // The orders list has it first
@@ -672,7 +681,7 @@ for (const target of [DEV, SHOWCASE]) {
       await page.evaluate(() => scrollTo(0, 0))
       await add(page, 'Compass')
       await expect(badge(page)).toHaveText('1')
-      await expect(loadsRow(page, 'catalog').locator('.hood-state')).toHaveText('mounted')
+      await expect(loadsRow(page, 'catalog').locator('.hood-state')).toHaveText(started(target, 'catalog'))
 
       // A fresh island in its place: a new mount, at 0
       await page.locator('#harbor-chaos').scrollIntoViewIfNeeded()
@@ -729,6 +738,56 @@ for (const target of [DEV, SHOWCASE]) {
 test.describe('Harbor — the static showcase only', () => {
   test.describe.configure({ timeout: 60000 })
 
+  test('each route’s page has its islands’ HTML, whole without JavaScript, which the apps hydrate in place', async ({
+    page,
+    browser,
+  }) => {
+    const pages = [
+      { path: '/', app: 'catalog', title: 'Catalog', section: 'Catalog' },
+      { path: '/catalog/compass', app: 'catalog', title: 'Compass', section: 'Catalog' },
+      { path: '/orders/1', app: 'orders', title: 'Order 1', section: 'Orders' },
+      { path: '/help/contact', app: 'help', title: 'Write to us', section: 'Help' },
+    ]
+    const without = await browser.newContext({ javaScriptEnabled: false })
+    const plain = await without.newPage()
+    for (const { path, app, title, section } of pages) {
+      await plain.goto(url(SHOWCASE, path))
+      await expect(heading(plain, app)).toHaveText(title)
+      await expect(current(plain)).toHaveText(section)
+    }
+    // A link of the HTML is a link: the next page is there without a script too
+    await plain.goto(url(SHOWCASE, '/catalog'))
+    await island(plain, 'catalog').getByRole('link', { name: 'Compass' }).first().click()
+    await expect(heading(plain, 'catalog')).toHaveText('Compass')
+    await without.close()
+
+    // With JavaScript: the same elements, the app's now. Noted as the parser adds them, before any module runs
+    await page.addInitScript(() => {
+      const nodes: Record<string, Element | null> = {}
+      Object.assign(window, { prerendered: nodes })
+      document.addEventListener('DOMContentLoaded', () => {
+        for (const element of document.querySelectorAll('mariner-island[ssr]'))
+          nodes[element.getAttribute('name')!] = element.querySelector('h1, nav')
+      })
+    })
+    const problems = problemsOf(page)
+    for (const { path, app, title } of pages) {
+      await open(page, SHOWCASE, path)
+      await expect(heading(page, app)).toHaveText(title)
+      for (const name of ['header', app])
+        await expect(loadsRow(page, name).locator('.hood-state')).toHaveText('hydrated')
+      expect(
+        await page.evaluate(() =>
+          Object.entries((window as unknown as { prerendered: Record<string, Element | null> }).prerendered)
+            .map(([name, node]) => `${name} ${node?.isConnected ? 'kept' : 'replaced'}`)
+            .sort(),
+        ),
+      ).toEqual([app, 'header'].sort().map((name) => `${name} kept`))
+      expect((await recorded(page)).errors).toEqual([])
+    }
+    expect(problems()).toEqual([])
+  })
+
   test('deep links load directly; an unknown showcase path comes back through 404.html; other misses stay 404', async ({
     page,
   }) => {
@@ -747,13 +806,14 @@ test.describe('Harbor — the static showcase only', () => {
       await expect(page).toHaveURL(url(SHOWCASE, path))
     }
 
-    // No page for it: 404.html sends it back to the showcase with the path and the query (?p=), put back in place
+    // No page for it: 404.html sends it to the showcase's page without HTML, with the path and the query (?p=), put
+    // back in place
     documents.length = 0
     await open(page, SHOWCASE, '/nowhere/at/all?x=1')
     await expect(page).toHaveURL(url(SHOWCASE, '/nowhere/at/all?x=1'))
     expect(documents).toEqual([
       '404 /mariner/showcase/nowhere/at/all?x=1',
-      '200 /mariner/showcase/?p=%2Fnowhere%2Fat%2Fall&x=1',
+      '200 /mariner/showcase/shell/?p=%2Fnowhere%2Fat%2Fall&x=1',
     ])
     await expect(fact(hood(page, 'navigation'), 'Route')).toHaveText('no app has a route at /nowhere/at/all?x=1')
     for (const name of ['catalog', 'orders', 'help']) await expect(rendered(page, name)).toHaveCount(0)
@@ -881,14 +941,8 @@ test.describe('Harbor — the static showcase only', () => {
       // The toast goes after a moment; chaos stays below the fold, waiting (loading="visible")
       await expect(toast(page)).toHaveText('', { timeout: 10000 })
       await expect(loadsRow(page, 'chaos').locator('.hood-state')).toHaveText('waits to scroll into view')
-      await expect(hood(page, 'loads').locator('tbody .hood-state')).toHaveText([
-        'mounted',
-        'mounted',
-        'mounted',
-        'mounted',
-        'mounted',
-        'waits to scroll into view',
-      ])
+      for (const name of ABOVE)
+        await expect(loadsRow(page, name).locator('.hood-state')).toHaveText(started(SHOWCASE, name))
       // No hover, no focus
       await page.mouse.move(0, 999)
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())

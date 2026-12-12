@@ -25,6 +25,7 @@ vi.mock('../prompt/choices', () => ({ readChoices: vi.fn(), saveChoices: vi.fn()
 import * as clack from '@clack/prompts'
 import { program } from 'commander'
 import '../commands'
+import type { SsrConfig } from '../../config/ssr'
 import type { MarinerOptions, MarinerProject } from '../../setup'
 import { readChoices, saveChoices, type Choices } from '../prompt/choices'
 import { isPortFree, findFreePort } from '../steps/port'
@@ -136,6 +137,42 @@ describe('guidedFlow', () => {
     expect(vi.mocked(clack.confirm).mock.calls[0][0].message).toBe(
       'Write an import map (stable pointers instead of linked code)?',
     )
+  })
+
+  it('build asks about prerendering only when a selected app renders on the server, yes when one lists its renders', async () => {
+    const withSsr = (name: string, ssr: SsrConfig): MarinerProject => ({
+      ...project(name),
+      configFile: { path: '', config: { mariner: name, ssr }, dependencies: [] },
+    })
+    const question = { message: expect.stringContaining('--prerender') }
+    const asked = () => vi.mocked(clack.confirm).mock.calls.map(([options]) => options)
+    const run = async (apps: string[], ...confirm: boolean[]) => {
+      vi.mocked(clack.confirm).mockReset()
+      answers({ select: ['build', 'build'], apps: [apps], confirm: [false, ...confirm], text: [''] })
+      return guidedFlow(program)
+    }
+    vi.mocked(setup).mockResolvedValue({
+      projects: [
+        project('plain'),
+        withSsr('shown', true),
+        withSsr('listed', { prerender: [{ name: 'one' }] }),
+        withSsr('live', { prerender: false }),
+      ],
+      global: { fleet: null },
+    })
+
+    expect(await run(['plain', 'live'])).toEqual(['build', '-n', 'plain,live'])
+    expect(asked()).toHaveLength(1)
+
+    expect(await run(['plain', 'shown'], true)).toEqual(['build', '-n', 'plain,shown', '--prerender'])
+    expect(asked()[1]).toMatchObject({ ...question, initialValue: false })
+    await run(['listed'], false)
+    expect(asked()[1]).toMatchObject({ ...question, initialValue: true })
+
+    // The last answer, over what the configs say
+    remember({ commands: { build: { prerender: false } } })
+    await run(['listed'], false)
+    expect(asked()[1]).toMatchObject({ ...question, initialValue: false })
   })
 
   it('preselects the last choices: the command, the fleet, the apps and the options', async () => {

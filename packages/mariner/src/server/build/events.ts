@@ -11,6 +11,9 @@ export const SHARED_TASK = '_shared'
 /** The task of the declarations step (`--types`), in the CLI's task list */
 export const TYPES_TASK = '_types'
 
+/** The task of the prerender step (`--prerender`), in the CLI's task list */
+export const PRERENDER_TASK = '_prerender'
+
 /**
  * Why a build warned. `vite`: a warning of the app's Vite build (a plugin's, Rolldown's); `cargo`: the
  * app's cargo failed at build time, so `useCargo()` returns null; `shared-range`: the app's declared range
@@ -39,7 +42,9 @@ export const TYPES_TASK = '_types'
  * another app of the dist dir does not have, or without a param its pattern requires, or with one that holds something
  * else there, or it changed so a route another app links to (`sail check`); `types` (`--types`): the app's declarations could not
  * be written; `ssr-cargo` (server rendering, experimental): an `ssr` app with per-request cargo calls `useCargo()`
- * outside a function, which its server module runs once per process (no page view's cargo)
+ * outside a function, which its server module runs once per process (no page view's cargo); `prerender` (`--prerender`,
+ * server rendering, experimental): nothing to prerender, an app's prerendered HTML this build took away (built without
+ * the flag), or HTML that holds another app as it was before this build
  */
 export type BuildWarningCode =
   | 'vite'
@@ -65,6 +70,7 @@ export type BuildWarningCode =
   | 'helm-link'
   | 'types'
   | 'ssr-cargo'
+  | 'prerender'
 
 export type BuildWarning = { code: BuildWarningCode; message: string }
 
@@ -177,6 +183,45 @@ export type TypesReport = {
   error?: string
 }
 
+/** One render of `sail build --prerender` */
+export type PrerenderedFileReport = {
+  /** Its name in the app's `ssr: { prerender }` (`default` without a list) */
+  name: string
+  /** The path it was rendered for, when the list gives one */
+  url?: string
+  /** Its HTML, relative to `outDir`: `{app}/prerendered/{name}.html` (the same as data next to it: `{name}.json`) */
+  file: string
+  /** The HTML's size (0: it failed) */
+  bytes: number
+  ms: number
+  /** The app rendered nothing there (its routes match another path): the island mounts in the browser */
+  empty?: true
+  /** Why it has no file: what its render threw, its cargo's failure, a redirect, a timeout */
+  error?: string
+}
+
+/** One app's prerendered HTML */
+export type PrerenderedAppReport = {
+  name: string
+  /** The release the files belong to (absent: `--no-release`) */
+  release?: string
+  /** The app's dir has them (false: `--no-promote`, they are in the release's dir until it goes live) */
+  live: boolean
+  files: PrerenderedFileReport[]
+}
+
+/**
+ * `--prerender` (server rendering, experimental): each `ssr` app built, rendered by the build and written as HTML
+ * (`{app}/prerendered/{name}.html`) and as data (`{name}.json`). `failed`: a render failed (its file's `error`), or the
+ * step did (`error`). `skipped`: the link step or the releases failed
+ */
+export type PrerenderReport = {
+  status: 'written' | 'failed' | 'skipped'
+  apps: PrerenderedAppReport[]
+  ms: number
+  error?: string
+}
+
 /** One app's release, recorded by the build */
 export type AppReleaseReport = {
   name: string
@@ -252,6 +297,8 @@ export type BuildReport = {
   releases: ReleasesReport | null
   /** The declarations written: `--types` only (null without it) */
   types: TypesReport | null
+  /** The prerendered HTML written: `--prerender` only (null without it) */
+  prerender: PrerenderReport | null
   /** Warnings no single app of this build is responsible for (a shared fleet's own, the shared dependencies') */
   warnings: SourcedWarning[]
   totals: { apps: number; built: number; failed: number; warnings: number; errors: number }
@@ -302,6 +349,10 @@ export type BuildEvent =
   | { type: 'types-start' }
   /** Its outcome; its warnings are the apps' (on their rows) */
   | { type: 'types-end'; types: TypesReport }
+  /** `--prerender`: the prerender step starts (after the releases) */
+  | { type: 'prerender-start' }
+  /** Its outcome. `warnings`: what it found about the apps, by app (`prerender` null: those alone, a build without it) */
+  | { type: 'prerender-end'; prerender: PrerenderReport | null; warnings: { app: string; warning: BuildWarning }[] }
   /**
    * `--import-map` only, after `link`: the import map was written (or skipped, or failed). `warnings`: what
    * it found about the apps (range mismatches, missing navigators or shared packages), by app

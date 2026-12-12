@@ -13,6 +13,7 @@ import {
   commandEnv,
   ENV,
   jsonOption,
+  parsePageBase,
   parseReleaseId,
   publicUrlOption,
   selectionOptions,
@@ -36,6 +37,10 @@ export type BuildCommandOptions = SelectionOptions & {
   overlay?: true
   /** `--types`: each TypeScript app's declarations next to its code, for `sail check --types` */
   types?: true
+  /** `--prerender`: the HTML of each app built with `ssr: true`, next to its code (server rendering, experimental) */
+  prerender?: true
+  /** `--prerender-base <path>`: the path the pages including it are under */
+  prerenderBase?: string
   threads?: number
   json?: true
 }
@@ -63,6 +68,9 @@ export const buildExitCode = (report: BuildReport) => (report.ok ? 0 : 1)
 
 export const build = async (options: BuildCommandOptions, command: Command) => {
   checkPublicUrl(options.publicUrl)
+  if (options.prerenderBase !== undefined && !options.prerender) {
+    throw new CliError('--prerender-base is for --prerender.', 'Pass --prerender too, or leave --prerender-base out.')
+  }
 
   const session = createSession(command, options)
   const env = commandEnv('build', options.mode)
@@ -93,6 +101,7 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
       overrides: options.overrides === true,
       overlay: options.overlay === true,
       types: options.types === true,
+      prerender: options.prerender === true && { base: options.prerenderBase },
       release: buildRelease(options),
       threads: options.threads,
       onEvent: printer.event,
@@ -158,6 +167,17 @@ command.option(
   '--types',
   "Write each TypeScript app's declarations next to its code, and the other apps' it was built against, for sail check --types",
 )
+// No env vars: what the build writes belongs on the command line
+command.option(
+  '--prerender',
+  'Render each app built with ssr: true and write its HTML next to its code ({app}/prerendered/{name}.html and .json), for any page to include (experimental)',
+)
+command.addOption(
+  new Option(
+    '--prerender-base <path>',
+    "With --prerender: the path the pages are under (/shop), which the apps' routes match below and link with",
+  ).argParser(parsePageBase),
+)
 jsonOption(command, 'Print the build report as JSON on stdout (the progress goes to stderr), for CI')
 yesOption(command)
 addExamples(command, [
@@ -171,5 +191,6 @@ addExamples(command, [
   ['sail build -n app1 --release pr-123 --no-promote', 'record pr-123 of app1 for testers; the live one stays'],
   ['sail build --all --overrides', 'importmap.js takes ?mariner=<app>@<release> (a staging dir)'],
   ['sail build --all --overlay', 'the overlay on built pages: Alt+Shift+M (a staging dir)'],
+  ['sail build --all --prerender', "each ssr app's HTML as files, for a static site or a template to include"],
   ['sail build --all --types', 'declarations next to each app, so sail check --types compares types'],
 ]).action(build)

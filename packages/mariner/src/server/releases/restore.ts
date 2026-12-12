@@ -14,6 +14,8 @@ import {
 import { fullImportMapFiles, linkDist, linkModes } from '../link/link'
 import { indexSharedDir } from '../shared/shared-dir'
 import { builtCargoIn, removeBuiltCargo } from '../utils/built-cargo'
+import { removePrerendered } from '../prerender/files'
+import { writeLivePrerendered } from '../prerender/settle'
 import { listedFiles, releaseMissingFiles, touchUnlisted } from './files'
 import {
   currentRelease,
@@ -73,8 +75,9 @@ export const liveNavigatorSource = async (distRoot: string, record: ReleaseRecor
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 
 /**
- * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json` and (runtime and inline
- * cargo) its built cargo (`cargo.mjs`, or `cargo.js` of a release an earlier mariner-fe recorded). `withShared`: its
+ * Writes the app's own files from a release: `navigator.js`, `mariner-manifest.json`, (runtime and inline
+ * cargo) its built cargo (`cargo.mjs`, or `cargo.js` of a release an earlier mariner-fe recorded) and its prerendered
+ * HTML (`sail build --prerender`; a release without any: none stays). `withShared`: its
  * own modules, pinned to its build's shared packages (`own`).
  * Nothing else changes: every module the release loads is in the dir already (check with
  * `releaseMissingFiles` first)
@@ -89,6 +92,7 @@ export const writeLiveFiles = async (distRoot: string, record: ReleaseRecord, wi
   await removeBuiltCargo(appDir)
   const cargo = record.cargo ? builtCargoIn(releaseDir(distRoot, record.app, record.id)) : null
   if (cargo) await fsp.copyFile(cargo, path.join(appDir, path.basename(cargo)))
+  await writeLivePrerendered(distRoot, record, withShared)
 }
 
 /**
@@ -100,6 +104,7 @@ export const removeLiveFiles = async (distRoot: string, app: string) => {
     await fsp.rm(path.join(distRoot, app, file), { force: true })
   }
   await removeBuiltCargo(path.join(distRoot, app))
+  await removePrerendered(path.join(distRoot, app))
 }
 
 /**

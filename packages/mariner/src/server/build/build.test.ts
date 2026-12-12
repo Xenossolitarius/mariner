@@ -99,6 +99,13 @@ vi.mock('../releases/record', () => ({
   ),
 }))
 vi.mock('../releases/records', () => ({ indexReleases: vi.fn(async () => null) }))
+vi.mock('../prerender/step', () => ({
+  emptyWarnings: vi.fn(() => []),
+  outdatedWarnings: vi.fn(() => []),
+  prerenderTargets: vi.fn(() => ({ targets: [{ app: 'app1', entries: [{ name: 'default' }] }], warnings: [] })),
+  removeOutdated: vi.fn(async () => []),
+}))
+vi.mock('../prerender/prerender', () => ({ prerenderApps: vi.fn(async () => []) }))
 vi.mock('../releases/shared-releases', () => ({
   adoptSharedReleases: vi.fn(async () => new Map()),
   recordSharedReleases: vi.fn(async () => []),
@@ -656,13 +663,15 @@ describe('createBuildServer', () => {
 
   it("warns about each app of the dir built by a newer mariner-fe than the runtime: the app's own when built now", async () => {
     const { readAppManifests } = await import('../shared/shared-dir')
-    vi.mocked(readAppManifests).mockReturnValueOnce([
+    // Read before the build (which apps have prerendered HTML) and after it
+    const manifests = [
       { name: 'app1', mariner: '3.1.0' },
       { name: 'old', mariner: '3.2.0-beta.1' },
       { name: 'same', mariner: '3.0.0' },
       { name: 'before', mariner: '2.9.0' },
       { name: 'unknown' },
-    ] as never)
+    ] as never
+    vi.mocked(readAppManifests).mockReturnValueOnce(manifests).mockReturnValueOnce(manifests)
     const { report } = await run(makeOpts([makeProject('app1')]))
     expect(report.ok).toBe(true)
     expect(report.apps[0].warnings).toEqual([
@@ -680,6 +689,68 @@ describe('createBuildServer', () => {
           "built by mariner-fe 3.2.0-beta.1, newer than the dir's mariner-island.js (3.0.0): run sail link with mariner-fe 3.2.0-beta.1 or later",
       },
     ])
+  })
+
+  it('--prerender renders the apps built after their releases, under the base; the report has what was written', async () => {
+    const { prerenderApps } = await import('../prerender/prerender')
+    const apps = [{ name: 'app1', live: true, files: [{ name: 'default', file: 'x.html', bytes: 9, ms: 1 }] }]
+    vi.mocked(prerenderApps).mockResolvedValueOnce(apps)
+    const { report, events } = await run({
+      ...makeOpts([makeProject('app1')]),
+      rootBase: 'cdn',
+      prerender: { base: '/shop' },
+    })
+    expect(prerenderApps).toHaveBeenCalledWith(
+      expect.objectContaining({ rootBase: 'cdn', base: '/shop', targets: [expect.objectContaining({ app: 'app1' })] }),
+    )
+    expect(report.ok).toBe(true)
+    expect(report.prerender).toMatchObject({ status: 'written', apps })
+    const order = events.map((event) => event.type)
+    expect(order.indexOf('prerender-start')).toBeGreaterThan(order.indexOf('releases'))
+    expect(order.at(-1)).toBe('prerender-end')
+  })
+
+  it('--prerender: a render that fails fails the build, and so does the step; nothing is rendered after a failed link', async () => {
+    const { prerenderApps } = await import('../prerender/prerender')
+    const options = { ...makeOpts([makeProject('app1')]), prerender: true }
+    const file = { name: 'default', file: 'app1/prerendered/default.html', bytes: 0, ms: 1, error: 'timed out' }
+    vi.mocked(prerenderApps).mockResolvedValueOnce([{ name: 'app1', live: true, files: [file] }])
+    const failed = (await run(options)).report
+    expect(failed).toMatchObject({ ok: false, prerender: { status: 'failed', apps: [{ files: [file] }] } })
+    expect(failed.totals).toMatchObject({ failed: 0, errors: 1 })
+
+    vi.mocked(prerenderApps).mockRejectedValueOnce(new Error('thread.mjs is not built'))
+    expect((await run(options)).report).toMatchObject({
+      ok: false,
+      prerender: { status: 'failed', apps: [], error: 'thread.mjs is not built' },
+    })
+
+    vi.mocked(prerenderApps).mockClear()
+    vi.mocked(linkDist).mockRejectedValueOnce(new Error('Cannot parse'))
+    expect((await run(options)).report.prerender).toMatchObject({ status: 'skipped', apps: [] })
+    expect(prerenderApps).not.toHaveBeenCalled()
+  })
+
+  it("without --prerender: nothing is rendered, and the warnings about the files the dir had are the apps' own", async () => {
+    const { prerenderApps } = await import('../prerender/prerender')
+    const { removeOutdated } = await import('../prerender/step')
+    const { readAppManifests } = await import('../shared/shared-dir')
+    vi.mocked(prerenderApps).mockClear()
+    vi.mocked(removeOutdated).mockClear()
+    const none = await run(makeOpts([makeProject('app1')]))
+    expect(none.report.prerender).toBeNull()
+    expect(none.events.some((event) => event.type === 'prerender-end')).toBe(false)
+    expect(removeOutdated).not.toHaveBeenCalled()
+
+    const before = [{ name: 'app1', ssr: { server: 's.mjs', prerendered: [{ name: 'default' }] } }] as never
+    vi.mocked(readAppManifests).mockReturnValueOnce(before)
+    const warning = { code: 'prerender' as const, message: 'gone' }
+    vi.mocked(removeOutdated).mockResolvedValueOnce([{ app: 'app1', warning }])
+    const { report, events } = await run(makeOpts([makeProject('app1')]))
+    expect(removeOutdated).toHaveBeenCalledWith(expect.any(String), ['app1'], new Set(['app1']))
+    expect(report).toMatchObject({ ok: true, prerender: null, apps: [{ warnings: [warning] }] })
+    expect(events.at(-1)).toEqual({ type: 'prerender-end', prerender: null, warnings: [{ app: 'app1', warning }] })
+    expect(prerenderApps).not.toHaveBeenCalled()
   })
 
   it('--overlay writes mariner-overlay.js and the map sets it up; without, it goes; failing to is a warning', async () => {

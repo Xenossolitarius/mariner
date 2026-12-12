@@ -43,6 +43,8 @@ import {
   type BuildWarning,
   type BuildWorkerEvent,
   type ImportMapReport,
+  PRERENDER_TASK,
+  type PrerenderReport,
   type LinkReport,
   type ReleasesReport,
   type SharedBuildReport,
@@ -681,6 +683,62 @@ const releaseStep = async (
 }
 
 /**
+ * `--prerender`: the HTML of each `ssr` app built, from its release as recorded (its module's URL is final). And, with
+ * or without it, the warnings about the prerendered HTML the dir had: an app built now without it lost its files, one
+ * not built now may hold another app as it was. `before`: the apps that had some before the build
+ */
+const prerenderStep = async (
+  context: BuildContext,
+  built: string[],
+  releases: ReleasesReport | null,
+  linked: boolean,
+  before: ReadonlySet<string>,
+): Promise<{ prerender: PrerenderReport | null; warnings: { app: string; warning: BuildWarning }[] }> => {
+  const { options, distRoot, emit } = context
+  const on = options.prerender
+  if (!on && before.size === 0) return { prerender: null, warnings: [] }
+  const { emptyWarnings, outdatedWarnings, prerenderTargets, removeOutdated } = await import('../prerender/step')
+  if (!on) {
+    const warnings = [...(await removeOutdated(distRoot, built, before)), ...outdatedWarnings(distRoot, built)]
+    if (warnings.length > 0) emit({ type: 'prerender-end', prerender: null, warnings })
+    return { prerender: null, warnings }
+  }
+  const started = performance.now()
+  context.mainTask = PRERENDER_TASK
+  emit({ type: 'prerender-start' })
+  let prerender: PrerenderReport
+  const warnings: { app: string; warning: BuildWarning }[] = []
+  try {
+    if (!linked || (releases && releases.status !== 'recorded')) {
+      prerender = { status: 'skipped', apps: [], ms: since(started) }
+    } else {
+      const found = prerenderTargets(distRoot, options.projects, built, releases)
+      warnings.push(...found.warnings)
+      const { prerenderApps } = await import('../prerender/prerender')
+      const apps = await prerenderApps({
+        distRoot,
+        dist: path.join(process.cwd(), 'dist'),
+        rootBase: options.rootBase,
+        origin: normalizePublicUrl(options.publicUrl),
+        base: typeof on === 'object' ? on.base : undefined,
+        threads: poolSize(options.threads),
+        targets: found.targets,
+        onOutput: (message) => emit({ type: 'log', task: PRERENDER_TASK, level: 'info', message }),
+      })
+      warnings.push(...emptyWarnings(apps))
+      const failed = apps.some((app) => app.files.some((file) => file.error !== undefined))
+      prerender = { status: failed ? 'failed' : 'written', apps, ms: since(started) }
+    }
+  } catch (error) {
+    prerender = { status: 'failed', apps: [], ms: since(started), error: errorMessage(error) }
+  }
+  context.mainTask = ''
+  warnings.push(...(await removeOutdated(distRoot, built, before)), ...outdatedWarnings(distRoot, built))
+  emit({ type: 'prerender-end', prerender, warnings })
+  return { prerender, warnings }
+}
+
+/**
  * A linked build's `importmap.js`: the names-only map (`navigator:<app>`, and with `--overrides` the releases
  * `?mariner=` can pick). A failure is a warning: the apps work without it
  */
@@ -732,8 +790,8 @@ const writeMap = async (context: BuildContext) => {
  * the whole dist dir (always: apps built now must link to what the dir has), and with `--import-map` the
  * import map (skipped when anything failed). An app with runtime or inline cargo (its `cargo.mode`, else
  * `--cargo`) gets its `cargo.mjs` built with it, for `sail serve`. An app that fails does not stop the others.
- * Reports its progress to `onEvent` (without it, Vite's lines are printed) and resolves with the report,
- * `ok: false` when anything failed.
+ * With `prerender`, the `ssr` apps' HTML last, from their releases. Reports its progress to `onEvent` (without
+ * it, Vite's lines are printed) and resolves with the report, `ok: false` when anything failed.
  */
 export const createBuildServer = async (options: BuildServerOptions): Promise<BuildReport> => {
   // 2.x's `ssr: true` is `cargo: 'runtime'` (the name stays free for server rendering)
@@ -773,6 +831,10 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
 
   const apps: AppBuildReport[] = []
   const warnings: SourcedWarning[] = []
+  // The apps whose dir has prerendered HTML now: one built without `--prerender` loses it
+  const prerenderedBefore = new Set(
+    readAppManifests(distRoot).flatMap((manifest) => (manifest.ssr?.prerendered ? [manifest.name] : [])),
+  )
   const releaseContext = await beforeBuild(context, [
     ...isolated.map((project) => project.mariner!),
     ...fleets.flatMap((group) => group.projects.map((project) => project.mariner!)),
@@ -853,6 +915,14 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     emit({ type: 'releases', releases })
   }
   if (!options.importMap) attribute(await namesOnlyMapStep(context))
+  const { prerender, warnings: prerenderWarnings } = await prerenderStep(
+    context,
+    builtApps,
+    releases,
+    link.status === 'linked',
+    prerenderedBefore,
+  )
+  attribute(prerenderWarnings)
 
   let importMap: ImportMapReport | null = null
   if (options.importMap) {
@@ -877,9 +947,8 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
   const { touchUnlisted } = await import('../releases/files')
   await touchUnlisted(distRoot, releaseContext.listed, new Date()).catch(() => [])
 
-  const stepErrors = [shared.status, link.status, importMap?.status, releases?.status, types?.status].filter(
-    (status) => status === 'failed',
-  ).length
+  const steps = [shared.status, link.status, importMap?.status, releases?.status, types?.status, prerender?.status]
+  const stepErrors = steps.filter((status) => status === 'failed').length
   const totals = reportTotals(apps, warnings, stepErrors)
   return {
     version: 1,
@@ -897,6 +966,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
     importMap,
     releases,
     types,
+    prerender,
     warnings,
     totals,
   }

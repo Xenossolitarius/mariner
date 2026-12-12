@@ -16,7 +16,7 @@ import screenshot from '../../packages/mariner/e2e/screenshots/harbor-page.jpeg'
 
 Harbor is a ship's chandlery made of six microfrontends in three frameworks (Vue, React and plain TypeScript), each a `<mariner-island>` on one static HTML page: they share one cart, one router and one copy of each framework, and one of them breaks on purpose. Beside the shop, the **Under the hood** panel shows what Mariner does as you click, through the same public APIs any page has: each navigation, each write to the cart, each island and shared package loaded, each error.
 
-**<a :href="withBase('/showcase/')" target="_self">Open the live demo →</a>** It is a static build on GitHub Pages: the files `sail build` writes, with no server behind them.
+**<a :href="withBase('/showcase/')" target="_self">Open the live demo →</a>** It is a static build on GitHub Pages: the files `sail build` writes, with no server behind them. The header, the catalog, the orders and the help are on their pages as HTML already, [written by the build](../guide/prerendering).
 
 <p><img :src="screenshot" alt="Harbor's catalog page: a promo banner, a header with Catalog, Orders, Help and a cart badge showing 2, and six products (Compass, Spyglass, Lantern, Sextant, Ship's bell, Sea chart) with Compass and Lantern in the cart. Beside it, the Under the hood panel shows the route Helm matched and the harbor:cart beacon: owned by catalog, actions add, remove and clear, last written by catalog via add(), two items for €41, with its log." /></p>
 
@@ -50,9 +50,9 @@ From the cart, go to **Checkout**. Its loader brought the ports of delivery and 
 
 ### 4. Count the Loads
 
-**Watch Islands & loads**: each app is a `<mariner-island>` tag in the page's HTML, and the table shows its state, its release and how long its import and its mount took. Below it, the shared packages: Vue, React, React DOM and mariner-fe's cores (Lighthouse and Helm), each fetched once for the whole page, although two apps run Vue and two React.
+**Watch Islands & loads**: each app is a `<mariner-island>` tag in the page's HTML, and the table shows its state, its release and how long its import and its mount took. `hydrated` is an app whose HTML came with the page: look at the page's source, or turn JavaScript off, and the product is there. `mounted` is an app the browser made. Below it, the shared packages: Vue, React, React DOM and mariner-fe's cores (Lighthouse and Helm), each fetched once for the whole page, although two apps run Vue and two React.
 
-→ [Islands](../guide/islands), [Shared Dependencies](../guide/shared-dependencies)
+→ [Islands](../guide/islands), [Prerendering](../guide/prerendering), [Shared Dependencies](../guide/shared-dependencies)
 
 ### 5. Break Something
 
@@ -119,7 +119,7 @@ pnpm showcase:build    # the harbor fleet, built into docs/.vitepress/dist/showc
 pnpm showcase:preview  # docs/.vitepress/dist served as GitHub Pages does: http://localhost:4190/mariner/showcase/
 ```
 
-[`scripts/build-showcase.mjs`](https://github.com/Xenossolitarius/mariner/blob/main/scripts/build-showcase.mjs) builds the fleet with `sail build --rootBase mariner/showcase --overrides --overlay --release v1`, then promo again from its `.env.v2` (`--mode v2 --release v2 --no-promote`), and copies the build and the host page into the site, the page once per route the shop links to: GitHub Pages has no fallback to one page, so the docs' `404.html` sends any other path under the showcase (a placed order, reloaded) back to it. Without a docs build, `node scripts/build-showcase.mjs --site <dir>` writes the showcase into another dir and `node scripts/showcase-preview.mjs --site <dir>` serves it.
+[`scripts/build-showcase.mjs`](https://github.com/Xenossolitarius/mariner/blob/main/scripts/build-showcase.mjs) builds the fleet with `sail build --rootBase mariner/showcase --overrides --overlay --release v1 --prerender --prerender-base /mariner/showcase`, then promo again from its `.env.v2` (`--mode v2 --release v2 --no-promote`), and copies the build and the host page into the site, the page once per route the shop links to. On each of them it puts the [prerendered files](../guide/prerendering) of that route in place of the island tags: the header's, and the one of the app whose route it is. GitHub Pages has no fallback to one page, so the docs' `404.html` sends any other path under the showcase (a placed order, reloaded) to a copy of the page without that HTML, where every app starts in the browser. Without a docs build, `node scripts/build-showcase.mjs --site <dir>` writes the showcase into another dir and `node scripts/showcase-preview.mjs --site <dir>` serves it.
 
 Harbor rendered on the server (experimental), with Mariner in front of its page:
 
@@ -133,10 +133,10 @@ A small site on port 8084 serves Harbor's page with every island marked `ssr` an
 
 ## What a Static Host Cannot Show
 
-The showcase is files on GitHub Pages: no Mariner server answers its requests. Build cargo, releases, `?mariner=` overrides (with `sail build --overrides`), and [`sail rollback`/`sail promote`](../guide/releases#rollback-and-promote) (they rewrite the files) work on any static host. What Mariner decides per request needs a server:
+The showcase is files on GitHub Pages: no Mariner server answers its requests. Build cargo, [prerendered HTML](../guide/prerendering), releases, `?mariner=` overrides (with `sail build --overrides`), and [`sail rollback`/`sail promote`](../guide/releases#rollback-and-promote) (they rewrite the files) work on any static host. What Mariner decides per request needs a server:
 
 - **Cargo per request.** The catalog's cargo is built into its code. Data that must be fresh on every page load is `runtime` cargo (a `cargo-data.js` module the server answers per request) or `inline` (the data on the first line of `navigator.js`). A static host has no `cargo-data.js`, and serves inline data as `null`. → [Cargo modes](../guide/cargo#cargo-modes), [static hosting](../guide/cargo#static-hosting)
 - **Canaries.** `sail promote promo v2 --canary 10` gives v2 to 10% of users; `sail serve` keeps each user on one side with a `mariner_seed` cookie, which a static host never sets. → [Canary](../guide/releases#canary)
 - **Signed overrides.** Here `?mariner=promo@v2` takes any release the import map lists, which suits a demo. Where that is too open, `sail serve --overrides` with `SAIL_OVERRIDE_SECRET` takes only values signed by `sail releases sign`, and only a server can check a signature. The `Mariner-Release` header and the override endpoint's cookie need a server too. → [Signed overrides](../guide/releases#signed-overrides)
-- **Server rendering.** The showcase is built client-only: every island starts in the browser, and no server module is published with the site. Rendering on the server needs a server: [`sail serve --proxy`](../guide/proxy) in front of the page, or a backend calling the [render service](../guide/server-rendering). `pnpm client:harbor:ssr` runs Harbor that way (above).
+- **HTML for each visitor.** What the build wrote is the same for everyone. So the cart, the checkout and the orders you place are made in your browser, and so is promo, whose release you can switch. Rendering them for a visitor needs a server: [`sail serve --proxy`](../guide/proxy) in front of the page, or a backend calling the [render service](../guide/server-rendering). `pnpm client:harbor:ssr` runs Harbor that way (above).
 - **The server.** [`sail serve`](../guide/serve-mode) answers a dist dir with its cache headers and the choices above (and, with `--preview`, the [preview pages](../guide/preview)); [`mariner-fe/server`](../api/server) is the same handler for your own server (Node, Bun, Deno) or at the edge, in front of a static host; the [Nitro module](../guide/nitro) (experimental) deploys it on any Nitro preset, with route rules. [What works where](../guide/releases#what-works-where) compares them.

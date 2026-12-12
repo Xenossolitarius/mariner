@@ -15,7 +15,7 @@
  *   over the apps' sources instead (Vite's HMR on the page; `pnpm dev` may run beside it).
  *
  * `--mode in-order` or `any-order` streams the pages (`--proxy-mode`), `buffered` (default) renders each page whole.
- * The showcase stays client-only: a static host has no server to render on.
+ * The showcase, a static host, has its HTML from the build instead (`sail build --prerender`).
  */
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

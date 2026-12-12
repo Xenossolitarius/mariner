@@ -223,7 +223,7 @@ describe('package build — bundle sizes', () => {
     expect(size).toBeGreaterThan(10 * 1024) // should have real code
   })
 
-  it("the CLI's own code loaded at startup stays small; the progress printers, completion, create and doctor load on demand", () => {
+  it("the CLI's own code loaded at startup stays small; the guided setup, the progress printers, completion, create and doctor load on demand", () => {
     const graph = staticGraph('cli/index.mjs')
     const firstParty = graph.filter((file) => !file.startsWith('_chunks/libs/'))
     const size = firstParty.reduce((sum, file) => sum + fileSize(file), 0)
@@ -232,10 +232,13 @@ describe('package build — bundle sizes', () => {
     // it shares with the lazy ones. ~117,500 bytes now: the serve action and its messages are a lazy chunk (with
     // `--proxy` it was 122,533); `sail dev --proxy`'s flags and example added ~1 KB. 122,758 bytes until
     // `sail serve --cache-store` (its flag and variable, 223 bytes: 122,981), past 120 KiB: the limit was 121 KiB since.
-    // `console` through the streams on Bun and Deno (~1.5 KB: `--json` and the live task list), 123 KiB since
+    // `console` through the streams on Bun and Deno (~1.5 KB: `--json` and the live task list), 123 KiB since. The guided
+    // setup is a lazy chunk since `--prerender` (126,730 bytes with its question)
     expect(size).toBeLessThan(123 * 1024)
 
     const lazy = {
+      // Plain `sail` in a terminal: its questions
+      'guided setup': chunkWith('const guidedFlow ='),
       'build task list': chunkWith('createBuildPrinter'),
       'generate task list': chunkWith('createGeneratePrinter'),
       'shell completion': chunkWith('completionTree'),

@@ -123,6 +123,13 @@ export default defineConfig({
       testMatch: 'edge.e2e.ts',
     },
     {
+      // sail build --prerender (server rendering, experimental): a static site including the apps' prerendered HTML
+      // (e2e/prerender-entry.ts, port 4951), on a server of files alone: hydrated whatever the cargo mode, whole
+      // without JavaScript, an app with routes on a page per path
+      name: 'prerender',
+      testMatch: 'prerender.e2e.ts',
+    },
+    {
       // mariner-fe/nitro (experimental): a Nitro node server over a build of its own, with cache rules over the
       // cargo (e2e/nitro-entry.ts)
       name: 'nitro',
@@ -292,6 +299,16 @@ export default defineConfig({
       command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/edge-entry.ts')}`,
       cwd: monorepoRoot,
       port: 4702,
+      reuseExistingServer: true,
+      timeout: 60000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+    },
+    {
+      // Builds a workspace of four prerendered apps in the temp dir, serves a static site of them on 4951; SIGTERM
+      // removes it
+      command: `npx tsx ${path.join(monorepoRoot, 'packages/mariner/e2e/prerender-entry.ts')}`,
+      cwd: monorepoRoot,
+      port: 4951,
       reuseExistingServer: true,
       timeout: 60000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
