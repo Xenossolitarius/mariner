@@ -414,7 +414,7 @@ export type HelmServerData = {
   base: string
   /** Route name (of the app's own tables) → its loader's data for that URL (JSON) */
   loaded?: Record<string, unknown>
-  /** The app's router's hydration data (React Router's `{ loaderData }`) */
+  /** The app's router's hydration data (React Router's `{ loaderData, actionData?, errors? }`) */
   router?: unknown
 }
 
@@ -422,7 +422,9 @@ export type HelmServerData = {
  * @internal Server rendering (experimental): a router's preparation of one page view (`Helm.serverRouter`), run by
  * `prepareRoutes` before the islands render. `carried`: the hydration data an earlier call of the page view gave at
  * the same URL. It gives what `preparedRouter()` returns during the renders (`value`), the hydration data for the
- * browser (`data`, JSON), a redirect (every island of the app falls back), and whether a loader ran (`no-store`)
+ * browser (`data`, JSON), a redirect (every island of the app falls back), and whether a loader ran (`no-store`).
+ * `submission`: the form the page answers (a `POST`), its headers the `request`'s: the matched route's action runs
+ * first (`submitted`), its response's `Set-Cookie` values in `cookies`
  */
 export type RouterPreparer = (context: {
   url: URL | undefined
@@ -430,7 +432,15 @@ export type RouterPreparer = (context: {
   signal: AbortSignal
   request?: Request
   carried?: unknown
-}) => Promise<{ value?: unknown; data?: unknown; redirect?: string; ran?: boolean }>
+  submission?: { body?: string | Uint8Array }
+}) => Promise<{
+  value?: unknown
+  data?: unknown
+  redirect?: string
+  ran?: boolean
+  submitted?: boolean
+  cookies?: string[]
+}>
 
 /**
  * What the first copy of `mariner-fe/helm` to run installs at `globalThis[Symbol.for('mariner.helm')]`, and

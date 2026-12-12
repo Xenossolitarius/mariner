@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import express, { type Express } from 'express'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { formModule } from '../helm/react-router-form.fixture'
 import type { RenderIslandsInput } from '../server/render/call'
-import type { RenderCallOptions } from '../server/render/service'
+import type { RenderCallOptions, ServerModule } from '../server/render/service'
 import { createMarinerRenderer, type MarinerRendererOptions } from '../server/render/renderer'
 import { renderScope } from '../server/render/scope'
 import { type BundledFile, bundledFiles } from '../server/serve/files'
@@ -33,7 +34,10 @@ const manifest = (app: string, cargo: string | null) => ({
   ssr: { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] },
 })
 
-/** shop: runtime cargo (a run per page view); tags: cargo mode page (the page's script, else null) */
+/**
+ * shop: runtime cargo (a run per page view); tags: cargo mode page (the page's script, else null); form: a React Router
+ * app whose `/contact` has an action (`formModule`)
+ */
 const DIST: Record<string, string> = {
   'shop/navigator.js': 'export const navigator = "shop"\n',
   'shop/mariner-manifest.json': JSON.stringify(manifest('shop', 'runtime')),
@@ -44,6 +48,10 @@ const DIST: Record<string, string> = {
   'tags/mariner-manifest.json': JSON.stringify(manifest('tags', 'page')),
   'tags/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
   'tags/style-Cc22Cc22.css': '.tags{}',
+  'form/navigator.js': 'export const navigator = "form"\n',
+  'form/mariner-manifest.json': JSON.stringify(manifest('form', null)),
+  'form/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+  'form/style-Cc22Cc22.css': '.form{}',
 }
 
 const table = (files: Record<string, string>): Record<string, BundledFile> =>
@@ -73,10 +81,14 @@ const navigatorOf = (app: string) => ({
   },
 })
 
+/** What the form's action was given */
+const forms: string[] = []
+
 const rendererOptions = (): MarinerRendererOptions => ({
   files: bundledFiles(table(DIST)),
   cargo: async () => ({ cargo: () => ({ from: 'run' }) }),
-  serverModules: async (file) => navigatorOf(file.split('/')[0]!),
+  serverModules: async (file) =>
+    (file.startsWith('form/') ? formModule('form', forms) : navigatorOf(file.split('/')[0]!)) as ServerModule,
   rootBase: 'mfe',
   releaseTtl: 0,
 })
@@ -140,6 +152,43 @@ const start = async (options: MarinerExpressOptions = {}, renderer?: ExpressRend
     const island = islandTag('shop', { go: '/login?next=%2Fguarded' }, { fallback: 'wait' })
     res.send(`<!doctype html><body>${island}</body>`)
   })
+  // The contact page, behind whatever body parser its path names
+  const contact: express.RequestHandler = (req, res) => {
+    if (typeof req.query.actions === 'string') res.setHeader('Mariner-Island-Actions', req.query.actions)
+    if (req.query.stream) res.setHeader('Mariner-Stream', 'in-order')
+    res.cookie('session', 'four')
+    res.send(`<!doctype html><head></head><body>${islandTag('form', {}, { fallback: 'wait' })}</body>`)
+  }
+  const parsers: Record<string, express.RequestHandler[]> = {
+    none: [],
+    fields: [express.urlencoded({ extended: true })],
+    text: [express.text({ type: 'application/x-www-form-urlencoded' })],
+    raw: [
+      express.urlencoded({
+        extended: true,
+        verify: (req, _res, buffer) => void Object.assign(req, { rawBody: buffer }),
+      }),
+    ],
+    // A multipart parser, as multer leaves the request: its body read, the files apart
+    drained: [
+      (req, _res, next) => {
+        req.resume()
+        req.once('end', () => {
+          req.body = { message: 'hi' }
+          next()
+        })
+      },
+    ],
+  }
+  // The app's URL is `/contact` whatever the parser's path: Express's own rewriting leaves `originalUrl`
+  for (const [name, handlers] of Object.entries(parsers)) {
+    app.all(
+      '/contact',
+      (req, _res, next) => (req.headers['x-parser'] === name ? next() : next('route')),
+      ...handlers,
+      contact,
+    )
+  }
   app.get('/plain', (_req, res) => res.render('plain'))
   app.get('/json', (_req, res) => res.json({ html: '<mariner-island ssr name="shop"></mariner-island>' }))
   app.get('/missing', (_req, res) => res.status(404).render('page', { title: 'missing' }))
@@ -159,6 +208,7 @@ const start = async (options: MarinerExpressOptions = {}, renderer?: ExpressRend
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  forms.length = 0
   await Promise.all(started.splice(0).map((close) => close()))
 })
 
@@ -307,6 +357,75 @@ describe('the middleware', () => {
     const proxied = await ask(on.url, '/guarded', { headers: { 'mariner-proxy': '1' } })
     expect(proxied.status).toBe(200)
     expect(proxied.headers.get('mariner-island-redirects')).toBe('1')
+  })
+
+  /** A form as a browser sends it from the page's own site */
+  const sendForm = (url: string, body: BodyInit, parser = 'none', path = '/contact') =>
+    fetch(`${url}${path}`, {
+      method: 'POST',
+      body,
+      redirect: 'manual',
+      headers: {
+        'X-Parser': parser,
+        Origin: url,
+        ...(typeof body === 'string' && { 'Content-Type': 'application/x-www-form-urlencoded' }),
+      },
+    })
+
+  it("islandActions: a form runs its route's action, whichever way its body was read; the cookies after the app's", async () => {
+    const { url } = await start({ islandActions: true, mode: 'any-order' })
+    for (const parser of ['none', 'fields', 'text', 'raw']) {
+      const response = await sendForm(url, 'message=a+b&message=%C4%8D', parser)
+      expect(response.status, parser).toBe(200)
+      expect(await response.text(), parser).toContain('guest: got a b+č')
+      expect(response.headers.getSetCookie(), parser).toEqual(['session=four; Path=/', 'flash=sent; Path=/'])
+      expect(response.headers.get('cache-control'), parser).toBe('no-store')
+    }
+    expect(forms).toEqual(['a b+č', 'a b+č', 'a b+č', 'a b+č'])
+    const fields = new FormData()
+    fields.append('message', 'hi')
+    fields.append('file', new File(['text'], 'a.txt'))
+    expect(await (await sendForm(url, fields)).text()).toContain('guest: got hi a.txt: text')
+  })
+
+  it("answers 303 where the action sends the visitor, with islandRedirects off; a page's Mariner-Island-Actions", async () => {
+    const on = await start({ islandActions: true })
+    const moved = await sendForm(on.url, 'go=%2Fcontact')
+    expect(moved.status).toBe(303)
+    expect(moved.headers.get('location')).toBe('/contact')
+    expect(moved.headers.getSetCookie()).toEqual(['session=four; Path=/', 'flash=sent; Path=/'])
+    expect(moved.headers.get('content-type')).toBeNull()
+    expect(await moved.text()).toBe('')
+    const own = await sendForm(on.url, 'message=hi', 'none', '/contact?actions=0')
+    expect(own.headers.get('mariner-island-actions')).toBeNull()
+    expect(await own.text()).toContain('guest: nothing sent')
+    const off = await start()
+    expect(await (await sendForm(off.url, 'message=hi')).text()).toContain('guest: nothing sent')
+    expect(await (await sendForm(off.url, 'message=hi', 'none', '/contact?actions=1')).text()).toContain('got hi')
+    expect(forms).toEqual(['go /contact', 'hi'])
+    // Behind Mariner in front the proxy has the form: told what the app chose
+    const proxied = await fetch(`${on.url}/contact`, { headers: { 'Mariner-Proxy': '1', 'X-Parser': 'none' } })
+    expect(proxied.headers.get('mariner-island-actions')).toBe('1')
+  })
+
+  it("a form a parser read whole, another site's, a GET: the page as without one, said once", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { url } = await start({ islandActions: true })
+    const fields = new FormData()
+    fields.append('message', 'hi')
+    for (let i = 0; i < 2; i++) expect(await (await sendForm(url, fields, 'drained')).text()).toContain('nothing sent')
+    expect(warn.mock.calls.map(([line]) => line as string)).toEqual([
+      expect.stringContaining('a form was read before its page was sent'),
+    ])
+    warn.mockClear()
+    const evil = await fetch(`${url}/contact`, {
+      method: 'POST',
+      body: new URLSearchParams({ message: 'hi' }),
+      headers: { 'X-Parser': 'none', Origin: 'https://evil.test' },
+    })
+    expect(await evil.text()).toContain('guest: nothing sent')
+    expect(warn.mock.calls[0]?.[0]).toContain('a form another site sent (https://evil.test)')
+    expect(forms).toEqual([])
   })
 
   it('renders nothing behind Mariner in front (Mariner-Proxy: 1): the page as the view made it, its base said', async () => {

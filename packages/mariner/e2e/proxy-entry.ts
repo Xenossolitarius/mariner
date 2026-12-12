@@ -22,6 +22,8 @@
  *   `mariner-island:mount`;
  * - `/routed/gone`: `Mariner-Base: /routed`, `Mariner-Island-Redirects: 1` (none with `?redirects=0`), react-routes,
  *   whose loader redirects to `/routed/orders`, the same page at that route;
+ * - `/contact`: react-routes at its route with a form and an action (`--island-actions`), `#site` what the site got (the
+ *   method and the body), `Mariner-Island-Actions: 0` with `?own`; `/orders`, where the action may send the visitor;
  * - `/routed/item/1`: `Mariner-Base: /routed`, vue-routes at its route (the page base for the browser in a script);
  * - `/kept`: `Cache-Control: public, s-maxage=60`, kept-plain (its renders kept, no cargo): the proxy keeps the page
  *   whole; `/kept-hits` (JSON) how often the site was asked for it;
@@ -238,6 +240,23 @@ const site = http.createServer((request, response) => {
           ...(url.searchParams.get('redirects') !== '0' && { 'Mariner-Island-Redirects': '1' }),
         },
       )
+    case '/contact':
+    case '/orders': {
+      let body = ''
+      request.setEncoding('utf-8')
+      request.on('data', (chunk: string) => (body += chunk))
+      request.on('end', () =>
+        html(
+          response,
+          page(`${island('react-routes', 'contact')}<p id="site">the site got ${request.method} ${body}</p>`),
+          {
+            'Set-Cookie': 'site_session=abc; Path=/',
+            ...(url.searchParams.has('own') && { 'Mariner-Island-Actions': '0' }),
+          },
+        ),
+      )
+      return
+    }
     case '/routed/item/1':
       return html(
         response,
@@ -288,6 +307,7 @@ const proxy = spawn(
     path.join(workspace, 'dist'),
     '--port',
     String(PROXY_E2E.proxy),
+    '--island-actions',
   ],
   { cwd: workspace, env: { ...process.env, CI: '1', NO_COLOR: '1', NODE_ENV: undefined }, stdio: 'inherit' },
 )

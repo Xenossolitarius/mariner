@@ -2,6 +2,7 @@ import type http from 'node:http'
 import { BODY_HEADERS, policyNonce } from '../server/proxy/buffered'
 import { escapeHtml } from '../navigator/escape'
 import {
+  ACTIONS_HEADER,
   BASE_HEADER,
   isPageBase,
   PROXY_HEADER,
@@ -15,6 +16,7 @@ import {
 import { type PageAnswer, type PageHeaders, renderPage } from '../server/proxy/page-endpoint'
 import { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from '../server/render/renderer'
 import { urlBase } from '../server/utils/url'
+import { formOf } from './form'
 import { cargoScript, islandTag, type IslandTagOptions } from './tags'
 
 // `mariner-fe/express` (server rendering, experimental): Mariner's islands rendered in an Express app's own process.
@@ -50,6 +52,14 @@ export type MarinerExpressOptions = MarinerRendererOptions & {
    * browser). Buffered pages only. A response's `Mariner-Island-Redirects` header (`1` or `0`) chooses for its page
    */
   islandRedirects?: boolean
+  /**
+   * A form an app's React Router rendered (`<Form method="post">`), sent before the app ran in the browser or without
+   * JavaScript, runs its route's action here (default `false`): the Express route that answers the `POST` with its page
+   * has the islands rendered with the action's data (`useActionData()`), the action's cookies set, and its
+   * `redirect()` as the page's (`303`). Only a form of the page's own site. A response's `Mariner-Island-Actions`
+   * header (`1` or `0`) chooses for its page: leave it off where the form is the route's own
+   */
+  islandActions?: boolean
   /**
    * Serve the build too: every request under `/{rootBase}/` answered by `createMarinerHandler` over `dist` (the
    * navigators, the CSS, per-request cargo, the island runtime, releases and canaries), so the islands' `src` can be
@@ -197,6 +207,9 @@ const checkOptions = (options: MarinerExpressOptions) => {
   if (options.islandRedirects !== undefined && typeof options.islandRedirects !== 'boolean') {
     throw new TypeError('[mariner] express: islandRedirects is a boolean')
   }
+  if (options.islandActions !== undefined && typeof options.islandActions !== 'boolean') {
+    throw new TypeError('[mariner] express: islandActions is a boolean')
+  }
   if (options.serve && !options.rootBase) {
     throw new TypeError("[mariner] express: serve needs a rootBase (the build's files under /{rootBase}/)")
   }
@@ -214,6 +227,7 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
     mode: defaultMode = 'buffered',
     base: defaultBase,
     islandRedirects = false,
+    islandActions = false,
     serve,
     ...rendering
   } = options
@@ -284,7 +298,8 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
     const given = headerText(res.getHeader(BASE_HEADER))?.trim()
     const base = given !== undefined && isPageBase(given) ? given : defaultBase
     const redirects = switchOf(headerText(res.getHeader(REDIRECTS_HEADER))) ?? islandRedirects
-    for (const name of [STREAM_HEADER, BASE_HEADER, REDIRECTS_HEADER]) res.removeHeader(name)
+    const actions = switchOf(headerText(res.getHeader(ACTIONS_HEADER))) ?? islandActions
+    for (const name of [STREAM_HEADER, BASE_HEADER, REDIRECTS_HEADER, ACTIONS_HEADER]) res.removeHeader(name)
     const path = req.path ?? req.url ?? '/'
     const controller = new AbortController()
     const gone = () => {
@@ -303,10 +318,15 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
         await write(out, req, res)
         return
       }
+      const form = actions ? await formOf(req) : undefined
       const answer = await renderPage(
         {
           html,
-          request: { url: urlOf(req), headers: headersOf(req) },
+          request: {
+            url: urlOf(req),
+            headers: headersOf(req),
+            ...(form !== undefined && { method: 'POST', body: form }),
+          },
           headers: pageHeadersOf(res),
           ...(base !== undefined && { base }),
         },
@@ -322,9 +342,10 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
         const cookies = set === undefined ? [] : Array.isArray(set) ? set : [String(set)]
         res.setHeader('Set-Cookie', [...cookies, ...answer.cookies])
       }
-      if (redirects && answer.redirect !== undefined) {
+      // Where a form's action sends the visitor is always the page's answer: nothing in the browser runs it again
+      if ((redirects || answer.submitted) && answer.redirect !== undefined) {
         for (const name of BODY_HEADERS) res.removeHeader(name)
-        res.statusCode = 302
+        res.statusCode = answer.submitted ? 303 : 302
         res.setHeader('Location', answer.redirect)
         res.setHeader('Cache-Control', 'no-store')
         res.end()
@@ -388,6 +409,9 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
         }
         if (options.islandRedirects !== undefined && this.getHeader(REDIRECTS_HEADER) === undefined) {
           this.setHeader(REDIRECTS_HEADER, islandRedirects ? '1' : '0')
+        }
+        if (options.islandActions !== undefined && this.getHeader(ACTIONS_HEADER) === undefined) {
+          this.setHeader(ACTIONS_HEADER, islandActions ? '1' : '0')
         }
         return send.call(this, body)
       }

@@ -72,6 +72,7 @@ The page's own headers count: its `Cache-Control` goes out as the strictest of i
 | `mode`                                                                                                                                                              | `buffered` (default), `in-order` or `any-order`: [below](#streamed-pages)                                                                                                                                                                                                                                 |
 | `base`                                                                                                                                                              | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server)                                                                                                                                                                                                              |
 | `islandRedirects`                                                                                                                                                   | An island that redirects while it renders makes the page a `302` there ([below](#an-island-s-redirect)). Off by default                                                                                                                                                                                   |
+| `islandActions`                                                                                                                                                     | A form an app's React Router rendered, sent before the app runs in the browser, runs its route's action ([below](#forms)). Off by default                                                                                                                                                                 |
 | `serve`                                                                                                                                                             | Answer every request under `/{rootBase}/` with the build (navigators, CSS, per-request cargo, the island runtime, releases and canaries: [`createMarinerHandler`](../api/server)), so the islands' URLs are the page's own origin. Needs `rootBase`. Off by default                                       |
 
 The middleware has `renderer` (the one it renders with) and `close()` (forgets what the renderer it made imported and kept).
@@ -122,9 +123,21 @@ A streamed page is `no-store, private`, sends `X-Accel-Buffering: no` and a seed
 
 An app may redirect while it renders on the server: a loader's `redirect()`, a guard. By default the page goes out with that island left to the browser, where its app navigates. With `islandRedirects: true` the page is a `302` to where the island went ([what it carries](./server-rendering#an-island-s-redirect)), with your response's cookies. A route decides for its own page with `res.set('Mariner-Island-Redirects', '1')` (or `'0'`), which is never sent on. Buffered pages only: a streamed page's status has left by then.
 
+### Forms
+
+With `islandActions: true`, a form an app rendered with React Router's `<Form method="post">` works before the app runs in the browser, and without JavaScript: the route that answers the `POST` with its page has the islands rendered with the action's data, its cookies set after yours, and its `redirect()` answered as a `303` ([Forms and actions](./server-rendering#forms-and-actions)).
+
+```js
+app.use(mariner({ dist: './dist', rootBase: 'cdn', islandActions: true }))
+// The same page for both: the action runs for a POST, after your own checks
+app.all('/contact', csrf, (req, res) => res.render('contact'))
+```
+
+A body parser may run first. The middleware takes the form from the request when nothing read it, else from `req.rawBody`, a text or raw `req.body`, or the fields `express.urlencoded()` parsed (strings and lists of them). A multipart form that `multer` read leaves nothing to give the action: the page renders as for a `GET`, with a warning; keep the parser off that route. A route whose form is its own says `res.set('Mariner-Island-Actions', '0')`.
+
 ## Mariner in front
 
-Behind [`sail serve --proxy`](./proxy) (a request with `Mariner-Proxy: 1`), the middleware renders nothing: the page goes out with its `ssr` islands, `Mariner-Base` from `base`, `Mariner-Stream` from `mode` and `Mariner-Island-Redirects` from `islandRedirects` (unless the route set them), and Mariner renders it.
+Behind [`sail serve --proxy`](./proxy) (a request with `Mariner-Proxy: 1`), the middleware renders nothing: the page goes out with its `ssr` islands, `Mariner-Base` from `base`, `Mariner-Stream` from `mode`, `Mariner-Island-Redirects` from `islandRedirects` and `Mariner-Island-Actions` from `islandActions` (unless the route set them), and Mariner renders it.
 
 ## Failures
 

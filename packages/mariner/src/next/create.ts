@@ -452,7 +452,7 @@ export const createMarinerWith = (
         const cookies = set === undefined ? [] : Array.isArray(set) ? set : [String(set)]
         context.res.setHeader('Set-Cookie', [...cookies, ...result.cookies])
       }
-      const redirect = pageRedirect(result.islands, url)
+      const redirect = pageRedirect(result.islands, url)?.location
       if (redirect !== undefined) data.redirect = redirect
       const failed = result.islands.filter((island) => island.error !== undefined && island.redirect === undefined)
       if (failed.length > 0) {

@@ -39,6 +39,9 @@ import {
 } from './react-router'
 import {
   boundaryRoutes,
+  FORM_DATA,
+  FORM_HTML,
+  formRoutes,
   lazyRoutes,
   ORDER_404_DATA,
   ORDER_404_HTML,
@@ -512,6 +515,26 @@ describe('server rendering (experimental): what the server caught, lazy routes, 
     await mounted.ready
     await tasks()
     expect(element.innerHTML).toBe(ORDER_404_HTML)
+    expect(load).not.toHaveBeenCalled()
+    expect(errors).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+    mounted.unmount()
+    router.dispose()
+  })
+
+  it("hydrates what the form's action gave on the server: useActionData from the first render, no action run", async () => {
+    at('/contact')
+    rendered('rr-ssr-form', { path: '/contact', search: '', base: '', router: FORM_DATA })
+    const act = vi.fn()
+    const load = vi.fn()
+    const router = createHelmRouter(formRoutes(act, load), { app: 'rr-ssr-form' })
+    expect(router.state.initialized).toBe(true)
+    expect(router.state.actionData).toEqual(FORM_DATA.actionData)
+    const { element, errors, consoleError, mounted } = await hydrated('rr-ssr-form', router, FORM_HTML)
+    await mounted.ready
+    await tasks()
+    expect(element.innerHTML).toBe(FORM_HTML.replace('/>', '>'))
+    expect(act).not.toHaveBeenCalled()
     expect(load).not.toHaveBeenCalled()
     expect(errors).not.toHaveBeenCalled()
     expect(consoleError).not.toHaveBeenCalled()

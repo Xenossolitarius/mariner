@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { base64url } from '../utils/sha256'
 import {
   checkRenderInput,
@@ -7,6 +7,7 @@ import {
   encodeContext,
   narrowedRequest,
   sentCargo,
+  submissionOf,
   varyCookies,
 } from './call'
 
@@ -137,5 +138,56 @@ describe('the request of an app whose renders are kept (server rendering, experi
   it("checks the call's cache as a boolean", () => {
     expect(checkRenderInput({ islands: [], cache: false }).cache).toBe(false)
     expect(() => checkRenderInput({ islands: [], cache: 'no' })).toThrow('cache: a boolean')
+  })
+})
+
+describe('submissionOf: the form a page answers', () => {
+  const of = (headers: Record<string, string>, more: { url?: string; method?: string; body?: string } = {}) => {
+    const request = { url: 'https://shop.test/contact', method: 'POST', body: 'a=1', ...more }
+    return submissionOf(request, new Map(Object.entries(headers)))
+  }
+
+  it('is a POST with its body, from the page’s own site or from what is no browser', () => {
+    expect(of({ origin: 'https://shop.test', 'sec-fetch-site': 'same-origin' })).toEqual({ body: 'a=1' })
+    expect(of({})).toEqual({ body: 'a=1' })
+    expect(submissionOf({ url: 'https://shop.test/', method: 'post' }, new Map())).toEqual({})
+    // What is in front speaks plain HTTP to this server, or under another host it names
+    expect(of({ origin: 'https://shop.test' }, { url: 'http://shop.test/contact' })).toEqual({ body: 'a=1' })
+    expect(
+      of({ origin: 'https://shop.test', 'x-forwarded-host': 'shop.test, inner' }, { url: 'http://10.0.0.1:8080/' }),
+    ).toEqual({ body: 'a=1' })
+    for (const method of [undefined, 'GET', 'HEAD', 'PUT', 'DELETE']) {
+      expect(
+        submissionOf({ url: 'https://shop.test/', body: 'a=1', ...(method && { method }) }, new Map()),
+      ).toBeUndefined()
+    }
+    expect(submissionOf(undefined, new Map())).toBeUndefined()
+  })
+
+  it("is none from another site, the visitor's cookies with it: said in the log", () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const others: Record<string, string>[] = [
+      { origin: 'https://evil.test' },
+      { origin: 'https://evil.shop.test' },
+      { origin: 'https://shop.test:8443' },
+      { origin: 'null' },
+      { origin: 'https://shop.test', 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+    ]
+    for (const headers of others) expect(of(headers), JSON.stringify(headers)).toBeUndefined()
+    expect(of({ origin: 'https://shop.test' }, { url: 'not a URL' })).toBeUndefined()
+    expect(warn).toHaveBeenCalledTimes(others.length + 1)
+    expect(warn.mock.calls[0]?.[0]).toBe(
+      '[mariner] a form another site sent (https://evil.test) runs no action: https://shop.test/contact renders as for a GET',
+    )
+    warn.mockRestore()
+  })
+
+  it('checkRenderInput: the method a string, the body a string or bytes', () => {
+    const input = (request: unknown) => () => checkRenderInput({ islands: [], request })
+    expect(input({ method: 'POST', body: 'a=1' })).not.toThrow()
+    expect(input({ method: 'POST', body: new Uint8Array(2) })).not.toThrow()
+    expect(input({ method: 1 })).toThrow('request.method: a string')
+    expect(input({ method: 'POST', body: { a: 1 } })).toThrow("request.body: the form's text")
   })
 })

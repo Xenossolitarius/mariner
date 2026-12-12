@@ -38,9 +38,21 @@ export type MarinerProxyOptions = {
    * `Mariner-Island-Redirects` header (`1` or `0`) chooses for its page
    */
   islandRedirects?: boolean
+  /**
+   * A form an app's React Router rendered (`<Form method="post">`), sent before the app ran in the browser or without
+   * JavaScript, runs its route's action on the server (default `false`). The form goes to the site as any `POST`; when
+   * the site answers it with a `200` HTML page, the page's islands render with the action's data (`useActionData()`),
+   * buffered whatever the mode, the action's cookies are set and its `redirect()` is the page's (`303`). Only a form
+   * of the page's own site, up to `maxBody`. The origin's `Mariner-Island-Actions: 0` header leaves its page alone: a
+   * form of the site's own at the same URL would run the action too
+   */
+  islandActions?: boolean
   /** How long a page's renders may take, in ms (default: the render endpoint's `timeout`, else 3000) */
   timeout?: number
-  /** The largest page a buffered render reads, in bytes (default 4 MiB): a larger one goes out as it came */
+  /**
+   * The largest page a buffered render reads, in bytes (default 4 MiB): a larger one goes out as it came. With
+   * `islandActions` the largest form too: a larger one goes to the site alone
+   */
   maxBody?: number
   /**
    * How the origin is fetched (default: on Node undici's client, else the global `fetch`): a Workers service binding's,
@@ -67,7 +79,9 @@ export type ProxyCacheOptions = false | { maxSize?: number; store?: CacheStore; 
 export const PROXY_CACHE_SIZE = 64 * 1024 * 1024
 
 /** The proxy's options, checked: the origin without a trailing slash, the mode, base and body limit settled */
-export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody' | 'islandRedirects'>> &
+export type ProxySettings = Required<
+  Pick<MarinerProxyOptions, 'mode' | 'maxBody' | 'islandRedirects' | 'islandActions'>
+> &
   Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & {
     /** The site's origin (`http://localhost:8000`), or `unix:{path}` for a site on a socket */
     origin: string
@@ -108,6 +122,8 @@ export const STREAM_HEADER = 'mariner-stream'
 export const BASE_HEADER = 'mariner-base'
 /** The origin's answer: whether an island's redirect is this page's (`1`, `true`; `0`, `false`) */
 export const REDIRECTS_HEADER = 'mariner-island-redirects'
+/** The origin's answer to a form: whether the apps' actions may take it (`1`, `true`; `0`, `false`) */
+export const ACTIONS_HEADER = 'mariner-island-actions'
 
 /** An on/off header's value (`1`, `true`, `0`, `false`), else undefined */
 export const switchOf = (value: string | null | undefined) => {
@@ -116,6 +132,10 @@ export const switchOf = (value: string | null | undefined) => {
   if (given === '0' || given === 'false') return false
   return undefined
 }
+
+/** Whether a `Content-Type` is one a browser sends a form with (`<form method="post">`, its three encodings) */
+export const isFormType = (type: string | null | undefined) =>
+  /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i.test(type ?? '')
 
 /** A buffered page's largest size, in bytes */
 export const PROXY_MAX_BODY = 4 * 1024 * 1024
@@ -163,8 +183,10 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
   if (options.base !== undefined && (typeof options.base !== 'string' || !isPageBase(options.base))) {
     throw new TypeError("proxy.base: a path starting with / (no query or hash), or ''")
   }
-  if (options.islandRedirects !== undefined && typeof options.islandRedirects !== 'boolean') {
-    throw new TypeError('proxy.islandRedirects: a boolean')
+  for (const name of ['islandRedirects', 'islandActions'] as const) {
+    if (options[name] !== undefined && typeof options[name] !== 'boolean') {
+      throw new TypeError(`proxy.${name}: a boolean`)
+    }
   }
   for (const name of ['timeout', 'maxBody'] as const) {
     const value = options[name]
@@ -195,6 +217,7 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
     ...(socket !== undefined && { socket }),
     mode,
     islandRedirects: options.islandRedirects ?? false,
+    islandActions: options.islandActions ?? false,
     maxBody: options.maxBody ?? PROXY_MAX_BODY,
     cache:
       cache === false

@@ -30,7 +30,7 @@ Mariner forwards a request with its method, its body (streamed) and its headers,
 | `Accept-Encoding: identity`             | Mariner reads the page, so it asks for it uncompressed                                   |
 | `Mariner-Proxy: 1`                      | The page is Mariner's to render: a backend that renders islands itself leaves them to it |
 
-Redirects are not followed: a `302` goes to the browser as the site sent it. Mariner reads only a `200` answer to a `GET` whose type is `text/html` in UTF-8 (or with no charset). Everything else passes through untouched: JSON, files, a `404` page, a `HEAD`, a `POST`'s answer. A page with no `ssr` island goes out byte for byte as it came.
+Redirects are not followed: a `302` goes to the browser as the site sent it. Mariner reads only a `200` answer to a `GET` whose type is `text/html` in UTF-8 (or with no charset). Everything else passes through untouched: JSON, files, a `404` page, a `HEAD`, a `POST`'s answer (but for [the apps' forms](#forms), when you turn them on). A page with no `ssr` island goes out byte for byte as it came.
 
 Mariner reads a page as bytes and never decodes it whole: every byte the site sent goes out as it came, and only what Mariner writes in (an island's attributes and HTML, the head part) is new, in UTF-8. A page with no charset in its `Content-Type` that is in another encoding (its own `<meta charset>`) keeps its bytes.
 
@@ -73,13 +73,14 @@ The islands are the tags of the [Islands guide](./islands), with `ssr` and their
 - **Cargo**: an app's [embedded cargo script](./server-rendering#client-only-islands-and-the-embedded-script) (`<script type="application/json" data-mariner="cargo" data-app="shop">`, the first per app outside the islands) is the page view's cargo for that app, as [a call's cargo](./server-rendering#cargo-from-the-backend) is: no run, and no second script in the page
 - **The nonce**: Mariner reads it from the page's `Content-Security-Policy` header and puts it on what it adds
 
-Three response headers tell Mariner how to send the page. It reads them and removes them:
+Four response headers tell Mariner how to send the page. It reads them and removes them:
 
 | Header                     | Value                                                                                                                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `Mariner-Stream`           | `buffered`, `in-order` or `any-order` (below; `false` is `buffered`, `true` `any-order`). Another value is ignored with a warning. None: `--proxy-mode`                                    |
 | `Mariner-Base`             | The page's [Helm base](./helm) (`/shop`; empty: none): the apps' routes match the page URL's path under it. None: `--proxy-base`. The browser needs it too: `window.__MARINER__.helm.base` |
 | `Mariner-Island-Redirects` | `1` (`true`): an island that redirects while it renders [redirects the page](#buffered-pages); `0` (`false`): not this page. None: `--island-redirects`                                    |
+| `Mariner-Island-Actions`   | `0` (`false`): a form posted to this page is the site's own, no app's [action](#forms) runs. None: `--island-actions`                                                                      |
 
 ## Buffered pages
 
@@ -89,6 +90,12 @@ The default. Mariner reads the page whole (up to 4 MiB: a larger one goes out as
 - The head part (each app's CSS file, its cargo script unless the page has one, its Lighthouse state) goes before `</head>`, else after `<body>`, else before the first island
 - `Cache-Control` is the strictest of the site's and the render's (`no-store` when an app's cargo runs per request, a canary is on or an override chose), `private` kept. The site's `Content-Length` and `ETag` are dropped (the body changed; `sail serve` sends the new length), `Cookie` is added to `Vary` (and `Mariner-Release` with `--overrides`), and the render's cookies (the canary seed for a new visitor) come after the site's own
 - An app that redirects while it renders (a route guard, a loader's `redirect()`) has its island left to the browser, where it redirects again. With `--island-redirects`, or the page's `Mariner-Island-Redirects: 1`, the page is a `302` there instead: `Cache-Control: no-store`, no body, the site's other headers and cookies kept, then the render's cookies ([An island's redirect](./server-rendering#an-island-s-redirect)). Such a page is never kept whole
+
+### Forms
+
+With `--island-actions`, a form an app's React Router rendered works before the app runs in the browser, and without JavaScript. The `POST` goes to the site first, with its body; when the site answers with its page (`200`, HTML), the action of the route the URL matches runs, the page's islands render with its data, and its `redirect()` is the page's `303`. Such a page is buffered whatever its mode. [Forms and actions](./server-rendering#forms-and-actions) has the rules: the site's CSRF check comes first, and another site's form runs nothing.
+
+A page whose form is the site's own says `Mariner-Island-Actions: 0`: its answer passes through untouched, as without the option.
 
 ### Whole pages kept
 
@@ -150,14 +157,15 @@ The flags are `sail serve`'s, below (`--proxy`, `--proxy-mode`, `--proxy-base` a
 
 `sail serve` (and `sail dev`, but for `--render-timeout`):
 
-| Flag                    | Variable              | Default    |                                                                                                                                   |
-| ----------------------- | --------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path), or [`unix:<path>`](#a-site-on-a-unix-socket). Needs `--rootBase`            |
-| `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order`                                |
-| `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                                                |
-| `--island-redirects`    |                       | off        | A buffered page whose island redirects while it renders is a `302` there, when its `Mariner-Island-Redirects` header says nothing |
-| `--proxy-cache <size>`  | `SAIL_PROXY_CACHE`    | `64m`      | `sail serve` only: [whole pages kept](#whole-pages-kept) in each process, a size or `off`                                         |
-| `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser                                        |
+| Flag                    | Variable              | Default    |                                                                                                                                    |
+| ----------------------- | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `--proxy <origin>`      | `SAIL_PROXY`          | off        | The site's origin (`http://localhost:8000`: no path), or [`unix:<path>`](#a-site-on-a-unix-socket). Needs `--rootBase`             |
+| `--proxy-mode <mode>`   | `SAIL_PROXY_MODE`     | `buffered` | A page's mode when its `Mariner-Stream` header says nothing: `buffered`, `in-order` or `any-order`                                 |
+| `--proxy-base <path>`   | `SAIL_PROXY_BASE`     | none       | The pages' Helm base when their `Mariner-Base` header says nothing                                                                 |
+| `--island-redirects`    |                       | off        | A buffered page whose island redirects while it renders is a `302` there, when its `Mariner-Island-Redirects` header says nothing  |
+| `--island-actions`      |                       | off        | A [form](#forms) an app rendered runs its route's action on the server, unless the page's `Mariner-Island-Actions` header says `0` |
+| `--proxy-cache <size>`  | `SAIL_PROXY_CACHE`    | `64m`      | `sail serve` only: [whole pages kept](#whole-pages-kept) in each process, a size or `off`                                          |
+| `--render-timeout <ms>` | `SAIL_RENDER_TIMEOUT` | `3000`     | How long a page's renders may take; past it, the islands not rendered mount in the browser                                         |
 
 `--render` may be on too: a backend can still call the render endpoint, and both share one render service. Its `--render-origin` applies to both (the islands' `src`; without it they are root-relative, on the proxy's own origin).
 
@@ -181,8 +189,9 @@ http.createServer(toNodeListener(handler)).listen(3000)
 | `mode`            | `buffered`                       | `buffered`, `in-order` or `any-order` (`ProxyMode`), when the page's `Mariner-Stream` says nothing                                                                                                     |
 | `base`            | none                             | The Helm base, when the page's `Mariner-Base` says nothing                                                                                                                                             |
 | `islandRedirects` | `false`                          | An island's redirect is the page's `302`, when the page's `Mariner-Island-Redirects` says nothing (buffered pages)                                                                                     |
+| `islandActions`   | `false`                          | A [form](#forms) an app rendered runs its React Router route's action, unless the page's `Mariner-Island-Actions` says `0`                                                                             |
 | `timeout`         | the `render` option's, else 3000 | A page's renders, in ms                                                                                                                                                                                |
-| `maxBody`         | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads                                                                                                                                                               |
+| `maxBody`         | 4 MiB (`PROXY_MAX_BODY`)         | The largest page a buffered render reads, and the largest [form](#forms) an action gets                                                                                                                |
 | `fetch`           | undici on Node, else `fetch`     | How the site is fetched (a Workers service binding's, a test's)                                                                                                                                        |
 | `cache`           | `{ maxSize: 64 MiB }`            | [Whole pages kept](#whole-pages-kept): `false`, or `{ maxSize, store, storeTimeout }`: the size in bytes (`PROXY_CACHE_SIZE`), an unstorage storage shared between processes, a read's wait in ms (50) |
 
@@ -260,3 +269,4 @@ The [Laravel package](./laravel#proxy-mode) has a proxy mode: on a request that 
 - In attributes, Mariner decodes numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` (what template engines write); another named reference is read as written
 - A buffered page is read whole: a page that streams on purpose should say `Mariner-Stream: in-order`
 - An island's redirect is the page's only when buffered: a streamed page has sent its status before its islands render
+- A form larger than `maxBody` goes to the site alone, and no action runs ([Forms](#forms))

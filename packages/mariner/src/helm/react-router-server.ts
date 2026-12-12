@@ -113,7 +113,12 @@ const describe = (error: unknown) =>
  * error renders its route's error boundary (the nearest `ErrorBoundary`/`errorElement` above or at it), carried for
  * the browser to hydrate the same (in production an Error's text is not sent: `Unexpected Server Error`); with no
  * boundary it fails their render. Outside a page view, the router renders nothing (the location no route of the
- * app's matches)
+ * app's matches).
+ *
+ * A page that answers a form (`submission`: a `POST`) runs the action of the route the URL matches first, once per
+ * page view, then the loaders: its data is `useActionData()`'s, on the server and in the browser's first render, its
+ * error its boundary's, its `Set-Cookie` values and its redirect the page's. A route without an action renders as for
+ * a `GET`
  */
 export const createHelmRouter = (
   routes: RouteObject[],
@@ -136,7 +141,7 @@ export const createHelmRouter = (
     return owned ? path + search : elsewhere
   }
 
-  const preparer: RouterPreparer = async ({ url, base, signal, request, carried }) => {
+  const preparer: RouterPreparer = async ({ url, base, signal, request, carried, submission }) => {
     const path = url ? under(url.pathname, normalizeBase(base)) : null
     const location = locate(path, url?.search ?? '')
     // What an earlier call of the page view carried: each route's data and the errors its boundaries caught
@@ -144,11 +149,21 @@ export const createHelmRouter = (
       isRecord(carried) && isRecord(carried.loaderData)
         ? {
             loaderData: carried.loaderData,
+            ...(isRecord(carried.actionData) && { actionData: carried.actionData }),
             errors: revivedErrors(isRecord(carried.errors) ? carried.errors : undefined),
           }
         : undefined
-    let ran = false
-    /** The routes whose loader failed here, in the order they did: the one the render names */
+    if (isRecord(carried) && typeof carried.redirect === 'string') {
+      // The form's action ran in an earlier call of the page view, and sent the visitor there
+      const { redirect } = carried
+      return { redirect, submitted: true, value: { error: new Error(`a redirect to ${redirect}`) } satisfies Prepared }
+    }
+    /**
+     * What ran here: a loader or an action, the form's action (never again in this page view), and what its response
+     * sets (a loader's `Set-Cookie` is not sent)
+     */
+    const did: { ran: boolean; submitted?: true; cookies?: string[] } = { ran: false }
+    /** The routes whose loader (or action) failed here, in the order they did: the one the render names */
     const failed: string[] = []
     // The data an earlier call carried (an error its boundary caught too), else the route's loader (a `lazy` route
     // loaded first), through the app's own strategy when it has one
@@ -156,31 +171,52 @@ export const createHelmRouter = (
       options.dataStrategy,
       (match, { matches }) => kept && serverAnswer(kept, match, matches),
       false,
-      (match, result) => {
-        if (!match.route.loader) return
-        ran = true
-        if (result.type === 'error') failed.push(match.route.id)
+      (match, result, { method }) => {
+        const action = method === 'POST'
+        if (action ? !match.shouldLoad || !match.route.action : !match.route.loader) return
+        did.ran = true
+        if (action) did.submitted = true
+        if (result.type === 'error') failed.push(action ? `${match.route.id} (its action)` : match.route.id)
       },
     )
     // The URL the browser's loaders get (the page base, then the app's location), its location the app's
     const origin = url?.origin ?? 'http://localhost'
     const { pathname = '/', search = '', hash = '' } = parsePath(location)
-    const context = await handler.query(
-      new Request(new URL(normalizeBase(base) + location, origin), {
-        ...(request && { headers: request.headers }),
-        signal,
-      }),
-      // The static handler's strategy takes no router context (`unknown`): the app's own is the browser's
-      {
-        dataStrategy: dataStrategy as DataStrategyFunction<unknown>,
-        normalizePath: () => ({ pathname, search, hash }),
-      },
-    )
+    const query = (form?: typeof submission) =>
+      handler.query(
+        new Request(new URL(normalizeBase(base) + location, origin), {
+          ...(request && { headers: request.headers }),
+          ...(form && { method: 'POST', body: form.body as BodyInit | undefined }),
+          signal,
+        }),
+        // The static handler's strategy takes no router context (`unknown`): the app's own is the browser's
+        {
+          dataStrategy: dataStrategy as DataStrategyFunction<unknown>,
+          normalizePath: () => ({ pathname, search, hash }),
+        },
+      )
+    let context = await query(location === elsewhere || kept ? undefined : submission)
+    // No action on the route (React Router's 405, nothing run): not this app's form, the page as for a GET
+    if (!(context instanceof Response) && context.statusCode === 405 && submission && !kept && !did.submitted) {
+      failed.length = 0
+      context = await query()
+    }
+    if (did.submitted) {
+      const set = context instanceof Response ? [context.headers] : Object.values(context.actionHeaders)
+      const cookies = set.flatMap((headers) => headers.getSetCookie())
+      if (cookies.length > 0) did.cookies = cookies
+    }
     if (context instanceof Response) {
       const to = context.headers.get('Location') ?? '/'
       // As the browser's history: a path under the page base (React Router keeps the basename in it), else a URL
       const redirect = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(to) ? to : new URL(normalizeBase(base) + to, origin).href
-      return { redirect, ran, value: { error: new Error(`a redirect to ${redirect}`) } satisfies Prepared }
+      return {
+        ...did,
+        redirect,
+        // For the page view's next call, which must not run the action again
+        ...(did.submitted && { data: { loaderData: {}, redirect } satisfies ServerData }),
+        value: { error: new Error(`a redirect to ${redirect}`) } satisfies Prepared,
+      }
     }
     let errors = context.errors
     if (errors) {
@@ -196,7 +232,7 @@ export const createHelmRouter = (
           `${String(app)}: React Router's route ${route} failed on the server (${describe(error)}), and no route above it has an error boundary (the island renders in the browser)`,
           { cause: error },
         )
-        return { ran, value: { error: failure } satisfies Prepared }
+        return { ...did, value: { error: failure } satisfies Prepared }
       }
       // Its boundary renders it, as in the browser: a thrown response is the app's answer, an Error worth a line
       if (failed.length > 0 && !isRouteErrorResponse(error)) {
@@ -213,16 +249,21 @@ export const createHelmRouter = (
       if (route.loader && Object.hasOwn(context.loaderData, route.id))
         loaderData[route.id] = context.loaderData[route.id]
     }
+    // An action that gave nothing (`undefined`) has no data to send
+    const given = Object.entries(kept?.actionData ?? context.actionData ?? {}).filter(
+      ([, value]) => value !== undefined,
+    )
+    const actionData = given.length > 0 ? Object.fromEntries(given) : null
     const data: ServerData | undefined =
-      Object.keys(loaderData).length > 0 || errors
-        ? { loaderData, ...(errors && { errors: sentErrors(errors) }) }
+      Object.keys(loaderData).length > 0 || actionData || errors
+        ? { loaderData, ...(actionData && { actionData }), ...(errors && { errors: sentErrors(errors) }) }
         : undefined
     return {
-      ran,
+      ...did,
       // No loader's data nor error (no route with a loader matched): the browser's router starts initialized
       ...(data && { data }),
       value: {
-        router: createStaticRouter(handler.dataRoutes, { ...context, errors }),
+        router: createStaticRouter(handler.dataRoutes, { ...context, actionData, errors }),
         base: normalizeBase(base),
       } satisfies Prepared,
     }

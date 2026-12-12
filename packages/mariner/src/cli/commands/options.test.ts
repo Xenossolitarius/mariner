@@ -266,6 +266,7 @@ describe('sail serve --proxy (server rendering, experimental)', () => {
     expect((await parseProxy(['--proxy', 'unix:'])).proxy).toBe('unix:')
     expect((await parseProxy(['--proxy-mode', 'any-order'])).proxyMode).toBe('any-order')
     expect(await parseProxy(['--island-redirects'])).toEqual({ islandRedirects: true })
+    expect(await parseProxy(['--island-actions'])).toEqual({ islandActions: true })
     await expect(parseProxy(['--proxy-mode', 'sideways'])).rejects.toThrow()
     await expect(parseProxy(['--proxy-base', 'shop'])).rejects.toThrow('A path from the site root')
     await expect(parseProxy(['--proxy-base', '/shop?x=1'])).rejects.toThrow()

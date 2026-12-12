@@ -359,6 +359,8 @@ type RenderIslandsInput = {
   request?: {
     url?: string // absolute: the renders' context.request, a cookie's Secure
     headers?: Record<string, string | string[] | undefined> // cookie, mariner-release, accept-language, user-agent…
+    method?: string // 'POST': the page answers a form, its React Router route's action runs; anything else is a GET
+    body?: string | Uint8Array // the form as it came (bytes in process only), its content-type among the headers
   }
   context?: string | string[] // the previous call's, for the same page view; the tokens of calls made in parallel, merged
   seed?: string // a canary seed for a visitor without one (up to 64 of A-Z a-z 0-9 _ -): the same in every call of the page view
@@ -381,7 +383,7 @@ type RenderIslandsResult = {
   head: string // before </head>: each app's CSS file, cargo and Lighthouse state, then the renders' head; once per app per page view
   context: string // for the next call of the same page view
   cacheControl: string // the page's: no-store with per-request cargo, a call's cargo, a canary, an override or a loader's data, else no-cache
-  cookies: string[] // Set-Cookie values: the canary seed drawn for this visitor, or the input's seed a canary used (Path=/)
+  cookies: string[] // Set-Cookie values: the canary seed drawn for this visitor, or the input's seed a canary used (Path=/); what a form's action set
 }
 
 type RenderedIsland = {
@@ -393,6 +395,7 @@ type RenderedIsland = {
   ms: number
   error?: string
   redirect?: string // its render navigated to this URL: no html, the island renders in the browser
+  submitted?: true // its router ran an action for the page's form: with redirect, answer a 303 there
   cached?: true // a kept render, replayed (ssr: { cache }): its ms the replay's
   rest?: true // a streamed call with inOrder: its HTML's later parts follow as RenderStreamRest parts
 }
@@ -556,10 +559,11 @@ type PageAnswer = {
   islands: { app: string; id?: string; error?: string; cached?: true }[] // every island that renders here, in page order
   rendered: boolean // false: no island renders here, html is the page as posted (headers {}, nothing to set)
   redirect?: string // an island redirected while it rendered: where to, for a 302 in place of the page
+  submitted?: true // redirect is where a form's action sent the visitor: answer a 303 there, always
 }
 ```
 
-`vary` holds the names the page's `vary` lacks (`Cookie`, with overrides `Mariner-Release` too), none when the answer is `no-store` or the page varies by `*`. An island with an `error` (its app failed, timed out, or its props are no JSON object) is left to the browser: a backend logs them, one line per page view. `redirect` is where the first island in page order that redirected went ([An island's redirect](/guide/server-rendering#an-island-s-redirect)): a path on the page's own origin, else a URL. A backend that takes it answers `302` with it, `no-store`, the page's cookies and `cookies`; `html` is the page all the same, that island left to the browser. When the call itself fails, every island loses `ssr` and `headers` is empty: the page is still answered. The checks and problems are the render endpoint's (`404` without `render`, `405`, `401`, `400` naming the field, a `{ "error" }` JSON `no-store`), with `413` past `PAGE_MAX_BODY` (8 MiB, the page as JSON); no NDJSON: streamed pages are the pipe's (below) or the proxy's. `sail dev` answers it alike (no secret, the dev renderer's 5 s, its dev URLs). `PAGE_MAX_BODY` and the types (`PageInput`, `PageHeaders`, `PageAnswer`, `PageIslandReport`) are exported.
+`vary` holds the names the page's `vary` lacks (`Cookie`, with overrides `Mariner-Release` too), none when the answer is `no-store` or the page varies by `*`. An island with an `error` (its app failed, timed out, or its props are no JSON object) is left to the browser: a backend logs them, one line per page view. `redirect` is where the first island in page order that redirected went ([An island's redirect](/guide/server-rendering#an-island-s-redirect)): a path on the page's own origin, else a URL. A backend that takes it answers `302` with it, `no-store`, the page's cookies and `cookies`; `html` is the page all the same, that island left to the browser. A form the page answers goes in `request` as `method` (`"POST"`) and `body` (its text), with its `content-type`, `origin` and `sec-fetch-site` headers: its React Router route's action runs ([Forms and actions](/guide/server-rendering#forms-and-actions)), and a `redirect` with `submitted` is answered `303`. When the call itself fails, every island loses `ssr` and `headers` is empty: the page is still answered. The checks and problems are the render endpoint's (`404` without `render`, `405`, `401`, `400` naming the field, a `{ "error" }` JSON `no-store`), with `413` past `PAGE_MAX_BODY` (8 MiB, the page as JSON); no NDJSON: streamed pages are the pipe's (below) or the proxy's. `sail dev` answers it alike (no secret, the dev renderer's 5 s, its dev URLs). `PAGE_MAX_BODY` and the types (`PageInput`, `PageHeaders`, `PageAnswer`, `PageIslandReport`) are exported.
 
 ### The pipe
 
@@ -625,8 +629,9 @@ type MarinerProxyOptions = {
   mode?: ProxyMode // 'buffered' (default), 'in-order' or 'any-order', when the page's Mariner-Stream header says nothing
   base?: string // the pages' Helm base, when their Mariner-Base header says nothing
   islandRedirects?: boolean // a buffered page is a 302 where its island redirected, when its Mariner-Island-Redirects header says nothing (default false)
+  islandActions?: boolean // a form an app's React Router rendered runs its route's action, unless the page's Mariner-Island-Actions header says 0 (default false)
   timeout?: number // ms a page's renders may take (default: the render option's, else 3000)
-  maxBody?: number // the largest page a buffered render reads (default PROXY_MAX_BODY, 4 MiB)
+  maxBody?: number // the largest page a buffered render reads, the largest form an action gets (default PROXY_MAX_BODY, 4 MiB)
   fetch?: (request: Request) => Promise<Response> // how the site is fetched (default: undici's request() on Node, else the global fetch); not with a unix: origin
   cache?: false | { maxSize?: number; store?: CacheStore; storeTimeout?: number } // whole pages kept (default PROXY_CACHE_SIZE, 64 MiB, in this process; a store shared between processes behind it)
 }
@@ -654,6 +659,7 @@ A buffered page is kept whole when the site's answer says a shared cache may kee
 | Buffered                                                                                | One `renderIslands`; the head part before `</head>`; the strictest `Cache-Control`; the site's `Content-Length` and `ETag` dropped; `Cookie` in `Vary`; the render's cookies after the site's |
 | Buffered, kept                                                                          | The kept page's bytes and headers, with `Age`; the site not asked, nothing rendered                                                                                                           |
 | Buffered, an island redirected, with `islandRedirects` or `Mariner-Island-Redirects: 1` | A `302` to where it went, `no-store`, no body; the site's other headers and cookies, then the render's cookies                                                                                |
+| A form (`POST`) with `islandActions`, the site's answer a `200` page                    | Buffered: the action of the app's route runs first, then the page as above, `no-store` with the action's cookies; its `redirect()` a `303`                                                    |
 | `Mariner-Stream: in-order`                                                              | Streamed: each island in place once its app rendered it, the early head before the first island waiting; `no-store, private`, `X-Accel-Buffering: no`, the seed cookie for a new visitor      |
 | `Mariner-Stream: any-order`                                                             | Streamed: each island as a `stream` island with its fallback (ids assigned), its app's early head before it; each app's `streamedMarkup` before the last `</body>`; the same headers          |
 

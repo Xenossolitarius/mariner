@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { forApp as helmForApp } from '../../helm/index'
+import { formModule } from '../../helm/react-router-form.fixture'
 import { forApp } from '../../lighthouse/index'
 import type { CargoMode } from '../../config/cargo'
 import type { AnyProps, RenderContext } from '../../navigator/types'
@@ -672,6 +673,42 @@ describe('createDevRenderer: Helm (each app at the page URL under its base, its 
       error: REDIRECTED('https://shop.example/docs/topic/new'),
       redirect: 'https://shop.example/docs/topic/new',
     })
+  })
+})
+
+describe("createDevRenderer: a form an app's React Router action takes", () => {
+  const form = (body: string) => ({
+    url: 'https://shop.example/contact',
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  })
+
+  it('runs the action before the islands render: its data, its cookies, its redirect; once per page view', async () => {
+    const ran: string[] = []
+    const renderer = createDevRenderer({
+      enabled: true,
+      renders: () => true,
+      target: () => target(async () => module, node('/navigator.ts')),
+      origin: 'http://o',
+    })
+    // After the renderer, which installs the runtimes
+    const module = formModule('dev-form', ran)
+    const input = { islands: [{ app: 'dev-form' }], request: form('message=hi') }
+    const sent = await renderer.renderIslands(input)
+    expect(sent.islands[0]).toMatchObject({ submitted: true, html: expect.stringContaining('guest: got hi') })
+    expect(sent.cookies).toEqual(['flash=sent; Path=/'])
+    const again = await renderer.renderIslands({ ...input, context: sent.context })
+    expect(again.islands[0]!.html).toContain('guest: got hi')
+    expect(ran).toEqual(['hi'])
+
+    const moved = await renderer.renderIslands({ ...input, request: form('go=/done') })
+    expect(moved.islands[0]).toMatchObject({ submitted: true, redirect: 'https://shop.example/done' })
+    expect(moved.cookies).toEqual(['flash=sent; Path=/'])
+    const read = await renderer.renderIslands({ ...input, request: { url: 'https://shop.example/contact' } })
+    expect(read.islands[0]!.html).toContain('guest: nothing sent')
+    expect(read.islands[0]).not.toHaveProperty('submitted')
+    expect(read.cookies).toEqual([])
   })
 })
 

@@ -22,6 +22,18 @@ export type RenderRequestInfo = {
    * override), and what the apps may read (`accept-language`, `user-agent`)
    */
   headers?: Record<string, string | string[] | undefined>
+  /**
+   * `POST`: the page answers a form an app rendered (`<Form method="post">`, submitted before it hydrated or without
+   * JavaScript). The action of the React Router route the URL matches runs once in the page view, with `body` and the
+   * headers (its `content-type` and `origin` too), then its loaders; its data is what `useActionData()` reads, its
+   * cookies are in the result's `cookies`, its `redirect()` is the island's `redirect` (`submitted`: answer with it).
+   * Never for a form of another site (`Origin`, `Sec-Fetch-Site`), and without an action on the route the page renders
+   * as for a `GET`. Any other method, and none, is a `GET`. Send it only for a form the apps may take: one the backend
+   * handled itself would run the action too
+   */
+  method?: string
+  /** The form as it came (`method` `POST`): its text, or its bytes (in process only; JSON has none) */
+  body?: string | Uint8Array
 }
 
 export type RenderIslandsInput = {
@@ -98,6 +110,11 @@ export type RenderedIsland = {
    * the browser renders it. The backend may answer the page with a redirect there
    */
   redirect?: string
+  /**
+   * Its app's router ran an action for the page's form (`request.method` `POST`). With `redirect`, answer the page
+   * with it (`303`), or the visitor never gets there: the browser's router does not run the action again
+   */
+  submitted?: true
   /** Its HTML is a render the service kept (its app's `ssr: { cache }`), replayed for the same inputs */
   cached?: true
   /** A streamed call in order (`inOrder`): `html` is its first part, the rest follows in `rest` parts */
@@ -272,10 +289,16 @@ export const checkRenderInput = (input: unknown): RenderIslandsInput => {
   }
   const request = input.request
   if (request !== undefined) {
-    if (!isRecord(request)) throw new TypeError('request: { url?, headers? }')
+    if (!isRecord(request)) throw new TypeError('request: { url?, headers?, method?, body? }')
     if (request.url !== undefined && typeof request.url !== 'string') throw new TypeError('request.url: a string')
     if (request.headers !== undefined && !isStringMap(request.headers)) {
       throw new TypeError('request.headers: header names to strings')
+    }
+    if (request.method !== undefined && typeof request.method !== 'string') {
+      throw new TypeError('request.method: a string')
+    }
+    if (request.body !== undefined && typeof request.body !== 'string' && !(request.body instanceof Uint8Array)) {
+      throw new TypeError("request.body: the form's text (or its bytes, in process)")
     }
   }
   const context = input.context
@@ -398,4 +421,43 @@ export const requestOf = (url: string | undefined, headers: Map<string, string>)
   } catch {
     return undefined
   }
+}
+
+/** A form the page answers (`RenderRequestInfo.method` `POST`): what a router's action is given, with the headers */
+export type Submission = { body?: string | Uint8Array }
+
+/** A URL's host, or null */
+const hostOf = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).host : null)
+
+/**
+ * Whether a form came from the page's own site: a browser says so on every `POST` (`Origin`; `Sec-Fetch-Site`). Its
+ * host is the page's, as the caller's URL or what is in front (`X-Forwarded-Host`) names it. A request that says
+ * nothing is no browser's, and carries no visitor's cookies by itself
+ */
+const fromThisSite = (url: string | undefined, headers: Map<string, string>) => {
+  const site = headers.get('sec-fetch-site')
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
+  const origin = headers.get('origin')
+  if (origin === undefined) return true
+  const host = hostOf(origin)
+  return host !== null && (host === hostOf(url) || host === headers.get('x-forwarded-host')?.split(',')[0]?.trim())
+}
+
+/**
+ * The form the page answers, for its app's router: a `POST` from the page's own site. Undefined for any other request
+ * (the page renders as for a `GET`); a form of another site is refused with a line in the log: the visitor's cookies
+ * came with it, but the visitor did not send it
+ */
+export const submissionOf = (
+  request: RenderRequestInfo | undefined,
+  headers: Map<string, string>,
+): Submission | undefined => {
+  if (request?.method?.toUpperCase() !== 'POST') return undefined
+  if (!fromThisSite(request.url, headers)) {
+    console.warn(
+      `[mariner] a form another site sent (${headers.get('origin') ?? headers.get('sec-fetch-site')}) runs no action: ${request.url ?? 'no URL'} renders as for a GET`,
+    )
+    return undefined
+  }
+  return request.body === undefined ? {} : { body: request.body }
 }

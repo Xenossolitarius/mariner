@@ -939,10 +939,11 @@ describe('package build — externals', () => {
       'mariner-fe/lighthouse',
       'react-router',
     ])
-    // Small: the preparation, the stable router, the inert one (~6.3 KB readable, ~3.6 KB minified, ~1.8 KB gzipped;
+    // Small: the preparation, the stable router, the inert one (~7.8 KB readable, ~4.4 KB minified, ~2.2 KB gzipped;
     // a server module bundles it, no page loads it). Raised from 6 and 3.5 KiB (5,075 and 3,001 bytes) for the
     // error boundaries (the caught errors sent as React Router serializes them, an Error's message hidden in
-    // production), `lazy` routes and the app's own `dataStrategy`
+    // production), `lazy` routes and the app's own `dataStrategy`; from 6.75, 4 and 2 KiB (~6.3, ~3.6 and ~1.8 KB) for
+    // a form's action (its data, cookies and redirect, run once per page view)
     const code = fileContent('helm/react-router-server.mjs')
     const minified = minifySync('react-router-server.mjs', code.replace(/^import[^;\n]*from\s*"\.[^"]+";?$/gm, ''), {
       module: true,
@@ -950,9 +951,9 @@ describe('package build — externals', () => {
       mangle: { toplevel: true },
     })
     expect(minified.errors).toEqual([])
-    expect(code.length).toBeLessThan(6.75 * 1024)
-    expect(minified.code.length).toBeLessThan(4 * 1024)
-    expect(gzipSync(minified.code).length).toBeLessThan(2 * 1024)
+    expect(code.length).toBeLessThan(8 * 1024)
+    expect(minified.code.length).toBeLessThan(4.75 * 1024)
+    expect(gzipSync(minified.code).length).toBeLessThan(2.25 * 1024)
     expect(fileContent('helm/react-router-server.mjs')).not.toContain('startViewTransition')
     // Only a server module imports it: no browser entry, island, worker or other server entry reaches it
     const entries = fs

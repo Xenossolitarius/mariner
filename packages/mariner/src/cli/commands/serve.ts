@@ -46,6 +46,8 @@ export type ServeCommandOptions = {
   proxyBase?: string
   /** `--island-redirects`: an island's redirect is its page's, a `302` (buffered pages; off by default) */
   islandRedirects?: boolean
+  /** `--island-actions`: an app's form sent before it runs in the browser runs its route's action (off by default) */
+  islandActions?: boolean
   /** `--proxy-cache <size|off>`: the proxy's cache of whole pages in each process (default 64 MiB) */
   proxyCache?: number | false
   /** `--workers <n|auto>`: processes serving the port (node:cluster); none or 1: this process alone */

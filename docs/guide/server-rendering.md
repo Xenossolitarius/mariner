@@ -284,7 +284,61 @@ export const navigator = createReactNavigator(() => <RouterProvider router={rout
 - **Redirects**: a loader's `redirect()` leaves the app's islands to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (a root-relative one on the page's origin under the page base). In the browser the island's router runs the loader again; the app is live in Helm while its router starts, so the redirect is a navigation of the page (no page load), the other apps following it
 - **The browser gets the data**: the loaders' data and the caught errors (`{ loaderData, errors? }`, React Router's hydration data) are in the app's state script (`seen`, `mariner:helm:data`'s `router`). The browser's `createHelmRouter` starts from it while the page is at the path and search the server rendered: no loader runs again, no `HydrateFallback` renders, and `<RouterProvider>` hydrates the server's HTML. The app's own `hydrationData` option wins. A route's data JSON cannot keep is left out (a warning): the browser runs that route's loader, rendering its `HydrateFallback` meanwhile (a hydration mismatch)
 - **Declarative mode** (`<HistoryRouter history={createHelmHistory()}>`) renders at the page view's location too (it has no loaders)
-- **Not on the server**: actions (`actionData`: a render is a `GET`), middleware (it does not run, and a loader's `context` is an empty `RouterContextProvider`: the `getContext` option is the browser's), and `patchRoutesOnNavigation` (a route it would add is not matched there: the app renders nothing at that URL until the browser adds it)
+- **Actions** run for a form sent before the app runs in the browser, when you ask for it ([below](#forms-and-actions))
+- **Not on the server**: middleware (it does not run, and a loader's `context` is an empty `RouterContextProvider`: the `getContext` option is the browser's), and `patchRoutesOnNavigation` (a route it would add is not matched there: the app renders nothing at that URL until the browser adds it)
+
+### Forms and actions
+
+Once the app runs, React Router takes a `<Form method="post">` in the browser: the route's `action` runs there and no page loads. A form sent earlier (the page has not hydrated yet, or the browser runs no JavaScript) is a `POST` of the page's URL. The route's action can run on the server for it, so the form works either way with the same code:
+
+```tsx
+const contact = {
+  id: 'contact',
+  path: '/contact',
+  action: async ({ request }) => {
+    const fields = await request.formData()
+    const error = await send(fields.get('message'))
+    if (error) return data({ error }, { status: 422 })
+    return redirect('/thanks', { headers: { 'Set-Cookie': 'sent=1; Path=/' } })
+  },
+  Component: () => {
+    const answer = useActionData()
+    return (
+      <Form method="post">
+        <textarea name="message" />
+        {answer?.error && <p role="alert">{answer.error}</p>}
+        <button>Send</button>
+      </Form>
+    )
+  },
+}
+```
+
+It is off by default, as a form's `POST` is the site's own business until you say otherwise:
+
+| Where the page is rendered                                                                            | To turn it on                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Mariner in front of the site](./proxy) (`sail serve --proxy`, `sail dev --proxy`)                    | `--island-actions`                                                                                                                                                     |
+| `createMarinerHandler({ proxy })`, the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy` | `proxy: { islandActions: true }`                                                                                                                                       |
+| [Express](./express)                                                                                  | `islandActions: true`                                                                                                                                                  |
+| One page of a site behind the proxy, or of an Express app                                             | The response header `Mariner-Island-Actions: 0`: the form is the site's, no action runs. (`1` in Express: this page only; behind the proxy it needs the option on too) |
+| Your own code over `renderIslands`, the render endpoint or the page endpoint's JSON form              | Send the form as `request.method` (`'POST'`) and `request.body`                                                                                                        |
+
+What happens to a form:
+
+1. **The site answers first.** It gets the `POST` as the browser sent it, and has to answer it with its page (a `200`), as it answers a `GET` of that URL. Its own checks come before any action: a CSRF check that refuses the form (a `419`, a `403`) ends it there, so a form an app renders needs the site's token, or its route an exception.
+2. **The action of the route the URL matches runs**, once per page view, before the islands render; then the loaders, as for a `GET`. A URL of another app, or a route with no `action`, renders as for a `GET`.
+3. **The page comes back** with the action's data: `useActionData()` reads it on the server and while hydrating, and the browser does not run the action again. The action's `Set-Cookie` headers are the page's. What an action throws renders the route's `ErrorBoundary`, as a loader's error does.
+4. **A `redirect()` is the page's answer**: a `303` to where the action sent the visitor, with its cookies, whether [an island's redirect](#an-island-s-redirect) is turned on or not. It may name the page's own URL (post, redirect, get).
+
+Good to know:
+
+- **Only the page's own forms**: an action never runs for a form another site sent (the browser's `Origin` and `Sec-Fetch-Site` say so). The log says so once per form, and the page renders as for a `GET`. This does not replace a session or permission check in the action: anyone may send the form themselves
+- **Form bodies only**: `application/x-www-form-urlencoded`, `multipart/form-data` (files too) and `text/plain`, up to `maxBody` (4 MiB). A larger one goes to the site alone. Any other `POST` passes through as before
+- **Always buffered, never kept**: the cookies and the redirect are headers, so a form's page is not streamed whatever its mode, and neither the [render cache](#caching-per-microfrontend) nor the [page cache](./proxy#whole-pages-kept) keeps or answers it
+- **The status is the site's** `200`, whatever status the action's `data()` gives
+- **Under a page base, use `basename`**: React Router writes a `<Form>`'s `action` from the router's own `basename` and knows nothing of a [page base](#helm-on-the-server) (`Mariner-Base`, `--proxy-base`), so a form sent before the app runs would go to a URL without it. Give the app's router `basename: '/shop'` instead
+- **Not there**: the Laravel, Go, Python, Ruby, Java, .NET, Elixir and Rust packages (put Mariner in front, or send the form in your own call), `mariner-fe/next` and `mariner-fe/nuxt`, the page endpoint's pipe, TanStack Router (it has no actions)
 
 ## TanStack Router on the server
 
@@ -957,7 +1011,7 @@ Left: a helper for each of the Islands guide's other template engines over the e
 Limits today:
 
 - An `ssr` app importing another gets that app's exports from the other app's own server module: framework objects come from its framework copy, a dynamic import's `default` is the namespace, `export *` from it is refused ([above](#an-app-importing-another)). And when another app imports an `ssr` app in the browser, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
-- Helm renders `defineRoutes` tables, vue-router, React Router and TanStack Router for React on the server ([above](#helm-on-the-server)); React Router's actions, middleware and `patchRoutesOnNavigation` do not run there ([React Router](#react-router-on-the-server)), nor TanStack Start's server functions or deferred data ([TanStack Router](#tanstack-router-on-the-server)). A redirect while rendering redirects a buffered page only when you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
+- Helm renders `defineRoutes` tables, vue-router, React Router and TanStack Router for React on the server ([above](#helm-on-the-server)); React Router's middleware and `patchRoutesOnNavigation` do not run there ([React Router](#react-router-on-the-server)), and its actions only for a form, where you turn them on ([Forms and actions](#forms-and-actions)), nor TanStack Start's server functions or deferred data ([TanStack Router](#tanstack-router-on-the-server)). A redirect while rendering redirects a buffered page only when you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
 - A page that adds state scripts itself after the Lighthouse core started is not read (a [streamed result](#streamed-pages)'s are handed to it)
 - The render origin is per process: one renderer, one origin for the apps' assets
 - `createMarinerRenderer` reads a dist dir on disk (or `files` with loaders you give it); the [Nitro module](./nitro#server-rendering) bundles the server modules into its server build (with `render` or `proxy`): a new release of an `ssr` app needs a new server build

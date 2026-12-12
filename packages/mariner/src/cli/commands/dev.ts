@@ -39,13 +39,14 @@ export type DevCommandOptions = SelectionOptions & {
   ssr?: boolean
   open?: string | boolean
   /**
-   * `--proxy <origin>` (experimental): Mariner in front of the site, with `--proxy-mode`, `--proxy-base` and
-   * `--island-redirects`
+   * `--proxy <origin>` (experimental): Mariner in front of the site, with `--proxy-mode`, `--proxy-base`,
+   * `--island-redirects` and `--island-actions`
    */
   proxy?: string
   proxyMode?: ProxyMode
   proxyBase?: string
   islandRedirects?: boolean
+  islandActions?: boolean
   /**
    * `--socket <path>`: the render and page endpoints on a Unix domain socket too, with `--socket-mode` and
    * `--socket-buffer` (checked when the command runs)
@@ -68,15 +69,16 @@ const typeScriptApps = (apps: AppSelection) =>
 
 export const dev = async (options: DevCommandOptions, command: Command) => {
   // The proxy hands the site every path outside the root: the root cannot be the whole site
-  if (
-    options.proxy ? !options.rootBase : options.proxyMode || options.proxyBase !== undefined || options.islandRedirects
-  ) {
+  const proxyOnly =
+    options.proxyMode || options.proxyBase !== undefined || options.islandRedirects || options.islandActions
+  if (options.proxy ? !options.rootBase : proxyOnly) {
     const { OPTIONS_UNUSED, PROXY_NEEDS_ROOT_BASE } = await import('../messages/serve')
     if (options.proxy) throw new CliError(PROXY_NEEDS_ROOT_BASE)
     const unused = [
       ...(options.proxyMode ? ['--proxy-mode'] : []),
       ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
       ...(options.islandRedirects ? ['--island-redirects'] : []),
+      ...(options.islandActions ? ['--island-actions'] : []),
     ]
     ui.warn(OPTIONS_UNUSED(unused, 'the proxy', '--proxy <origin>'))
   }
@@ -118,6 +120,7 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
         ...(options.islandRedirects && { islandRedirects: true }),
+        ...(options.islandActions && { islandActions: true }),
       },
     }),
     ...(socket && { socket }),

@@ -42,6 +42,7 @@ import {
   type RenderIslandsResult,
   type RenderRequestInfo,
   requestOf,
+  submissionOf,
   sentCargo,
   varyCookies,
 } from './call'
@@ -73,6 +74,7 @@ import {
   pageState,
   prepareRoutes,
   renderRedirect,
+  submissions,
   replayIsland,
   routesRan,
   usesRoutes,
@@ -871,6 +873,8 @@ export const createRenderService = (options: RenderServiceOptions) => {
       // One render scope for the page view: each app's cargo and module as its plan gives them, each app's Lighthouse
       // state as an earlier call of it left it (its Lighthouse definitions are those of the module rendering it)
       const request = requestOf(input.request?.url, headers)
+      /** The form the page answers: its route's action runs once, and nothing of the page is kept or taken as kept */
+      const submission = submissionOf(input.request, headers)
       const scope: RenderScope = {
         cargo: { ...previous?.cargo },
         ...(previous?.state && { state: previous.state }),
@@ -972,10 +976,12 @@ export const createRenderService = (options: RenderServiceOptions) => {
           if (need.perRequest) scope.cargo![need.app] = need.cargo
           if (need.exports) scope.navigators![need.app] = need.exports
         }
-        if (failed === undefined) await prepareRoutes({ apps: [app], signal, ...(request && { request }) })
+        if (failed === undefined)
+          await prepareRoutes({ apps: [app], signal, ...(request && { request }), ...(submission && { submission }) })
         // Its release keeps its renders (`ssr: { cache }`): they see only the request parts its key holds, and with
         // the cache on, each island's render is looked up by its inputs
-        const policy = failed === undefined && one.ok && input.cache !== false ? one.manifest.ssr?.cache : undefined
+        const keeps = input.cache !== false && !submission
+        const policy = failed === undefined && one.ok && keeps ? one.manifest.ssr?.cache : undefined
         const routed = one.ok && one.manifest.helm !== undefined
         const appRequest = policy ? narrowedRequest(input.request?.url, headers, policy.vary, routed) : request
         const part = policy && cache && one.ok ? partOf(app, one.file, policy, routed, needed) : undefined
@@ -1126,6 +1132,7 @@ export const createRenderService = (options: RenderServiceOptions) => {
             ms: render.ms,
             ...(render.error !== undefined && { error: render.error }),
             ...(render.redirect !== undefined && { redirect: render.redirect }),
+            ...(submission && submissions(scope)?.apps.has(app) && { submitted: true as const }),
             ...(render.cached && { cached: true as const }),
             ...(render.rest && island.id !== undefined && { rest: true as const }),
           }
@@ -1214,7 +1221,10 @@ export const createRenderService = (options: RenderServiceOptions) => {
         context: call.context === false ? '' : encodeContext(context),
         // A loader ran: the page is this request's
         cacheControl: perRequest || varies || drew || routesRan(scope) ? 'no-store' : 'no-cache',
-        cookies: drew ? [pageSeedCookie(requested.seed()!, secureRequest(headers, input))] : [],
+        cookies: [
+          ...(drew ? [pageSeedCookie(requested.seed()!, secureRequest(headers, input))] : []),
+          ...(submissions(scope)?.cookies ?? []),
+        ],
       }
     } finally {
       clearTimeout(timer)

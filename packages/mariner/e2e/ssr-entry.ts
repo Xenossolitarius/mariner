@@ -889,7 +889,7 @@ export default { mariner: 'react-routes', ssr: true, plugins: [react()], cacheDi
 )
 write(
   'react-routes/router.tsx',
-  `import { data, isRouteErrorResponse, Link, redirect, useLoaderData, useRouteError } from 'react-router'
+  `import { data, Form, isRouteErrorResponse, Link, redirect, useActionData, useLoaderData, useRouteError, type ActionFunctionArgs } from 'react-router'
 import { createHelmRouter } from 'mariner-fe/helm/react-router'
 import { HelmLink } from 'mariner-fe/helm/react'
 
@@ -926,7 +926,27 @@ const Missing = () => {
     </div>
   )
 }
+// A form the route's action answers: on the server for one sent before the page hydrated or without JavaScript, in the
+// browser after that
+const Contact = () => {
+  const sent = useActionData() as { text: string; where: string } | undefined
+  return (
+    <Form method="post" className="contact">
+      <input name="message" defaultValue="" aria-label="message" />
+      <button className="send" name="then" value="stay">Send</button>
+      <button className="send-away" name="then" value="orders">Send and see the orders</button>
+      <p className="sent">{sent ? \`got "\${sent.text}" in the \${sent.where}\` : 'nothing sent'}</p>
+    </Form>
+  )
+}
+const send = async ({ request }: ActionFunctionArgs) => {
+  const fields = await request.formData()
+  const headers = { 'Set-Cookie': 'contact=sent; Path=/' }
+  if (fields.get('then') === 'orders') return redirect('/orders', { headers })
+  return data({ text: String(fields.get('message')), where: typeof document === 'undefined' ? 'server' : 'browser' }, { headers })
+}
 export const router = createHelmRouter([
+  { id: 'contact', path: '/contact', action: send, Component: Contact },
   { id: 'orders', path: '/orders', loader: () => ({ count: 3, run: ran() }), Component: Orders },
   {
     id: 'order',

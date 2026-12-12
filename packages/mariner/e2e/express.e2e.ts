@@ -159,3 +159,23 @@ test('answers an island’s redirect as the page’s where the route says so: a 
   expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
   await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
 })
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false })
+
+  test('a form an app rendered runs its route’s action in the app’s process, behind a body parser: its data, a 303', async ({
+    page,
+  }) => {
+    await page.goto(`${APP}/contact`)
+    await page.getByLabel('message').fill('ahoy')
+    await page.locator('#orders .send').click()
+    await expect(page.locator('#orders .sent')).toHaveText('got "ahoy" in the server')
+    const names = (await page.context().cookies()).map((cookie) => cookie.name)
+    expect(names).toEqual(expect.arrayContaining(['app_session', 'contact']))
+    const moved = page.waitForResponse((one) => one.request().method() === 'POST')
+    await page.locator('#orders .send-away').click()
+    expect((await moved).status()).toBe(303)
+    await expect(page).toHaveURL(`${APP}/orders`)
+    await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+  })
+})

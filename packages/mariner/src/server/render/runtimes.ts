@@ -836,6 +836,12 @@ export const routesRan = (scope: RenderScope, apps?: readonly string[]) =>
  */
 export const renderRedirect = (app?: string) => scopedHelm()?.renderRedirect(app)
 
+/**
+ * The apps whose router ran an action for the page's form in the page view of `scope` (`prepareRoutes`' `submission`),
+ * and the `Set-Cookie` values its response gave
+ */
+export const submissions = (scope: RenderScope) => scopedHelm()?.submissions(scope)
+
 /** Gives the scoped Helm the apps' routes, as the browser's import map notes them (`pageRoutesOf`, `createDevRoutes`) */
 export const noteRoutes = (routes: Record<string, Record<string, string>> | undefined) =>
   scopedHelm()?.noteRoutes(routes)

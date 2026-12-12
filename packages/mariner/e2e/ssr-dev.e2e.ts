@@ -507,6 +507,35 @@ const renderCall = async (request: APIRequestContext, data: unknown) => {
 const runOf = (html: string | undefined) => Number(/<p class="run"[^>]*>run (\d+)<\/p>/.exec(html ?? '')?.[1])
 
 test.describe('server rendering in sail dev — the render endpoint', () => {
+  test("runs the action of an app's React Router route for the page's form (request.method, request.body)", async ({
+    request,
+  }) => {
+    const call = async (body: string) => {
+      const response = await request.post(RENDER, {
+        data: {
+          islands: [{ app: 'react-routes', id: 'contact' }],
+          request: {
+            url: 'http://localhost:4905/contact',
+            method: 'POST',
+            body,
+            headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://localhost:4905' },
+          },
+        },
+      })
+      expect(response.status(), await response.text()).toBe(200)
+      return (await response.json()) as {
+        islands: { html?: string; redirect?: string; submitted?: boolean }[]
+        cookies: string[]
+      }
+    }
+    const sent = await call('message=ahoy&then=stay')
+    expect(sent.islands[0]).toMatchObject({ submitted: true })
+    expect(sent.islands[0]!.html).toContain('got &quot;ahoy&quot; in the server')
+    expect(sent.cookies).toEqual(['contact=sent; Path=/'])
+    const moved = await call('then=orders')
+    expect(moved.islands[0]).toMatchObject({ submitted: true, redirect: 'http://localhost:4905/orders' })
+  })
+
   test("answers a backend's call with sail serve --render's JSON: the dev navigator.js, the head part marked dev", async ({
     request,
   }) => {

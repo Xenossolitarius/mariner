@@ -17,11 +17,22 @@ import {
 } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import type { HelmServerData } from './types'
-import { installServerRuntimes, pageState, prepareRoutes, renderRedirect, routesRan } from '../server/render/runtimes'
+import type { Submission } from '../server/render/call'
+import {
+  installServerRuntimes,
+  pageState,
+  prepareRoutes,
+  renderRedirect,
+  routesRan,
+  submissions,
+} from '../server/render/runtimes'
 import { renderIsland, runRender, type RenderScope } from '../server/render/scope'
 import { createHelmHistory, createHelmRouter, elsewhereRoute, pageGuardsFirst } from './react-router-server'
 import {
   boundaryRoutes,
+  FORM_DATA,
+  FORM_HTML,
+  formRoutes,
   lazyRoutes,
   ORDER_404_DATA,
   ORDER_404_HTML,
@@ -46,9 +57,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 /** One page view as the render service runs it: the apps prepared, then each island in its own scope */
-const page = async (scope: RenderScope, islands: [string, () => string][]) => {
+const page = async (
+  scope: RenderScope,
+  islands: [string, () => string][],
+  form: { request?: Request; submission?: Submission; signal?: AbortSignal } = {},
+) => {
   const results = await runRender(scope, async () => {
-    await prepareRoutes({ apps: [...new Set(islands.map(([app]) => app))] })
+    await prepareRoutes({ apps: [...new Set(islands.map(([app]) => app))], ...form })
     return await Promise.all(
       islands.map(([app, render], index) =>
         renderIsland(scope, { index, app }, async () => {
@@ -64,7 +79,7 @@ const page = async (scope: RenderScope, islands: [string, () => string][]) => {
     )
   })
   const state = pageState(scope)
-  return { results, state, ran: routesRan(scope) }
+  return { results, state, ran: routesRan(scope), submitted: submissions(scope) }
 }
 
 const dataOf = (state: Awaited<ReturnType<typeof page>>['state'], app: string) =>
@@ -358,6 +373,173 @@ describe('React Router on the server (server rendering, experimental)', () => {
     const stop = pageGuardsFirst(router)
     expect(stop).toBeTypeOf('function')
     stop()
+  })
+})
+
+describe("React Router's actions on the server: the form a page answers (server rendering, experimental)", () => {
+  const formApp = (
+    app: string,
+    act: (fields: FormData) => unknown = (fields) => ({ text: `got ${fields.get('message') as string}` }),
+    options: { dataStrategy?: DataStrategyFunction; basename?: string } = {},
+  ) => {
+    const action = vi.fn(act)
+    const load = vi.fn(() => 'guest')
+    const router = createHelmRouter(formRoutes(action, load), { app, ...options })
+    const render = provider(router)
+    const send = (path: string, body: string | Uint8Array, more: Partial<RenderScope> = {}) => {
+      const url = `https://example.com${path}`
+      return page({ url, ...more }, [[app, render]], {
+        request: new Request(url, { headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+        submission: { body },
+      })
+    }
+    return { action, load, render, send }
+  }
+
+  it("runs the matched route's action once, then its loaders, and renders its data, which the browser gets", async () => {
+    const { action, load, render } = formApp('rr-form')
+    const url = 'https://example.com/contact'
+    const { results, state, ran, submitted } = await page(
+      { url },
+      [
+        ['rr-form', render],
+        ['rr-form', render],
+      ],
+      {
+        request: new Request(url, { headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+        submission: { body: new TextEncoder().encode('message=hi') },
+      },
+    )
+    // The browser hydrates this very HTML (react-router.test.ts)
+    expect(results).toEqual([
+      { html: FORM_HTML, redirect: undefined },
+      { html: FORM_HTML, redirect: undefined },
+    ])
+    expect(action).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(dataOf(state, 'rr-form')?.router).toEqual(FORM_DATA)
+    expect(ran).toBe(true)
+    expect([...submitted!.apps]).toEqual(['rr-form'])
+    expect(submitted!.cookies).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('never runs it again in a later call of the page view: its data carried, its redirect too', async () => {
+    const { action, send } = formApp('rr-form-again', (fields) =>
+      fields.get('message') === 'go' ? redirect('/contact/1') : { text: 'once' },
+    )
+    const first = await send('/contact', 'message=hi')
+    const second = await send('/contact', 'message=hi', { state: carriedOf(first.state) })
+    expect(second.results[0]?.html).toContain('guest: once')
+    expect(second.results).toEqual(first.results)
+    expect(action).toHaveBeenCalledTimes(1)
+
+    const gone = await send('/contact', 'message=go')
+    const after = await send('/contact', 'message=go', { state: carriedOf(gone.state) })
+    expect(gone.results).toEqual([{ redirect: 'https://example.com/contact/1' }])
+    expect(after.results).toEqual(gone.results)
+    expect([...after.submitted!.apps]).toEqual(['rr-form-again'])
+    expect(action).toHaveBeenCalledTimes(2)
+  })
+
+  it('never runs it again after a call whose timeout cut it off', async () => {
+    const { action, send, render } = formApp('rr-form-slow', async () => {
+      await wait(30)
+      return { text: 'late' }
+    })
+    const url = 'https://example.com/contact'
+    const cut = await page({ url }, [['rr-form-slow', render]], {
+      request: new Request(url, { headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+      submission: { body: 'message=hi' },
+      signal: AbortSignal.timeout(10),
+    })
+    const later = await send('/contact', 'message=hi', { state: carriedOf(cut.state) })
+    expect(later.results[0]?.html).toContain('guest: nothing sent')
+    expect(action).toHaveBeenCalledTimes(1)
+  })
+
+  it("gives the cookies its response sets, with data, a redirect and an error; a loader's never", async () => {
+    const headers = { 'Set-Cookie': 'session=1; Path=/' }
+    const { send } = formApp('rr-form-cookies', (fields) => {
+      if (fields.get('message') === 'go') return redirect('/contact/1', { headers })
+      if (fields.get('message') === 'no') throw data('not you', { status: 403, headers })
+      return data({ text: 'in' }, { headers })
+    })
+    for (const message of ['hi', 'go', 'no']) {
+      const { submitted } = await send('/contact', `message=${message}`)
+      expect(submitted!.cookies, message).toEqual(['session=1; Path=/'])
+    }
+    expect((await page({ url: 'https://example.com/contact' }, [])).submitted?.cookies ?? []).toEqual([])
+  })
+
+  it("renders its error boundary for what it throws, the error carried; the log names the route's action", async () => {
+    const { send } = formApp('rr-form-error', (fields) => {
+      if (fields.get('message') === 'no') throw data('not you', { status: 403 })
+      throw new Error('the mail server is down')
+    })
+    const refused = await send('/contact', 'message=no')
+    expect(refused.results[0]?.html).toBe('<p>403 not you</p>')
+    expect(error).not.toHaveBeenCalled()
+    const down = await send('/contact', 'message=hi')
+    expect(down.results[0]?.html).toBe('<p>error the mail server is down</p>')
+    expect(dataOf(down.state, 'rr-form-error')?.router).toEqual({
+      loaderData: {},
+      errors: { contact: { message: 'the mail server is down', __type: 'Error' } },
+    })
+    expect(error.mock.calls[0]?.[0]).toContain("React Router's route contact (its action) failed on the server")
+  })
+
+  it('renders as for a GET where the route has no action, and where the URL is not the app’s', async () => {
+    const { action, load, send } = formApp('rr-form-none')
+    const { results, submitted } = await send('/contact/1', 'message=hi')
+    expect(results[0]?.html).toBe('<p>sent</p>')
+    expect(submitted!.apps.size).toBe(0)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect((await send('/elsewhere', 'message=hi')).results[0]?.html).toBe('')
+    expect(action).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it("writes the form's action with the app's basename; React Router leaves the page base out of it", async () => {
+    const based = formApp('rr-form-basename', undefined, { basename: '/shop' })
+    const { results } = await based.send('/shop/contact', 'message=hi')
+    expect(results[0]?.html).toContain('action="/shop/contact"')
+    expect(results[0]?.html).toContain('guest: got hi')
+    // Its `useFormAction` knows its own basename only (a link asks the history): a form sent before the app runs in
+    // the browser would go to `/contact`. Documented: `basename`, not a page base, for an app with forms
+    const under = formApp('rr-form-base')
+    const page = await under.send('/shop/contact', 'message=hi', { base: '/shop' })
+    expect(page.results[0]?.html).toContain('action="/contact"')
+    expect(page.results[0]?.html).toContain('guest: got hi')
+  })
+
+  it("runs a lazy route's action, through the app's own data strategy too", async () => {
+    const asked: string[] = []
+    const { action, send } = formApp('rr-form-lazy', undefined, {
+      dataStrategy: async ({ request, matches }) => {
+        asked.push(request.method)
+        const load = matches.filter((match) => match.shouldLoad)
+        const results = await Promise.all(load.map((match) => match.resolve()))
+        return Object.fromEntries(load.map((match, index) => [match.route.id, results[index]!]))
+      },
+    })
+    const { results } = await send('/lazy', 'message=hi')
+    expect(results[0]?.html).toContain('guest: got hi')
+    expect(action).toHaveBeenCalledTimes(1)
+    expect(asked).toEqual(['POST', 'GET'])
+  })
+
+  it('says when the page cannot carry what it gave (no JSON), and sends nothing for an action that gave nothing', async () => {
+    const { send } = formApp('rr-form-json', (fields) =>
+      fields.get('message') === 'map' ? { text: 'a map', map: new Map() } : undefined,
+    )
+    const lossy = await send('/contact', 'message=map')
+    expect(lossy.results[0]?.html).toContain('guest: a map')
+    expect(dataOf(lossy.state, 'rr-form-json')?.router).toEqual({ loaderData: { contact: 'guest' }, actionData: {} })
+    expect(warn.mock.calls[0]?.[0]).toContain("rr-form-json's route contact: its action data is left out of the page")
+    const nothing = await send('/contact', 'message=hi')
+    expect(dataOf(nothing.state, 'rr-form-json')?.router).toEqual({ loaderData: { contact: 'guest' } })
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })
 

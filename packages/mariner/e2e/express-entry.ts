@@ -15,7 +15,9 @@
  * - `/any`: the same in any order, react-app in a list item;
  * - `/cargo`: page-ssr and vue-shop with their cargo from the view (`mariner.cargo`): no run;
  * - `/routed/gone`: `Mariner-Base: /routed`, `Mariner-Island-Redirects: 1`, react-routes, whose loader redirects to
- *   `/routed/orders`, the same page at that route.
+ *   `/routed/orders`, the same page at that route;
+ * - `/contact`: react-routes at its route with a form and an action (`islandActions`), behind `express.urlencoded()`;
+ *   `/orders`, where the action may send the visitor.
  *
  * Every page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` (`window.events`). SIGTERM
  * (playwright.config.ts) stops the app and removes its views; the workspace is ssr-entry.ts's.
@@ -94,7 +96,7 @@ const app = express()
 app.engine('ejs', ejs.__express)
 app.set('view engine', 'ejs')
 app.set('views', views)
-app.use(mariner({ dist, rootBase, serve: true }))
+app.use(mariner({ dist, rootBase, serve: true, islandActions: true }))
 app.use((_req, res, next) => {
   res.locals.recorder = RECORDER
   res.locals.nonce = ''
@@ -134,6 +136,11 @@ app.get('/cargo', (_req, res) => {
 app.get(['/routed/gone', '/routed/orders'], (_req, res) => {
   res.setHeader('Mariner-Base', '/routed')
   res.setHeader('Mariner-Island-Redirects', '1')
+  res.cookie('app_session', 'abc')
+  res.render('routed')
+})
+
+app.all(['/contact', '/orders'], express.urlencoded({ extended: false }), (_req, res) => {
   res.cookie('app_session', 'abc')
   res.render('routed')
 })

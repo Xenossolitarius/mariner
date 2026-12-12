@@ -128,10 +128,16 @@ export const createHelmHistory = (options: HelmHistoryOptions = {}): ReactRouter
 export const elsewhereRoute = () => ({ id: ELSEWHERE, path: ELSEWHERE_PATH, element: null }) satisfies RouteObject
 
 /**
- * @internal React Router's hydration data as the server sends it: each route's loader data, and the errors its
- * boundaries caught
+ * @internal React Router's hydration data as the server sends it: each route's loader data, what the action gave when
+ * the page answers a form, and the errors its boundaries caught. `redirect`: where the form's action sent the visitor,
+ * for the page view's next call (nothing rendered)
  */
-export type ServerData = { loaderData: Record<string, unknown>; errors?: Record<string, unknown> | null }
+export type ServerData = {
+  loaderData: Record<string, unknown>
+  actionData?: Record<string, unknown> | null
+  errors?: Record<string, unknown> | null
+  redirect?: string
+}
 
 /** An error as the hydration data carries it (React Router's own serialization: its `serializeErrors`) */
 type SentError = {
@@ -180,14 +186,14 @@ export type KeptAnswer = { data: unknown } | { error: unknown }
  * @internal Server rendering (experimental): a data strategy over the app's own (else React Router's: each match
  * that loads resolved; in the browser inside `runClientMiddleware` when a route has middleware) where each match
  * `kept` answers for is resolved with that answer instead of its loader (a `lazy` route is still loaded), and `ran`
- * hears each match its loader resolved
+ * hears each match its loader resolved (its action, when `request` is the form's `POST`)
  */
 export const keptStrategy =
   (
     own: DataStrategyFunction | undefined,
     kept: (match: DataStrategyMatch, args: Parameters<DataStrategyFunction>[0]) => KeptAnswer | undefined,
     browser: boolean,
-    ran?: (match: DataStrategyMatch, result: DataStrategyResult) => void,
+    ran?: (match: DataStrategyMatch, result: DataStrategyResult, request: Request) => void,
   ): DataStrategyFunction =>
   (args) => {
     const wrapped = (one: typeof args): typeof args => ({
@@ -203,7 +209,7 @@ export const keptStrategy =
               })
           : async (override) => {
               const result = await match.resolve(override)
-              ran!(match, result)
+              ran!(match, result, one.request)
               return result
             }
         return { ...match, resolve }

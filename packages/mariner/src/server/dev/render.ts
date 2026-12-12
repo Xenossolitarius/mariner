@@ -19,6 +19,8 @@ import {
   type RenderIslandsResult,
   requestOf,
   sentCargo,
+  type Submission,
+  submissionOf,
   varyCookies,
 } from '../render/call'
 import type { PageBeacons } from '../lighthouse/page-beacons'
@@ -47,6 +49,7 @@ import {
   pageState,
   prepareRoutes,
   renderRedirect,
+  submissions,
   usesRoutes,
 } from '../render/runtimes'
 import { provideNavigator, renderIsland, type RenderScope, runRender } from '../render/scope'
@@ -296,7 +299,15 @@ const positionsOf = (islands: readonly { app: string }[], app: string) =>
   islands.flatMap((island, index) => (island.app === app ? [index] : []))
 
 /** An app's part of a page view, once its islands rendered: its preparation, their positions and renders, its state */
-type AppDone = { app: string; one: Prepared; indexes: number[]; renders: ViewRender[]; state: PageState }
+type AppDone = {
+  app: string
+  one: Prepared
+  indexes: number[]
+  renders: ViewRender[]
+  state: PageState
+  /** Its router ran an action for the page's form */
+  submitted?: boolean
+}
 
 /**
  * `sail dev`'s server renderer: one page view (a preview page, a call of the render endpoint) renders as one context
@@ -527,10 +538,18 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       cache?: boolean
       /** A streamed call in order: the renders may give their HTML in parts (not an app keeping its renders) */
       parts?: { nonce?: string }
+      /** The form the page answers: its route's action runs first */
+      submission?: Submission
     } = {},
     done?: (part: AppDone) => void | Promise<void>,
-  ): Promise<{ renders: ViewRender[]; state: PageState; prepared: Map<string, Prepared> }> => {
-    const { request, url, base, state } = page
+  ): Promise<{
+    renders: ViewRender[]
+    state: PageState
+    prepared: Map<string, Prepared>
+    /** What the form's action set (`Set-Cookie` values) */
+    cookies: readonly string[]
+  }> => {
+    const { request, url, base, state, submission } = page
     const timedOut = () => (signal.aborted ? RENDER_TIMED_OUT(page.timeout ?? timeout) : undefined)
     // Each app's cargo as its preparation gives it (the object made up front: the scoped runtimes hold it)
     const scope: RenderScope = {
@@ -670,7 +689,8 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           }
           // Its routes: its loaders for the URL
           if (one.ok) {
-            await within(signal, prepareRoutes({ apps: [app], signal, ...(request && { request }) })).catch(() => {})
+            const routes = { apps: [app], signal, ...(request && { request }), ...(submission && { submission }) }
+            await within(signal, prepareRoutes(routes)).catch(() => {})
           }
           await Promise.all(
             indexes.map(async (index) => (renders[index] = await renderOne(one, islands[index]!, index))),
@@ -681,6 +701,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
             indexes,
             renders: indexes.map((index) => renders[index]!),
             state: pageState(scope, [app]),
+            ...(submissions(scope)?.apps.has(app) && { submitted: true }),
           })
         }),
       )
@@ -688,7 +709,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
     // Every preparation is settled: in the page's app order
     const prepared = new Map<string, Prepared>()
     for (const [app, one] of preparing) prepared.set(app, await one)
-    return { renders, state: pageState(scope), prepared }
+    return { renders, state: pageState(scope), prepared, cookies: submissions(scope)?.cookies ?? [] }
   }
 
   /** Why a routed app's render failed (its router on the server), once per app */
@@ -873,7 +894,9 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       )
     }
     await note()
-    const request = requestOf(input.request?.url, headersOf(input.request))
+    const headers = headersOf(input.request)
+    const request = requestOf(input.request?.url, headers)
+    const submission = submissionOf(input.request, headers)
     const notes = new Map<string, string | undefined>()
     /** Why a routed app's render failed (its router on the server), once per app */
     const noteOf = (one: Prepared) => {
@@ -894,7 +917,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       string,
       RenderedApp & { given: boolean; head: string; cargo?: { data: unknown }; gave: DevNeeded[] }
     >()
-    const partOf = async ({ app, one, indexes, renders, state }: AppDone) => {
+    const partOf = async ({ app, one, indexes, renders, state, submitted }: AppDone) => {
       const head: string[] = []
       const given = !!one.target && !listed.has(app) && (one.ok || !one.cargoMissing)
       if (given) {
@@ -942,6 +965,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
           ms: result.ms,
           ...(result.error !== undefined && { error: note ? `${result.error}; ${note}` : result.error }),
           ...(result.redirect !== undefined && { redirect: result.redirect }),
+          ...(submitted && { submitted: true as const }),
           ...(result.rest && island.id !== undefined && { rest: true as const }),
         }
       })
@@ -968,7 +992,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       })
     }
 
-    const { state } = await renderView(
+    const { state, cookies } = await renderView(
       input.islands.map((island) => ({ app: island.app, props: island.props ?? {}, id: island.id })),
       started ? new Map([...preparing].map(([app, one]) => [app, started.then(() => one)])) : preparing,
       signal,
@@ -978,7 +1002,9 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
         ...(input.base !== undefined && { base: input.base }),
         ...(previous?.state && { state: previous.state }),
         timeout: ms,
-        ...(input.cache === false && { cache: false }),
+        // A form's page is never kept, nor taken as kept: its renders see the whole request
+        ...((input.cache === false || submission) && { cache: false }),
+        ...(submission && { submission }),
         ...(onApp && input.inOrder === true && { parts: { nonce } }),
       },
       partOf,
@@ -1019,7 +1045,7 @@ export const createDevRenderer = (options: DevRendererOptions): DevRenderer => {
       head: ordered.flatMap((part) => (part.head ? [part.head] : [])).join('\n'),
       context: encodeContext(context),
       cacheControl: 'no-store',
-      cookies: [],
+      cookies: [...cookies],
     }
   }
 

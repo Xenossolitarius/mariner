@@ -4,12 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { createStorage } from 'unstorage'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { formModule } from '../../helm/react-router-form.fixture'
 import { contentTag } from '../utils/sha256'
 import { renderScope } from '../render/scope'
 import { type BundledFile, bundledFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import type { RenderIslandsInput } from '../render/call'
-import type { RenderService } from '../render/service'
+import type { RenderService, ServerModule } from '../render/service'
 import { nodeSocketFetch } from '../serve/node-fetch'
 import { proxySettings } from './options'
 import { pageRedirect, redirectLocation } from './buffered'
@@ -31,7 +32,10 @@ const manifest = (app: string, cargo: string | null) => ({
   ssr: { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] },
 })
 
-/** shop: runtime cargo; tags: cargo mode page; both rendered by the test's server module */
+/**
+ * shop: runtime cargo; tags: cargo mode page; both rendered by the test's server module. form: a React Router app whose
+ * `/contact` has an action (`formModule`)
+ */
 const DIST: Record<string, string> = {
   'shop/navigator.js': 'export const navigator = "shop"\n',
   'shop/mariner-manifest.json': JSON.stringify(manifest('shop', 'runtime')),
@@ -42,6 +46,10 @@ const DIST: Record<string, string> = {
   'tags/mariner-manifest.json': JSON.stringify(manifest('tags', 'page')),
   'tags/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
   'tags/style-Cc22Cc22.css': '.tags{}',
+  'form/navigator.js': 'export const navigator = "form"\n',
+  'form/mariner-manifest.json': JSON.stringify(manifest('form', null)),
+  'form/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+  'form/style-Cc22Cc22.css': '.form{}',
 }
 
 const table = (files: Record<string, string>): Record<string, BundledFile> =>
@@ -81,6 +89,8 @@ type Origin = (request: Request) => Response | Promise<Response>
 const proxied = (origin: Origin, options: Partial<MarinerHandlerOptions> = {}, proxy: Record<string, unknown> = {}) => {
   const asked: Request[] = []
   const runs: string[] = []
+  /** What the form's action was given */
+  const forms: string[] = []
   const handler = createHandler(
     {
       files: bundledFiles(table(DIST)),
@@ -90,7 +100,8 @@ const proxied = (origin: Origin, options: Partial<MarinerHandlerOptions> = {}, p
           return { from: 'run' }
         },
       }),
-      serverModules: async (file) => navigatorOf(file.split('/')[0]!),
+      serverModules: async (file) =>
+        (file.startsWith('form/') ? formModule('form', forms) : navigatorOf(file.split('/')[0]!)) as ServerModule,
       rootBase: 'mfe',
       releaseTtl: 0,
       proxy: {
@@ -106,7 +117,7 @@ const proxied = (origin: Origin, options: Partial<MarinerHandlerOptions> = {}, p
     { render: () => import('../render/handler-part'), proxy: () => import('./handler-part') },
   )
   const get = (path: string, init: RequestInit = {}) => handler(new Request(`http://localhost${path}`, init))
-  return { handler, get, asked, runs }
+  return { handler, get, asked, runs, forms }
 }
 
 const html = (body: string, headers: Record<string, string> = {}) =>
@@ -431,8 +442,128 @@ describe("the proxy: an island's redirect (islandRedirects)", () => {
         [{}, { redirect: at }, { redirect: 'https://shop.test/b' }, { redirect: 'https://shop.test/c' }],
         at,
       ),
-    ).toBe('/b')
+    ).toEqual({ location: '/b', status: 302 })
     expect(pageRedirect([{}, { redirect: at }], at)).toBeUndefined()
+    // Where a form's action sent the visitor: before any other, the page itself too, with the others off
+    const sent = { redirect: at, submitted: true as const }
+    expect(pageRedirect([{ redirect: '/b' }, sent], at)).toEqual({ location: '/account?tab=1', status: 303 })
+    expect(pageRedirect([{ redirect: '/b' }, sent], at, false)).toEqual({ location: '/account?tab=1', status: 303 })
+    expect(pageRedirect([{ redirect: '/b' }, { submitted: true }], at, false)).toBeUndefined()
+  })
+})
+
+describe("the proxy: a form an app's action takes (islandActions)", () => {
+  const page = (headers: Record<string, string> = {}) =>
+    html(`<html><head></head><body><mariner-island ssr name="form">wait</mariner-island></body></html>`, headers)
+  const FORM = { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'http://localhost' }
+  const send = (body: BodyInit, headers: Record<string, string> = FORM): RequestInit => ({
+    method: 'POST',
+    body,
+    headers,
+  })
+
+  it('off by default: the form goes to the site, its page passes through untouched, no action', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { get, asked, forms } = proxied(() => page())
+    const response = await get('/contact', send('message=hi'))
+    expect(await response.text()).toContain('<mariner-island ssr name="form">wait')
+    expect(await asked[0]!.text()).toBe('message=hi')
+    expect(forms).toEqual([])
+    // A page asking for it says what is missing, once
+    const asking = proxied(() => page({ 'Mariner-Island-Actions': '1' }))
+    const passed = await asking.get('/contact', send('message=hi'))
+    expect(passed.headers.get('mariner-island-actions')).toBeNull()
+    expect(asking.forms).toEqual([])
+    expect(warn.mock.calls.map(([line]) => line as string)).toEqual([
+      expect.stringContaining("does nothing without the proxy's islandActions (--island-actions)"),
+    ])
+  })
+
+  it("on: the site gets the form, then the page's app runs its action: its data, its cookies after the site's", async () => {
+    const { get, asked, forms } = proxied(
+      () => page({ 'Set-Cookie': 'site=1', 'Cache-Control': 'public, max-age=60', ETag: '"p"' }),
+      {},
+      { islandActions: true, mode: 'any-order' },
+    )
+    const response = await get('/contact', send('message=hi'))
+    expect(response.status).toBe(200)
+    const body = await response.text()
+    expect(body).toContain('guest: got hi')
+    expect(body).toContain('"actionData":{"contact":{"text":"got hi"}}')
+    // Buffered whatever the mode: the cookies are headers
+    expect(body).not.toContain('mariner-swap')
+    expect(response.headers.getSetCookie()).toEqual(['site=1', 'flash=sent; Path=/'])
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('etag')).toBeNull()
+    expect(asked[0]!.method).toBe('POST')
+    expect(await asked[0]!.text()).toBe('message=hi')
+    expect(forms).toEqual(['hi'])
+    // A GET of the same page runs none
+    expect(await (await get('/contact')).text()).toContain('guest: nothing sent')
+    expect(forms).toEqual(['hi'])
+  })
+
+  it('answers 303 where the action sends the visitor, the page itself too, with islandRedirects off; the cookies with it', async () => {
+    const { get } = proxied(() => page({ 'Set-Cookie': 'site=1' }), {}, { islandActions: true })
+    for (const to of ['/contact/1', '/contact']) {
+      const response = await get('/contact', send(`go=${encodeURIComponent(to)}`))
+      expect(response.status, to).toBe(303)
+      expect(response.headers.get('location'), to).toBe(to)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.getSetCookie()).toEqual(['site=1', 'flash=sent; Path=/'])
+      expect(await response.text()).toBe('')
+    }
+  })
+
+  it('takes a multipart form with a file, byte for byte', async () => {
+    const { get, asked, forms } = proxied(() => page(), {}, { islandActions: true })
+    const fields = new FormData()
+    fields.append('message', 'čšž')
+    fields.append('file', new File(['bytes \u0000'], 'a.bin'))
+    const response = await get('/contact', { method: 'POST', body: fields, headers: { Origin: 'http://localhost' } })
+    expect(await response.text()).toContain('guest: got čšž a.bin: bytes ')
+    expect(forms).toEqual(['čšž a.bin: bytes \u0000'])
+    expect((await asked[0]!.formData()).get('message')).toBe('čšž')
+  })
+
+  it("never for another site's form: its page as for a GET, the visitor's cookies do no harm", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { get, forms } = proxied(() => page(), {}, { islandActions: true })
+    const response = await get('/contact', send('message=hi', { ...FORM, Origin: 'https://evil.test' }))
+    expect(await response.text()).toContain('guest: nothing sent')
+    expect(forms).toEqual([])
+    expect(warn.mock.calls[0]?.[0]).toContain('a form another site sent (https://evil.test)')
+  })
+
+  it("leaves alone what is not a page's form: the site's own (Mariner-Island-Actions: 0), JSON, another status", async () => {
+    const answers: Record<string, () => Response> = {
+      '/contact': () => page({ 'Mariner-Island-Actions': '0' }),
+      '/json': () => page(),
+      '/denied': () => new Response('<mariner-island ssr name="form">', { status: 419 }),
+    }
+    const { get, forms } = proxied((request) => answers[new URL(request.url).pathname]!(), {}, { islandActions: true })
+    const own = await get('/contact', send('message=hi'))
+    expect(await own.text()).toContain('<mariner-island ssr name="form">wait')
+    expect(own.headers.get('mariner-island-actions')).toBeNull()
+    expect(await (await get('/json', send('{}', { 'Content-Type': 'application/json' }))).text()).toContain('>wait<')
+    expect((await get('/denied', send('message=hi'))).status).toBe(419)
+    expect(forms).toEqual([])
+  })
+
+  it('sends a form past maxBody to the site alone, whole', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { get, asked, forms } = proxied(() => page(), {}, { islandActions: true, maxBody: 200 })
+    const response = await get('/contact', send(`message=${'x'.repeat(500)}`))
+    expect(await response.text()).toContain('>wait<')
+    expect(await asked[0]!.text()).toBe(`message=${'x'.repeat(500)}`)
+    expect(forms).toEqual([])
+    expect(warn.mock.calls[0]?.[0]).toContain('a form past 200 bytes goes to the site alone')
+  })
+
+  it('checks the option: a boolean', () => {
+    expect(() => proxySettings({ origin: 'http://site.test', islandActions: 'yes' as unknown as boolean })).toThrow(
+      'proxy.islandActions: a boolean',
+    )
   })
 })
 

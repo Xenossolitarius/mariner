@@ -95,6 +95,11 @@ export type PageAnswer = {
    * answers `302` in place of the page. `html` is the page all the same: that island's app navigates in the browser
    */
   redirect?: string
+  /**
+   * `redirect` is where an app's action sent the visitor, for the page's form (`request.method` `POST`): answer `303`
+   * to it whatever the backend does with other redirects (nothing in the browser runs the action again)
+   */
+  submitted?: true
 }
 
 /** How a page's islands are rendered: the render service's `renderIslands`, or `sail dev`'s */
@@ -120,7 +125,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const checkPageInput = (input: unknown): PageInput => {
   if (!isRecord(input)) throw new TypeError('the page input is an object: { html, request, headers?, base? }')
   if (typeof input.html !== 'string') throw new TypeError('html: the page, a string')
-  if (!isRecord(input.request)) throw new TypeError('request: { url?, headers? }, the visitor’s request')
+  if (!isRecord(input.request)) {
+    throw new TypeError('request: { url?, headers?, method?, body? }, the visitor’s request')
+  }
   const headers = input.headers
   if (headers !== undefined) {
     if (!isRecord(headers)) throw new TypeError('headers: { cache-control?, content-security-policy?, vary? }')
@@ -221,7 +228,8 @@ const renderPageBytes = async (
     cookies: result.cookies,
     islands,
     rendered: true,
-    ...(redirect !== undefined && { redirect }),
+    ...(redirect !== undefined && { redirect: redirect.location }),
+    ...(redirect?.status === 303 && { submitted: true as const }),
   }
 }
 

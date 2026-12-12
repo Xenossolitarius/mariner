@@ -216,26 +216,42 @@ const NO_URL = 'http://mariner.invalid/'
 /**
  * Where an island's redirect sends the visitor of the page at `url`, as a `Location`: a path on the page's own origin
  * (what is in front may have another scheme or host than this server sees), else the target's http(s) URL. Undefined
- * when there is nowhere to go: the page itself (its hash aside: the visitor would come back for ever), or no http(s) URL
+ * when there is nowhere to go: the page itself (its hash aside: the visitor would come back for ever), or no http(s)
+ * URL. `submitted`: the page answers a form (a `POST`), and the page itself is somewhere to go: a `GET` of it
  */
-export const redirectLocation = (target: string, url?: string) => {
+export const redirectLocation = (target: string, url?: string, submitted?: boolean) => {
   const page = new URL(url ?? NO_URL)
   if (!URL.canParse(target, page)) return undefined
   const to = new URL(target, page)
   if (to.protocol !== 'http:' && to.protocol !== 'https:') return undefined
   if (to.origin !== page.origin) return to.href
-  if (url !== undefined && to.pathname === page.pathname && to.search === page.search) return undefined
+  if (url !== undefined && !submitted && to.pathname === page.pathname && to.search === page.search) return undefined
   // One slash: `//host/…` in a Location is another host's
   return to.pathname.replace(/^\/+/, '/') + to.search + to.hash
 }
 
-/** The page's redirect: the first island's, in page order, that has somewhere to go ({@link redirectLocation}) */
-export const pageRedirect = (islands: readonly Pick<RenderedIsland, 'redirect'>[], url?: string) => {
-  for (const { redirect } of islands) {
-    const location = redirect === undefined ? undefined : redirectLocation(redirect, url)
-    if (location !== undefined) return location
+/** Where the page is answered to go in place of its HTML, and how: `303` (a `GET` there) after a form, else `302` */
+export type PageRedirect = { location: string; status: 302 | 303 }
+
+/**
+ * The page's redirect: the first island's, in page order, that has somewhere to go ({@link redirectLocation}); one
+ * whose app ran an action for the page's form before any other (nothing in the browser runs the action again), and
+ * with `all: false` only such a one
+ */
+export const pageRedirect = (
+  islands: readonly Pick<RenderedIsland, 'redirect' | 'submitted'>[],
+  url?: string,
+  all = true,
+): PageRedirect | undefined => {
+  let other: PageRedirect | undefined
+  for (const { redirect, submitted } of islands) {
+    if (redirect === undefined || !(submitted || (all && !other))) continue
+    const location = redirectLocation(redirect, url, submitted)
+    if (location === undefined) continue
+    if (submitted) return { location, status: 303 }
+    other = { location, status: 302 }
   }
-  return undefined
+  return other
 }
 
 /** The page's headers that say what its body is: a redirect has none */

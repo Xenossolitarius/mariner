@@ -17,6 +17,7 @@ import type {
 import { createRuntime as createGraph } from 'mariner-fe/lighthouse'
 import { HELM_DATA, HELM_PROTOCOL } from '../../helm/exports'
 import type { HelmErrorInfo } from '../../navigator/types'
+import type { Submission } from './call'
 import { jsonLoss, sameValue } from './json'
 import { development, renderScope, type RenderScope } from './scope'
 
@@ -96,6 +97,10 @@ type PageView = {
   preparing: Map<string, Promise<void>>
   /** A navigation (or a router's preparation) of an app outside its islands: every island of the app falls back */
   redirects: Map<string | null, string>
+  /** The apps whose router ran an action for the page's form */
+  submitted: Set<string>
+  /** What those actions' responses set (`Set-Cookie` values) */
+  cookies: string[]
   /** The apps whose data JSON could not keep (warned once per page view) */
   warned: Set<string>
 }
@@ -119,6 +124,8 @@ export type ScopedHelm = HelmRuntime & {
   /** `apps`: only those apps' (one app of a call, as its part of the page is given: calls per microfrontend) */
   pageRoutes(scope: RenderScope, apps?: readonly string[]): PageRoutes
   renderRedirect(app?: string | null): string | undefined
+  /** The apps whose router ran an action for the page's form in the page view, and what its response set */
+  submissions(scope: RenderScope): { apps: ReadonlySet<string>; cookies: readonly string[] } | undefined
   /**
    * Whether the app has a Helm in the page view of `scope`: it has routes there, or something it rendered read a route
    * (a render cache's check: such a render depends on the page's URL)
@@ -126,8 +133,16 @@ export type ScopedHelm = HelmRuntime & {
   usesRoutes(scope: RenderScope, app: string): boolean
 }
 
-/** `prepareRoutes`' options: the apps to prepare, the call's signal, the page's request (a router's preparation) */
-export type PrepareRoutesOptions = { apps: readonly string[]; signal?: AbortSignal; request?: Request }
+/**
+ * `prepareRoutes`' options: the apps to prepare, the call's signal, the page's request (a router's preparation), and
+ * the form the page answers (`submissionOf`): the action of the router's matched route runs first
+ */
+export type PrepareRoutesOptions = {
+  apps: readonly string[]
+  signal?: AbortSignal
+  request?: Request
+  submission?: Submission
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -214,6 +229,8 @@ export const createScopedHelm = (): ScopedHelm => {
         apps: new Map(),
         preparing: new Map(),
         redirects: new Map(),
+        submitted: new Set(),
+        cookies: [],
         warned: new Set(),
       }
       views.set(scope, view)
@@ -517,21 +534,28 @@ export const createScopedHelm = (): ScopedHelm => {
     if (isRecord(data) && Array.isArray(data.matches))
       return { ...data, matches: data.matches.map(safeMatch(view, app)) }
     if (!isRecord(data) || !isRecord(data.loaderData)) return jsonLoss(data) === undefined ? data : undefined
-    const loaderData: Record<string, unknown> = {}
-    for (const [route, value] of Object.entries(data.loaderData)) {
-      const lost = jsonLoss(value)
-      if (lost === undefined) loaderData[route] = value
-      else
-        warn(
-          `json:${app}:route ${route}`,
-          `${app}'s route ${route}: its loader data is left out of the page: JSON does not keep ${lost} (the browser runs the loader again)`,
-          true,
-          view.warned,
-        )
+    const kept = (values: Record<string, unknown>, what: string, then: string) => {
+      const safe: Record<string, unknown> = {}
+      for (const [route, value] of Object.entries(values)) {
+        const lost = jsonLoss(value)
+        if (lost === undefined) safe[route] = value
+        else
+          warn(
+            `json:${app}:${what} ${route}`,
+            `${app}'s route ${route}: its ${what} data is left out of the page: JSON does not keep ${lost} (${then})`,
+            true,
+            view.warned,
+          )
+      }
+      return safe
     }
+    const loaderData = kept(data.loaderData, 'loader', 'the browser runs the loader again')
+    // What the form's action gave: the browser has no way to get it again
+    const actionData = isRecord(data.actionData) && kept(data.actionData, 'action', 'the browser renders without it')
+    const sent = { ...data, loaderData, ...(actionData && { actionData }) }
     // The errors its boundaries caught (React Router's serialized form): a thrown response's data JSON cannot keep
     // is left out of it (the boundary renders without it in the browser, a mismatch)
-    if (!isRecord(data.errors)) return { ...data, loaderData }
+    if (!isRecord(data.errors)) return sent
     const errors: Record<string, unknown> = {}
     for (const [route, value] of Object.entries(data.errors)) {
       const lost = jsonLoss(value)
@@ -546,7 +570,7 @@ export const createScopedHelm = (): ScopedHelm => {
         errors[route] = isRecord(value) ? { ...value, data: null } : null
       }
     }
-    return { ...data, loaderData, errors }
+    return { ...sent, errors }
   }
 
   /** A TanStack Router match (its `dehydrateMatch` form) as JSON keeps it (see `routerSafe`) */
@@ -606,6 +630,7 @@ export const createScopedHelm = (): ScopedHelm => {
           signal: options.signal ?? new AbortController().signal,
           ...(options.request && { request: options.request }),
           ...(carried !== undefined && { carried }),
+          ...(carried === undefined && options.submission && { submission: options.submission }),
         }),
       ).catch((error: unknown) => {
         if (!options.signal?.aborted) report(error, app, 'loader', { url: view.url?.href ?? '' })
@@ -622,13 +647,19 @@ export const createScopedHelm = (): ScopedHelm => {
     ) {
       return
     }
+    /** Where its router sends the page, and what its action did */
+    const noted = (router: Awaited<ReturnType<RouterPreparer>> | undefined) => {
+      if (router?.redirect) view.redirects.set(app, router.redirect)
+      if (router?.submitted) view.submitted.add(app)
+      if (router?.cookies) view.cookies.push(...router.cookies)
+    }
     const carried = carriedData(view, app)
     if (carried) {
       // An earlier call's data: the router made from it (its loaders not run again)
       const one = appViewOf(view, app)
       if (!preparer) return
       const router = await prepareRouter(carried.router)
-      if (router?.redirect) view.redirects.set(app, router.redirect)
+      noted(router)
       if (router) one.router = { value: router.value }
       return
     }
@@ -661,7 +692,7 @@ export const createScopedHelm = (): ScopedHelm => {
         ),
       )
     }
-    let router: { value?: unknown; data?: unknown; redirect?: string; ran?: boolean } | undefined
+    let router: Awaited<ReturnType<RouterPreparer>> | undefined
     if (preparer) {
       runs.push(
         prepareRouter().then((result) => {
@@ -670,9 +701,12 @@ export const createScopedHelm = (): ScopedHelm => {
       )
     }
     await Promise.all(runs)
-    if (router?.redirect) view.redirects.set(app, router.redirect)
+    noted(router)
     const kept = jsonSafe(view, app, loaded)
-    const routerData = router?.data === undefined ? undefined : routerSafe(view, app, router.data)
+    let routerData = router?.data === undefined ? undefined : routerSafe(view, app, router.data)
+    // A form was given: whatever came of it (an action cut off by the timeout too), the page view's next call runs no
+    // action
+    if (preparer && options.submission) routerData ??= { loaderData: {} }
     const data: HelmServerData = {
       path: view.path,
       search: view.search,
@@ -755,6 +789,10 @@ export const createScopedHelm = (): ScopedHelm => {
     prepareRoutes,
     pageRoutes,
     renderRedirect,
+    submissions: (scope) => {
+      const view = views.get(scope.parent ?? scope)
+      return view && { apps: view.submitted, cookies: view.cookies }
+    },
     usesRoutes: (scope, app) => views.get(scope.parent ?? scope)?.apps.has(app) ?? false,
   }
 }

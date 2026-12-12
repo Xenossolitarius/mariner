@@ -296,6 +296,78 @@ test("an island's redirect is the page's where the page says so: a 302, the targ
   await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
 })
 
+test.describe('a form of an app’s, answered by its route’s action on the server (--island-actions)', () => {
+  test.describe('without JavaScript', () => {
+    test.use({ javaScriptEnabled: false })
+
+    test('the page comes back with the action’s data, or the visitor goes where it redirects; its cookies set', async ({
+      page,
+    }) => {
+      await page.goto(`${SITE}/contact`)
+      await expect(page.locator('#contact .sent')).toHaveText('nothing sent')
+      await page.getByLabel('message').fill('ahoy & welcome')
+      const answered = page.waitForResponse((one) => one.request().method() === 'POST')
+      await page.locator('#contact .send').click()
+      const response = await answered
+      expect(response.status()).toBe(200)
+      expect((await response.allHeaders())['cache-control']).toBe('no-store')
+      await expect(page.locator('#contact .sent')).toHaveText('got "ahoy & welcome" in the server')
+      // The site had the form first
+      await expect(page.locator('#site')).toHaveText('the site got POST message=ahoy+%26+welcome&then=stay')
+      const cookies = async () =>
+        (await page.context().cookies())
+          .map(({ name, value }) => `${name}=${value}`)
+          .filter((one) => /^(contact|site)/.test(one))
+      expect((await cookies()).sort()).toEqual(['contact=sent', 'site_session=abc'])
+
+      const moved = page.waitForResponse((one) => one.request().method() === 'POST')
+      await page.locator('#contact .send-away').click()
+      expect((await moved).status()).toBe(303)
+      await expect(page).toHaveURL(`${SITE}/orders`)
+      await expect(page.locator('#contact .orders-count')).toHaveText('3 orders')
+      await expect(page.locator('#site')).toHaveText('the site got GET')
+    })
+  })
+
+  test('the answered page hydrates with the action’s data, the action not run again; then the browser’s router takes the form', async ({
+    page,
+  }) => {
+    await page.goto(`${SITE}/contact`)
+    await mounted(page, ['contact'])
+    await page.getByLabel('message').fill('early')
+    // As the browser sends it before the app runs: past React Router's handler
+    const loaded = page.waitForEvent('load')
+    await page.locator('#contact form').evaluate((form: HTMLFormElement) => HTMLFormElement.prototype.submit.call(form))
+    await loaded
+    const recorded = await mounted(page, ['contact'])
+    expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+    await expect(page.locator('#contact .sent')).toHaveText('got "early" in the server')
+
+    const documents: string[] = []
+    page.on('request', (one) => {
+      if (one.isNavigationRequest()) documents.push(one.url())
+    })
+    await page.getByLabel('message').fill('later')
+    await page.locator('#contact .send').click()
+    await expect(page.locator('#contact .sent')).toHaveText('got "later" in the browser')
+    await page.locator('#contact .send-away').click()
+    await expect(page).toHaveURL(`${SITE}/orders`)
+    await expect(page.locator('#contact .orders-count')).toHaveText('3 orders')
+    expect(documents).toEqual([])
+    expect(await events(page)).toHaveLength(1)
+  })
+
+  test('no action for another site’s form, nor where the page says the form is its own', async ({ request }) => {
+    const send = async (path: string, headers: Record<string, string> = {}) =>
+      (await request.post(`${SITE}${path}`, { form: { message: 'hi' }, headers })).text()
+    expect(await send('/contact')).toContain('got &quot;hi&quot; in the server')
+    const evil = await send('/contact', { Origin: 'https://evil.test' })
+    expect(evil).toContain('nothing sent')
+    expect(evil).toContain('the site got POST message=hi')
+    expect(await send('/contact?own')).toContain('loading react-routes')
+  })
+})
+
 test('a page the site lets shared caches keep, whose apps keep their renders, is kept whole: the site asked once', async ({
   page,
   request,

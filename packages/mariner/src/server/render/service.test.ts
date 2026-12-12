@@ -1,6 +1,7 @@
 import { createStorage } from 'unstorage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forApp as helmForApp } from '../../helm/index'
+import { formModule } from '../../helm/react-router-form.fixture'
 import { forApp } from '../../lighthouse/index'
 import type { AnyProps, RenderContext } from '../../navigator/types'
 import { canaryBucket, SEED_COOKIE } from '../releases/choice'
@@ -1946,6 +1947,80 @@ describe('the render cache and Helm (server rendering, experimental)', () => {
       ['<p>order</p>', undefined],
     ])
     expect(renders).toEqual(['/1', '/missing', '/missing'])
+  })
+})
+
+describe('a form the page answers in the render service (server rendering, experimental)', () => {
+  const formService = () => {
+    const ran: string[] = []
+    const made = serviceOf({
+      dist: {
+        ...DIST,
+        'form/navigator.js': 'export const navigator = "form"\n',
+        'form/mariner-manifest.json': JSON.stringify(
+          manifest('form', {
+            cargo: 'build',
+            ssr: { server: 'server-f1.mjs', css: [], cache: { maxAge: 60 } },
+            helm: { tables: [{ kind: 'react-router', file: 'src/App.tsx', routes: { contact: '/contact' } }] },
+          }),
+        ),
+        'form/server-f1.mjs': 'server f1',
+      },
+      modules: { 'form/server-f1.mjs': async () => formModule('form', ran) as unknown as ServerModule },
+    })
+    return { ...made, ran }
+  }
+  const request = (body: string, headers: Record<string, string> = {}) => ({
+    url: 'https://shop.test/contact',
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://shop.test', ...headers },
+  })
+
+  it("runs the route's action once for the page view: its data, its cookies, no-store; nothing kept", async () => {
+    const { service, ran } = formService()
+    const islands = [{ app: 'form' }, { app: 'form' }]
+    // Kept for a GET (the app's policy)
+    const get = () => service.renderIslands({ islands, request: { url: 'https://shop.test/contact' } })
+    await get()
+    const kept = await get()
+    expect(kept.islands.map((island) => [island.cached, island.submitted])).toEqual([
+      [true, undefined],
+      [true, undefined],
+    ])
+    const result = await service.renderIslands({ islands, request: request('message=hi') })
+    for (const island of result.islands) {
+      expect(island.html).toContain('guest: got hi')
+      expect(island).toMatchObject({ submitted: true })
+      expect(island.cached).toBeUndefined()
+    }
+    expect(result.cookies).toEqual(['flash=sent; Path=/'])
+    expect(result.cacheControl).toBe('no-store')
+    expect(result.head).toContain('"actionData":{"contact":{"text":"got hi"}}')
+    // The page view's next call takes it from the context
+    const next = await service.renderIslands({ islands, request: request('message=hi'), context: result.context })
+    expect(next.islands[0]!.html).toContain('guest: got hi')
+    expect(next.cookies).toEqual([])
+    expect(ran).toEqual(['hi'])
+    expect((await get()).islands[0]!.html).toContain('guest: nothing sent')
+  })
+
+  it("names the action's redirect, its cookies with it; another site's form runs nothing", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { service, ran } = formService()
+    const call = (body: string, headers?: Record<string, string>) =>
+      service.renderIslands({ islands: [{ app: 'form' }], request: request(body, headers) })
+    const gone = await call('go=/contact/1')
+    expect(gone.islands[0]).toMatchObject({ submitted: true, redirect: 'https://shop.test/contact/1' })
+    expect(gone.islands[0]!.html).toBeUndefined()
+    expect(gone.cookies).toEqual(['flash=sent; Path=/'])
+    const other = await call('message=hi', { origin: 'https://evil.test' })
+    expect(other.islands[0]!.html).toContain('guest: nothing sent')
+    expect(other.islands[0]!.submitted).toBeUndefined()
+    expect(other.cookies).toEqual([])
+    expect(ran).toEqual(['go /contact/1'])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })
 

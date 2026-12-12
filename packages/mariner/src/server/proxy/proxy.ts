@@ -34,8 +34,10 @@ import {
 } from './buffered'
 import { attributeOf, createHtmlScanner, type HtmlStartTag, tagAttribute } from './html'
 import {
+  ACTIONS_HEADER,
   BASE_HEADER,
   HOP_BY_HOP,
+  isFormType,
   isPageBase,
   PROXY_HEADER,
   type ProxyMode,
@@ -120,9 +122,16 @@ const warnOnce = (message: string) => {
  * The request for the origin: its method, headers (no connection headers or `Host`; `X-Forwarded-Host`, `-Proto` as
  * the client asked, unless something in front set them, `-For` with the client's address), `Accept-Encoding: identity`
  * (the page is read), `Mariner-Proxy: 1`, its body streamed, redirects left to the browser. Its URL is on `origin`:
- * the site's, or for a site on a socket `http://{the visitor's host}` (the client sends `Host` from it)
+ * the site's, or for a site on a socket `http://{the visitor's host}` (the client sends `Host` from it). `form`: its
+ * body, when the proxy read it
  */
-const originRequest = (request: Request, url: URL, origin: string, address: string | undefined) => {
+const originRequest = (
+  request: Request,
+  url: URL,
+  origin: string,
+  address: string | undefined,
+  form?: Uint8Array | ReadableStream<Uint8Array>,
+) => {
   const drop = connectionHeaders(request.headers)
   const headers = new Headers()
   for (const [name, value] of request.headers) {
@@ -137,7 +146,7 @@ const originRequest = (request: Request, url: URL, origin: string, address: stri
   }
   headers.set('accept-encoding', 'identity')
   headers.set(PROXY_HEADER, '1')
-  const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.body
+  const body = form ?? (request.method === 'GET' || request.method === 'HEAD' ? null : request.body)
   // A stream body needs `duplex: 'half'` (fetch's Request, which the DOM types do not list yet)
   return new Request(new URL(url.pathname + url.search, origin), {
     method: request.method,
@@ -148,12 +157,15 @@ const originRequest = (request: Request, url: URL, origin: string, address: stri
   } as RequestInit)
 }
 
+/** The headers the origin speaks to Mariner with: never the client's */
+const MARINER_HEADERS: ReadonlySet<string> = new Set([STREAM_HEADER, BASE_HEADER, REDIRECTS_HEADER, ACTIONS_HEADER])
+
 /** The origin's response headers for the client: no connection headers, no `Mariner-*`, no encoding fetch decoded */
 const clientHeaders = (response: Response) => {
   const drop = connectionHeaders(response.headers)
   const headers = new Headers()
   for (const [name, value] of response.headers) {
-    if (drop.has(name) || name === STREAM_HEADER || name === BASE_HEADER || name === REDIRECTS_HEADER) continue
+    if (drop.has(name) || MARINER_HEADERS.has(name)) continue
     headers.append(name, value)
   }
   const encoding = response.headers.get('content-encoding')
@@ -164,12 +176,15 @@ const clientHeaders = (response: Response) => {
   return headers
 }
 
+/** A form as a browser sends one without JavaScript (`<form method="post">`) */
+const isForm = (request: Request) => request.method === 'POST' && isFormType(request.headers.get('content-type'))
+
 /**
- * A page the proxy reads: a 200 HTML answer to a GET, in UTF-8 (or no charset said: its bytes go out as they came, the
- * HTML written in is UTF-8)
+ * A page the proxy reads: a 200 HTML answer to a GET (or to a form the apps may take), in UTF-8 (or no charset said:
+ * its bytes go out as they came, the HTML written in is UTF-8)
  */
-const isPage = (request: Request, response: Response) => {
-  if (request.method !== 'GET' || response.status !== 200 || !response.body) return false
+const isPage = (request: Request, response: Response, form: Uint8Array | undefined) => {
+  if ((request.method !== 'GET' && !form) || response.status !== 200 || !response.body) return false
   const type = (response.headers.get('content-type') ?? '').toLowerCase()
   if (!/^\s*text\/html\s*(;|$)/.test(type)) return false
   const charset = /;\s*charset\s*=\s*"?([^";\s]+)/.exec(type)?.[1]
@@ -204,10 +219,11 @@ const pageSettings = (response: Response, settings: ProxySettings) => {
 const keptKey = (url: string, descriptor: PageDescriptor, headers: Headers, apps: string) =>
   JSON.stringify([url, descriptor.base ?? null, descriptor.vary.map((name) => headers.get(name)), apps])
 
-/** The page's request as the renders get it: its URL and headers */
-const requestInfo = (request: Request) => ({
+/** The page's request as the renders get it: its URL and headers, the form it answers */
+const requestInfo = (request: Request, form?: Uint8Array) => ({
   url: request.url,
   headers: Object.fromEntries(request.headers),
+  ...(form && { method: 'POST', body: form }),
 })
 
 /** The request came over https (its URL, or what is in front said so) */
@@ -298,7 +314,9 @@ export const createProxy = (context: ProxyContext) => {
 
   /**
    * The page read whole, its `ssr` islands rendered in one call; the page as it came when nothing is to render. With
-   * `redirects`, an island's redirect is the page's: `302` to its target, with the site's other headers and cookies
+   * `redirects`, an island's redirect is the page's: `302` to its target, with the site's other headers and cookies.
+   * `form`: the page answers it, an app's action runs with it, and where the action sends the visitor is always the
+   * page's redirect (`303`)
    */
   const buffered = async (
     request: Request,
@@ -307,6 +325,7 @@ export const createProxy = (context: ProxyContext) => {
     headers: Headers,
     base: string | undefined,
     redirects: boolean,
+    form: Uint8Array | undefined,
   ) => {
     const { chunks, size, rest } = await readUpTo(response.body!, settings.maxBody)
     const status = { status: response.status, statusText: response.statusText }
@@ -338,7 +357,7 @@ export const createProxy = (context: ProxyContext) => {
       return changed()
     }
 
-    const input = bufferedInput(page, requestInfo(request), base, nonceOf(headers))
+    const input = bufferedInput(page, requestInfo(request, form), base, nonceOf(headers))
     let result: Awaited<ReturnType<ProxyRenderer['renderIslands']>>
     let keyed: Awaited<ReturnType<NonNullable<ProxyRenderer['pageKey']>>>
     let descriptor: PageDescriptor | undefined
@@ -375,14 +394,14 @@ export const createProxy = (context: ProxyContext) => {
       dropRenders(page)
       return changed()
     }
-    const location = redirects ? pageRedirect(result.islands, request.url) : undefined
-    if (location !== undefined) {
+    const redirect = pageRedirect(result.islands, request.url, redirects)
+    if (redirect !== undefined) {
       land?.(undefined)
       for (const name of BODY_HEADERS) headers.delete(name)
-      headers.set('location', location)
+      headers.set('location', redirect.location)
       headers.set('cache-control', 'no-store')
       for (const cookie of result.cookies) headers.append('set-cookie', cookie)
-      return new Response(null, { status: 302, headers })
+      return new Response(null, { status: redirect.status, headers })
     }
     // Nothing to hydrate: the app mounts over the fallback
     failed.push(...placeAnswers(page, result))
@@ -832,9 +851,15 @@ export const createProxy = (context: ProxyContext) => {
   }
 
   /** The site's answer sent on: a page with its islands rendered (buffered, in order or in any order), else as it came */
-  const answer = (request: Request, url: URL, response: Response): Promise<Response> | Response => {
+  const answer = (request: Request, url: URL, response: Response, form?: Uint8Array): Promise<Response> | Response => {
     const headers = clientHeaders(response)
-    if (!isPage(request, response)) {
+    const actions = switchOf(response.headers.get(ACTIONS_HEADER))
+    if (actions && !settings.islandActions && isForm(request)) {
+      warnOnce(
+        "proxy: Mariner-Island-Actions: 1 does nothing without the proxy's islandActions (--island-actions): the form went to the site alone",
+      )
+    }
+    if (!isPage(request, response, actions === false ? undefined : form)) {
       return new Response(NO_BODY.has(response.status) || request.method === 'HEAD' ? null : response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -842,8 +867,9 @@ export const createProxy = (context: ProxyContext) => {
       })
     }
     const { mode, base, redirects } = pageSettings(response, settings)
-    return mode === 'buffered'
-      ? buffered(request, url, response, headers, base, redirects)
+    // A form's page is buffered: its action's cookies and redirect are headers
+    return mode === 'buffered' || form
+      ? buffered(request, url, response, headers, base, redirects, form)
       : streamed(request, url, response, headers, mode, base)
   }
 
@@ -851,17 +877,30 @@ export const createProxy = (context: ProxyContext) => {
     const url = new URL(request.url)
     const kept = await keptPage(request, url)
     if (kept) return kept
+    // A form the apps may take (`islandActions`): read before the site gets it, for the action that runs after it
+    let form: Uint8Array | undefined
+    let sent: Uint8Array | ReadableStream<Uint8Array> | undefined
+    if (settings.islandActions && isForm(request)) {
+      const { chunks, size, rest } = request.body
+        ? await readUpTo(request.body, settings.maxBody)
+        : { chunks: [], size: 0, rest: null }
+      if (rest) {
+        // Without its path: anyone may send one anywhere
+        warnOnce(`proxy: a form past ${settings.maxBody} bytes goes to the site alone (maxBody)`)
+        sent = replayed(chunks, rest)
+      } else sent = form = joined(chunks, size)
+    }
     let response: Response
     try {
       // On a socket the site gets the visitor's host (plain HTTP there), as `Host` and `X-Forwarded-Host`
       const origin = settings.socket === undefined ? settings.origin : `http://${url.host}`
-      response = await fetchOrigin(originRequest(request, url, origin, address))
+      response = await fetchOrigin(originRequest(request, url, origin, address, sent))
     } catch (error) {
       if (request.signal.aborted) throw error
       console.error(`[mariner] proxy ${request.method} ${url.pathname}: ${settings.origin} did not answer:`, error)
       return new Response(null, { status: 502 })
     }
-    return answer(request, url, response)
+    return answer(request, url, response, form)
   }
   return Object.assign(proxy, {
     /** The page cache's counts (undefined: none) */

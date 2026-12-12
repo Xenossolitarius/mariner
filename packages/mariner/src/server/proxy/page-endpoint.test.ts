@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { formModule } from '../../helm/react-router-form.fixture'
 import type { RenderIslandsInput, RenderIslandsResult } from '../render/call'
 import { PAGE_MAX_BODY } from '../render/endpoint'
 import { renderScope } from '../render/scope'
+import type { ServerModule } from '../render/service'
 import { type BundledFile, bundledFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import { contentTag } from '../utils/sha256'
@@ -32,7 +34,7 @@ const manifest = (app: string, cargo: string | null) => ({
   ssr: { server: 'server-Ss11Ss11.mjs', css: ['style-Cc22Cc22.css'] },
 })
 
-/** shop: runtime cargo; tags: cargo mode page */
+/** shop: runtime cargo; tags: cargo mode page; form: a React Router app whose `/contact` has an action (`formModule`) */
 const DIST: Record<string, string> = {
   'shop/navigator.js': 'export const navigator = "shop"\n',
   'shop/mariner-manifest.json': JSON.stringify(manifest('shop', 'runtime')),
@@ -43,6 +45,10 @@ const DIST: Record<string, string> = {
   'tags/mariner-manifest.json': JSON.stringify(manifest('tags', 'page')),
   'tags/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
   'tags/style-Cc22Cc22.css': '.tags{}',
+  'form/navigator.js': 'export const navigator = "form"\n',
+  'form/mariner-manifest.json': JSON.stringify(manifest('form', null)),
+  'form/server-Ss11Ss11.mjs': 'export const navigator = {}\n',
+  'form/style-Cc22Cc22.css': '.form{}',
 }
 
 const table = (files: Record<string, string>): Record<string, BundledFile> =>
@@ -76,6 +82,8 @@ const navigatorOf = (app: string) => ({
 /** The handler with the render endpoint (and so the page endpoint), and a site's page to proxy for comparison */
 const served = (options: Partial<MarinerHandlerOptions> = {}, site?: (request: Request) => Response) => {
   const runs: string[] = []
+  /** What the form's action was given */
+  const forms: string[] = []
   const handler = createHandler(
     {
       files: bundledFiles(table(DIST)),
@@ -85,7 +93,8 @@ const served = (options: Partial<MarinerHandlerOptions> = {}, site?: (request: R
           return { from: 'run' }
         },
       }),
-      serverModules: async (file) => navigatorOf(file.split('/')[0]!),
+      serverModules: async (file) =>
+        (file.startsWith('form/') ? formModule('form', forms) : navigatorOf(file.split('/')[0]!)) as ServerModule,
       rootBase: 'mfe',
       releaseTtl: 0,
       render: true,
@@ -107,7 +116,7 @@ const served = (options: Partial<MarinerHandlerOptions> = {}, site?: (request: R
     expect(response.status, await response.clone().text()).toBe(200)
     return (await response.json()) as PageAnswer
   }
-  return { handler, post, page, runs }
+  return { handler, post, page, runs, forms }
 }
 
 const PAGE = `<!doctype html><html><head><title>Shop</title></head><body>
@@ -257,6 +266,43 @@ describe("the page endpoint: an island's redirect", () => {
     const streamed = await pipe({ 'Mariner-Stream': 'in-order' })
     expect(streamed.headers.get(ISLAND_REDIRECT_HEADER)).toBeNull()
     expect(await streamed.text()).toContain('wait')
+  })
+})
+
+describe("the page endpoint: a form an app's action takes", () => {
+  const html = '<html><head></head><body><mariner-island ssr name="form">wait</mariner-island></body></html>'
+  const request = (body: string, headers: Record<string, string> = {}) => ({
+    url: 'https://shop.test/contact',
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://shop.test', ...headers },
+  })
+
+  it("JSON: the request's method and body: the action's data in the page, its cookies in cookies", async () => {
+    const { page, forms } = served()
+    const answer = await page({ html, request: request('message=hi') })
+    expect(answer.html).toContain('guest: got hi')
+    expect(answer.cookies).toEqual(['flash=sent; Path=/'])
+    expect(answer.headers['cache-control']).toBe('no-store')
+    expect(answer).not.toHaveProperty('redirect')
+    expect(answer).not.toHaveProperty('submitted')
+    expect(forms).toEqual(['hi'])
+  })
+
+  it('its redirect marked submitted, to the page itself too', async () => {
+    const { page } = served()
+    for (const to of ['/contact/1', '/contact']) {
+      const answer = await page({ html, request: request(`go=${to}`) })
+      expect(answer).toMatchObject({ redirect: to, submitted: true, cookies: ['flash=sent; Path=/'] })
+    }
+  })
+
+  it("another site's form runs none", async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { page, forms } = served()
+    const answer = await page({ html, request: request('message=hi', { origin: 'https://evil.test' }) })
+    expect(answer.html).toContain('guest: nothing sent')
+    expect(forms).toEqual([])
   })
 })
 

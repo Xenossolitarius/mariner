@@ -1,7 +1,16 @@
 // The tests' React Router app rendered on the server (`react-router-server.test.ts`) and hydrated in the browser
 // (`react-router.test.ts`) from the same HTML: what both sides must give. Not part of the package
 import { createElement as h } from 'react'
-import { isRouteErrorResponse, Link, Outlet, type RouteObject, useLoaderData, useRouteError } from 'react-router'
+import {
+  Form,
+  isRouteErrorResponse,
+  Link,
+  Outlet,
+  type RouteObject,
+  useActionData,
+  useLoaderData,
+  useRouteError,
+} from 'react-router'
 
 export type Order = { id: string; total: number }
 
@@ -90,3 +99,37 @@ export const ORDER_404_DATA = {
     },
   },
 }
+
+/**
+ * A contact app: a form whose route's action is `act` (given the fields), a loader (`load`), its own error boundary; a
+ * sent message's page (`/contact/:id`, a loader and no action), and a `lazy` route with the same action (`/lazy`)
+ */
+export const formRoutes = (act: (fields: FormData) => unknown, load: () => unknown = () => 'guest'): RouteObject[] => {
+  const contact: RouteObject = {
+    loader: async () => load(),
+    action: async ({ request }) => act(await request.formData()),
+    ErrorBoundary: Caught,
+    HydrateFallback: () => h('p', null, 'Loading…'),
+    Component: () => {
+      const sent = useActionData() as { text: string } | undefined
+      return h(
+        'section',
+        null,
+        h(Form, { method: 'post' }, h('input', { name: 'message' }), h('button', null, 'Send')),
+        h('p', null, `${useLoaderData() as string}: ${sent ? sent.text : 'nothing sent'}`),
+      )
+    },
+  }
+  return [
+    { id: 'contact', path: '/contact', ...contact } as RouteObject,
+    { id: 'sent', path: '/contact/:id', loader: contact.loader, Component: () => h('p', null, 'sent') },
+    { id: 'lazy', path: '/lazy', lazy: async () => contact } as RouteObject,
+  ]
+}
+
+/** The contact app at `/contact`, answering a form: the server's HTML, which the browser hydrates */
+export const FORM_HTML =
+  '<section><form data-discover="true" action="/contact" method="post"><input name="message"/><button>Send</button></form><p>guest: got hi</p></section>'
+
+/** Its hydration data (`HelmServerData.router`) */
+export const FORM_DATA = { loaderData: { contact: 'guest' }, actionData: { contact: { text: 'got hi' } } }

@@ -127,7 +127,7 @@ mariner({ dist: './dist', rootBase: 'cdn', proxy: 'https://backend.internal' })
 
 With `proxy` the module mounts its handler on every path: Nitro's own routes first, Mariner's URLs under `/{rootBase}/`, and every other path the site's. The site's HTML pages come back with their `ssr` islands rendered, buffered, in order or in any order as its `Mariner-Stream` header says, at the base its `Mariner-Base` header gives; anything else (JSON, redirects, errors, files, other methods) passes through untouched. What the proxy sends and keeps is [Mariner in Front of the Site](./proxy)'s, the same code. The Laravel package's proxy mode (`MARINER_PROXY=true`) writes its pages for it.
 
-The options are `sail serve --proxy`'s: `{ origin, mode: 'buffered' | 'in-order' | 'any-order', base, islandRedirects, timeout, maxBody, cache }` (not `fetch`: the proxy uses the runtime's own). The site's origin is a server the Nitro server reaches; the client's address goes to it as `X-Forwarded-For` where Nitro's runtime knows it (Node presets).
+The options are `sail serve --proxy`'s: `{ origin, mode: 'buffered' | 'in-order' | 'any-order', base, islandRedirects, islandActions, timeout, maxBody, cache }` (not `fetch`: the proxy uses the runtime's own). The site's origin is a server the Nitro server reaches; the client's address goes to it as `X-Forwarded-For` where Nitro's runtime knows it (Node presets).
 
 **Route rules over the site's paths.** They apply as Nitro applies them (redirects, headers, proxies of their own), with two to avoid, which the module warns about when it builds:
 
