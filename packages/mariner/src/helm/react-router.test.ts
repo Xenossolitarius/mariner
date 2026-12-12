@@ -371,8 +371,11 @@ describe('state', () => {
     const { router, view } = await reactRouterApp('rr10', routesOf('rr10', '/rr10'))
     await forApp(null).navigate('/rr10/1').finished
     await until(() => expect(view()).toBe('item 1 loaded 1'))
+    const done = navigated()
     void navigateOf.rr10('/rr10/2', { state: { from: 'list' } })
     await until(() => expect(view()).toBe('item 2 loaded 2 from list'))
+    // React Router renders its own navigation before the page commits it
+    await done
     const key = router.state.location.key
     expect(forApp('rr10').state()).toEqual({ usr: { from: 'list' }, key })
     await forApp('rr10b').navigate('/rr10b', { state: { mine: true } }).finished

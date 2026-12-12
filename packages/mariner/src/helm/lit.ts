@@ -11,6 +11,9 @@ import {
   type Helm,
   type LinkParams,
   type Navigate,
+  type Query,
+  type QueryKeys,
+  type QueryValues,
   registerRoutes,
   type RouteMatch,
   type RouteParams,
@@ -44,12 +47,12 @@ const hydrating = (host: LitHost) => (host as { _$needsHydration?: boolean })._$
 /** Whether the host rendered once already (a host connected again: what a controller follows starts again at once) */
 const updated = (host: LitHost) => (host as { hasUpdated?: boolean }).hasUpdated === true
 
-/** What `useHelm` reads: a route handle, or an app's table */
+/** What `useHelm` reads: a route handle, an app's table, or its query keys */
 type Source = { peek(): unknown; subscribe(fn: (match: unknown) => unknown): Stop }
 
 class HelmController implements ReactiveController, HelmValue<unknown> {
   readonly #host: LitHost
-  readonly #source: string | Routes
+  readonly #source: string | Routes | Query
   readonly #select: ((match: unknown) => unknown) | undefined
   #readable: Source | undefined
   #match: unknown
@@ -58,7 +61,7 @@ class HelmController implements ReactiveController, HelmValue<unknown> {
   #bare = false
   #stop: Stop | undefined
 
-  constructor(host: LitHost, source: string | Routes, select: ((match: unknown) => unknown) | undefined) {
+  constructor(host: LitHost, source: string | Routes | Query, select: ((match: unknown) => unknown) | undefined) {
     this.#host = host
     this.#source = source
     this.#select = select
@@ -70,11 +73,14 @@ class HelmController implements ReactiveController, HelmValue<unknown> {
     if (this.#readable) return this.#readable
     const source = this.#source
     const { app } = litMount(this.#host)
-    if (typeof source !== 'string' && source.app === null && app !== null) registerRoutes(app, source)
+    if (typeof source !== 'string' && 'current' in source && source.app === null && app !== null)
+      registerRoutes(app, source)
     const readable: Source =
       typeof source === 'string'
         ? forApp(app).helm<RouteParams>(source)
-        : { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+        : 'current' in source
+          ? { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+          : (source as Source)
     this.#readable = readable
     this.#bare = hydrating(this.#host) && typeof source === 'string' && !source.startsWith(`${app}:`)
     this.#match = readable.peek()
@@ -140,7 +146,7 @@ class HelmController implements ReactiveController, HelmValue<unknown> {
 /**
  * Where the page is (`select`: what the element shows of it), as a controller of the element `host`: read `.value` in
  * its `render`; the element updates when it changes (`Object.is`; with `select`, only when the selected result does),
- * not for another app's navigation. Make it as the element is made (`#order = useHelm(this, 'orders:order')`). Two
+ * not for another app's navigation. Make it as the element is made (`#order = useHelm(this, 'orders:order')`). Three
  * forms:
  *
  * - `useHelm(host, 'orders:order')`: the route of any app by name (`helm(key)`'s match): `{ params, data? }` while
@@ -148,6 +154,8 @@ class HelmController implements ReactiveController, HelmValue<unknown> {
  * - `useHelm(host, routes)`: what the page's URL matches in the app's own `defineRoutes` table (`null`: none of its
  *   routes): `{ name, params, search, data }`. While the element is in the page, the app is live: Helm handles
  *   navigations to its routes. A table defined unattributed becomes this app's
+ * - `useHelm(host, query)`: the app's own query keys (`defineQuery`), their values in the page's URL. While the element is in the page, the
+ *   app is live: a navigation that changes only such keys is Helm's
  *
  * Either way, from its first update on, the commit of a navigation that changes what it shows waits for the
  * element's update. Hydrating, another app's route is its match without that app's data (what the app's server render
@@ -180,9 +188,15 @@ export function useHelm<T extends RouteTable, L, S>(
   routes: Routes<T, L>,
   select: (match: RouteMatch<T, L> | null) => S,
 ): HelmValue<S>
+export function useHelm<K extends QueryKeys>(host: LitHost, query: Query<K>): HelmValue<QueryValues<K>>
+export function useHelm<K extends QueryKeys, S>(
+  host: LitHost,
+  query: Query<K>,
+  select: (values: QueryValues<K>) => S,
+): HelmValue<S>
 export function useHelm(
   host: LitHost,
-  source: string | Routes,
+  source: string | Routes | Query,
   select?: (match: never) => unknown,
 ): HelmValue<unknown> {
   return new HelmController(host, source, select as ((match: unknown) => unknown) | undefined)
@@ -253,8 +267,8 @@ export type HelmLinkAttributes = { readonly href: string; readonly onClick: (eve
  * another app's, `helmLink(this, 'app3:product', { params: { id } })`; `to` may be a URL too. Bind both:
  * `<a href=${link.href} @click=${link.onClick}>` (the server writes the `href`). The click starts the navigation as
  * the element's app (with `replace` and `state`), unless the browser keeps it (a modifier key, another button, a
- * `target`, a `download`, a handler that prevented it): Helm attributes a plain link by the island around it, which it
- * cannot see from inside a shadow root. A link to an app that is not on the page is a page load
+ * `target`, a `download`, a handler that prevented it). A plain `<a href>` to the same URL navigates as the app too,
+ * with no `replace` or `state`. A link to an app that is not on the page is a page load
  */
 export function helmLink<T extends RouteTable = {}, K extends string = string>(
   host: LitHost,

@@ -304,6 +304,16 @@ describe('MarinerRoutes', () => {
     expect(routeParamsType('/:post-id')).toBe("{ 'post-id': string }")
   })
 
+  it("a param its route types: a number, a list's values as a union; the rest strings; the comment its pattern", () => {
+    const params = { id: 'number' as const, tab: ['info', "it's"] }
+    const route = { path: '/shop/:id/:tab?/:rest*', params }
+    expect(routeParamsType(route)).toBe("{ id: number; tab?: 'info' | 'it\\'s'; rest?: string }")
+    expect(routeParamsType({ path: '/:day/:id?', params: { id: 'number' } })).toBe('{ day: string; id?: number }')
+    expect(routesBlock({ shop: { product: route } })).toContain(
+      "  /** /shop/:id/:tab?/:rest* */\n  'shop:product': { id: number; tab?: 'info' | 'it\\'s'; rest?: string }",
+    )
+  })
+
   it("is a global interface of 'app:name' entries, the apps in name order, each pattern in a doc comment", () => {
     expect(routesBlock(routes)).toBe(
       [

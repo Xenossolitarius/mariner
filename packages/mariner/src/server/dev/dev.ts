@@ -19,6 +19,7 @@ import { createPreviewHandler, type PreviewHandler } from '../preview/handler'
 import { type ProxyMode, proxySettings, type SiteRoute } from '../proxy/options'
 import { createRenderEndpoint } from '../render/endpoint'
 import { type FetchHandler, toNodeListener } from '../serve/node-adapter'
+import { lookupRoutes, routeAnswer } from '../serve/route-lookup'
 import type { ServeSocket } from '../serve/socket'
 import { createUpgradeListener } from '../serve/upgrade'
 import { readOverlay, readPreviewPanel } from '../preview/panel-file'
@@ -226,6 +227,11 @@ export type HandlerOptions = {
    */
   choice?: { path: string }
   /**
+   * The route lookup (`/{rootBase}/_mariner/route?url=/shop/42`): which running apps have a page at a URL, answered as
+   * `sail serve` answers it (`serve/route-lookup.ts`), without releases
+   */
+  route?: { path: string; answer: (query: URLSearchParams) => Promise<{ status: number; body: string }> }
+  /**
    * The preview pages (`/{rootBase}/_preview/…`): asked after the apps and the fleet mounts, so an app
    * named `_preview` keeps its URLs (and hides the previews)
    */
@@ -257,8 +263,8 @@ const DEV_CHOICE = JSON.stringify({ version: 1, entries: {}, releases: {} })
 
 /** Routes each request to the Vite server of its app, the shared dependency builds or the index page */
 export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}): http.RequestListener => {
-  const { sharedDev, index, island, overlay, devClient, choice, preview, render, page, proxy, onEvent, requestLog } =
-    options
+  const { sharedDev, index, island, overlay, devClient, choice, route: lookup } = options
+  const { preview, render, page, proxy, onEvent, requestLog } = options
   const renderEndpoint = render && toNodeListener(render.fetch)
   const pageEndpoint = page && toNodeListener(page.fetch)
   const proxyListener = proxy && toNodeListener(proxy.fetch)
@@ -359,6 +365,19 @@ export const createHandler = (routes: AppRoute[], options: HandlerOptions = {}):
       res
         .writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
         .end(req.method === 'HEAD' ? undefined : DEV_CHOICE)
+      return
+    }
+
+    if (lookup && url.split('?')[0] === lookup.path && (req.method === 'GET' || req.method === 'HEAD')) {
+      answeredBy(SERVER_SOURCE)
+      lookup.answer(new URLSearchParams(url.slice(lookup.path.length + 1))).then(
+        ({ status, body }) =>
+          res
+            .writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+            .end(req.method === 'HEAD' ? undefined : body),
+        (error: Error) =>
+          res.headersSent || res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error.message),
+      )
       return
     }
 
@@ -792,6 +811,21 @@ export const createDevServer = async (options: DevServerOptions): Promise<DevSer
       island: { path: islandPath, read: readIslandRuntime },
       overlay: { path: `${root}/${FILES.overlay}`, read: readOverlay },
       choice: { path: `${root}/${MARINER_DIR}/choice` },
+      route: {
+        path: `${root}/${MARINER_DIR}/route`,
+        // The running apps' routes as their source declares them now, each app's module the dev one
+        answer: (query) =>
+          routeAnswer(query, async (asked, given) =>
+            lookupRoutes(
+              (await devRoutes.usages()).map((app) => ({
+                ...app,
+                src: `${root}/${app.name}/${FILES.navigator}.js`,
+              })),
+              asked,
+              { origin: url, ...given },
+            ),
+          ),
+      },
       render: { path: `${root}/${MARINER_DIR}/render`, fetch: renderEndpoint },
       page: { path: `${root}/${MARINER_DIR}/page`, fetch: pageFetch },
       ...(proxy && { proxy: { root, fetch: proxyFetch } }),

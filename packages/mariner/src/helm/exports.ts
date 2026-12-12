@@ -41,6 +41,7 @@ export const HELM_EXPORTS = [
   'addGuard',
   'createRuntime',
   'currentRoute',
+  'defineQuery',
   'defineRoutes',
   'forApp',
   'helm',
@@ -60,6 +61,7 @@ export const HELM_EXPORTS = [
 export const HELM_BOUND: Readonly<Record<string, string>> = {
   addGuard: 'addGuard',
   currentRoute: 'route',
+  defineQuery: 'defineQuery',
   defineRoutes: 'defineRoutes',
   helm: 'helm',
   href: 'href',

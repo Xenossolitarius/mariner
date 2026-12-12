@@ -12,6 +12,9 @@ import {
   type Helm,
   type LinkParams,
   type Navigate,
+  type Query,
+  type QueryKeys,
+  type QueryValues,
   registerRoutes,
   type RouteMatch,
   type RouteParams,
@@ -51,12 +54,12 @@ const ignored = (event: MouseEvent) =>
 /** Helm as the component's app: the one `createPreactNavigator` names, else the page's */
 const useAppHelm = () => forApp(useContext(AppContext).app)
 
-/** What `useHelm` reads: a route handle, or an app's table */
+/** What `useHelm` reads: a route handle, an app's table, or its query keys */
 type Source = { peek(): unknown; subscribe(fn: (match: unknown) => unknown): Stop }
 
 /**
  * Where the page is (`select`: what the component renders of it): the component renders again only when it
- * changes (`Object.is`; with `select`, only when the selected result does), not for another app's navigation. Two
+ * changes (`Object.is`; with `select`, only when the selected result does), not for another app's navigation. Three
  * forms:
  *
  * - `useHelm('orders:order')`: the route of any app by name (`helm(key)`'s match): `{ params, data? }` while the
@@ -64,6 +67,8 @@ type Source = { peek(): unknown; subscribe(fn: (match: unknown) => unknown): Sto
  * - `useHelm(routes)`: what the page's URL matches in the app's own `defineRoutes` table (`null`: none of its routes,
  *   so the component renders nothing of it): `{ name, params, search, data }`. While it is mounted, the app is live:
  *   Helm handles navigations to its routes. A table defined unattributed becomes this app's
+ * - `useHelm(query)`: the app's own query keys (`defineQuery`), their values in the page's URL. While it is mounted, the
+ *   app is live: a navigation that changes only such keys is Helm's
  *
  * Either way the commit of a navigation that changes what it renders waits for this component's render. Hydrating,
  * another app's route is its match without that app's data (what the app's server render saw), then the page's
@@ -83,16 +88,21 @@ export function useHelm<T extends RouteTable, L, S>(
   routes: Routes<T, L>,
   select: (match: RouteMatch<T, L> | null) => S,
 ): S
-export function useHelm(source: string | Routes, select?: (match: never) => unknown): unknown {
+export function useHelm<K extends QueryKeys>(query: Query<K>): QueryValues<K>
+export function useHelm<K extends QueryKeys, S>(query: Query<K>, select: (values: QueryValues<K>) => S): S
+export function useHelm(source: string | Routes | Query, select?: (match: never) => unknown): unknown {
   const mount = useContext(AppContext)
   const { app } = mount
-  if (typeof source !== 'string' && source.app === null && app !== null) registerRoutes(app, source)
+  if (typeof source !== 'string' && 'current' in source && source.app === null && app !== null)
+    registerRoutes(app, source)
   // The route's handle (one per app and key), or the table with its match as the snapshot
   const readable = useMemo(
     (): Source =>
       typeof source === 'string'
         ? forApp(app).helm<RouteParams>(source)
-        : { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) },
+        : 'current' in source
+          ? { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+          : (source as Source),
     [app, source],
   )
 

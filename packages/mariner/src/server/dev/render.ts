@@ -23,6 +23,7 @@ import {
   submissionOf,
   varyCookies,
 } from '../render/call'
+import type { HelmRoutes } from '../helm/types'
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import {
   CARGO_NOT_TAKEN,
@@ -115,7 +116,7 @@ export type DevRendererOptions = {
    * The running apps' routes, as `importmap.js` notes them for the browser (`createDevRoutes`): a page view's Helm
    * has them too (`href` and route handles to an app not rendered)
    */
-  routes?: () => Promise<Record<string, Record<string, string>> | undefined>
+  routes?: () => Promise<HelmRoutes | undefined>
   /**
    * The app's render cache policy (its config's `ssr: { cache }`): its renders see the request a build's render
    * service gives them (the origin, the path only with routes, the headers and cookies its `vary` names), and an island

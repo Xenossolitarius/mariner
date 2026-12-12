@@ -19,7 +19,7 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import { hydrate } from '@tanstack/react-router/ssr/client'
-import { forApp, type HelmServerData, type RouteTable } from 'mariner-fe/helm'
+import { forApp, type HelmServerData } from 'mariner-fe/helm'
 import { serverValue } from 'mariner-fe/lighthouse'
 import { type Change, createPageHistory, HISTORY, type HistoryLink } from './history'
 import { ELSEWHERE_PATH, type TanStackRouteObject, tanstackRouterTable } from './normalize'
@@ -29,7 +29,7 @@ export type HelmHistoryOptions = {
   /** The app the router is: its routes, its state in each entry, its navigations (null: the page's) */
   app?: string | null
   /** The app's routes as Helm's table (paths under `basepath`), registered at once */
-  routes?: RouteTable
+  routes?: Readonly<Record<string, string>>
   /** The router's `basepath` (under the page base): its locations keep it, the router strips it */
   basepath?: string
 }
@@ -128,15 +128,19 @@ export const createHelmHistory = (options: HelmHistoryOptions = {}): RouterHisto
     // A traversal is heard when the page commits it, as every other change
     notifyOnIndexChange: false,
   })
+  /** What the router's `load` promised for the change it was told of: it resolves once React rendered it */
+  let loads: unknown[] = []
   core.listen((change) => {
     current = parse(change.to, stateOf(core.state()))
+    loads = []
     history.notify(actionOf(change))
+    return Promise.all(loads)
   })
   // Live while subscribed: `<RouterProvider>`'s transitioner subscribes in a layout effect, and lets go as it unmounts
   const subscribe = history.subscribe
   history.subscribe = (listener) => {
     const release = core.hold()
-    const stop = subscribe(listener)
+    const stop = subscribe((change) => void loads.push((listener as (given: typeof change) => unknown)(change)))
     return () => {
       stop()
       release()

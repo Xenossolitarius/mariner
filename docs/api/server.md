@@ -17,7 +17,7 @@ type MarinerHandler = {
 }
 ```
 
-It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the override endpoint, CORS, the [health and readiness probes](#health-and-readiness), with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), with `preview` the preview pages, and, with `render`, the [render endpoint](#the-render-endpoint) (`POST /{rootBase}/_mariner/render`); with `proxy`, every other path goes to the site behind it, its pages' `ssr` islands rendered ([the proxy](#the-proxy)). An `inline` app's module requested with `?mariner_cargo=page` (the [render service](#createmarinerrenderer)'s pinned `src`, on a page that embeds the app's cargo) gets `null` in place of its data, without a run, `no-store`. `_releases/` and each app's `cargo.mjs` (server code; and the `cargo.js` of a dir an earlier mariner-fe built) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise; the render endpoint `POST` only).
+It answers what `sail serve` answers, from the same code: the apps' files (content-hashed ones `immutable`, the rest `no-cache` with an `ETag` and `304`), `navigator.js` and the import maps of the release each request runs (an override, a canary side, the live one), `runtime` cargo (`cargo-data.js`) and `inline` cargo (in `navigator.js`, and in each inline release's copy, `navigator-[hash].js`) run per request, the release choice for island pages without a map (`/{rootBase}/_mariner/choice`), the [route lookup](#the-route-lookup) (`/{rootBase}/_mariner/route`), the override endpoint, CORS, the [health and readiness probes](#health-and-readiness), with `releaseIndex` the release index (`/{rootBase}/_mariner/releases`), with `preview` the preview pages, and, with `render`, the [render endpoint](#the-render-endpoint) (`POST /{rootBase}/_mariner/render`); with `proxy`, every other path goes to the site behind it, its pages' `ssr` islands rendered ([the proxy](#the-proxy)). An `inline` app's module requested with `?mariner_cargo=page` (the [render service](#createmarinerrenderer)'s pinned `src`, on a page that embeds the app's cargo) gets `null` in place of its data, without a run, `no-store`. `_releases/` and each app's `cargo.mjs` (server code; and the `cargo.js` of a dir an earlier mariner-fe built) are never served, and it answers `GET`, `HEAD` and `OPTIONS` only (`405` otherwise; the render endpoint `POST` only).
 
 The dir is on disk (`dist`), in files you give it (`files`), or on another server it reads over fetch (`origin`: a static host, a bucket, a CDN). With `origin` the handler runs at the edge, in front of the host the build was uploaded to; see [Releases at the edge](/guide/releases#at-the-edge).
 
@@ -331,6 +331,7 @@ type MarinerRenderer = {
     input: RenderIslandsInput,
     options?: { signal?: AbortSignal },
   ) => AsyncIterableIterator<RenderStreamPart>
+  matchRoutes: (url: string | URL, options?: MatchRoutesOptions) => Promise<MatchedRoutes> // which apps have a page at a URL
   close: () => void // forgets the server modules it imported, and the kept renders; with threads, stops them
   cacheStats: () => RenderCacheStats | undefined // { hits, misses, entries, size, maxSize, store? }; undefined with cache: false
 }
@@ -473,6 +474,58 @@ embeddedCargo('account', { name: 'Ada' }, nonce)
 ```
 
 An app's cargo as the script its browser code reads first (experimental): what the render service's head part embeds for an app given its cargo, for a page whose backend writes it itself (a client-only island of a `page` app, a call that failed: [Client-only islands and the embedded script](../guide/server-rendering#client-only-islands-and-the-embedded-script)). The JSON's `<`, U+2028 and U+2029 are escaped (the text never ends the script), the app's name and the nonce HTML-escaped; a value JSON has no text for is `null`. Put it in the head, before the app's code loads, and once per app: the browser reads the first.
+
+## The route lookup
+
+`GET /{rootBase}/_mariner/route?url=/shop/42` says which apps have a page at a URL: the routes each app declares to [Helm](../guide/helm), read from the build's manifests, matched as the page matches them. A backend asks it to send a real `404`, and to preload the code of the app that matches ([Asking Which App Has a URL](../guide/helm#asking-which-app-has-a-url)). It renders nothing and runs no cargo.
+
+`sail serve`, the handler and the [Nitro module](/guide/nitro) always answer it, `sail dev` too. In process it is a method of the [renderer](#createmarinerrenderer), which needs no app with `ssr`:
+
+```ts
+const mariner = createMarinerRenderer({ dist: 'dist', rootBase: 'cdn' })
+
+const { matches, unread, head, cookies } = await mariner.matchRoutes('/shop/42', {
+  request: { headers: req.headers },
+})
+```
+
+```ts
+type MatchRoutesOptions = {
+  base?: string // the page base the routes are under (window.__MARINER__.helm.base); default none
+  request?: RenderRequestInfo // the visitor's headers: cookie, mariner-release, x-forwarded-proto
+  seed?: string // the canary seed drawn for this page view, for a visitor without one (the render call's)
+  nonce?: string // the page's CSP nonce, on the head's tags
+  origin?: string // where the browser loads the apps from; default the renderer's origin, else root-relative URLs
+}
+
+type MatchedRoutes = {
+  matches: MatchedRoute[] // the apps with a page there, most specific route first, one route each
+  unread: string[] // the apps part of whose routes the build could not read
+  head: string // for <head>: the matching apps' stylesheets (those built with ssr) and their modules preloaded
+  cookies: string[] // Set-Cookie values for the page's response: the canary seed drawn for this visitor
+}
+
+type MatchedRoute = {
+  app: string
+  name: string | null // the route's name (helm('app:name')); null for a route without one
+  pattern: string // '/shop/:id', under the router's own base
+  params: Record<string, string | number> // a number for a param typed Number
+  release?: string // the release this visitor runs; absent without release records, and in sail dev
+  src: string // that release's module, for the island's src
+}
+```
+
+The URL is a path (`/shop/42?color=red`) or a whole `http(s)` URL; only its path is matched. **No app has the URL when `matches` and `unread` are both empty.** A URL or an option it cannot take rejects with a `TypeError`.
+
+Over HTTP the options are query parameters (`url`, `base`, `seed`, `nonce`, `origin`), and the request's own headers stand for the visitor's: forward `Cookie`, `Mariner-Release` and `X-Forwarded-Proto`. The default `origin` is the [`render` option's](#the-render-endpoint) (`--render-origin`), and the dev server's own URL in `sail dev`.
+
+| Status | When                                                               |
+| ------ | ------------------------------------------------------------------ |
+| `200`  | The answer as JSON, a URL no app has included (`matches` empty)    |
+| `400`  | No `url`, or a value it cannot take: `{ "error": "…" }` names it   |
+| `405`  | Another method than `GET`, `HEAD` or `OPTIONS` (`sail dev`: `404`) |
+
+Every answer is `no-store`, with the CORS headers of the other files. It takes no secret: `importmap.js`, which every visitor can read, has the apps' named routes and modules already. The seed it drew is in `cookies`, not in a `Set-Cookie` of its own, since the caller is your server and not the browser.
 
 ## The render endpoint
 

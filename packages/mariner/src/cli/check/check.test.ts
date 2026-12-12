@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../ui/terminal', () => ({ isInteractive: vi.fn(() => false) }))
 
 import { CliError } from '../errors'
+import { CHECK_FAILED } from '../messages/check'
 import { check } from './check'
 
 let dist: string
@@ -282,6 +283,42 @@ describe('sail check', () => {
     expect(logs.join('\n')).toContain(
       'Helm: 5 routes of 3 apps, no URL two apps claim, 1 link by name to routes there with their params',
     )
+  })
+
+  it('Helm: a query key two apps own and a param of another type fail, counted apart; the keys in the summary', async () => {
+    const shop = (type?: 'number') => ({
+      tables: [
+        {
+          kind: 'defineRoutes',
+          file: 'navigator.ts',
+          routes: { product: '/shop/:id' },
+          ...(type && { params: { product: { id: type } } }),
+        },
+      ],
+      query: { page: 'number', color: ['red'] },
+    })
+    const promo = (query: object) => ({
+      tables: [],
+      query,
+      links: { targets: [{ to: 'shop:product', params: ['id'], types: { id: 'string' } }] },
+    })
+    app('shop', ['navigator'], {}, { helm: shop('number') })
+    app('promo', ['navigator'], {}, { helm: promo({ page: 'string' }) })
+    const stderr: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => stderr.push(String(text)) > 0)
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const report = await check({ dist, rootBase: '', json: true })
+    expect(report.helm!.problems.map(({ kind }) => kind)).toEqual(['param-type', 'query-keys'])
+    expect(process.exitCode).toBe(1)
+    const said = stderr.join('')
+    expect(said).toContain('promo and shop both own the query key page: on a page with both')
+    expect(said).toContain("promo was built when shop:product's id was any text: it is a number in shop's /shop/:id")
+    expect(CHECK_FAILED(report)).toContain('1 query key conflict (two apps on one key)')
+
+    app('shop', ['navigator'], {}, { helm: shop() })
+    app('promo', ['navigator'], {}, { helm: promo({ from: 'string' }) })
+    expect((await check({ dist, rootBase: '' })).ok).toBe(true)
+    expect(logs.join('\n')).toContain('Helm: 1 route of 2 apps and 3 query keys, no URL two apps claim, 1 link by name')
   })
 
   it('--types: a Lighthouse beacon two apps type differently fails, naming the key and both apps', async () => {

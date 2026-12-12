@@ -6,7 +6,8 @@ import type { HelmLinkTarget } from './types'
 
 // What one module declares of routes and links, read from its syntax tree (Rolldown's parser): the tables of
 // vue-router's `createRouter({ history: createHelmHistory(), routes })`, React Router's `createHelmRouter(routes)`
-// and `<Route>`s next to its `createHelmHistory()`, `defineRoutes({ … })`; the links by name of `href`, `navigate`,
+// and `<Route>`s next to its `createHelmHistory()`, `defineRoutes({ … })`; the query keys of `defineQuery({ … })`; the
+// links by name of `href`, `navigate`,
 // `HelmLink` and a route handle (`helm('app:name')`: its `href`/`navigate`, or the handle itself and
 // `useHelm('app:name')`, a link without params). A value is followed to its literal in the module or one import
 // away (`load`); what it cannot read is said (`unread`), never guessed. Loaded with `import()` (`scan.ts`), only for
@@ -34,9 +35,14 @@ export class Ref {
   }
 }
 
-/** A value as the source spells it: JavaScript's literals, {@link OPAQUE} for the rest, {@link Ref} one import away */
+/**
+ * A value as the source spells it: JavaScript's literals, the global `Number` and `String` (a param's type), {@link
+ * OPAQUE} for the rest, {@link Ref} one import away
+ */
 export type Value =
   | string
+  | NumberConstructor
+  | StringConstructor
   | number
   | boolean
   | null
@@ -65,6 +71,8 @@ export type ReadTable = {
 
 export type ModuleRoutes = {
   tables: ReadTable[]
+  /** The query keys `defineQuery` declares: each call's object */
+  queries: Value[]
   links: HelmLinkTarget[]
   /** Calls and links whose target is not a literal the build can read */
   dynamicLinks: number
@@ -95,6 +103,7 @@ type Role =
   | 'fromElements'
   | 'HistoryRouter'
   | 'defineRoutes'
+  | 'defineQuery'
   | 'route'
   | 'useRoute'
   | 'href'
@@ -134,6 +143,7 @@ const ROLES: Record<string, Record<string, Role>> = {
   'react-router-dom': REACT_ROUTER,
   [HELM_SPECIFIER]: {
     defineRoutes: 'defineRoutes',
+    defineQuery: 'defineQuery',
     helm: 'route',
     href: 'href',
     navigate: 'navigate',
@@ -147,6 +157,7 @@ const ROLES: Record<string, Record<string, Role>> = {
 /** The methods of `forApp(app)` that read like the plain functions */
 const FOR_APP: Record<string, Role> = {
   defineRoutes: 'defineRoutes',
+  defineQuery: 'defineQuery',
   helm: 'route',
   href: 'href',
   navigate: 'navigate',
@@ -154,6 +165,9 @@ const FOR_APP: Record<string, Role> = {
 
 /** The methods of a route handle (`helm('app:name')`) that make a link: their first argument is the params */
 const HANDLE_LINKS = new Set(['href', 'navigate'])
+
+/** The methods that give its match */
+const HANDLE_READS = new Set(['get', 'peek', 'subscribe'])
 
 type Node = { type: string; [key: string]: unknown }
 
@@ -356,7 +370,7 @@ const valueOf = (node: unknown, scope: Scope): Value => {
   }
 }
 
-/** A name's value: `undefined`, a module-level `const`, or an import (read when needed) */
+/** A name's value: `undefined`, a module-level `const`, an import (read when needed), or the global `Number`, `String` */
 const identifierValue = (name: string, scope: Scope): Value => {
   if (name === 'undefined') return undefined
   const init = scope.consts.get(name)
@@ -370,8 +384,9 @@ const identifierValue = (name: string, scope: Scope): Value => {
     }
   }
   const imported = scope.imports.get(name)
+  if (!imported) return name === 'Number' ? Number : name === 'String' ? String : OPAQUE
   const load = scope.load
-  if (!imported || imported.name === '*' || !load) return OPAQUE
+  if (imported.name === '*' || !load) return OPAQUE
   return new Ref(() => exportedValue(scope.parser, load, imported.source, imported.name))
 }
 
@@ -472,7 +487,7 @@ export const readModuleRoutes = (
   const program = parse(parser, code, language)
   if (!program) return null
   const scope = scopeOf(program, parser, load)
-  const result: ModuleRoutes = { tables: [], links: [], dynamicLinks: 0, unread: [], linkComponents: [] }
+  const result: ModuleRoutes = { tables: [], queries: [], links: [], dynamicLinks: 0, unread: [], linkComponents: [] }
   result.linkComponents = [...scope.roles].filter(([, role]) => role === 'Link').map(([name]) => name)
 
   // `const go = useHelmNavigate()`: `go(…)` is a navigate; `const order = helm('orders:order')`: a route handle
@@ -507,6 +522,8 @@ export const readModuleRoutes = (
 
   /** The keys of route handles (`helm(key)`, `useHelm(key)`): links without params unless one of their own has some */
   const referenced: string[] = []
+  /** Those whose match the module reads (`helm(key).get()`, `useHelm(key)`) */
+  const matched = new Set<string>()
 
   const link = (target: unknown, params: unknown) => {
     const resolved = nodeOf(target, scope)
@@ -539,7 +556,12 @@ export const readModuleRoutes = (
     // `helm('orders:order').href({ id })`, `order.navigate({ id }, options)`: a link with the handle's params (a key
     // the build cannot read is counted once, at the `helm()` call)
     if (!role && isNode(callee) && callee.type === 'MemberExpression' && !callee.computed) {
-      const call = HANDLE_LINKS.has((callee.property as Node).name as string) ? handleCall(callee.object) : undefined
+      const method = (callee.property as Node).name as string
+      if (HANDLE_READS.has(method)) {
+        const key = deref(valueOf((handleCall(callee.object)?.arguments as Node[] | undefined)?.[0], scope))
+        if (typeof key === 'string') matched.add(key)
+      }
+      const call = HANDLE_LINKS.has(method) ? handleCall(callee.object) : undefined
       if (call) {
         const key = (call.arguments as Node[])[0]
         if (typeof deref(valueOf(key, scope)) === 'string') link(key, args[0])
@@ -609,6 +631,9 @@ export const readModuleRoutes = (
       case 'defineRoutes':
         result.tables.push({ kind: 'defineRoutes', value: deref(valueOf(args[0], scope)) })
         return
+      case 'defineQuery':
+        result.queries.push(deref(valueOf(args[0], scope)))
+        return
       case 'route': {
         // The handle itself (its match read, or kept): a link to the route without params
         const to = deref(valueOf(args[0], scope))
@@ -621,7 +646,9 @@ export const readModuleRoutes = (
         // `useHelm('orders:order')` (Lit's `useHelm(this, 'orders:order')`); `useHelm(routes)` is the app's own
         // table, no link
         const to = deref(valueOf(args[role === 'hostRoute' ? 1 : 0], scope))
-        if (typeof to === 'string') referenced.push(to)
+        if (typeof to !== 'string') return
+        referenced.push(to)
+        matched.add(to)
         return
       }
       case 'hostLink': {
@@ -646,6 +673,7 @@ export const readModuleRoutes = (
   for (const to of new Set(referenced)) {
     if (ROUTE_NAME.test(to) && !result.links.some((link) => link.to === to)) result.links.push({ to, params: null })
   }
+  for (const link of result.links) if (matched.has(link.to)) link.reads = true
 
   for (const history of vueHistories) {
     if (!usedHistories.has(history)) {

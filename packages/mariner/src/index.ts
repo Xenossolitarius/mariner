@@ -46,6 +46,7 @@ export type {
   HelmDeclaredRoute,
   HelmLinkProblem,
   HelmProblem,
+  HelmQueryConflict,
   HelmReport,
   HelmVersion,
   HelmWarning,
@@ -58,8 +59,10 @@ export type {
   HelmIssue,
   HelmLinks,
   HelmLinkTarget,
+  HelmParamTypes,
   HelmTable,
   HelmTableKind,
   HelmUnread,
   HelmUsage,
+  HelmValueType,
 } from './server/helm/types'

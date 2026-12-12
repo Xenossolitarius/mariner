@@ -37,13 +37,12 @@ export type CheckOptions = {
  * `sail check`: what each app of the dist dir (and its canary; with `--all-releases` every release)
  * imports from other apps' navigators against what they export, what the apps do with Lighthouse (a beacon
  * definition a page refuses, an action called that a definer lacks; a beacon no app defines, an event no app emits:
- * warnings) and with Helm (two apps'
- * routes matching the same URLs, a link by name to a route that is not there or without a required param;
- * routes that only overlap, a param no pattern has: warnings); with `--against`, the deployed apps too, both
+ * warnings) and with Helm (two apps' routes matching the same URLs, two apps owning one query key, a link by name to a
+ * route that is not there, without a required param, or built when a param held something else; routes that only overlap, a param no pattern has: warnings); with `--against`, the deployed apps too, both
  * ways; with `--types`, the type of each name imported against the one the importer was built against, and the
  * Lighthouse beacons and events two apps both declare. Exit code 1 when an import is not exported, its type
  * changed, a beacon's definitions clash or an action called is not defined, two apps type a beacon or event
- * differently, two apps claim one URL or a link by name breaks
+ * differently, two apps claim one URL or query key or a link by name breaks
  */
 export const check = async (options: CheckOptions) => {
   const distRoot = path.resolve(options.dist, options.rootBase)

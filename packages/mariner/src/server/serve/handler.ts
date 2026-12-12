@@ -24,14 +24,7 @@ import {
   OVERRIDE_PARAMETER,
   withChosenReleases,
 } from '../import-map/scripts'
-import {
-  parseReleaseList,
-  RELEASE_COOKIE,
-  RELEASE_HEADER,
-  type ReleaseChoice,
-  SEED_COOKIE,
-  SEED_MAX_AGE,
-} from '../releases/choice'
+import { parseReleaseList, RELEASE_COOKIE, RELEASE_HEADER, SEED_COOKIE, SEED_MAX_AGE } from '../releases/choice'
 import { requestChoice } from '../releases/request-choice'
 import { plainRelease, signedRelease } from '../releases/signing'
 import type { CanaryConfig, ReleaseRecord } from '../releases/types'
@@ -40,7 +33,9 @@ import { bytesOf, contentTag } from '../utils/sha256'
 import { escapeRegExp, urlBase } from '../utils/url'
 import { bytesResponse, fetchResponse, writesHeld } from './bytes-response'
 import { callCargo, type CargoLoader, createCargoCache } from './cargo-cache'
+import { canaryOn, chosenReleases, mapEntry } from './chosen'
 import { releaseIndexOf } from './release-index'
+import { matchDistRoutes, routeAnswer } from './route-lookup'
 import { insideDist, type MarinerFiles } from './files'
 import { cargoLiteral, injectInlineCargo } from './inline-cargo'
 import { answerOverride } from './override'
@@ -292,16 +287,6 @@ const previewCargo = (
 }
 
 /**
- * The entry an import map names a release by: its hashed entry, with its integrity; an inline cargo release
- * (`inline`: app → its URL in the map, relative to the app's dir): `navigator.js`, without, as the handler
- * answers it per request
- */
-const mapEntry = (app: string, record: ReleaseRecord, inline: Record<string, string>) =>
-  inline[app] !== undefined
-    ? { entry: inline[app] }
-    : { entry: record.manifest.entry, integrity: record.manifest.integrity[record.manifest.entry] }
-
-/**
  * A canary seed in a navigator.js URL (`?mariner_seed=`): where an import map names an inline cargo release,
  * as a module script of another origin sends no cookie. It picks nothing a seed cookie could not
  */
@@ -411,6 +396,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
   const cors = options.cors !== false
   const overridePath = `${root}/${MARINER_DIR}/override`
   const choicePath = `${root}/${MARINER_DIR}/choice`
+  const routePath = `${root}/${MARINER_DIR}/route`
   const releaseIndexPath = `${root}/${MARINER_DIR}/releases`
   const renderPath = `${root}/${MARINER_DIR}/render`
   const pagePath = `${root}/${MARINER_DIR}/page`
@@ -678,13 +664,6 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
     return preview
   }
 
-  /** Whether an app's canary can pick its release (as `chooseRelease` checks it) */
-  const canaryOn = (current: ServeState, app: string) => {
-    const served = current.apps.get(app)
-    const canary = served?.canary
-    return !!served && !!canary && canary.release !== served.live && served.records.has(canary.release)
-  }
-
   /**
    * What a response the release choice decides reads that the cache in front does not key. `reads`: the query
    * (an inline cargo `navigator.js`), the canary seed (all but an inline release's copy)
@@ -698,7 +677,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       if (!cookie(RELEASE_COOKIE)) missing.push(`the ${RELEASE_COOKIE} cookie`)
       if (reads.query && !query(OVERRIDE_PARAMETER)) missing.push(`?${OVERRIDE_PARAMETER}=`)
     }
-    if (reads.seed && canaryOn(current, app)) {
+    if (reads.seed && canaryOn(current.apps.get(app))) {
       if (!cookie(SEED_COOKIE)) missing.push(`the ${SEED_COOKIE} cookie`)
       if (reads.query && !query(SEED_COOKIE)) missing.push(`?${SEED_COOKIE}=`)
     }
@@ -877,24 +856,8 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       overrides,
       accept,
     })
-    const { cookies, header, headerText, cookie, hadSeed } = requested
+    const { cookies, header, cookie, hadSeed } = requested
     const choose = (app: string) => requested.choose(app, current.apps.get(app))
-    /**
-     * The URL an import map names an inline cargo release by (relative to its app's dir): `navigator.js`, with the
-     * choice the map made (the override as the request gave it, signed ones signed, or the canary seed), so a
-     * module request of another origin, which sends no cookie, gets the same release
-     */
-    const inlineEntry = (app: string, choice: ReleaseChoice) => {
-      if (choice.why === 'override') {
-        const asGiven = (text: string | undefined) => parseReleaseList(text, (_app, value) => value).get(app)
-        const value = header?.get(app) === choice.id ? asGiven(headerText) : asGiven(cookies[RELEASE_COOKIE])
-        if (value !== undefined) return `${NAVIGATOR_JS}?${OVERRIDE_PARAMETER}=${encodeURIComponent(`${app}@${value}`)}`
-      }
-      const seed = requested.seed()
-      return current.apps.get(app)?.canary && seed !== undefined
-        ? `${NAVIGATOR_JS}?${SEED_COOKIE}=${seed}`
-        : NAVIGATOR_JS
-    }
     /** The cookie attributes of the cookies it sets: its own path, same-site, never read by scripts */
     const cookieAttributes = () => {
       const secure = request.headers.get('x-forwarded-proto') === 'https' || url.protocol === 'https:'
@@ -955,7 +918,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       const served = current.apps.get(app)
       const code = served ? await files.read(file) : null
       if (!served || !code) return empty(404)
-      const canary = canaryOn(current, app) ? served.canary!.release : undefined
+      const canary = canaryOn(current.apps.get(app)) ? served.canary!.release : undefined
       const runs = [header?.get(app), cookie?.get(app), served.live ?? undefined, canary]
         .map((id) => copies.find((record) => record.id === id))
         .find((record) => record !== undefined)
@@ -1042,25 +1005,6 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       keepSeed()
     }
 
-    /**
-     * The release the request runs of every app (each with its record), and the URLs an inline cargo
-     * release goes by (app → `navigator.js` with the choice in its query)
-     */
-    const chooseAll = () => {
-      const chosen = new Map<string, ReleaseRecord>()
-      const why = new Map<string, ReleaseChoice['why']>()
-      const inline: Record<string, string> = {}
-      for (const [app, served] of current.apps) {
-        const choice = choose(app)
-        const record = served.records.get(choice?.id ?? '')
-        if (!choice || !record) continue
-        chosen.set(app, record)
-        why.set(app, choice.why)
-        if (record.manifest.cargo === 'inline') inline[app] = inlineEntry(app, choice)
-      }
-      return { chosen, why, inline }
-    }
-
     if (pathname === releaseIndexPath) {
       if (options.releaseIndex !== true) return empty(404)
       headers.set('Content-Type', MIME_TYPES['.json'])
@@ -1073,11 +1017,11 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       // credentials, so the cookies come: a module import of another origin sends none). An app the request
       // could get another release of (an override, a canary on) is named by its entry, relative to the dir;
       // the others load their navigator.js, as before (one module per app, whoever imports it)
-      const { chosen, why, inline } = chooseAll()
+      const { chosen, why, inline } = chosenReleases(current, requested)
       keepSeed()
       const entries: Record<string, string> = {}
       for (const [app, record] of chosen) {
-        if (why.get(app) === 'live' && !canaryOn(current, app)) continue
+        if (why.get(app) === 'live' && !canaryOn(current.apps.get(app))) continue
         entries[app] = `${app}/${mapEntry(app, record, inline).entry}`
       }
       const body = JSON.stringify({
@@ -1092,13 +1036,34 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
       return bytesResponse(head ? null : body, { status: 200, headers })
     }
 
+    if (pathname === routePath) {
+      // Which apps have a page at a URL, for a backend: it answers a 404 of its own where none has, and preloads the
+      // ones that do. It forwards the visitor's cookies and release header, which choose the releases
+      const { status, body } = await routeAnswer(url.searchParams, (asked, given) =>
+        matchDistRoutes(
+          current,
+          asked,
+          {
+            ...(renderOptions?.origin !== undefined && { origin: renderOptions.origin }),
+            ...given,
+            request: { headers: Object.fromEntries(request.headers) },
+          },
+          { root, overrides, accept },
+        ),
+      )
+      headers.set('Content-Type', MIME_TYPES['.json'])
+      headers.set('Cache-Control', 'no-store')
+      headers.set('Vary', releaseVary)
+      return bytesResponse(head ? null : body, { status, headers })
+    }
+
     const mapMatch = importMapFile.exec(pathname)
     if (mapMatch && current.map) {
       // The import map: the releases the request runs, for every app at once (cross-app imports included).
       // Each is named by its content-hashed entry, the live one too: a module script of another origin
       // fetches without cookies, so a stable navigator.js URL would be chosen again, without the seed
       // (an inline cargo release: its navigator.js, with the choice in its URL)
-      const { chosen, inline } = chooseAll()
+      const { chosen, inline } = chosenReleases(current, requested)
       keepSeed()
       const kind = mapMatch[1] as 'js' | 'json'
       const map = importMapOf(current, chosen, inline, kind)
@@ -1150,7 +1115,7 @@ export const createHandler = (options: MarinerHandlerOptions, parts: HandlerPart
         [...current.apps].flatMap(([app, served]) => {
           const cargoFiles: { file: string; cache: ReturnType<typeof createCargoCache> }[] = []
           if (current.cargo.has(app)) cargoFiles.push({ file: liveCargoFile(current, app), cache: liveCargo })
-          const canary = canaryOn(current, app) ? served.canary!.release : undefined
+          const canary = canaryOn(current.apps.get(app)) ? served.canary!.release : undefined
           if (canary && served.cargo.has(canary)) {
             cargoFiles.push({ file: releaseCargoFile(served, app, canary), cache: releaseCargo })
           }

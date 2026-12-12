@@ -10,7 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const packageDir = path.resolve(here, '../../..')
 
 /** A consumer of another app's routes: what type-checks, and what must not (`@ts-expect-error`) */
-const consumer = `import { href, navigate } from 'mariner-fe/helm'
+const consumer = `import { helm, href, navigate } from 'mariner-fe/helm'
 
 export const product: string = href('shop-app:product', { id: '42' })
 export const page: string = href('shop-app:page', { id: '42', page: '2' })
@@ -20,7 +20,14 @@ export const any: string = href('other-app:route', { anything: 'x' })
 void navigate('shop-app:product', { params: { id: '42' }, replace: true })
 void navigate('shop-app:home')
 void navigate('/elsewhere')
+export const item: string = href('typed-app:item', { id: 42, view: 'grid' })
+export const id: number | undefined = helm('typed-app:item').get()?.params.id
+export const view: 'list' | 'grid' | undefined = helm('typed-app:item').get()?.params.view
 
+// @ts-expect-error a number, not its text
+href('typed-app:item', { id: '42' })
+// @ts-expect-error a value the list does not have
+href('typed-app:item', { id: 42, view: 'map' })
 // @ts-expect-error a required param left out
 href('shop-app:product', {})
 // @ts-expect-error no params at all
@@ -45,6 +52,7 @@ describe('MarinerRoutes: href and navigate check the generated params (the TypeS
     const block = routesBlock({
       'shop-app': { product: '/shop/:id', page: '/shop/:id/reviews/:page?', home: '/shop' },
       'docs-app': { doc: '/docs/:path+' },
+      'typed-app': { item: { path: '/i/:id/:view?', params: { id: 'number', view: ['list', 'grid'] } } },
     })
     fs.writeFileSync(path.join(dir, 'mariner.d.ts'), `${block}\n`)
     fs.writeFileSync(path.join(dir, 'use.ts'), consumer)

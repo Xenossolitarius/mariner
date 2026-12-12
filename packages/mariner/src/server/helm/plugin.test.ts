@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
-import type { Plugin } from 'vite'
+import { createServer, type Plugin } from 'vite'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { MarinerProject } from '../../setup/setup'
 import { callLoad, callResolveId, callTransform, filteredOut } from '../plugins/__integration__/hooks'
@@ -326,6 +326,57 @@ describe('helmModules and createDevRoutes: sail dev', () => {
     expect(devRoutes.changed(path.join(two.root, 'navigator.ts'))).toEqual(['two'])
     await devRoutes.pageRoutes()
     expect(scan).toHaveBeenCalledTimes(4)
+  })
+
+  it("Vite's scan of what to pre-bundle finds the history itself: no second round, and a page reload, on the first visit", async () => {
+    const shop = project('scanned', {
+      'navigator.ts':
+        "import { createHelmHistory } from 'mariner-fe/helm/vue-router'\nexport const navigator = createHelmHistory()",
+      'node_modules/mariner-fe/package.json': JSON.stringify({
+        name: 'mariner-fe',
+        type: 'module',
+        exports: { './helm/vue-router': './vue-router.js' },
+      }),
+      'node_modules/mariner-fe/vue-router.js': 'export const createHelmHistory = (options) => options',
+    })
+    const server = await createServer({
+      root: shop.root,
+      configFile: false,
+      logLevel: 'silent',
+      appType: 'custom',
+      plugins: [helmModules([shop], createDevRoutes([shop]))],
+      optimizeDeps: { entries: ['navigator.ts'] },
+      server: { middlewareMode: true, ws: false },
+    })
+    try {
+      const { client } = server.environments
+      await client.depsOptimizer!.init()
+      await client.depsOptimizer!.scanProcessing
+      const { discovered, optimized } = client.depsOptimizer!.metadata
+      expect([...Object.keys(discovered), ...Object.keys(optimized)]).toContain('mariner-fe/helm/vue-router')
+      // The browser still gets the app's own history module, over the pre-bundled history
+      expect((await client.transformRequest('/navigator.ts'))!.code).toContain(
+        '"/@id/__x00__mariner-helm-history:vue-router:scanned"',
+      )
+      expect((await client.transformRequest(historyModuleId('vue-router', 'scanned')))!.code).toMatch(
+        /from "\/node_modules\/\.vite\/deps\/mariner-fe_helm_vue-router\.js/,
+      )
+    } finally {
+      await server.close()
+    }
+  })
+
+  it("usages: every running app's routes as its source declares them, for the route lookup; an app without any too", async () => {
+    const one = project('one', { 'src/router.ts': VUE_ROUTER, 'navigator.ts': "import './src/router'" })
+    const two = project('two')
+    const devRoutes = createDevRoutes([one, two])
+    expect(await devRoutes.usages()).toEqual([
+      {
+        name: 'one',
+        helm: expect.objectContaining({ tables: [expect.objectContaining({ kind: 'vue-router', base: '/v' })] }),
+      },
+      { name: 'two' },
+    ])
   })
 
   it('a scan that fails gives no routes; an unknown app none either', async () => {

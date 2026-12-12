@@ -34,9 +34,10 @@ export const TYPES_TASK = '_types'
  * a module relative imports from the navigator do not reach): what it read is in the manifest, the rest registers at
  * run time; `helm-pattern`: a route of the app's router a Helm pattern cannot say (skipped: its URLs load the
  * page; loosened: it matches more); `helm-conflict`: the app declares a route whose pattern matches the same URLs as a
- * route of another app of the dist dir (or its canary) (`sail check`); `helm-link`: the app links by name to a route
- * another app of the dist dir does not have, or without a param its pattern requires, or no longer has (or requires a
- * param more for) a route another app links to (`sail check`); `types` (`--types`): the app's declarations could not
+ * route of another app of the dist dir (or its canary) (`sail check`); `helm-query`: the app owns a query key another
+ * app of the dist dir owns, and a page may show both (`sail check`); `helm-link`: the app links by name to a route
+ * another app of the dist dir does not have, or without a param its pattern requires, or with one that holds something
+ * else there, or it changed so a route another app links to (`sail check`); `types` (`--types`): the app's declarations could not
  * be written; `ssr-cargo` (server rendering, experimental): an `ssr` app with per-request cargo calls `useCargo()`
  * outside a function, which its server module runs once per process (no page view's cargo)
  */
@@ -60,6 +61,7 @@ export type BuildWarningCode =
   | 'helm-table'
   | 'helm-pattern'
   | 'helm-conflict'
+  | 'helm-query'
   | 'helm-link'
   | 'types'
   | 'ssr-cargo'

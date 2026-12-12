@@ -5,7 +5,19 @@
 // would split Lighthouse's code into a chunk of its own (a second request)
 import { type Computed, forApp as lighthouseFor, type LighthouseRuntime, serverValue } from 'mariner-fe/lighthouse'
 import type { HelmErrorDetail, HelmErrorInfo, MarinerPage } from '../navigator/types'
-import { buildPath, byRank, compile, type Compiled, matchPath, segmentsOf } from './pattern'
+import {
+  buildPath,
+  byRank,
+  compile,
+  type Compiled,
+  matchPath,
+  problem,
+  segmentsOf,
+  type Value,
+  valueOf,
+  type ValueType,
+  valueType,
+} from './pattern'
 import type {
   AskOptions,
   Guard,
@@ -21,15 +33,21 @@ import type {
   NavigationResult,
   NavigationStatus,
   NavigationType,
+  Query,
+  QueryInput,
+  QueryKeys,
   Route,
+  RouteDefinition,
   RouteHandle,
   Routes,
   RouteTable,
   Stop,
 } from './types'
 
+/** Params and query values as the runtime reads them: each the value of its type */
+type Params = Record<string, Value>
 /** Params as `href` takes them (a number or a boolean written as text) */
-type Params = Parameters<typeof buildPath>[1]
+type GivenParams = Parameters<typeof buildPath>[1]
 
 /** What the runtime object offers (`HelmRuntime`): a copy expecting another one keeps a Helm of its own */
 export const PROTOCOL = 1
@@ -56,8 +74,19 @@ export const SERVER_DATA = 'mariner:helm:data'
 /** Helm's own part of a history entry's state: `{ s: { [app]: state }, i: index (History fallback) }` */
 const KEY = 'mariner'
 
+/** Where an app is mounted: the adapters name it on the target (`navigator/instrument.ts`), for its plain links */
+const MOUNTED = Symbol.for('mariner.app')
+
 /** An `'app:name'` route name (not a URL: no `/`, `?` or `#`) */
 const NAME = /^[^\s/?#:]+:[^\s/?#:]+$/
+const KEYED = /^([^:]+):(.+)$/
+
+declare const __MARINER_DEV__: boolean | undefined
+/**
+ * Whether this copy has its development checks: Mariner's own build of the shared core writes the answer in, so a
+ * production build has none of their code; any other bundler keeps them, and {@link dev} decides when they run
+ */
+const DEV = typeof __MARINER_DEV__ === 'boolean' ? __MARINER_DEV__ : true
 
 /**
  * Development, as the app's bundler (or Mariner's shared build) wrote `process.env.NODE_ENV` in. A module nothing
@@ -85,7 +114,7 @@ export const report = (
   where?: { route?: string; url?: string },
 ) => {
   const browser = typeof document !== 'undefined'
-  if (dev() || !browser) console.error(`[mariner] helm: ${info} failed`, { app, ...where }, error)
+  if ((DEV && dev()) || !browser) console.error(`[mariner] helm: ${info} failed`, { app, ...where }, error)
   if (!browser) return
   const release = app ? page()?.releases?.[app] : undefined
   const detail: HelmErrorDetail = { app, phase: 'helm', error, info, ...where, ...(release && { release }) }
@@ -101,7 +130,7 @@ const normalize = (base = '') => {
   return trimmed && !trimmed.startsWith('/') ? `/${trimmed}` : trimmed
 }
 
-const sameParams = (a: Record<string, string>, b: Record<string, string>) => {
+const sameParams = (a: Params, b: Params) => {
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
 }
@@ -111,6 +140,22 @@ const deferred = <T>() => {
   const result = Promise.withResolvers<T>()
   result.promise.catch(() => {})
   return result
+}
+
+/** What a navigation answers with, before it is known: {@link NavigationResult}'s promises */
+type Outcome = { committed: PromiseWithResolvers<Route>; finished: PromiseWithResolvers<Route> }
+const outcome = (): Outcome => ({ committed: deferred(), finished: deferred() })
+const promises = ({ committed, finished }: Outcome): NavigationResult => ({
+  committed: committed.promise,
+  finished: finished.promise,
+})
+const done = ({ committed, finished }: Outcome, route: Route) => {
+  committed.resolve(route)
+  finished.resolve(route)
+}
+const fail = ({ committed, finished }: Outcome, error: unknown) => {
+  committed.reject(error)
+  finished.reject(error)
 }
 
 const quiet = (result: { committed?: Promise<unknown>; finished?: Promise<unknown> }) => {
@@ -132,30 +177,34 @@ const nextTask = (fn: () => void) => {
 type AnyLoader = (context: LoaderContext) => unknown
 
 /** A match as the runtime builds it (typed per table by `Routes`) */
-type Match = { name: string; params: Record<string, string>; search: string; data: unknown }
+type Match = { name: string; params: Params; search: string; data: unknown }
+
+/** A table's routes, most specific first */
+type Compiling = [name: string, pattern: Compiled][]
+
+const ranked = (routes: Compiling) => routes.sort((a, b) => byRank(a[1], b[1]))
+const sources = (routes: Compiling) => Object.fromEntries(routes.map(([name, { source }]) => [name, source]))
 
 /** A registered table: its routes most specific first, its loaders, its subscriptions, its match of the page's route */
 type Table = {
   app: string | null
-  routes: [string, Compiled][]
+  routes: Compiling
   loaders: Readonly<Record<string, AnyLoader | undefined>>
   handle: Routes
   live: number
   match?: Computed<Match | null>
   last?: Match | null
   priming?: Route
-  /** A table the page's import map named (`window.__MARINER__.helm.routes`): for `href` alone, never matched */
-  fromMap?: true
 }
 
-/** An app's tables (the newest first) and its route subscriptions */
-type AppEntry = { tables: Table[]; live: number }
+/** An app's tables (the newest first), the query keys it declared, its route and query subscriptions */
+type AppEntry = { tables: Table[]; keys: string[]; live: number }
 
 /** A table's route matched: the table, the route's name, its params */
-type Found = [table: Table, name: string, params: Record<string, string>]
+type Found = [table: Table, name: string, params: Params]
 
 /** A navigation Helm handles, from its start to its end */
-type Nav = {
+type Nav = Outcome & {
   id: number
   url: URL
   type: NavigationType
@@ -172,8 +221,8 @@ type Nav = {
   guarded?: boolean
   /** The Navigation API's `intercept` has it */
   intercepted?: boolean
-  committed: PromiseWithResolvers<Route>
-  finished: PromiseWithResolvers<Route>
+  /** Only query keys an app `set`: the page stays where it is (no scroll, focus, announcement or View Transition) */
+  still?: boolean
   route?: Route
   status?: NavigationStatus
   refusedBy?: string | null
@@ -210,6 +259,22 @@ export const createRuntime = ({
   const given = server ?? page()?.helm
   let base = normalize(given?.base)
   const apps = new Map<string | null, AppEntry>()
+  /**
+   * The tables the page's import map names (`window.__MARINER__.helm.routes`, from the apps' manifests), read once:
+   * for `href` and route handles alone (`'app3:product'` for an app not on the page: its URL loads the page), after
+   * the app's own, never matched for a navigation. A pattern Helm cannot compile is left out
+   */
+  const maps = new Map<string, Table>()
+  for (const [app, table] of Object.entries(given?.routes ?? {})) {
+    const routes: Compiling = []
+    for (const [name, source] of Object.entries(table ?? {}))
+      try {
+        routes.push([name, compile(source, given?.params?.[app]?.[name])])
+      } catch {
+        // Left out
+      }
+    if (routes.length) maps.set(app, { routes: ranked(routes) } as Table)
+  }
   const tables = new WeakMap<Routes, Table>()
   const guards = new Set<{ fn: Guard; app: string | null }>()
   /** The loaders' results of each route committed: by table */
@@ -228,8 +293,8 @@ export const createRuntime = ({
   let restoring = false
   let region: HTMLElement | undefined
   let title = browser ? document.title : ''
-  let queue: { to: NavigateTarget; options: NavigateOptions; app: string | null }[] = []
-  let batch: { committed: PromiseWithResolvers<Route>; finished: PromiseWithResolvers<Route> } | undefined
+  let queue: { to: NavigateTarget; options: NavigateOptions; app: string | null; still?: boolean }[] = []
+  let batch: Outcome | undefined
   /** `settled()`'s callers, woken once no navigation is in progress */
   let idle: ((route: Route) => void)[] = []
   /** The guards' controllers of `ask()`s in progress: a navigation starting aborts them (the newest wins) */
@@ -240,14 +305,7 @@ export const createRuntime = ({
    * The traversal `go()` asked for: the next traversal to its entry (by key on the Navigation API; the next one in the
    * fallback) is it, with its promises and its app
    */
-  let traversal:
-    | {
-        committed: PromiseWithResolvers<Route>
-        finished: PromiseWithResolvers<Route>
-        app: string | null
-        key?: string
-      }
-    | undefined
+  let traversal: (Outcome & { app: string | null; key?: string }) | undefined
 
   /** Whether a traversal to the entry `key` is the one `go()` asked for */
   const asked = (key: string | undefined) => !!traversal && (!traversal.key || traversal.key === key)
@@ -284,42 +342,49 @@ export const createRuntime = ({
 
   const entryOf = (app: string | null) => {
     let entry = apps.get(app)
-    if (!entry) apps.set(app, (entry = { tables: [], live: 0 }))
+    if (!entry) apps.set(app, (entry = { tables: [], keys: [], live: 0 }))
     return entry
   }
 
   const isLive = (entry: AppEntry) => entry.live > 0 || entry.tables.some((table) => table.live > 0)
 
-  const find = (table: Table, segments: string[]): Found | undefined => {
-    for (const [name, compiled] of table.routes) {
-      const params = matchPath(compiled, segments)
-      if (params) return [table, name, params]
-    }
+  const find = (table: Table, segments: string[] | undefined): Found | undefined => {
+    if (segments)
+      for (const [name, compiled] of table.routes) {
+        const params = matchPath(compiled, segments)
+        if (params) return [table, name, params]
+      }
   }
 
-  /** The routes the path matches: each table of each live app (not the map's) */
+  const liveApps = () => [...apps.values()].filter(isLive)
+
+  /** The routes the path matches: each table of each live app */
   const matchesOf = (path: string | null) => {
     const segments = segmentsOf(path)
-    const found: Found[] = []
-    if (segments)
-      for (const entry of apps.values())
-        if (isLive(entry))
-          for (const table of entry.tables) {
-            if (table.fromMap) continue
-            const match = find(table, segments)
-            if (match) found.push(match)
-          }
-    return found
+    return liveApps().flatMap(({ tables }) =>
+      tables.map((table) => find(table, segments)).filter((found) => found !== undefined),
+    )
   }
 
-  const handles = (url: URL) => handling && url.origin === location.origin && matchesOf(under(url.pathname)).length > 0
+  /** Whether `url` is where the page is but for query keys live apps declared */
+  const ownKeys = (url: URL) => {
+    const keys = liveApps().flatMap((entry) => entry.keys)
+    const [here, there] = [route.peek().href, url].map((at) => {
+      const rest = new URL(at)
+      for (const key of keys) rest.searchParams.delete(key)
+      return rest.pathname + rest.searchParams
+    })
+    return here === there && url.search !== route.peek().search
+  }
+
+  const handles = (url: URL) =>
+    handling && url.origin === location.origin && (matchesOf(under(url.pathname)).length > 0 || ownKeys(url))
 
   /** What the table matches of the page's route: a computed, the same object while name, params, search and data are */
   const matchOf = (table: Table) =>
     (table.match ??= lighthouse.computed(() => {
       const { path, search } = route.get()
-      const segments = segmentsOf(path)
-      const found = segments && find(table, segments)
+      const found = find(table, segmentsOf(path))
       const next: Match | null = found
         ? { name: found[1], params: found[2], search, data: loaded.get(route.get())?.get(table) }
         : null
@@ -353,14 +418,8 @@ export const createRuntime = ({
       region.setAttribute('aria-live', 'polite')
       region.setAttribute('aria-atomic', 'true')
       region.setAttribute('data-mariner-announcer', '')
-      Object.assign(region.style, {
-        position: 'absolute',
-        width: '1px',
-        height: '1px',
-        overflow: 'hidden',
-        clipPath: 'inset(50%)',
-        whiteSpace: 'nowrap',
-      })
+      region.style.cssText =
+        'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
       document.body.append(region)
     }
     return region
@@ -396,8 +455,7 @@ export const createRuntime = ({
     }
     // A traversal `go()` asked for that Helm did not handle: done as the browser did it
     if (type === 'traverse' && traversal && asked(navigation?.currentEntry?.key)) {
-      traversal.committed.resolve(route.peek())
-      traversal.finished.resolve(route.peek())
+      done(traversal, route.peek())
       traversal = undefined
     }
   }
@@ -405,8 +463,7 @@ export const createRuntime = ({
   /** Runs the loader of the table's match of the page's route when it has not run for it (an app becoming live) */
   const prime = (table: Table) => {
     const at = route.peek()
-    const segments = segmentsOf(at.path)
-    const found = segments && find(table, segments)
+    const found = find(table, segmentsOf(at.path))
     const loader = found && table.loaders[found[1]]
     if (!found || !loader || table.priming === at || loaded.get(at)?.has(table)) return
     table.priming = at
@@ -414,7 +471,7 @@ export const createRuntime = ({
     priming.add(controller)
     const run = async () => {
       try {
-        const data = await loader({ params: found[2], url: new URL(at.href), signal: controller.signal })
+        const data = await loader({ params: found[2] as never, url: new URL(at.href), signal: controller.signal })
         if (route.peek() !== at) return
         const next = { ...at }
         loaded.set(next, new Map(loaded.get(at)).set(table, data))
@@ -429,24 +486,9 @@ export const createRuntime = ({
     void run()
   }
 
-  /** The map's table of the app without the routes `table` registers as they are: one table of the app, not two */
-  const trimMapTable = (entry: AppEntry, table: Table) => {
-    const own = table.handle.table as Readonly<Record<string, string>>
-    entry.tables = entry.tables.filter((other) => {
-      if (!other.fromMap) return true
-      other.routes = other.routes.filter(([name, compiled]) => own[name] !== compiled.source)
-      other.handle = {
-        table: Object.fromEntries(other.routes.map(([name, compiled]) => [name, compiled.source])),
-      } as Routes
-      return other.routes.length > 0
-    })
-  }
-
   const attach = (table: Table, app: string | null) => {
     table.app = app
-    const entry = entryOf(app)
-    entry.tables.unshift(table)
-    trimMapTable(entry, table)
+    entryOf(app).tables.unshift(table)
     // What the server rendered the app's islands with (its state script's `seen`; a server's page view's): the first
     // app's gives the page its base when it has none of its own, and while the page is where it rendered (the same
     // path under the base, the same search), its loaders' data is the table's: rendered as on the server, no loader run
@@ -454,8 +496,7 @@ export const createRuntime = ({
     if (data) {
       if (!base) setBase(data.base)
       const at = route.peek()
-      const segments = data.path === at.path && data.search === at.search && segmentsOf(at.path)
-      const found = segments && find(table, segments)
+      const found = data.path === at.path && data.search === at.search && find(table, segmentsOf(at.path))
       const own = data.loaded
       if (found && own && Object.hasOwn(own, found[1]))
         loaded.set(at, new Map(loaded.get(at)).set(table, own[found[1]]))
@@ -463,36 +504,13 @@ export const createRuntime = ({
     tell()
   }
 
-  /**
-   * The tables the page's import map names (`window.__MARINER__.helm.routes`, from the apps' manifests), read once:
-   * each a table of its app after the app's own, for `href` and route handles alone (`'app3:product'` for an app not
-   * on the page: its URL loads the page), never matched for a navigation. An app's own registration takes its routes
-   * out of it (`trimMapTable`); a pattern Helm cannot compile is left out
-   */
-  const seed = (routes: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined) => {
-    for (const [app, table] of Object.entries(routes ?? {})) {
-      if (!table || typeof table !== 'object') continue
-      const compiled = Object.entries(table)
-        .flatMap(([name, source]): [string, Compiled][] => {
-          try {
-            return typeof source === 'string' ? [[name, compile(source)]] : []
-          } catch {
-            return []
-          }
-        })
-        .sort((a, b) => byRank(a[1], b[1]))
-      if (compiled.length === 0) continue
-      const record = { app, routes: compiled, loaders: {}, live: 0, fromMap: true } as unknown as Table
-      record.handle = { table: Object.fromEntries(compiled.map(([name, { source }]) => [name, source])) } as Routes
-      entryOf(app).tables.push(record)
-    }
-  }
-  seed(given?.routes)
-
   const define = (table: RouteTable, options: { load?: object } = {}, app: string | null): Routes => {
-    const routes = Object.entries(table)
-      .map(([name, source]): [string, Compiled] => [name, compile(source)])
-      .sort((a, b) => byRank(a[1], b[1]))
+    const routes = ranked(
+      Object.entries(table).map(([name, route]: [string, RouteDefinition]) => [
+        name,
+        typeof route === 'string' ? compile(route) : compile(route.path, route.params),
+      ]),
+    )
     const byName = new Map(routes)
     const record = { routes, loaders: options.load ?? {}, live: 0 } as Table
     const handle: Routes = {
@@ -501,15 +519,14 @@ export const createRuntime = ({
       },
       names: Object.keys(table),
       table,
-      href(name: string, params?: Params) {
+      href(name: string, params?: GivenParams) {
         const compiled = byName.get(name)
-        if (!compiled) throw new Error(`mariner helm: no route "${name}" in this table`)
+        if (!compiled) throw problem(`no route "${name}" in this table`)
         return base + buildPath(compiled, params)
       },
       match(url: string | URL) {
         const target = new URL(url, browser ? location.href : 'http://localhost/')
-        const segments = segmentsOf(under(target.pathname))
-        const found = segments && find(record, segments)
+        const found = find(record, segmentsOf(under(target.pathname)))
         return found ? { name: found[1], params: found[2], search: target.search, data: undefined } : null
       },
       current: () => matchOf(record).get(),
@@ -538,18 +555,61 @@ export const createRuntime = ({
 
   /** The route `'app:name'`: the table of the app that has it (its own, newest first, then the map's) and its pattern */
   const routeIn = (key: string): [Table, Compiled] | undefined => {
-    const at = key.indexOf(':')
-    const name = key.slice(at + 1)
-    for (const table of (at > 0 && apps.get(key.slice(0, at))?.tables) || []) {
-      const found = table.routes.find(([own]) => own === name)
-      if (found) return [table, found[1]]
+    const [, app = '', name] = KEYED.exec(key) ?? []
+    for (const table of [...(apps.get(app)?.tables ?? []), maps.get(app)]) {
+      const found = table?.routes.find(([own]) => own === name)
+      if (found) return [table!, found[1]]
+    }
+  }
+
+  /** The app's query keys: their values in the page's URL, and a navigation that changes them alone */
+  const query = (keys: QueryKeys, app: string | null): Query => {
+    const types = Object.entries<ValueType>(keys)
+    for (const [key, type] of types) if (!valueType(type)) throw problem(`the query key ${key} takes no such type`)
+    const entry = entryOf(app)
+    entry.keys.push(...Object.keys(keys))
+    let last: Params = {}
+    const read = (search: string) => {
+      const given = new URLSearchParams(search)
+      const next: Params = {}
+      for (const [key, type] of types) {
+        const text = given.get(key)
+        const value = text === null ? undefined : valueOf(text, type)
+        if (value !== undefined) next[key] = value
+      }
+      return (last = sameParams(last, next) ? last : next)
+    }
+    const values = lighthouse.computed(() => read(route.get().search))
+    const change = (input: QueryInput) => {
+      const changes = Object.entries(input)
+      for (const [key, value] of changes)
+        if (!Object.hasOwn(keys, key) || (value != null && valueOf(String(value), keys[key]) === undefined))
+          throw problem(`the query key ${key} does not take "${value}"`)
+      return (url: URL) => {
+        for (const [key, value] of changes)
+          if (value == null) url.searchParams.delete(key)
+          else url.searchParams.set(key, String(value))
+        return url
+      }
+    }
+    return {
+      app,
+      keys,
+      get: () => values.get(),
+      peek: () => values.peek(),
+      subscribe: (fn) => watch(() => values.get(), fn, app, entry),
+      set: (input, options) => request(change(input), options, app, true),
+      href(input) {
+        const { pathname, search, hash } = change(input)(new URL(route.peek().href))
+        return pathname + search + hash
+      },
     }
   }
 
   /** The URL of `'app:name'`, under the base; throws when no table on the page has it */
-  const href = (key: string, params?: Params) => {
+  const href = (key: string, params?: GivenParams) => {
     const found = routeIn(key)
-    if (!found) throw new Error(`mariner helm: no route "${key}" on this page`)
+    if (!found) throw problem(`no route "${key}" on this page`)
     return base + buildPath(found[1], params)
   }
 
@@ -570,8 +630,7 @@ export const createRuntime = ({
       fromKey: navigation?.currentEntry?.key,
       start: now(),
       controller: new AbortController(),
-      committed: deferred(),
-      finished: deferred(),
+      ...outcome(),
     }
     return nav
   }
@@ -612,9 +671,7 @@ export const createRuntime = ({
       at: Date.now(),
     })
     if (status === 'committed') return ms
-    const reason = error ?? new DOMException(`mariner helm: the navigation to ${url.href} was ${status}`, 'AbortError')
-    nav.committed.reject(reason)
-    nav.finished.reject(reason)
+    fail(nav, error ?? new DOMException(`mariner helm: the navigation to ${url.href} was ${status}`, 'AbortError'))
   }
 
   /**
@@ -673,7 +730,7 @@ export const createRuntime = ({
   }
 
   const overlap = (found: Found[], path: string | null) => {
-    if (!dev()) return
+    if (!DEV || !dev()) return
     const names = [...new Set(found.map(([table]) => table.app))]
     for (let i = 0; i < names.length; i++)
       for (let j = i + 1; j < names.length; j++) {
@@ -733,7 +790,7 @@ export const createRuntime = ({
         const loader = table.loaders[name]
         if (!loader) return
         try {
-          data.set(table, await loader({ params, url: nav.url, signal }))
+          data.set(table, await loader({ params: params as never, url: nav.url, signal }))
         } catch (error) {
           if (!signal.aborted) report(error, table.app, 'loader', { route: name, url: nav.url.href })
         }
@@ -755,7 +812,7 @@ export const createRuntime = ({
       nav.committed.resolve(next)
       return settle(renders)
     }
-    if (typeof document.startViewTransition === 'function') {
+    if (!nav.still && typeof document.startViewTransition === 'function') {
       const transition = document.startViewTransition(commit)
       // Only the update is waited for. `ready` rejects when a newer transition skips this one (a second navigation
       // before this one's renders were in: back twice), `finished` when the update failed (`updateCallbackDone`
@@ -766,8 +823,10 @@ export const createRuntime = ({
     } else await commit()
     const committed = nav.route
     if (!committed || signal.aborted) return
-    if (!nav.intercepted) view(nav)
-    announce(committed)
+    if (!nav.still) {
+      if (!nav.intercepted) view(nav)
+      announce(committed)
+    }
     const ms = end(nav, 'committed') ?? 0
     document.dispatchEvent(
       new CustomEvent('mariner-helm:navigate', {
@@ -808,20 +867,25 @@ export const createRuntime = ({
     batch = undefined
     let url = new URL(location.href)
     let replace = true
+    let still = true
     let state: Record<string, unknown> | undefined
     let info: unknown
     try {
-      for (const { to, options, app } of calls) {
+      for (const { to, options, app, still: own } of calls) {
         url = new URL(typeof to === 'function' ? to(new URL(url)) : to, url)
+        still &&= !!own
         replace &&= !!options.replace
         if (options.state !== undefined) (state ??= {})[app ?? ''] = options.state
         if (options.info !== undefined) info = options.info
       }
     } catch (error) {
       report(error, calls[0].app, 'navigate')
-      result.committed.reject(error)
-      result.finished.reject(error)
-      return
+      return fail(result, error)
+    }
+    // Query keys set to what they are: nothing to do (the browser would load the page again)
+    if (still && url.href === location.href) {
+      done(result, route.peek())
+      return wake()
     }
     const type = replace || url.href === location.href ? 'replace' : 'push'
     // A replaced entry keeps the other apps' state: one app's never overwrites another's
@@ -832,9 +896,7 @@ export const createRuntime = ({
       else load(url.href, type === 'replace')
       return wake()
     }
-    const nav = create(url, type, calls[0].app, info, entry)
-    nav.committed = result.committed
-    nav.finished = result.finished
+    const nav: Nav = { ...create(url, type, calls[0].app, info, entry), ...result, still }
     // An `ask()` approved this navigation (from where the page still is): the guards were asked already
     nav.guarded = approved?.href === url.href && approved.from === route.peek()
     approved = undefined
@@ -845,14 +907,19 @@ export const createRuntime = ({
     if (!current) wake()
   }
 
-  const request = (to: NavigateTarget, options: NavigateOptions & { params?: Params } = {}, app: string | null) => {
-    if (!browser) throw new Error('mariner helm: no page to navigate')
-    queue.push({ to: typeof to === 'string' && NAME.test(to) ? href(to, options.params) : to, options, app })
+  const request = (
+    to: NavigateTarget,
+    options: NavigateOptions & { params?: GivenParams } = {},
+    app: string | null,
+    still?: boolean,
+  ) => {
+    if (!browser) throw problem('no page to navigate')
+    queue.push({ to: typeof to === 'string' && NAME.test(to) ? href(to, options.params) : to, options, app, still })
     if (!batch) {
-      batch = { committed: deferred(), finished: deferred() }
+      batch = outcome()
       nextTask(flush)
     }
-    return { committed: batch.committed.promise, finished: batch.finished.promise }
+    return promises(batch)
   }
 
   /**
@@ -864,14 +931,12 @@ export const createRuntime = ({
   const handleOf = (key: string, app: string | null, own: Map<string, RouteHandle>) => {
     let handle = own.get(key)
     if (handle) return handle
-    if (!NAME.test(key)) throw new Error(`mariner helm: "${key}" is not a route key ('app:name')`)
-    const at = key.indexOf(':')
-    const name = key.slice(at + 1)
-    let last: HandleMatch<Record<string, string>> | null = null
+    if (!NAME.test(key)) throw problem(`"${key}" is not a route key ('app:name')`)
+    const [, owner, name] = KEYED.exec(key)!
+    let last: HandleMatch<Params> | null = null
     const matchAt = (page: Route) => {
       const [table] = routeIn(key) ?? []
-      const segments = table && segmentsOf(page.path)
-      const found = segments && find(table, segments)
+      const found = table && find(table, segmentsOf(page.path))
       const next = found?.[1] === name ? { params: found[2], data: loaded.get(page)?.get(table!) } : null
       return (last =
         last && next && Object.is(last.data, next.data) && sameParams(last.params, next.params) ? last : next)
@@ -880,18 +945,18 @@ export const createRuntime = ({
       key,
       (handle = {
         key,
-        app: key.slice(0, at),
+        app: owner,
         name,
         get pattern() {
           return routeIn(key)?.[1].source
         },
-        href: (params?: Params) => href(key, params),
-        navigate: (params?: Params, options?: NavigateOptions) => request(href(key, params), options, app),
+        href: (params?: GivenParams) => href(key, params),
+        navigate: (params?: GivenParams, options?: NavigateOptions) => request(href(key, params), options, app),
         get: () => matchAt(route.get()),
         peek: () => matchAt(route.peek()),
-        subscribe(fn: (match: HandleMatch | null) => unknown) {
+        subscribe(fn: (match: HandleMatch<Params> | null) => unknown) {
           let seen: unknown = own
-          const deliver = (match: HandleMatch | null) => {
+          const deliver = (match: HandleMatch<Params> | null) => {
             if (!Object.is(match, seen)) call(fn, (seen = match), app)
           }
           const again = () => deliver(matchAt(route.peek()))
@@ -916,15 +981,11 @@ export const createRuntime = ({
    * Helm does not handle it); `delta` 0 is the current route at once
    */
   const traverse = (delta: number, app: string | null): NavigationResult => {
-    if (!browser) throw new Error('mariner helm: no page to navigate')
-    const result: NonNullable<typeof traversal> = { committed: deferred<Route>(), finished: deferred<Route>(), app }
-    if (!delta) {
-      result.committed.resolve(route.peek())
-      result.finished.resolve(route.peek())
-    } else {
-      const replaced = new DOMException('mariner helm: a newer go() took its place', 'AbortError')
-      traversal?.committed.reject(replaced)
-      traversal?.finished.reject(replaced)
+    if (!browser) throw problem('no page to navigate')
+    const result: NonNullable<typeof traversal> = { ...outcome(), app }
+    if (!delta) done(result, route.peek())
+    else {
+      if (traversal) fail(traversal, new DOMException('mariner helm: a newer go() took its place', 'AbortError'))
       traversal = result
       // On the Navigation API, to the entry by its key (the document's own entries); else, or further, the History API's
       const target = navigation?.entries()[(navigation.currentEntry?.index ?? 0) + delta]
@@ -932,7 +993,7 @@ export const createRuntime = ({
       if (target && navigation) quiet(navigation.traverseTo(target.key))
       else history.go(delta)
     }
-    return { committed: result.committed.promise, finished: result.finished.promise }
+    return promises(result)
   }
 
   /**
@@ -970,13 +1031,10 @@ export const createRuntime = ({
 
   /** What `url` matches among `app`'s tables, newest first: the route's name and params (null: none) */
   const routeOf = (url: string | URL, app: string | null) => {
-    const target = new URL(url, browser ? location.href : 'http://localhost/')
-    const segments = segmentsOf(under(target.pathname))
-    if (segments)
-      for (const table of apps.get(app)?.tables ?? []) {
-        const found = !table.fromMap && find(table, segments)
-        if (found) return { name: found[1], params: found[2] }
-      }
+    for (const { handle } of apps.get(app)?.tables ?? []) {
+      const found = handle.match(url)
+      if (found) return { name: found.name, params: found.params }
+    }
     return null
   }
 
@@ -985,8 +1043,16 @@ export const createRuntime = ({
     cleanups.push(() => target.removeEventListener(type, listener as EventListener))
   }
 
-  const appOf = (element: Element | null | undefined) =>
-    element?.closest('mariner-island')?.getAttribute('name') ?? null
+  /** The app a plain link is in: of the mount or the island around it, out of any shadow root too; null: the page's */
+  const appOf = (element: Element | null | undefined) => {
+    for (let at: Node | null | undefined = element; at; at = at.parentNode ?? (at as ShadowRoot).host) {
+      const app =
+        (at as { [MOUNTED]?: string })[MOUNTED] ??
+        ((at as Element).localName === 'mariner-island' && (at as Element).getAttribute('name'))
+      if (app) return app
+    }
+    return null
+  }
 
   if (handling && navigation) {
     listen(navigation, 'navigate', (event: NavigateEvent) => {
@@ -1034,9 +1100,10 @@ export const createRuntime = ({
         nav.controller.abort()
         end(nav, 'aborted')
       })
+      const after = nav.still ? 'manual' : 'after-transition'
       event.intercept({
-        scroll: 'after-transition',
-        focusReset: 'after-transition',
+        scroll: after,
+        focusReset: after,
         async handler() {
           try {
             // The browser would not let it be refused before: a refusal goes back to the entry it left
@@ -1106,15 +1173,24 @@ export const createRuntime = ({
   }
 
   const inspector: HelmInspector = {
+    // Each app's own tables, then the map's routes it did not register itself
     tables: () =>
-      [...apps].flatMap(([app, entry]) =>
-        entry.tables.map((table) => ({
-          app,
-          live: !table.fromMap && isLive(entry),
-          routes: table.handle.table,
-          ...(table.fromMap && { fromMap: true as const }),
-        })),
-      ),
+      [...new Set([...maps.keys(), ...apps.keys()])].flatMap((app) => {
+        const entry = apps.get(app)
+        const own = entry?.tables ?? []
+        const left = maps
+          .get(app!)
+          ?.routes.filter(
+            ([name, { source }]) =>
+              !own.some(({ routes }) =>
+                routes.some(([other, compiled]) => other === name && compiled.source === source),
+              ),
+          )
+        return [
+          ...own.map(({ routes }) => ({ app, live: isLive(entry!), routes: sources(routes) })),
+          ...(left?.length ? [{ app, live: false, routes: sources(left), fromMap: true as const }] : []),
+        ]
+      }),
     matches() {
       const seen = new Set<string | null>()
       return matchesOf(route.peek().path).flatMap(([table, name, params]) =>
@@ -1134,6 +1210,7 @@ export const createRuntime = ({
     ({
       app,
       defineRoutes: (table: RouteTable, options?: { load?: object }) => define(table, options, app),
+      defineQuery: (keys: QueryKeys) => query(keys, app),
       helm: (key: string) => handleOf(key, app, handles),
       register: (table: RouteTable | Routes) => register(table, app),
       navigate: (to: NavigateTarget, options?: NavigateOptions) => request(to, options, app),

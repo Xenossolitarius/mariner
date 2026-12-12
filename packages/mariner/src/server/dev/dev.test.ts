@@ -432,6 +432,45 @@ describe('createHandler', () => {
     })
   })
 
+  describe('route lookup (_mariner/route)', () => {
+    const answered = async (url: string, method = 'GET') => {
+      const res = mockRes()
+      const answer = vi.fn(async (query: URLSearchParams) =>
+        query.has('url') ? { status: 200, body: `{"asked":"${query.get('url')}"}` } : { status: 400, body: '{}' },
+      )
+      createHandler([mockRoute('/cdn/app1')], { route: { path: '/cdn/_mariner/route', answer } })(
+        mockReq(url, method),
+        res,
+      )
+      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      return { res, answer }
+    }
+
+    it('answers the running apps` lookup with its status and JSON, kept by no cache', async () => {
+      const { res } = await answered('/cdn/_mariner/route?url=%2Fshop%2F42%3Fa%3D1&base=/docs')
+      expect(res.writeHead).toHaveBeenCalledWith(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      })
+      expect(res.end).toHaveBeenCalledWith('{"asked":"/shop/42?a=1"}')
+      const bad = await answered('/cdn/_mariner/route')
+      expect(bad.res.writeHead).toHaveBeenCalledWith(400, expect.anything())
+      const head = await answered('/cdn/_mariner/route?url=/shop', 'HEAD')
+      expect(head.res.end).toHaveBeenCalledWith(undefined)
+    })
+
+    it('takes no other path or method', async () => {
+      for (const [url, method] of [
+        ['/cdn/_mariner/routes?url=/shop', 'GET'],
+        ['/cdn/_mariner/route?url=/shop', 'POST'],
+      ]) {
+        const { res, answer } = await answered(url, method)
+        expect(answer, url).not.toHaveBeenCalled()
+        expect(res.writeHead).toHaveBeenCalledWith(404)
+      }
+    })
+  })
+
   describe('render endpoint (_mariner/render)', () => {
     /** A request as node:http gives it: its body a stream */
     const nodeReq = (url: string, method: string, body?: string) =>

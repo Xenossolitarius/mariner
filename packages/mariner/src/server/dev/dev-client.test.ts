@@ -158,6 +158,19 @@ describe('createDevClientScript', () => {
       base: '/app',
       routes: { host: { home: '/' }, shop: { product: '/shop/:id' } },
     })
+    // Typed params beside the patterns
+    const typed = createDevClientScript({
+      apps: ['shop'],
+      refresh: [],
+      url: 'http://localhost:3000/importmap.js',
+      routes: { shop: { product: { path: '/shop/:id', params: { id: 'number' } } } },
+    })
+    page.__MARINER__ = {}
+    run(typed, 'http://localhost:3000/mfe/importmap.js')
+    expect(page.__MARINER__?.helm).toEqual({
+      routes: { shop: { product: '/shop/:id' } },
+      params: { shop: { product: { id: 'number' } } },
+    })
     delete page.__MARINER__
     expect(createDevClientScript({ apps: ['a'], refresh: [], url: 'http://x/importmap.js', routes: {} })).not.toContain(
       'routes',

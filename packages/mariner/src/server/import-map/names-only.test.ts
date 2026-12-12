@@ -209,6 +209,17 @@ describe('the names-only importmap.js', () => {
     expect(run(source, { src: SRC }).page?.helm?.routes).toEqual(routes)
     const full = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, {}, { routes })
     expect(run(full, { src: SRC }).page?.helm?.routes).toEqual(routes)
+    // A route with typed params: its pattern where every Helm reads it, the types beside it
+    const typed = { shop: { home: '/shop', product: { path: '/shop/:id', params: { id: 'number' as const } } } }
+    const notes = {
+      routes: { shop: { home: '/shop', product: '/shop/:id' } },
+      params: { shop: { product: { id: 'number' } } },
+    }
+    const names = createNamesOnlyImportMapScript({ apps: ['shop'], routes: typed, fallback: '/cdn/' })
+    expect(run(names, { src: SRC }).page?.helm).toEqual(notes)
+    const all = createFullImportMapScript({ imports: {}, integrity: {} }, undefined, {}, {}, {}, { routes: typed })
+    expect(run(all, { src: SRC }).page?.helm).toEqual(notes)
+    expect(source).not.toContain('params')
     // No app with routes: nothing written
     expect(createNamesOnlyImportMapScript({ apps: ['a'], routes: {}, fallback: '/cdn/' })).not.toContain('routes')
     expect(closed()).not.toContain('page.helm')

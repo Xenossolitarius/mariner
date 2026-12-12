@@ -244,3 +244,42 @@ describe('useHelmNavigate and useLeaveGuard (Svelte)', () => {
     expect(element.textContent).toBe('product 2')
   })
 })
+
+describe("an app's query keys (Svelte)", () => {
+  it('their values: shown before the commit ends, the app live while mounted; only its own keys', async () => {
+    history.replaceState(null, '', '/sq1?page=2&other=1')
+    setHelmBase('')
+    const query = forApp('sq1').defineQuery({ page: Number, color: ['red', 'blue'] })
+    const seen: unknown[] = []
+    const format = (values: unknown) => {
+      seen.push(values)
+      return JSON.stringify(values)
+    }
+    const { element, mounted } = mount('sq1', { source: query, format })
+    const shown = () => element.textContent
+    await tasks()
+    expect(shown()).toBe('{"page":2}')
+    await query.set({ page: 3, color: 'red' }).finished
+    // No wait: the commit waited for the render
+    expect(shown()).toBe('{"page":3,"color":"red"}')
+    expect(location.search).toBe('?page=3&other=1&color=red')
+    const before = seen.length
+    expect(before).toBe(2)
+    expect(inspect().log().at(-1)).toMatchObject({ app: 'sq1', status: 'committed' })
+    mounted.unmount()
+    // No longer live: the keys are the browser's (jsdom loads no page)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    void query.set({ page: 4 }).committed.catch(() => {})
+    await tasks()
+    expect(location.search).toBe('?page=3&other=1&color=red')
+  })
+
+  it('types: the values, or the selection', () => {
+    const query = forApp('sq2').defineQuery({ page: Number })
+    const types = () => {
+      expectTypeOf(useHelm(query)).toEqualTypeOf<HelmValue<{ readonly page?: number }>>()
+      expectTypeOf(useHelm(query, ({ page = 1 }) => page)).toEqualTypeOf<HelmValue<number>>()
+    }
+    expect(types).toBeTypeOf('function')
+  })
+})

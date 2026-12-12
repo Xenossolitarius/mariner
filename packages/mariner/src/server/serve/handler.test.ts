@@ -591,6 +591,137 @@ describe('createHandler over bundled files', () => {
     expect((await choice(drawn)).entries.app2).toBe(`app2/navigator.js?mariner_seed=${seed}`)
   })
 
+  describe('the route lookup (_mariner/route): which apps have a page at a URL', () => {
+    const helm = (routes: Record<string, string>) => ({
+      tables: [{ kind: 'defineRoutes', file: 'navigator.js', routes }],
+    })
+    const withHelm = (file: string, routes: Record<string, string>, extra: Record<string, unknown> = {}) => {
+      const json = JSON.parse(DIST[file]!) as { manifest?: Record<string, unknown> } & Record<string, unknown>
+      const target = json.manifest ?? json
+      Object.assign(target, { helm: helm(routes) }, extra)
+      return JSON.stringify(json)
+    }
+    /** app1's live v2 has /cart/:id, its v1 /basket/:id; app2 (inline cargo) /list in both, v1 a 50% canary */
+    const ROUTED: Record<string, string | null> = {
+      ...DIST,
+      'app1/mariner-manifest.json': withHelm('app1/mariner-manifest.json', { cart: '/cart/:id' }),
+      '_releases/app1/v1/release.json': withHelm('_releases/app1/v1/release.json', { cart: '/basket/:id' }),
+      '_releases/app1/v2/release.json': withHelm(
+        '_releases/app1/v2/release.json',
+        { cart: '/cart/:id' },
+        { ssr: { server: 'server-1111aaaa.mjs', css: ['style-1111aaaa.css', '../../../etc/passwd'] } },
+      ),
+      'app2/mariner-manifest.json': withHelm('app2/mariner-manifest.json', { list: '/list' }),
+      '_releases/app2/v1/release.json': withHelm('_releases/app2/v1/release.json', { list: '/list' }),
+      '_releases/app2/v2/release.json': withHelm('_releases/app2/v2/release.json', { list: '/list' }),
+    }
+    const routed = (options: Partial<MarinerHandlerOptions> = {}) =>
+      handlerOf({ overrides: true, ...options }, bundledFiles(table(ROUTED)))
+    type Lookup = {
+      matches: { app: string; release?: string; src: string }[]
+      unread: string[]
+      head: string
+      cookies: string[]
+    }
+    const lookup = async (response: Response) => (await response.json()) as Lookup
+
+    it("answers the live release's route, its module and its head, kept by no cache", async () => {
+      const { get, runs } = routed()
+      const response = await get('/_mariner/route?url=/cart/7', { Origin: 'https://host.test' })
+      expect(response.status).toBe(200)
+      expect(Object.fromEntries(response.headers)).toMatchObject({
+        'access-control-allow-origin': 'https://host.test',
+        'cache-control': 'no-store',
+        'content-type': 'application/json; charset=utf-8',
+        vary: 'Origin, Cookie, Mariner-Release',
+      })
+      expect(await response.json()).toEqual({
+        matches: [
+          {
+            app: 'app1',
+            name: 'cart',
+            pattern: '/cart/:id',
+            params: { id: '7' },
+            release: 'v2',
+            src: '/app1/navigator-1111aaaa.js',
+          },
+        ],
+        unread: [],
+        // A stylesheet the manifest lists outside the dir is left out
+        head: [
+          '<link rel="stylesheet" href="/app1/style-1111aaaa.css" data-mariner-css="app1">',
+          '<link rel="modulepreload" href="/app1/navigator-1111aaaa.js">',
+        ].join('\n'),
+        cookies: [expect.stringMatching(/^mariner_seed=[\w-]+; Max-Age=\d+; Path=\/; SameSite=Lax; HttpOnly$/)],
+      })
+      // The cookie is the page's to set, not this answer's: a backend asked
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(runs).toEqual([])
+      expect(await lookup(await get('/_mariner/route?url=/nowhere', { Cookie: 'mariner_seed=a' }))).toEqual({
+        matches: [],
+        unread: [],
+        head: '',
+        cookies: [],
+      })
+    })
+
+    it("chooses the visitor's releases: an override's routes, a canary by the seed", async () => {
+      const { get } = routed()
+      const overridden = await lookup(await get('/_mariner/route?url=/basket/7', { 'Mariner-Release': 'app1@v1' }))
+      expect(overridden.matches).toMatchObject([{ app: 'app1', release: 'v1', src: '/app1/navigator-11111111.js' }])
+      expect(overridden.head).toBe('<link rel="modulepreload" href="/app1/navigator-11111111.js">')
+      expect((await lookup(await get('/_mariner/route?url=/basket/7'))).matches).toEqual([])
+      // Off: the header chooses nothing
+      const off = routed({ overrides: false })
+      expect(
+        (await lookup(await off.get('/_mariner/route?url=/basket/7', { 'Mariner-Release': 'app1@v1' }))).matches,
+      ).toEqual([])
+
+      // An inline app's module names the side in its URL, as the import map and the release choice do
+      const sides = new Set<string>()
+      for (const seed of ['a', 'b', 'c', 'd', 'e', 'f']) {
+        const cookie = await lookup(await get('/_mariner/route?url=/list', { Cookie: `mariner_seed=${seed}` }))
+        const query = await lookup(await get(`/_mariner/route?url=/list&seed=${seed}`))
+        expect(cookie.matches[0].src).toBe(`/app2/navigator.js?mariner_seed=${seed}`)
+        expect(query.matches).toEqual(cookie.matches)
+        // The visitor who has the cookie needs none; the backend's own seed goes back as the page's
+        expect(cookie.cookies).toEqual([])
+        expect(query.cookies).toEqual([expect.stringContaining(`mariner_seed=${seed}; `)])
+        sides.add(cookie.matches[0].release!)
+      }
+      expect([...sides].sort()).toEqual(['v1', 'v2'])
+    })
+
+    it("under a root base, with the render option's origin, else the query's", async () => {
+      const { get } = routed({
+        rootBase: 'mfe',
+        render: { origin: 'https://cdn.test' },
+        serverModules: async () => ({ navigator: {} }) as unknown as ServerModule,
+      })
+      const src = async (query: string) =>
+        (await lookup(await get(`/mfe/_mariner/route?${query}`, { Cookie: 'mariner_seed=a' }))).matches[0].src
+      expect(await src('url=/docs/cart/7&base=/docs')).toBe('https://cdn.test/mfe/app1/navigator-1111aaaa.js')
+      expect(await src('url=/cart/7&origin=https://other.test')).toBe(
+        'https://other.test/mfe/app1/navigator-1111aaaa.js',
+      )
+      expect((await get('/_mariner/route?url=/cart/7')).status).toBe(404)
+    })
+
+    it('marks the seed cookie Secure for a page over https, and answers a bad URL with a 400, HEAD with no body', async () => {
+      const { get } = routed()
+      const secure = await lookup(await get('/_mariner/route?url=/list', { 'X-Forwarded-Proto': 'https' }))
+      expect(secure.cookies[0]).toMatch(/; Secure$/)
+      expect((await lookup(await get('/_mariner/route?url=https://shop.test/list'))).cookies[0]).toMatch(/; Secure$/)
+      const bad = await get('/_mariner/route')
+      expect(bad.status).toBe(400)
+      expect(await bad.json()).toEqual({ error: 'url: the path to look up, as in ?url=/shop/42' })
+      expect(bad.headers.get('cache-control')).toBe('no-store')
+      const head = await get('/_mariner/route?url=/list', {}, { method: 'HEAD' })
+      expect([head.status, await head.text()]).toEqual([200, ''])
+      expect((await get('/_mariner/route?url=/list', {}, { method: 'POST' })).status).toBe(405)
+    })
+  })
+
   it('with an origin: reads the dir over fetch, never a built cargo; a cargo the server lacks is null, said once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const asked: string[] = []

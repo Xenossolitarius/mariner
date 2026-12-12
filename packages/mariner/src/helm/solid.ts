@@ -12,6 +12,9 @@ import {
   type Helm,
   type LinkParams,
   type Navigate,
+  type Query,
+  type QueryKeys,
+  type QueryValues,
   registerRoutes,
   type RouteMatch,
   type RouteParams,
@@ -48,19 +51,21 @@ const linkHref = (helm: Helm, to: string, params?: RouteParams, routes?: Pick<Ro
 const ignored = (event: MouseEvent) =>
   event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
 
-/** What `useHelm` reads: a route handle, or an app's table */
+/** What `useHelm` reads: a route handle, an app's table, or its query keys */
 type Source = { peek(): unknown; subscribe(fn: (match: unknown) => unknown): Stop }
 
 /**
  * Where the page is (`select`: what the component shows of it), as an accessor: what reads it follows it when it
  * changes (`Object.is`; with `select`, only when the selected result does), not for another app's navigation. Call
- * it while the component runs. Two forms:
+ * it while the component runs. Three forms:
  *
  * - `useHelm('orders:order')`: the route of any app by name (`helm(key)`'s match): `{ params, data? }` while the
  *   page is at it, else null. Typed by `MarinerRoutes`. It never makes that app live
  * - `useHelm(routes)`: what the page's URL matches in the app's own `defineRoutes` table (`null`: none of its routes,
  *   so the component shows nothing of it): `{ name, params, search, data }`. While it is in the page, the app is
  *   live: Helm handles navigations to its routes. A table defined unattributed becomes this app's
+ * - `useHelm(query)`: the app's own query keys (`defineQuery`), their values in the page's URL. While it is in the page, the
+ *   app is live: a navigation that changes only such keys is Helm's
  *
  * Either way, once the component settled, the commit of a navigation that changes what it shows is in the page when
  * Solid applied it (at once). Hydrating, another app's route is its match without that app's data (what the app's
@@ -83,14 +88,19 @@ export function useHelm<T extends RouteTable, L, S>(
   routes: Routes<T, L>,
   select: (match: RouteMatch<T, L> | null) => S,
 ): Accessor<S>
-export function useHelm(source: string | Routes, select?: (match: never) => unknown): Accessor<unknown> {
+export function useHelm<K extends QueryKeys>(query: Query<K>): Accessor<QueryValues<K>>
+export function useHelm<K extends QueryKeys, S>(query: Query<K>, select: (values: QueryValues<K>) => S): Accessor<S>
+export function useHelm(source: string | Routes | Query, select?: (match: never) => unknown): Accessor<unknown> {
   const mount = solidMount()
   const { app } = mount
-  if (typeof source !== 'string' && source.app === null && app !== null) registerRoutes(app, source)
+  if (typeof source !== 'string' && 'current' in source && source.app === null && app !== null)
+    registerRoutes(app, source)
   const readable: Source =
     typeof source === 'string'
       ? forApp(app).helm<RouteParams>(source)
-      : { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+      : 'current' in source
+        ? { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+        : (source as Source)
   // Hydrating another app's route: its match without that app's data, until the component settled
   let bare = mount.hydrating && typeof source === 'string' && !source.startsWith(`${app}:`)
 

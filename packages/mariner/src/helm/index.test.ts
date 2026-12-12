@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import type {
+  AnyParams,
   HandleMatch,
   HelmRuntime,
   LinkParams,
@@ -301,8 +302,8 @@ describe('types', () => {
     expectTypeOf<LinkParams<Table, 'home'>>().toEqualTypeOf<{ params?: {} }>()
     expectTypeOf<LinkParams<Table, 'typed:product'>>().toEqualTypeOf<{ params: { id: string } }>()
     expectTypeOf<LinkParams<Table, 'typed:home'>>().toEqualTypeOf<{ params?: {} }>()
-    expectTypeOf<LinkParams<Table, 'other:route'>>().toEqualTypeOf<{ params?: RouteParams }>()
-    expectTypeOf<LinkParams<Table, '/a/url'>>().toEqualTypeOf<{ params?: RouteParams }>()
+    expectTypeOf<LinkParams<Table, 'other:route'>>().toEqualTypeOf<{ params?: AnyParams }>()
+    expectTypeOf<LinkParams<Table, '/a/url'>>().toEqualTypeOf<{ params?: AnyParams }>()
     expectTypeOf<LinkParams<Table, 'nothing'>>().toEqualTypeOf<{ to: never }>()
   })
 })

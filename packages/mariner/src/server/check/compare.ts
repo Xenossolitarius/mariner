@@ -80,9 +80,9 @@ export type CheckReport = {
    */
   lighthouse?: LighthouseReport
   /**
-   * What the apps declare of routes and link to by name (`helm.ts`): two apps' patterns matching the same URLs, a
-   * link to a route a version of its app does not have or without a param its pattern requires are problems (`ok` is
-   * false); routes that only overlap, a link to a route an app may register at run time, a param no pattern has,
+   * What the apps declare of routes and query keys and link to by name (`helm.ts`): two apps' patterns matching the
+   * same URLs, two apps owning one query key, a link to a route a version of its app does not have, without a param its
+   * pattern requires or built when a param held something else are problems (`ok` is false); routes that only overlap, a link to a route an app may register at run time, a param no pattern has,
    * warnings. Absent: no version routes
    */
   helm?: HelmReport

@@ -5,6 +5,7 @@ Helm, the page router: `mariner-fe/helm` (the core), `mariner-fe/helm/vue`, `mar
 ```ts
 import {
   defineRoutes,
+  defineQuery,
   helm,
   registerRoutes,
   navigate,
@@ -25,7 +26,7 @@ import { createHelmRouter, createHelmHistory, pageGuardsFirst } from 'mariner-fe
 
 In an app built by Mariner (`sail dev` and every build), the core's functions are attributed to the app: the build binds them to its name, as with [`forApp(app)`](#forapp). The histories get the app and the routes the build read from the app's source. On the host page, through the import map, the functions are the page's (unattributed, `app: null`). Nothing happens on import: the page's Helm is installed by the first call.
 
-The API has [Lighthouse](../guide/lighthouse)'s shape, three verbs for one thing: **`define…` where it is owned** ([`defineRoutes(table)`](#defineroutes), as `defineBeacon(key, options)`), **`name(key)` for a handle from any app** ([`helm('app:name')`](#helm), as `lighthouse(key)`: `get`, `peek`, `subscribe`, and what the thing does, here `href` and `navigate`), **`useName(key, select?)` in components** ([`useHelm('app:name', select?)`](#vue-mariner-fe-helm-vue), as `useLighthouse(key, select?)`). A handle can be taken before its owner loads: it finds the route by name when used. `href('app:name', params)` and `navigate('app:name', { params })` remain as shortcuts for the handle's.
+The API has [Lighthouse](../guide/lighthouse)'s shape, three verbs for one thing: **`define…` where it is owned** ([`defineRoutes(table)`](#defineroutes) and [`defineQuery(keys)`](#definequery), as `defineBeacon(key, options)`), **`name(key)` for a handle from any app** ([`helm('app:name')`](#helm), as `lighthouse(key)`: `get`, `peek`, `subscribe`, and what the thing does, here `href` and `navigate`), **`useName(key, select?)` in components** ([`useHelm('app:name', select?)`](#vue-mariner-fe-helm-vue), as `useLighthouse(key, select?)`). A handle can be taken before its owner loads: it finds the route by name when used. `href('app:name', params)` and `navigate('app:name', { params })` remain as shortcuts for the handle's.
 
 ## defineRoutes
 
@@ -35,10 +36,14 @@ function defineRoutes<const T extends RouteTable, L extends LoaderResults<T> = {
   options?: { load?: Loaders<T, L> },
 ): Routes<T, L>
 
-type RouteTable = Readonly<Record<string, string>> // route name → pattern
+type RouteTable = Readonly<Record<string, RouteDefinition>> // route name → its definition
+type RouteDefinition = string | { path: string; params?: Record<string, ParamType> } // a pattern, or with types
+type ParamType = NumberConstructor | StringConstructor | readonly string[] // Number, String, or a list of values
 ```
 
 Defines the app's routes where they are owned: registers the table for the app and returns it typed. Patterns are whole segments: static text, `:name`, `:name?` (optional), `:name*` (any number of segments), `:name+` (one or more); a leading `/`; no RegExps. Matching is case-sensitive, the most specific pattern first; a pattern is matched against the path under the [page base](#sethelmbase). A bad pattern throws.
+
+`params` gives types to the params of `:name` and `:name?` (`{ path: '/shop/:id', params: { id: Number } }`): `Number` (a number as JavaScript writes it: `42`, `-1.5`, not `042` or `1e3`) or a list of the values allowed (`['list', 'grid']`); the others, and one typed `String`, are text. A URL whose value does not fit does not match the route; `href` and `navigate` throw for one. A typed param is more specific than a text one at the same place. A type for a param the pattern does not have, or for a `*` or `+` one, throws.
 
 `load`: a loader per route name, `({ params, url, signal }) => value | Promise<value>`. Before a navigation to the route commits, the loaders of every live table whose route matches run in parallel, with the navigation's `signal` (aborted when a newer one starts); the match's `data` is the result. A loader that throws or rejects is reported (`info: 'loader'`), and the navigation commits without its data. On the page's first URL, the loader runs when the table becomes live.
 
@@ -58,13 +63,40 @@ type Routes<T extends RouteTable, L = {}> = {
 type RouteMatch<T, L> = {
   // one member per route name: narrow on `name`
   readonly name: N
-  readonly params: ParamsOf<T[N]> // decoded strings
+  readonly params: ParamsOf<T[N]> // decoded strings, or what the route's `params` say
   readonly search: string // '' or '?…'
   readonly data: Awaited<L[N]> | undefined // the loader's result for this navigation
 }
 ```
 
-`subscribe(fn)` calls `fn` with the current match at once, then when it changes (another route, other params, search or data; the same object otherwise, so another app's navigation does not call it). **While subscribed, the app is live**: Helm handles navigations to its routes. `fn` may return a promise: the commit waits for it (at most 500 ms), as for an app saying it rendered. `ParamsOf<'/shop/:id/:tab?'>` is `{ id: string; tab?: string }`.
+`subscribe(fn)` calls `fn` with the current match at once, then when it changes (another route, other params, search or data; the same object otherwise, so another app's navigation does not call it). **While subscribed, the app is live**: Helm handles navigations to its routes. `fn` may return a promise: the commit waits for it (at most 500 ms), as for an app saying it rendered. `ParamsOf<'/shop/:id/:tab?'>` is `{ id: string; tab?: string }`; with `{ path: '/shop/:id/:tab?', params: { id: Number } }` it is `{ id: number; tab?: string }`.
+
+## defineQuery
+
+```ts
+function defineQuery<const K extends QueryKeys>(keys: K): Query<K>
+
+type QueryKeys = Readonly<Record<string, ParamType>> // { color: ['red', 'blue'], page: Number, q: String }
+
+type Query<K extends QueryKeys> = {
+  readonly app: string | null
+  readonly keys: K
+  get(): QueryValues<K> // a dependency inside a Lighthouse computed or effect
+  peek(): QueryValues<K>
+  subscribe(fn: (values: QueryValues<K>) => unknown): () => void
+  set(values: QueryInput<K>, options?: { replace?: boolean; info?: unknown }): NavigationResult
+  href(values: QueryInput<K>): string
+}
+```
+
+Declares the query keys the app owns, each with what it holds (a [param's types](#defineroutes)). `QueryValues<K>` has every key optional: a key the URL does not have, or whose value does not fit, is not there; of a repeated key the first value counts.
+
+- `get()`, `peek()`: the app's keys in the page's URL, the same object until one of their values changes.
+- `subscribe(fn)`: `fn` with the values at once, then after each change. **While subscribed, the app is live**, and a navigation that stays on the path and changes only keys live apps declared is Helm's, at any URL. `fn` may return a promise: the commit waits for it, as for a table's subscriber.
+- `set(values, options?)`: a navigation to the same path with the keys given changed (`undefined` and `null` take one out), every other key left as it is: a new history entry, or with `replace` the current one. Guards are asked and loaders run; there is no scroll, focus change, announcement or View Transition when every navigation of the task is a `set`. Calls in one task are one navigation. When the URL already says so, it resolves at once. It throws for a key that is not in `keys` and for a value that does not fit.
+- `href(values)`: the page's URL with that change, for a link (which scrolls, as any link).
+
+The manifest records the keys (`helm.query`), and `sail check` fails when two apps that may be on one page declare the same one. Defined on the page (no app), the keys are the page's: `forApp('shop').defineQuery(…)` names their app.
 
 ## helm
 
@@ -76,7 +108,7 @@ type RouteHandle<P> = {
   readonly key: string // 'orders:order'
   readonly app: string // 'orders'
   readonly name: string // 'order'
-  readonly pattern: string | undefined // '/orders/:id'; undefined: no table on the page has the route
+  readonly pattern: string | undefined // '/orders/:id' (without its types); undefined: no table on the page has the route
   href(...params: ParamArgs<P>): string // under the page base
   navigate(...args: [params: P, options?: NavigateOptions]): NavigationResult // params optional when none is required
   get(): HandleMatch<P> | null // a dependency inside a Lighthouse computed or effect
@@ -89,7 +121,7 @@ type HandleMatch<P> = { readonly params: P; readonly data?: unknown } // data: t
 
 One route of any app, by its `'app:name'` key, from any app: `helm('orders:order').href({ id: '1' })` → `'/orders/1'`. One handle per app and key. The route is looked up by name when the handle is used, among the app's tables, newest first: the ones registered on the page, then the one the import map noted (`window.__MARINER__.helm.routes`, for apps not on the page). So a handle can be taken before the app loads, or when it never does (a link there is a page load).
 
-- `href(params)`: the URL; params are encoded, a `*`/`+` param split on `/`. It throws when no table has the route, or a required param is missing.
+- `href(params)`: the URL; params are encoded, a `*`/`+` param split on `/`. It throws when no table has the route, a required param is missing, or a value does not fit the param's type.
 - `navigate(params, options?)`: a navigation there, as [`navigate`](#navigate) with the name, started by the app the handle belongs to (its `forApp`).
 - `get()`, `peek()`: `{ params, data? }` while the page's URL is the route (the most specific match of its table), else `null`. The same object while the params and data are equal. `data` is what a `defineRoutes` loader resolved with.
 - `subscribe(fn)`: `fn` with the match at once, then after each change (and when the route's table is registered later). Another app's navigation elsewhere calls nothing. `fn` may return a promise: the commit waits for it, as for a table's subscriber. A subscription follows only: it never makes the route's app (or the subscribing one) live. An error in `fn` is reported as the subscribing app's (`info: 'subscriber'`).
@@ -118,7 +150,7 @@ function navigate<K extends keyof MarinerRoutes>(
 ): NavigationResult
 function navigate(
   to: string | URL | ((url: URL) => string | URL),
-  options?: NavigateOptions & { params?: RouteParams },
+  options?: NavigateOptions & { params?: AnyParams }, // a string or a number each
 ): NavigationResult
 
 type NavigateOptions = { replace?: boolean; state?: unknown; info?: unknown }
@@ -135,7 +167,7 @@ Navigates the page: to a route by name (`'app:name'`, with `options.params`: the
 
 ```ts
 function href<K extends keyof MarinerRoutes>(name: K, ...params: ParamArgs<MarinerRoutes[K]>): string
-function href(name: string, params?: RouteParams): string
+function href(name: string, params?: AnyParams): string // a string or a number each
 ```
 
 The URL of another app's route, `'app:name'`, under the page base: `href('orders:order', { id: '1' })` → `'/orders/1'`, the shortcut for [`helm('orders:order').href({ id: '1' })`](#helm). It searches the app's tables, newest first: the ones registered on the page, and the ones the import map noted (`window.__MARINER__.helm.routes`, for apps not on the page). It throws when no table has the route, or a required param is missing. Params are encoded; a `*`/`+` param is split on `/`.
@@ -151,7 +183,7 @@ type PendingNavigation = {
   readonly from: URL
   readonly to: URL
   readonly type: 'push' | 'replace' | 'traverse'
-  readonly app: string | null // the app that started it; null: the page, back/forward, a link outside any island
+  readonly app: string | null // the app that started it; null: the page, back/forward, a link outside any app
   readonly info: unknown
   readonly signal: AbortSignal // aborted when a newer navigation starts
   readonly cancelable: boolean // false: a traversal the browser does not let the page cancel
@@ -193,7 +225,7 @@ function inspect(): HelmInspector
 
 type HelmInspector = {
   tables(): { app: string | null; live: boolean; routes: Record<string, string>; fromMap?: true }[]
-  matches(): { app: string | null; name: string; params: Record<string, string> }[] // each live app's
+  matches(): { app: string | null; name: string; params: Record<string, string | number> }[] // each live app's
   log(): NavigationEntry[] // the last 50, oldest first
   subscribe(listener: () => void): () => void // after each navigation, each table or liveness change
 }
@@ -226,6 +258,7 @@ Helm attributed to `app`: the same functions, with the app's tables, guards, sub
 type Helm = {
   readonly app: string | null
   defineRoutes: typeof defineRoutes
+  defineQuery: typeof defineQuery
   helm: typeof helm // its handles' navigate: as this app
   register(table: RouteTable | Routes): Routes // registerRoutes(app, table)
   navigate: Navigate
@@ -238,7 +271,7 @@ type Helm = {
   go(delta: number): NavigationResult // back (-1) and forward through the page's history, with the guards
   ask(to: string | URL, options?: { replace?: boolean; info?: unknown }): Promise<boolean> // would the guards let it go?
   settled(): Promise<Route> // once no navigation is in progress or queued
-  match(url: string | URL): { name: string; params: Record<string, string> } | null // among this app's tables
+  match(url: string | URL): { name: string; params: Record<string, string | number> } | null // among this app's tables
   readonly base: string
   setBase(base: string): void
   inspect(): HelmInspector
@@ -256,10 +289,12 @@ interface MarinerRoutes {
   'orders:order': { id: string }
   /** /orders */
   'orders:list': {}
+  /** /shop/:id */
+  'shop:product': { id: number }
 }
 ```
 
-Every app's named routes, `'app:name'` → params (`:name` and `:name+` required, `:name?` and `:name*` optional), from the tables the build reads. A declared name types `helm(key)` and `useHelm(key)` (the handle's `href`, `navigate` and match), and makes the `href` and `navigate` shortcuts and `HelmLink` require its params, with their types. A name it does not declare (every name, without the generated file in the `tsconfig.json`) takes any params; `sail check` finds links to routes that are not there. A global interface: an app may declare names itself, merged with the generated ones.
+Every app's named routes, `'app:name'` → params (`:name` and `:name+` required, `:name?` and `:name*` optional; `number` or a union where [`defineRoutes`](#defineroutes) gives a type, else `string`), from the tables the build reads. A declared name types `helm(key)` and `useHelm(key)` (the handle's `href`, `navigate` and match), and makes the `href` and `navigate` shortcuts and `HelmLink` require its params, with their types. A name it does not declare (every name, without the generated file in the `tsconfig.json`) takes any params; `sail check` finds links to routes that are not there. A global interface: an app may declare names itself, merged with the generated ones.
 
 ## Vue: `mariner-fe/helm/vue`
 
@@ -268,6 +303,7 @@ function useHelm<K extends keyof MarinerRoutes>(key: K): ComputedRef<HandleMatch
 function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): ComputedRef<S>
 function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): ComputedRef<RouteMatch<T, L> | null>
 function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): ComputedRef<S>
+function useHelm<K extends QueryKeys>(query: Query<K>): ComputedRef<QueryValues<K>> // and with a `select`
 // a name MarinerRoutes does not declare: useHelm<P>(key), useHelm<P, S>(key, select)
 function useHelmNavigate(): Navigate
 function useLeaveGuard(guard: Guard): () => void
@@ -282,7 +318,7 @@ type HelmLinkProps<T, K> = {
 }
 ```
 
-`useHelm(routes)`: the page's match among the table's routes (`null`: none), the same object until it changes; while the component lives, the app is live, and a navigation's commit waits for the component's render (Vue's next tick). A table defined unattributed becomes the component's app's. `useHelm('app:name')`: the [handle](#helm)'s match, for a route of any app (`null` while the page is elsewhere); it makes no app live, and the commit waits for the render when the match changes. With `select`, the computed ref is `select(match)`. Read-only computed refs (`.value`), stopped with the component's scope. `useHelmNavigate`: `navigate` as the component's app. `useLeaveGuard`: a guard asked only when `leaving`, removed with the component's scope (or by the returned function). `HelmLink` renders `<a href>` with its default slot: Helm handles the click like any link (a link to an app not on the page is a page load); with `replace` or `state`, the link starts the navigation itself. The app is the one `createVueNavigator` provides (its `name`, else the island's).
+`useHelm(routes)`: the page's match among the table's routes (`null`: none), the same object until it changes; while the component lives, the app is live, and a navigation's commit waits for the component's render (Vue's next tick). A table defined unattributed becomes the component's app's. `useHelm('app:name')`: the [handle](#helm)'s match, for a route of any app (`null` while the page is elsewhere); it makes no app live, and the commit waits for the render when the match changes. `useHelm(query)`: the values of the app's own [query keys](#definequery) in the page's URL (never `null`); the app is live as with `useHelm(routes)`. With `select`, the computed ref is `select(…)` of it. Read-only computed refs (`.value`), stopped with the component's scope. `useHelmNavigate`: `navigate` as the component's app. `useLeaveGuard`: a guard asked only when `leaving`, removed with the component's scope (or by the returned function). `HelmLink` renders `<a href>` with its default slot: Helm handles the click like any link (a link to an app not on the page is a page load); with `replace` or `state`, the link starts the navigation itself. The app is the one `createVueNavigator` provides (its `name`, else the island's).
 
 ## React: `mariner-fe/helm/react`
 
@@ -291,6 +327,7 @@ function useHelm<K extends keyof MarinerRoutes>(key: K): HandleMatch<MarinerRout
 function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): S
 function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): RouteMatch<T, L> | null
 function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): S
+function useHelm<K extends QueryKeys>(query: Query<K>): QueryValues<K> // and with a `select`
 // a name MarinerRoutes does not declare: useHelm<P>(key), useHelm<P, S>(key, select)
 function useHelmNavigate(): Navigate
 function useLeaveGuard(guard: Guard): void
@@ -314,6 +351,7 @@ function useHelm<K extends keyof MarinerRoutes>(key: K): HandleMatch<MarinerRout
 function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): S
 function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): RouteMatch<T, L> | null
 function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): S
+function useHelm<K extends QueryKeys>(query: Query<K>): QueryValues<K> // and with a `select`
 function useHelmNavigate(): Navigate
 function useLeaveGuard(guard: Guard): void
 function HelmLink<T, K>(props: HelmLinkProps<T, K>): JSX.Element
@@ -336,6 +374,7 @@ function useHelm<K extends keyof MarinerRoutes>(key: K): HelmValue<HandleMatch<M
 function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): HelmValue<S>
 function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): HelmValue<RouteMatch<T, L> | null>
 function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): HelmValue<S>
+function useHelm<K extends QueryKeys>(query: Query<K>): HelmValue<QueryValues<K>> // and with a `select`
 function useHelmNavigate(): Navigate
 function useLeaveGuard(guard: Guard): void
 const HelmLink: Component<HelmLinkProps>
@@ -360,6 +399,7 @@ function useHelm<K extends keyof MarinerRoutes>(key: K): Accessor<HandleMatch<Ma
 function useHelm<K extends keyof MarinerRoutes, S>(key: K, select: (match: HandleMatch<…> | null) => S): Accessor<S>
 function useHelm<T extends RouteTable, L>(routes: Routes<T, L>): Accessor<RouteMatch<T, L> | null>
 function useHelm<T extends RouteTable, L, S>(routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): Accessor<S>
+function useHelm<K extends QueryKeys>(query: Query<K>): Accessor<QueryValues<K>> // and with a `select`
 function useHelmNavigate(): Navigate
 function useLeaveGuard(guard: Guard): void
 function HelmLink<T, K>(props: HelmLinkProps<T, K>): JSX.Element
@@ -382,6 +422,7 @@ function useHelm<K extends keyof MarinerRoutes>(host: LitHost, key: K): HelmValu
 function useHelm<K extends keyof MarinerRoutes, S>(host: LitHost, key: K, select: (match: HandleMatch<…> | null) => S): HelmValue<S>
 function useHelm<T extends RouteTable, L>(host: LitHost, routes: Routes<T, L>): HelmValue<RouteMatch<T, L> | null>
 function useHelm<T extends RouteTable, L, S>(host: LitHost, routes: Routes<T, L>, select: (match: RouteMatch<T, L> | null) => S): HelmValue<S>
+function useHelm<K extends QueryKeys>(host: LitHost, query: Query<K>): HelmValue<QueryValues<K>> // and with a `select`
 function useHelmNavigate(host: LitHost): Navigate
 function useLeaveGuard(host: LitHost, guard: Guard): void
 function helmLink<T, K>(host: LitHost, to: K, options?: HelmLinkOptions<T, K>): HelmLinkAttributes
@@ -392,7 +433,7 @@ type HelmLinkOptions<T, K> = { routes?: Routes<T>; params?: …; replace?: boole
 type HelmLinkAttributes = { readonly href: string; readonly onClick: (event: MouseEvent) => void }
 ```
 
-For Lit 3, reactive controllers of the element `host`, made as it is made (`#order = useHelm(this, 'orders:order')`). `useHelm` returns an object whose `value` is the match (or the selection), read in `render`: the element updates when it changes, and the commit waits for that update (`updateComplete`). It subscribes while the element is in the page, from its first update (a table's subscription makes the app live). Hydrating another app's route, `value` is its match without data (what the app's server render saw), then the page's. `useLeaveGuard` adds its guard while the element is in the page. `helmLink` is no element: in `render`, `<a href=${link.href} @click=${link.onClick}>`, the `href` following `to` and `params` (the server writes it). Its click starts the navigation as the element's app, with `replace` and `state`, unless the browser keeps it (a modifier key, another button, a `target`, a `download`, a handler that prevented it): Helm's core attributes a plain link's click by the `<mariner-island>` around it, which it cannot see from inside a shadow root, so a plain `<a>` in a Lit app's shadow DOM is the page's. The build reads `helmLink` calls as links. The app is the one `createLitNavigator` mounted (its `name`, else the island's), found from the host through the elements around it.
+For Lit 3, reactive controllers of the element `host`, made as it is made (`#order = useHelm(this, 'orders:order')`). `useHelm` returns an object whose `value` is the match (or the selection), read in `render`: the element updates when it changes, and the commit waits for that update (`updateComplete`). It subscribes while the element is in the page, from its first update (a table's subscription makes the app live). Hydrating another app's route, `value` is its match without data (what the app's server render saw), then the page's. `useLeaveGuard` adds its guard while the element is in the page. `helmLink` is no element: in `render`, `<a href=${link.href} @click=${link.onClick}>`, the `href` following `to` and `params` (the server writes it). Its click starts the navigation as the element's app, with `replace` and `state`, unless the browser keeps it (a modifier key, another button, a `target`, a `download`, a handler that prevented it). A plain `<a href>` in the element's shadow DOM navigates as the app too. The build reads `helmLink` calls as links. The app is the one `createLitNavigator` mounted (its `name`, else the island's), found from the host through the elements around it.
 
 ## vue-router: `mariner-fe/helm/vue-router`
 
@@ -408,7 +449,7 @@ type HelmHistoryOptions = {
 }
 ```
 
-vue-router's `RouterHistory` over Helm: `createRouter({ history: createHelmHistory(), routes })`. Its location is the page's URL under the page base and `base` when one of the app's routes matches it, else `elsewhereRoute()`'s path. `push`/`replace` are page navigations as the app; the listeners hear every commit that moves the router (another app's, back and forward: `type: 'pop'` with the `delta`). The app is live while vue-router listens (its app mounted). When the page does not commit the router's navigation (a page guard refused, a newer one overtook it), the router is moved back to where the page is. vue-router's runtime is not imported: `^4.0.0 || ^5.0.0`.
+vue-router's `RouterHistory` over Helm: `createRouter({ history: createHelmHistory(), routes })`. Its location is the page's URL under the page base and `base` when one of the app's routes matches it, else `elsewhereRoute()`'s path. `push`/`replace` are page navigations as the app; the listeners hear every commit that moves the router (another app's, back and forward: `type: 'pop'` with the `delta`). The app is live while vue-router listens (its app mounted). The page's commit waits until vue-router rendered what it heard (at most 500 ms). When the page does not commit the router's navigation (a page guard refused, a newer one overtook it), the router is moved back to where the page is. vue-router's runtime is not imported: `^4.0.0 || ^5.0.0`.
 
 ### elsewhereRoute
 
@@ -436,7 +477,7 @@ function createHelmRouter(routes: RouteObject[], options?: HelmRouterOptions): D
 type HelmRouterOptions = DOMRouterOpts & { app?: string | null }
 ```
 
-`createBrowserRouter`'s twin on Helm's history, for `<RouterProvider router={…} />`: the same options (`basename`, `patchRoutesOnNavigation`, `dataStrategy`, `hydrationData`, …; React Router's global hydration data is not read: a page has several apps), `elsewhereRoute()` added, initialized. Its routes are registered from the array (nested paths joined, `id`s as names; a route without an `id` is intercepted but not linked to by name), again after `patchRoutes`. The app is live while a `<RouterProvider>` renders the router, and while the router starts (its first loads: a redirect there is a navigation of the page). It calls React Router's `UNSAFE_createRouter` as `createBrowserRouter` does: `react-router` `~8.5.3`.
+`createBrowserRouter`'s twin on Helm's history, for `<RouterProvider router={…} />`: the same options (`basename`, `patchRoutesOnNavigation`, `dataStrategy`, `hydrationData`, …; React Router's global hydration data is not read: a page has several apps), `elsewhereRoute()` added, initialized. Its routes are registered from the array (nested paths joined, `id`s as names; a route without an `id` is intercepted but not linked to by name), again after `patchRoutes`. The app is live while a `<RouterProvider>` renders the router, and while the router starts (its first loads: a redirect there is a navigation of the page). The page's commit waits until React rendered the router's page (at most 500 ms; not for one that suspends with no fallback around it). It calls React Router's `UNSAFE_createRouter` as `createBrowserRouter` does: `react-router` `~8.5.3`.
 
 With server rendering (experimental), it starts from the loaders' data the server rendered with and the errors its boundaries caught (its `hydrationData`, the errors made again as React Router makes its own) while the page is at the path and search the server rendered; a `hydrationData` option wins. A router that must load before it renders there (a `lazy` route) holds the island's hydration until it did (the React adapter waits for it), the server's data answering its loaders.
 
@@ -533,7 +574,7 @@ type NavigateDetail = {
 }
 ```
 
-Dispatched on `document` (it bubbles) after each navigation Helm committed: after the scroll, the focus and the announcement. `app`: the app that started it (`null`: the page, back and forward, a link outside any island). In `GlobalEventHandlersEventMap`.
+Dispatched on `document` (it bubbles) after each navigation Helm committed: after the apps and their routers rendered (at most 500 ms), the scroll, the focus and the announcement. `app`: the app that started it (`null`: the page, back and forward, a link outside any app). A plain link is in the app whose mount or `<mariner-island>` is around it, out of any shadow root too. In `GlobalEventHandlersEventMap`.
 
 ## Errors
 
@@ -559,13 +600,15 @@ On the console too in development. `NavigatorErrorDetail` (`mariner-fe/navigator
 window.__MARINER__ = {
   helm: {
     base: '/shop', // the page base, set by the page before the first app uses Helm
-    routes: { orders: { list: '/orders', order: '/orders/:id' } }, // noted by importmap.js
+    // noted by importmap.js
+    routes: { orders: { list: '/orders', order: '/orders/:id' }, shop: { product: '/shop/:id' } },
+    params: { shop: { product: { id: 'number' } } }, // the types some of their params have: 'number', or the list
   },
 }
 ```
 
-Every `importmap.js` (`sail dev`'s, a build's, `sail serve`'s) maps `mariner-fe/helm` to the page's one core when the dir has it, and notes each app's named routes in `window.__MARINER__.helm.routes` (merged into what the page set), under the app's router base. See [`MarinerPage`](./navigator#the-release-on-the-page).
+Every `importmap.js` (`sail dev`'s, a build's, `sail serve`'s) maps `mariner-fe/helm` to the page's one core when the dir has it, and notes each app's named routes in `window.__MARINER__.helm.routes` and their params' types in `.params` (merged into what the page set), under the app's router base. See [`MarinerPage`](./navigator#the-release-on-the-page).
 
 ## Types
 
-Exported by `mariner-fe/helm` (type-only): `RouteTable`, `RouteParams`, `ParamsOf`, `ParamArgs`, `RouteMatch`, `Routes`, `RoutesOptions`, `Loaders`, `LoaderContext`, `LoaderResults`, `Route`, `Navigate`, `NavigateOptions`, `NavigateTarget`, `NavigationResult`, `NavigationType`, `Href`, `Guard`, `PendingNavigation`, `AskOptions`, `NavigateDetail`, `HelmInspector`, `RouteTableInfo`, `RouteMatchInfo`, `NavigationEntry`, `NavigationStatus`, `LinkParams`, `UndeclaredRoute`, `RouteHandle`, `HandleMatch`, `HandleNavigateArgs`, `Helm`, `HelmRuntime`, `RoutedRouter`, `RouterRoutes`, `RouteIssue`, `Stop`, `HelmErrorDetail`, `HelmErrorInfo`. The bindings export `HelmLinkProps`; the histories `HelmHistoryOptions`, and React Router's `HelmRouterOptions` and `ReactRouterHistory`. The global `MarinerRoutes` interface. The manifest's and `sail check`'s types (`HelmUsage`, `HelmLinks`, `HelmReport`, …) come from `mariner-fe`.
+Exported by `mariner-fe/helm` (type-only): `RouteTable`, `RouteDefinition`, `ParamType`, `ParamValue`, `RouteParams`, `AnyParams`, `ParamsOf`, `ParamArgs`, `Query`, `QueryKeys`, `QueryValues`, `QueryInput`, `RouteMatch`, `Routes`, `RoutesOptions`, `Loaders`, `LoaderContext`, `LoaderResults`, `Route`, `Navigate`, `NavigateOptions`, `NavigateTarget`, `NavigationResult`, `NavigationType`, `Href`, `Guard`, `PendingNavigation`, `AskOptions`, `NavigateDetail`, `HelmInspector`, `RouteTableInfo`, `RouteMatchInfo`, `NavigationEntry`, `NavigationStatus`, `LinkParams`, `UndeclaredRoute`, `RouteHandle`, `HandleMatch`, `HandleNavigateArgs`, `Helm`, `HelmRuntime`, `RoutedRouter`, `RouterRoutes`, `RouteIssue`, `Stop`, `HelmErrorDetail`, `HelmErrorInfo`. The bindings export `HelmLinkProps`; the histories `HelmHistoryOptions`, and React Router's `HelmRouterOptions` and `ReactRouterHistory`. The global `MarinerRoutes` interface. The manifest's and `sail check`'s types (`HelmUsage`, `HelmLinks`, `HelmReport`, …) come from `mariner-fe`.

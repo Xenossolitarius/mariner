@@ -3,9 +3,13 @@
 // needs: it imports nothing
 import type { MarinerPage, MountErrorDetail } from './types'
 
-/** The app a mount is of when the page says: the adapter's `name`, else the `<mariner-island>` it mounts in */
+/**
+ * The app a mount is of when the page says: the adapter's `name`, else the `<mariner-island>` it mounts in. Noted on
+ * the element (`Symbol.for('mariner.app')`): Helm attributes a plain link inside it to that app
+ */
 export const knownAppName = (name: string | undefined, element: Element): string | null =>
-  name || element.closest('mariner-island')?.getAttribute('name') || null
+  ((element as Element & Record<symbol, string | null>)[Symbol.for('mariner.app')] =
+    name || element.closest('mariner-island')?.getAttribute('name') || null)
 
 /** The app a mount is of, for errors and measures: {@link knownAppName}, else `navigator` */
 export const appName = (name: string | undefined, element: Element) => knownAppName(name, element) ?? 'navigator'

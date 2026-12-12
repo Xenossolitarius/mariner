@@ -122,6 +122,12 @@ const replaceProps = (state: AnyProps, next: AnyProps) => {
 const vueWarning = (message: string, trace: string) =>
   console.warn(`[Vue warn]: ${message}${trace ? `\n${trace}` : ''}`)
 
+/** What the adapter reads of an app's vue-router: its first navigation, the link `createHelmHistory()` puts on its history */
+type AppRouter = {
+  isReady?: () => Promise<unknown>
+  options?: { history?: Record<symbol, { use?(router: object): void } | undefined> }
+}
+
 /**
  * One instance of the app on `target`: `mount` renders it (`createApp`), `hydrate` adopts the server's HTML
  * (`createSSRApp`, whose `mount` hydrates a target with children). Everything else is the same
@@ -161,6 +167,9 @@ const start = (
     // `Symbol.for`: the same key in every copy of mariner-fe on the page
     app.provide(Symbol.for('mariner.app'), knownAppName(options.name, element))
     options.setup?.(app)
+    // A vue-router on Helm's history is handed to it (`HistoryLink.use`): the page's commit waits for what it renders
+    const { $router } = app.config.globalProperties as Record<string, unknown> as { $router?: AppRouter }
+    $router?.options?.history?.[Symbol.for('mariner.helm.history')]?.use?.($router)
     // `useId`'s prefix with the target's id: two instances on a page give other ids, and the server (given the
     // island's id) gave these
     app.config.idPrefix = vueIdPrefix(app.config.idPrefix, instanceId(element))
@@ -183,9 +192,8 @@ const start = (
       }
       // Its router's first navigation, and its pinia (`app.use(pinia)`) given the stores the server rendered it with
       // that it does not hold yet (`constants/render.ts` `EMBEDDED_PINIA`)
-      const { $pinia, $router } = app.config.globalProperties as {
+      const { $pinia } = app.config.globalProperties as {
         $pinia?: { state: { value: Record<string, unknown> } }
-        $router?: { isReady?: () => Promise<unknown> }
       }
       routing = $router?.isReady?.()
       try {

@@ -414,6 +414,8 @@ for (const order of ['in-order', 'any-order']) {
     ])
     expect(await first.text()).toContain('<mariner-swap hidden>')
     await expect(page.locator('#tail')).toHaveText('tail')
+    // It is kept once its last byte went out (a few ms): a reload right behind it may still go to the site
+    await page.waitForTimeout(300)
 
     // Whole: its HTML in place, nothing streamed, no seed of the first visitor's; hydrated, interactive
     const second = (await page.reload())!

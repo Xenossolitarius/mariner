@@ -26,6 +26,9 @@ import {
   type Helm,
   type LinkParams,
   type Navigate,
+  type Query,
+  type QueryKeys,
+  type QueryValues,
   registerRoutes,
   type RouteMatch,
   type RouteParams,
@@ -66,13 +69,15 @@ const ignored = (event: MouseEvent) =>
 
 /**
  * Where the page is, as a read-only ref (`select`: what the component uses of it, computed again only for another
- * match), the same object until it changes. Two forms:
+ * match), the same object until it changes. Three forms:
  *
  * - `useHelm('orders:order')`: the route of any app by name (`helm(key)`'s match): `{ params, data? }` while the
  *   page is at it, else null. Typed by `MarinerRoutes`. It never makes that app live
  * - `useHelm(routes)`: what the page's URL matches in the app's own `defineRoutes` table (`null`: none of its routes,
  *   so the component renders nothing of it): `{ name, params, search, data }`. While the component lives, the app is
  *   live: Helm handles navigations to its routes. A table defined unattributed becomes this app's
+ * - `useHelm(query)`: the app's own query keys (`defineQuery`), their values in the page's URL. While the component lives, the
+ *   app is live: a navigation that changes only such keys is Helm's
  *
  * Either way the commit of a navigation that changes it waits for this component's render; the subscription ends
  * with the component (or the effect scope it was called in)
@@ -94,12 +99,15 @@ export function useHelm<T extends RouteTable, L, S>(
   routes: Routes<T, L>,
   select: (match: RouteMatch<T, L> | null) => S,
 ): ComputedRef<S>
-export function useHelm(source: string | Routes, select?: (match: never) => unknown): ComputedRef<unknown> {
+export function useHelm<K extends QueryKeys>(query: Query<K>): ComputedRef<QueryValues<K>>
+export function useHelm<K extends QueryKeys, S>(query: Query<K>, select: (values: QueryValues<K>) => S): ComputedRef<S>
+export function useHelm(source: string | Routes | Query, select?: (match: never) => unknown): ComputedRef<unknown> {
   const app = appOf()
   const handle = typeof source === 'string' ? forApp(app).helm<RouteParams>(source) : null
-  const routes = source as Routes
-  if (!handle && routes.app === null && app !== null) registerRoutes(app, routes)
-  const found = (handle ? handle.peek() : routes.current()) as HandleMatch | null
+  const routes = typeof source !== 'string' && 'current' in source ? source : null
+  if (routes && routes.app === null && app !== null) registerRoutes(app, routes)
+  const readable = handle ?? (source as Routes | Query)
+  const found = (routes ? routes.current() : (readable as Query).peek()) as HandleMatch | null
   // Hydrating (Vue adopted a server node for the component): another app's route as the app's server render saw
   // it, its match without that app's data (each app renders alone on the server: `mariner-fe/server`), until mounted
   let held = !!(getCurrentInstance()?.vnode.el && handle && handle.app !== app && found?.data !== undefined)
@@ -120,7 +128,7 @@ export function useHelm(source: string | Routes, select?: (match: never) => unkn
   }
   // A server render (no document) renders the match once: no subscription, which nothing would end there
   if (typeof document !== 'undefined') {
-    const stop = handle ? handle.subscribe(changed) : routes.subscribe(changed)
+    const stop = readable.subscribe(changed)
     if (getCurrentScope()) onScopeDispose(stop)
   }
   return computed(() => (select ? (select as (match: unknown) => unknown)(match.value) : match.value))

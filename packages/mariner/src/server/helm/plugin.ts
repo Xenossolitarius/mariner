@@ -74,7 +74,9 @@ export const helmModules = (projects: MarinerProject[], dev?: RoutesSource): Hel
 
     resolveId: {
       filter: { id: /^mariner-fe\/helm(?:\/|$)/ },
-      async handler(source, importer) {
+      async handler(source, importer, options) {
+        // Vite's scan for what to pre-bundle (`sail dev`) reads files alone: it must find the history itself
+        if ((options as { scan?: boolean }).scan) return null
         // A history module's import of the history: resolved as the app's own code would be (its node_modules; in
         // dev, Vite's pre-bundled module, which shares the app's React Router)
         const module = importer ? historyModuleOf(importer) : null

@@ -120,6 +120,7 @@ The fleet server's own URLs (`/_fleet/shared-vue/@vite/client`, `/_fleet/shared-
 | `/_preview/...`               | [Preview pages](./preview) of the apps                                                  |
 | `/_mariner/render`            | [The render endpoint](./server-rendering#the-endpoint-in-sail-dev) (POST, experimental) |
 | `/_mariner/choice`            | The release choice: every app on its `navigator.js`                                     |
+| `/_mariner/route?url=...`     | [The route lookup](./helm#asking-which-app-has-a-url): which apps have a page at a URL  |
 | `/{appname}/navigator.js`     | Navigator entry (transformed)                                                           |
 | `/{appname}/@vite/client`     | Vite client runtime (HMR)                                                               |
 | `/{appname}/node_modules/...` | Pre-bundled dependencies                                                                |

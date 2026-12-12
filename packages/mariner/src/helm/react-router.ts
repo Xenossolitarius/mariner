@@ -20,7 +20,9 @@ import {
   UNSAFE_ErrorResponseImpl,
   UNSAFE_hydrationRouteProperties,
 } from 'react-router'
-import { forApp, type HelmServerData, type RouteTable } from 'mariner-fe/helm'
+import { createElement, startTransition, useLayoutEffect } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { forApp, type HelmServerData } from 'mariner-fe/helm'
 import { serverValue } from 'mariner-fe/lighthouse'
 import { type Change, createPageHistory, HISTORY, type HistoryLink } from './history'
 import { ELSEWHERE, ELSEWHERE_PATH, type ReactRouteObject, reactRouterTable } from './normalize'
@@ -35,7 +37,7 @@ export type HelmHistoryOptions = {
   /** The app the router is: its routes, its state in each entry, its navigations (null: the page's) */
   app?: string | null
   /** The app's routes as Helm's table (paths under `basename`), registered at once */
-  routes?: RouteTable
+  routes?: Readonly<Record<string, string>>
   /** The `basename` the `<HistoryRouter>` is given (under the page base) */
   basename?: string
 }
@@ -56,6 +58,31 @@ const createKey = () => Math.random().toString(36).slice(2, 10)
 const ABSOLUTE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i
 const origin = () => (typeof location === 'undefined' ? 'http://localhost' : location.origin)
 const pathOf = (to: To) => (typeof to === 'string' ? to : createPath(to))
+
+/** Who waits for the marker's next render */
+const waiting: (() => void)[] = []
+/** Renders nothing, in a root of its own off the page: that React rendered it says what it rendered before */
+const Marker = () => {
+  useLayoutEffect(() => {
+    for (const done of waiting.splice(0)) done()
+  })
+  return null
+}
+let marker: Root | undefined
+
+const marked = () =>
+  new Promise<void>((done) => {
+    waiting.push(done)
+    marker ??= createRoot(document.createElement('div'))
+    startTransition(() => marker!.render(createElement(Marker)))
+  })
+
+/**
+ * Resolves once React rendered the transition it was given last. React renders the roots' transitions in the order they
+ * were scheduled, and a root's next one is scheduled once the one it is rendering (the router's `loading` state) ended:
+ * the first marker comes after that one, the second after the router's page
+ */
+const rendered = () => marked().then(marked)
 
 /** A history over Helm shaped as React Router's; `own`: its listener hears its own navigations too */
 const createHistory = (options: HelmHistoryOptions, own: boolean) => {
@@ -100,7 +127,10 @@ const createHistory = (options: HelmHistoryOptions, own: boolean) => {
     listen: (listener) =>
       core.listen((change) => {
         action = actionOf(change)
-        listener({ action, location: at(change.to), delta: change.delta })
+        // A data router's listener answers when its loaders did (its types say nothing of it); then React renders,
+        // and the page's commit waits for it
+        const loaded: unknown = listener({ action, location: at(change.to), delta: change.delta })
+        return Promise.resolve(loaded).then(rendered, rendered)
       }),
   }
   if (options.routes) core.register(options.routes)

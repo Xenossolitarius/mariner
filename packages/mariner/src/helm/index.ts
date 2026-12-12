@@ -7,6 +7,7 @@ import { createRuntime, PROTOCOL, VERSION } from './runtime'
 import type { Helm, HelmRuntime, Href, Navigate, RoutedRouter, RouterRoutes, RouteTable, Routes } from './types'
 
 export type {
+  AnyParams,
   AskOptions,
   Guard,
   HandleMatch,
@@ -32,8 +33,15 @@ export type {
   NavigationType,
   ParamArgs,
   ParamsOf,
+  ParamType,
+  ParamValue,
   PendingNavigation,
+  Query,
+  QueryInput,
+  QueryKeys,
+  QueryValues,
   Route,
+  RouteDefinition,
   RouteHandle,
   RouteMatch,
   RouteMatchInfo,
@@ -82,7 +90,7 @@ type Call = (...args: unknown[]) => unknown
 
 /** `name` of the page's Helm (unattributed: see {@link forApp}), looked up when called */
 const delegate =
-  (name: 'defineRoutes' | 'helm' | 'navigate' | 'href' | 'addGuard' | 'subscribe') =>
+  (name: 'defineRoutes' | 'defineQuery' | 'helm' | 'navigate' | 'href' | 'addGuard' | 'subscribe') =>
   (...args: unknown[]) =>
     (api()[name] as Call)(...args)
 
@@ -93,6 +101,12 @@ const delegate =
  * `forApp(app).defineRoutes` do at once. In a Mariner build an app's own import is already its
  */
 export const defineRoutes = delegate('defineRoutes') as Helm['defineRoutes']
+
+/**
+ * Declares the query keys an app owns, `defineQuery({ color: ['red', 'blue'], page: Number })`, and returns them to
+ * read (`get`, `peek`, `subscribe`) and change (`set`, `href`): see {@link Query}
+ */
+export const defineQuery = delegate('defineQuery') as Helm['defineQuery']
 
 /**
  * The route `'app:name'` of any app, from any app: `helm('orders:order')` → its `href(params)`, `navigate(params)`

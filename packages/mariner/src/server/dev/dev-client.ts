@@ -3,7 +3,8 @@ import { CSS_DEV_ATTRIBUTE, CSS_LINK_ATTRIBUTE } from '../../constants/render'
 import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_STATE_SCRIPT, LIGHTHOUSE_SUBPATH } from '../../lighthouse/exports'
 import { sharedPointerPath } from '../shared/packages'
 import { OVERLAY_PARAM, OVERLAY_SHORTCUT, overlaySetup } from '../import-map/overlay'
-import { helmImportLines, lighthouseImportLines, noteBeacons, type PageRoutes } from '../import-map/scripts'
+import type { HelmRoutes } from '../helm/types'
+import { helmImportLines, lighthouseImportLines, noteBeacons, noteRoutes } from '../import-map/scripts'
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import { HELM_DATA, HELM_GLOBAL, HELM_SUBPATH } from '../../helm/exports'
 import { NONCE_LINES, trustedScriptLines } from '../utils/csp'
@@ -58,9 +59,9 @@ export type DevClientOptions = {
   helm?: string
   /**
    * The apps' named routes as their source declares them (`dev-routes.ts`), noted for the page as
-   * `window.__MARINER__.helm.routes`, which Helm reads when it starts. None or empty: not noted
+   * `window.__MARINER__.helm.routes` and `.params`, which Helm reads when it starts. None or empty: not noted
    */
-  routes?: PageRoutes
+  routes?: HelmRoutes
   /**
    * The beacons the apps' source defines (`lighthouse/dev-beacons.ts`, per request), noted for the page as
    * `window.__MARINER__.lighthouse.initial`, `.actions` and `.tasks`. None: not noted
@@ -281,14 +282,7 @@ export const createDevClientScript = ({
     '  var lighthouse = marinerPage.lighthouse = marinerPage.lighthouse || {}',
     '  if (lighthouse.record === undefined) lighthouse.record = true',
     // The apps' routes, for links to an app that is not on the page
-    ...(routes && Object.keys(routes).length > 0
-      ? [
-          `  var routes = ${JSON.stringify(routes)}`,
-          '  var helm = marinerPage.helm = marinerPage.helm || {}',
-          '  helm.routes = helm.routes || {}',
-          '  Object.keys(routes).forEach(function (app) { helm.routes[app] = routes[app] })',
-        ]
-      : []),
+    ...noteRoutes(routes, 'marinerPage'),
     // The apps' beacons: their initial values, actions and tasks before the apps that define them load
     ...noteBeacons(beacons, 'marinerPage'),
     ...(refresh.length > 0 ? [`  var refresh = ${JSON.stringify(refresh)}`, ...REFRESH_SETUP] : []),

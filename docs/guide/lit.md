@@ -111,7 +111,7 @@ Leave Lit out of `shared`: each app bundles its own. The hydration support patch
 
 ## Lighthouse and Helm
 
-`mariner-fe/lighthouse/lit` and `mariner-fe/helm/lit` are the bindings, as reactive controllers of the element: `useLighthouse(host, key, select?)`, `useLighthousePending(host, key)` and `useLighthouseEvent(host, name, listener)`; `useHelm(host, key | routes, select?)`, `useHelmNavigate(host)`, `useLeaveGuard(host, guard)` and `helmLink(host, to, options?)`. Make them as the element is made (a field or the constructor), and read `.value` in `render`: the element updates when the value changes (`Object.is`; with `select`, its result). They take the app's name from the element's mount, in the adapter's element or any element inside it.
+`mariner-fe/lighthouse/lit` and `mariner-fe/helm/lit` are the bindings, as reactive controllers of the element: `useLighthouse(host, key, select?)`, `useLighthousePending(host, key)` and `useLighthouseEvent(host, name, listener)`; `useHelm(host, key | routes | query, select?)`, `useHelmNavigate(host)`, `useLeaveGuard(host, guard)` and `helmLink(host, to, options?)`. Make them as the element is made (a field or the constructor), and read `.value` in `render`: the element updates when the value changes (`Object.is`; with `select`, its result). They take the app's name from the element's mount, in the adapter's element or any element inside it.
 
 ```ts
 import { html, LitElement } from 'lit'
@@ -128,7 +128,7 @@ export class Badge extends LitElement {
 }
 ```
 
-**Use `helmLink` for links.** Helm attributes a plain link's click to the `<mariner-island>` around it, which it cannot see from inside a shadow root: a plain `<a>` in a Lit app's shadow DOM is the page's (`app: null`). `helmLink`'s click starts the navigation as the element's app (with `replace` and `state`), unless the browser keeps it (a modifier key, another button, a `target`, a `download`, a handler that prevented it).
+A plain `<a href>` in the app's shadow DOM is a page navigation too, attributed to the app. `helmLink` takes a route's name in place of a URL, with `replace` and `state`; its click starts the navigation as the element's app, unless the browser keeps it (a modifier key, another button, a `target`, a `download`, a handler that prevented it). In a browser without the Navigation API, a plain link in a **closed** shadow root (`shadowRootOptions` with `mode: 'closed'`) loads the page: use `helmLink` there.
 
 Mariner has no Helm history for a Lit router: give Helm the app's routes with `defineRoutes` and read them with these bindings (see [Helm](./helm)).
 

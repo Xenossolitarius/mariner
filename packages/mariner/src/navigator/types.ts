@@ -238,9 +238,15 @@ export type MarinerPage = {
    * host mounting the apps under `/app`, the preview pages' `/_preview/{app}`; `setHelmBase()` changes it later).
    * `routes`: the named routes of the apps the import map names (app → route name → pattern, under the app's router
    * base), from their manifests (`sail dev`: from their source), set by the import map: `href('app3:product', …)`
-   * then works for an app that is not on the page (its URL loads the page). An app's own registration comes first
+   * then works for an app that is not on the page (its URL loads the page). An app's own registration comes first.
+   * `params`: the types those routes' params were given (app → route name → param: `'number'`, or the values of a
+   * list; a param not here is text), beside the patterns, so an older Helm on the page reads those as before
    */
-  helm?: { base?: string; routes?: Record<string, Record<string, string>> }
+  helm?: {
+    base?: string
+    routes?: Record<string, Record<string, string>>
+    params?: Record<string, Record<string, Record<string, 'number' | 'string' | string[]>>>
+  }
 }
 
 /**

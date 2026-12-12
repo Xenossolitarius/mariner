@@ -79,6 +79,40 @@ describe('createMarinerRenderer', () => {
     renderer.close()
   })
 
+  it("matchRoutes: which apps have a page at a URL, of the visitor's releases, without rendering", async () => {
+    const helm = { tables: [{ kind: 'defineRoutes', file: 'navigator.js', routes: { product: '/shop/:id' } }] }
+    const release = path.join(dist, 'mfe', '_releases', 'shop', 'v1', 'release.json')
+    const record = JSON.parse(fs.readFileSync(release, 'utf8')) as { manifest: Record<string, unknown> }
+    fs.writeFileSync(release, JSON.stringify({ ...record, manifest: { ...record.manifest, helm } }))
+    const renderer = createMarinerRenderer({ dist, rootBase: 'mfe', origin: 'https://cdn.test' })
+    const match = {
+      app: 'shop',
+      name: 'product',
+      pattern: '/shop/:id',
+      params: { id: '42' },
+      release: 'v1',
+      src: 'https://cdn.test/mfe/shop/navigator-ffff0000.js',
+    }
+    expect(await renderer.matchRoutes('/shop/42')).toEqual({
+      matches: [match],
+      unread: [],
+      head: `<link rel="modulepreload" href="${match.src}">`,
+      cookies: [],
+    })
+    expect(
+      (
+        await renderer.matchRoutes(new URL('https://shop.test/docs/shop/42'), {
+          base: '/docs',
+          origin: 'https://b.test',
+        })
+      ).matches,
+    ).toEqual([{ ...match, src: 'https://b.test/mfe/shop/navigator-ffff0000.js' }])
+    expect((await renderer.matchRoutes('/nowhere')).matches).toEqual([])
+    await expect(renderer.matchRoutes('shop')).rejects.toThrow(TypeError)
+    renderer.close()
+    fs.writeFileSync(release, JSON.stringify(record))
+  })
+
   it('renders over files with the loaders it is given, and needs a server module loader with them', async () => {
     const text = (value: string) => ({
       size: value.length,

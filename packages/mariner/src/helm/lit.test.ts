@@ -167,7 +167,7 @@ describe('helmLink (Lit)', () => {
         return links.map((link) => html`<a href=${link.href} @click=${link.onClick}>link</a>`)
       }
     }
-    // Mounted with mount(), no island around it: Helm could not tell a plain link's app from inside a shadow root
+    // Mounted with mount(), no island around it: the click is the app's own
     const { element } = await mount('l5', Links)
     await mount('l5', viewOf(routes))
     const anchors = [...element.querySelector('mariner-l5')!.shadowRoot!.querySelectorAll('a')]
@@ -249,5 +249,42 @@ describe('useHelmNavigate and useLeaveGuard (Lit)', () => {
     form.mounted.unmount()
     await forApp(null).navigate('/l8/2').finished
     expect(text(element)).toBe('product 2')
+  })
+})
+
+describe("an app's query keys (Lit)", () => {
+  it('their values: shown before the commit ends, the app live while mounted; only its own keys', async () => {
+    history.replaceState(null, '', '/lq1?page=2&other=1')
+    setHelmBase('')
+    const query = forApp('lq1').defineQuery({ page: Number, color: ['red', 'blue'] })
+    const seen: unknown[] = []
+    const { element, mounted } = await mount(
+      'lq1',
+      viewOf(query, (values) => JSON.stringify(values), seen),
+    )
+    const shown = () => text(element)
+    expect(shown()).toBe('{"page":2}')
+    await query.set({ page: 3, color: 'red' }).finished
+    // No wait: the commit waited for the render
+    expect(shown()).toBe('{"page":3,"color":"red"}')
+    expect(location.search).toBe('?page=3&other=1&color=red')
+    const before = seen.length
+    expect(before).toBe(2)
+    expect(inspect().log().at(-1)).toMatchObject({ app: 'lq1', status: 'committed' })
+    mounted.unmount()
+    // No longer live: the keys are the browser's (jsdom loads no page)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    void query.set({ page: 4 }).committed.catch(() => {})
+    await tasks()
+    expect(location.search).toBe('?page=3&other=1&color=red')
+  })
+
+  it('types: the values, or the selection', () => {
+    const query = forApp('lq2').defineQuery({ page: Number })
+    const types = (element: LitElement) => {
+      expectTypeOf(useHelm(element, query)).toEqualTypeOf<HelmValue<{ readonly page?: number }>>()
+      expectTypeOf(useHelm(element, query, ({ page = 1 }) => page)).toEqualTypeOf<HelmValue<number>>()
+    }
+    expect(types).toBeTypeOf('function')
   })
 })

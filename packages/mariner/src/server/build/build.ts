@@ -481,8 +481,9 @@ const linkStep = async (context: BuildContext, served: ReadonlySet<string>) => {
 /**
  * What the apps built now change for the others in the dir (`sail check` over the dir): a name another app
  * (or its canary) imports that a built app no longer exports, or one a built app imports that the other does
- * not export; a Lighthouse beacon definition a page refuses, an action called that a definer lacks; a route whose pattern matches the URLs
- * of another app's, a link by name that breaks. Warnings: the apps build all the same
+ * not export; a Lighthouse beacon definition a page refuses, an action called that a definer lacks; a route whose pattern
+ * matches the URLs of another app's, a query key another app owns, a link by name that breaks. Warnings: the apps build
+ * all the same
  */
 const exportsStep = async (context: BuildContext, built: string[]) => {
   if (built.length === 0) return []
@@ -500,6 +501,19 @@ const exportsStep = async (context: BuildContext, built: string[]) => {
   } catch {
     // A manifest that cannot be read is the link step's to report: no check, no warning
     return []
+  }
+}
+
+/**
+ * What each param of the routes the apps built now link to holds, as they were built against it (the manifests'
+ * `helm.links`), for `sail check` to compare with what is deployed. Nothing without such a link
+ */
+const linkTypesStep = async ({ options, distRoot }: BuildContext, built: string[]) => {
+  try {
+    const { writeLinkTypes } = await import('../helm/link-types')
+    await writeLinkTypes({ distRoot, built, projects: [...(options.setup?.projects ?? []), ...options.projects] })
+  } catch {
+    // A manifest that cannot be read is the link step's to report: no types, nothing more checked
   }
 }
 
@@ -808,6 +822,7 @@ const buildAll = async (context: BuildContext, started: number): Promise<BuildRe
 
   // Before the link step and the releases: the manifests name the declarations they record
   const builtNow = apps.filter((report) => report.status === 'built').map((report) => report.name)
+  await linkTypesStep(context, builtNow)
   let types: TypesReport | null = null
   if (options.types) {
     const written = await typesStep(context, builtNow)

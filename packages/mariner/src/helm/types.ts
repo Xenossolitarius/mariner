@@ -37,11 +37,30 @@ declare global {
 /** Stops what returned it (a subscription, a guard); calling it again does nothing */
 export type Stop = () => void
 
-/** A route table: each route's name and its path pattern (`{ product: '/shop/:id' }`) */
-export type RouteTable = Readonly<Record<string, string>>
+/**
+ * What a route's param or a query key holds: a number (`Number`), one of a list (`['list', 'grid']`), or any text
+ * (`String`, what a param without a type holds). A value that does not fit is no value: a URL with one in its path is
+ * not the route's, and a query key with one is not there. A number is written as JavaScript writes it (`42`, `-1.5`)
+ */
+export type ParamType = NumberConstructor | StringConstructor | readonly string[]
+
+/** What a value of type `T` ({@link ParamType}) is: `number`, the list's union, else `string` */
+export type ParamValue<T> = T extends NumberConstructor ? number : T extends readonly (infer V)[] ? V : string
+
+/**
+ * A route: its path pattern (`'/shop/:id'`), or with `params` the types of its params
+ * (`{ path: '/shop/:id', params: { id: Number } }`; a `:name` or `:name?` param's, the others are text)
+ */
+export type RouteDefinition = string | { readonly path: string; readonly params?: Readonly<Record<string, ParamType>> }
+
+/** A route table: each route's name and its definition (`{ product: '/shop/:id' }`) */
+export type RouteTable = Readonly<Record<string, RouteDefinition>>
 
 /** Params of a route nothing types: any name, each a string */
 export type RouteParams = Record<string, string | undefined>
+
+/** Params given to a route nothing types (`href`, `navigate`): any name, a number written as text */
+export type AnyParams = Record<string, string | number | undefined>
 
 /** A pattern's segments */
 type Segments<P extends string> = P extends `${infer Head}/${infer Rest}` ? Head | Segments<Rest> : P
@@ -52,24 +71,37 @@ type ParamKey<S> = S extends `${infer N}?` | `${infer N}*` | `${infer N}+` ? N :
 /** `?` and `*` params may be left out */
 type Optional<S> = S extends `${string}?` | `${string}*` ? true : false
 
+/** A definition's pattern, and the types of its params */
+type PathOf<R> = R extends { readonly path: infer P extends string } ? P : R extends string ? R : never
+type TypesOf<R> = R extends { readonly params: infer T } ? T : {}
+/** What the param of segment `S` holds */
+type SegmentValue<S, T> = ParamKey<S> extends keyof T ? ParamValue<T[ParamKey<S>]> : string
+
 /**
- * The params of a path pattern, from its text: `ParamsOf<'/shop/:id/reviews/:page?'>` is
- * `{ id: string; page?: string }`. `:name` and `:name+` are required, `:name?` and `:name*` optional; a `*` or `+`
- * param holds its segments joined with `/`. A pattern that is only a `string` takes any params
+ * The params of a route, from its pattern's text and its params' types: `ParamsOf<'/shop/:id/reviews/:page?'>` is
+ * `{ id: string; page?: string }`, with `{ path, params: { id: Number } }` `{ id: number; … }`. `:name` and `:name+`
+ * are required, `:name?` and `:name*` optional; a `*` or `+` param holds its segments joined with `/`. A pattern that
+ * is only a `string` takes any params
  */
-export type ParamsOf<P extends string> = string extends P
-  ? RouteParams
-  : Flat<
-      { [S in ParamSegment<P> as Optional<S> extends true ? never : ParamKey<S>]: string } & {
-        [S in ParamSegment<P> as Optional<S> extends true ? ParamKey<S> : never]?: string
-      }
-    >
+export type ParamsOf<R extends RouteDefinition> =
+  string extends PathOf<R>
+    ? RouteParams
+    : Flat<
+        {
+          [S in ParamSegment<PathOf<R>> as Optional<S> extends true ? never : ParamKey<S>]: SegmentValue<S, TypesOf<R>>
+        } & {
+          [S in ParamSegment<PathOf<R>> as Optional<S> extends true ? ParamKey<S> : never]?: SegmentValue<S, TypesOf<R>>
+        }
+      >
 
 /** One object type from an intersection (modifiers kept) */
 type Flat<T> = { [K in keyof T]: T[K] }
 
+/** The params to give for a route whose match has `P`: as they are, or any when nothing types them */
+export type GivenParams<P> = string extends keyof P ? AnyParams : P
+
 /** The params argument: optional when no param is required */
-export type ParamArgs<P> = {} extends P ? [params?: P] : [params: P]
+export type ParamArgs<P> = {} extends P ? [params?: GivenParams<P>] : [params: GivenParams<P>]
 
 /** A params prop: optional when no param is required */
 type ParamsProp<P> = {} extends P ? { params?: P } : { params: P }
@@ -84,7 +116,7 @@ export type LinkParams<T extends RouteTable, K extends string> = K extends keyof
   : K extends keyof MarinerRoutes
     ? ParamsProp<MarinerRoutes[K]>
     : K extends `${string}:${string}` | `/${string}`
-      ? { params?: RouteParams }
+      ? { params?: AnyParams }
       : { to: never }
 
 /** `N` unless `MarinerRoutes` declares it: a declared name takes its declared params, never others */
@@ -195,7 +227,7 @@ export type Navigate = {
   <K extends keyof MarinerRoutes>(to: K, ...options: NamedOptions<MarinerRoutes[K]>): NavigationResult
   <K extends string>(
     to: UndeclaredRoute<K> | URL | ((url: URL) => string | URL),
-    options?: NavigateOptions & { params?: RouteParams },
+    options?: NavigateOptions & { params?: AnyParams },
   ): NavigationResult
 }
 
@@ -205,7 +237,7 @@ export type Navigate = {
  */
 export type Href = {
   <K extends keyof MarinerRoutes>(name: K, ...params: ParamArgs<MarinerRoutes[K]>): string
-  <K extends string>(name: UndeclaredRoute<K>, params?: RouteParams): string
+  <K extends string>(name: UndeclaredRoute<K>, params?: AnyParams): string
 }
 
 /**
@@ -217,8 +249,8 @@ export type HandleMatch<P = RouteParams> = { readonly params: P; readonly data?:
 
 /** A route handle's `navigate`: its params (optional when it requires none), then `navigate`'s options */
 export type HandleNavigateArgs<P> = {} extends P
-  ? [params?: P, options?: NavigateOptions]
-  : [params: P, options?: NavigateOptions]
+  ? [params?: GivenParams<P>, options?: NavigateOptions]
+  : [params: GivenParams<P>, options?: NavigateOptions]
 
 /**
  * One route of any app, by its `'app:name'` key (`helm('orders:order')`, from any app): its URL (`href`), a
@@ -253,6 +285,40 @@ export type RouteHandle<P = RouteParams> = {
    * return a promise: a navigation's commit waits for it (up to half a second), as for an app saying it rendered
    */
   subscribe(fn: (match: HandleMatch<P> | null) => unknown): Stop
+}
+
+/** The query keys an app owns, each with what it holds (`{ color: ['red', 'blue'], page: Number, q: String }`) */
+export type QueryKeys = Readonly<Record<string, ParamType>>
+
+/** The values of an app's query keys in the page's URL: a key the URL does not have, or whose value does not fit, is not there */
+export type QueryValues<K extends QueryKeys = QueryKeys> = { readonly [N in keyof K]?: ParamValue<K[N]> }
+
+/** Values for an app's query keys (`set`, `href`): `undefined` and `null` take the key out of the URL */
+export type QueryInput<K extends QueryKeys = QueryKeys> = { readonly [N in keyof K]?: ParamValue<K[N]> | null }
+
+/**
+ * The query keys an app owns (`defineQuery({ page: Number })`), read like a beacon: `get()` (a dependency inside a
+ * Lighthouse `computed` or `effect`) and `peek()` give their values in the page's URL, the same object until one of
+ * them changes; `subscribe(fn)` calls `fn` at once, then after each change. While subscribed, the app is live, and a
+ * navigation that changes only such keys is Helm's wherever the page is. Every other key of the URL is left as it is
+ */
+export type Query<K extends QueryKeys = QueryKeys> = {
+  /** The app the keys belong to; null: the page */
+  readonly app: string | null
+  readonly keys: K
+  get(): QueryValues<K>
+  peek(): QueryValues<K>
+  /** `fn` may return a promise: a navigation's commit waits for it (up to half a second), as for an app saying it rendered */
+  subscribe(fn: (values: QueryValues<K>) => unknown): Stop
+  /**
+   * Changes the keys given (the app's others stay, as do every other app's): a navigation of the page to the same path,
+   * a new history entry unless `replace`. The page stays where it is: no scroll, no focus change, no announcement, no
+   * View Transition. Calls in one task are one navigation. Throws for a key the app did not declare or a value that
+   * does not fit
+   */
+  set(values: QueryInput<K>, options?: Pick<NavigateOptions, 'replace' | 'info'>): NavigationResult
+  /** The page's URL with the keys changed so, for a link (a plain link scrolls, as any other) */
+  href(values: QueryInput<K>): string
 }
 
 /**
@@ -294,7 +360,7 @@ export type RouteTableInfo = {
 }
 
 /** A live app's match of the page's URL, in `inspect()` */
-export type RouteMatchInfo = { app: string | null; name: string; params: Readonly<Record<string, string>> }
+export type RouteMatchInfo = { app: string | null; name: string; params: Readonly<Record<string, string | number>> }
 
 /** How a navigation ended: committed, aborted (a newer one started, or the browser stopped it), refused by a guard, or failed */
 export type NavigationStatus = 'committed' | 'aborted' | 'refused' | 'failed'
@@ -332,13 +398,16 @@ export type Helm = {
   readonly app: string | null
   /**
    * Defines the app's routes where they are owned: registers the table and returns it typed (`{ shop: '/shop',
-   * product: '/shop/:id' }`). Its routes match (and its `href`s are built) under the page base. `options.load`: a
-   * loader per route name. Type generation declares them for the other apps (`MarinerRoutes`)
+   * product: '/shop/:id' }`, or `{ path: '/shop/:id', params: { id: Number } }` for params that are no plain text).
+   * Its routes match (and its `href`s are built) under the page base. `options.load`: a loader per route name. Type
+   * generation declares them for the other apps (`MarinerRoutes`)
    */
   defineRoutes<const T extends RouteTable, L extends LoaderResults<T> = {}>(
     table: T,
     options?: RoutesOptions<T, L>,
   ): Routes<T, L>
+  /** Declares the query keys the app owns (see {@link Query}); `sail check` reports another app declaring one too */
+  defineQuery<const K extends QueryKeys>(keys: K): Query<K>
   /**
    * The route `'app:name'` from any app (see {@link RouteHandle}): its `href`, `navigate` (as this app) and its
    * match, `get`/`peek`/`subscribe`. One handle per app and key; never throws but for a key that is not
@@ -378,7 +447,7 @@ export type Helm = {
   /** Resolves with the page's route once no navigation is in progress or queued (at once when none is) */
   settled(): Promise<Route>
   /** What `url` (or a path resolved against the page's) matches among this app's tables, newest first; null: none */
-  match(url: string | URL): { name: string; params: Record<string, string> } | null
+  match(url: string | URL): { name: string; params: Record<string, string | number> } | null
   /** The page base: the prefix every app's routes are under (`''`: none) */
   readonly base: string
   /** Sets the page base for every app (`/app`; `''` or `/`: none): matches and `href`s follow at once */

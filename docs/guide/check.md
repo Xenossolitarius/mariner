@@ -161,7 +161,7 @@ Warning: app3 reads the Lighthouse beacon "user", which no app defines (fine if 
 
 ## Helm
 
-The apps on [Helm](./helm), the page router, link to each other by name (`helm('orders:order').href({ id })`), and each claims URLs with its routes: a deploy can drop a route another app links to, or claim another app's URLs, without breaking any import. Every build records, in the manifest's `helm`, the routes each app declares (`tables`, as the build read them from its router or `defineRoutes`, under the router's base) and the links it makes by name (`links`: each target with the params it gives; `null` for a route it follows or names without params, `useHelm('orders:order')`, whose name is checked but not its params):
+The apps on [Helm](./helm), the page router, link to each other by name (`helm('orders:order').href({ id })`), and each claims URLs with its routes: a deploy can drop a route another app links to, or claim another app's URLs, without breaking any import. Every build records, in the manifest's `helm`, the routes each app declares (`tables`, as the build read them from its router or `defineRoutes`, under the router's base, with the [types of their params](./helm#typed-params)), the [query keys](./helm#query-keys) it owns (`query`) and the links it makes by name (`links`: each target with the params it gives, and what they held when the link was built; `null` for a route it follows or names without params, `useHelm('orders:order')`, whose name is checked but not its params):
 
 ```json
 {
@@ -187,20 +187,26 @@ The apps on [Helm](./helm), the page router, link to each other by name (`helm('
 | Two apps' routes match the same URLs (`/shop/:id` and `/shop/:pid`, `/docs/:a/:b*` and `/docs/:path+`) | Two apps' routes both match some URLs (`/shop/:id` and `/shop/new`)                                          |
 | A link to a route the target's version does not have (`href` throws there)                             | A link to a route the target does not declare where the build could read it (it may register it at run time) |
 | A link without a param the route's pattern requires                                                    | A link with a param the pattern does not have (left out of the URL)                                          |
+| A link whose param holds something else now: it was any text and is a number, or a list lost a value   |                                                                                                              |
+| Two apps own one [query key](./helm#query-keys), and a page may show both                              | Two apps own one query key, and the build could not read all the routes of one                               |
 | A link to an app that is not there (`--against <url>` checks a deployed one)                           |                                                                                                              |
 
 ```text
-✓ Every import is exported: 6 pairs of 11 apps checked; …; Helm: 7 routes of 3 apps, no URL two apps claim, 9 links by name to routes there with their params
+✓ Every import is exported: 6 pairs of 11 apps checked; …; Helm: 7 routes of 3 apps and 2 query keys, no URL two apps claim, 9 links by name to routes there with their params
 ```
 
 ```text
 Error: catalog's route item (/catalog/:id) and deals's item (/catalog/:slug) match the same URLs: on a page with both, both apps render there
 Error: help links to orders:order without id, which orders's /orders/:id requires
+Error: help was built when orders:order's id was any text: it is a number in orders's /orders/:id
+Error: catalog and deals both own the query key sort: on a page with both, each changes the other's (what both need is a Lighthouse beacon)
 ```
 
-A link whose target the build could not read (a computed name) is counted in `dynamic`, not checked. `--json` adds `helm` (when a manifest records any): `apps`, `routes` and `links` (counts), `problems` (`kind`: `conflict`, `no-app`, `no-route`, `missing-params`), `warnings` (`overlap`, `unread-route`, `extra-params`) and `dynamic`. Routes are compared by their patterns, not with `--types`: params are strings, and the generated [`MarinerRoutes`](./helm#typed-names-marinerroutes) types each link in the editor.
+A change of a param's type breaks a link only where a value the old type allowed no longer fits: text to a number does, a list that gains a value does not. An app that reads the route's match (`useHelm('orders:order')`) also breaks when the value turns from text into a number, or back: its code gets another type. Build and deploy the linking app again, and the check passes.
 
-`sail build` warns `helm-conflict` on an app it built that claims another app's URLs, and `helm-link` on an app it built whose link breaks, or that no longer has (or requires a param more for) a route another app links to (`▲ links to vr-app:item without id, which vr-app's /vr/item/:id requires (sail check)`).
+A link whose target the build could not read (a computed name) is counted in `dynamic`, not checked. `--json` adds `helm` (when a manifest records any): `apps`, `routes`, `queryKeys` and `links` (counts), `problems` (`kind`: `conflict`, `query-keys`, `no-app`, `no-route`, `missing-params`, `param-type`), `warnings` (`overlap`, `query-keys`, `unread-route`, `extra-params`) and `dynamic`. Routes are compared by their patterns and the types in the manifest, without `--types`; the generated [`MarinerRoutes`](./helm#typed-names-marinerroutes) types each link in the editor.
+
+`sail build` warns `helm-conflict` on an app it built that claims another app's URLs, `helm-query` on one that owns another app's query key, and `helm-link` on an app it built whose link breaks, or that no longer has (or requires a param more for, or holds something else in a param of) a route another app links to (`▲ links to vr-app:item without id, which vr-app's /vr/item/:id requires (sail check)`).
 
 ## Types
 

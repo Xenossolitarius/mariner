@@ -265,3 +265,49 @@ describe('useHelmNavigate and useLeaveGuard (Vue)', () => {
     expect(element.textContent).toBe('product 2')
   })
 })
+
+describe("an app's query keys (Vue)", () => {
+  it('their values: shown before the commit ends, the app live while mounted; only its own keys', async () => {
+    history.replaceState(null, '', '/vq1?page=2&other=1')
+    setHelmBase('')
+    const query = forApp('vq1').defineQuery({ page: Number, color: ['red', 'blue'] })
+    const seen: unknown[] = []
+    const element = host()
+    const View = defineComponent(() => {
+      const values = useHelm(query)
+      return () => {
+        seen.push(values.value)
+        return h('p', JSON.stringify(values.value))
+      }
+    })
+    const mounted = createVueNavigator(View, { name: 'vq1' }).mount(element)
+    const shown = () => element.textContent
+    expect(shown()).toBe('{"page":2}')
+    await query.set({ page: 3, color: 'red' }).finished
+    // No wait: the commit waited for the render
+    expect(shown()).toBe('{"page":3,"color":"red"}')
+    expect(location.search).toBe('?page=3&other=1&color=red')
+    const before = seen.length
+    expect(before).toBe(2)
+    expect(inspect().log().at(-1)).toMatchObject({ app: 'vq1', status: 'committed' })
+    mounted.unmount()
+    // No longer live: the keys are the browser's (jsdom loads no page)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    void query.set({ page: 4 }).committed.catch(() => {})
+    await tasks()
+    expect(location.search).toBe('?page=3&other=1&color=red')
+  })
+
+  it('types: the values, or the selection', () => {
+    const query = forApp('vq2').defineQuery({ page: Number })
+    const View = defineComponent(() => {
+      expectTypeOf(useHelm(query)).toEqualTypeOf<ComputedRef<{ readonly page?: number }>>()
+      const page = useHelm(query, ({ page = 1 }) => page)
+      expectTypeOf(page).toEqualTypeOf<ComputedRef<number>>()
+      return () => h('p', page.value)
+    })
+    const element = host()
+    createVueNavigator(View, { name: 'vq2' }).mount(element)
+    expect(element.textContent).toBe('1')
+  })
+})

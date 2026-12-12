@@ -23,7 +23,15 @@ import {
   templateLinks,
   type Value,
 } from './module-routes'
-import type { HelmLinks, HelmLinkTarget, HelmTable, HelmUnread, HelmUsage } from './types'
+import type {
+  HelmLinks,
+  HelmLinkTarget,
+  HelmParamTypes,
+  HelmTable,
+  HelmUnread,
+  HelmUsage,
+  HelmValueType,
+} from './types'
 
 // An app's routes and links, read from its source by the build (when its code first imports Helm) and by `sail dev`
 // (kept current as its files change): the navigator and the modules its relative imports reach, as the types watcher
@@ -199,24 +207,62 @@ const reactRoutes = (
   })
 }
 
-/** A `defineRoutes()` table: its patterns checked as Helm compiles them */
-const defineRoutesTable = (value: Value, note: (message: string) => void): NormalizedRoutes => {
+/** What a param or a query key holds, in writing: `Number`, `String`, a list of strings; undefined for anything else */
+const valueTypeOf = (value: Value): HelmValueType | undefined => {
+  const type = deref(value)
+  if (type === Number || type === 'number') return 'number'
+  if (type === String || type === 'string') return 'string'
+  const items = Array.isArray(type) ? type.map(deref) : [undefined]
+  return items.every((item) => typeof item === 'string') ? items : undefined
+}
+
+/** The types of a route's params (`{ id: Number }`), those the build cannot read said in `note` and left as any text */
+const paramTypesOf = (value: Value, name: string, note: (message: string) => void): HelmParamTypes => {
+  const params = deref(value)
+  if (params === undefined) return {}
+  if (!isObject(params)) {
+    note(`the params of the route ${name} of defineRoutes are not an object literal the build can read`)
+    return {}
+  }
+  const types: HelmParamTypes = {}
+  for (const [param, entry] of Object.entries(params)) {
+    const type = valueTypeOf(entry)
+    if (type) types[param] = type
+    else
+      note(
+        `the type of ${param} in the route ${name} of defineRoutes is not Number, String or a list of strings the build can read`,
+      )
+  }
+  return types
+}
+
+/** A `defineRoutes()` table: its patterns and their params' types checked as Helm compiles them */
+const defineRoutesTable = (
+  value: Value,
+  note: (message: string) => void,
+): NormalizedRoutes & { params?: HelmTable['params'] } => {
   const object = deref(value)
   const table: Record<string, string> = {}
+  const params: Record<string, HelmParamTypes> = {}
   const issues: RouteIssue[] = []
   if (!isObject(object)) {
     note('defineRoutes’ table is not an object literal the build can read')
     return { table, issues }
   }
   for (const [name, entry] of Object.entries(object)) {
-    const pattern = deref(entry)
+    const route = deref(entry)
+    const pattern = isObject(route) ? deref(route.path) : route
     if (typeof pattern !== 'string') {
       note(`the route ${name} of defineRoutes has a pattern that is not a literal the build can read`)
       continue
     }
+    const types = isObject(route) ? paramTypesOf(route.params, name, note) : {}
     try {
-      compile(pattern)
+      compile(pattern, types)
       table[name] = pattern
+      // Any text is what a param holds without a type
+      const typed = Object.entries(types).filter(([, type]) => type !== 'string')
+      if (typed.length > 0) params[name] = Object.fromEntries(typed)
     } catch (error) {
       issues.push({
         path: pattern,
@@ -226,12 +272,29 @@ const defineRoutesTable = (value: Value, note: (message: string) => void): Norma
       })
     }
   }
-  return { table, issues }
+  return { table, issues, ...(Object.keys(params).length > 0 && { params }) }
+}
+
+/** The query keys of a `defineQuery()`, each with what it holds */
+const queryKeysOf = (value: Value, note: (message: string) => void): Record<string, HelmValueType> => {
+  const object = deref(value)
+  const keys: Record<string, HelmValueType> = {}
+  if (!isObject(object)) {
+    note('defineQuery’s keys are not an object literal the build can read')
+    return keys
+  }
+  for (const [key, entry] of Object.entries(object)) {
+    const type = valueTypeOf(entry)
+    // The key is the app's whatever it holds: any text, for a type the build cannot read
+    keys[key] = type ?? 'string'
+    if (!type) note(`the type of the query key ${key} is not Number, String or a list of strings the build can read`)
+  }
+  return keys
 }
 
 /** One table as the manifest records it, normalized */
 const recordOf = (table: ReadTable, file: string, note: (message: string) => void): HelmTable | null => {
-  const normalized =
+  const normalized: NormalizedRoutes & { params?: HelmTable['params'] } =
     table.kind === 'vue-router'
       ? vueRouterTable(vueRecords(table.value, note))
       : table.kind === 'react-router'
@@ -242,6 +305,7 @@ const recordOf = (table: ReadTable, file: string, note: (message: string) => voi
     kind: table.kind,
     file,
     routes: normalized.table,
+    ...(normalized.params && { params: normalized.params }),
     ...(table.base !== undefined && { base: table.base }),
     ...(normalized.issues.length > 0 && { issues: normalized.issues }),
   }
@@ -249,13 +313,17 @@ const recordOf = (table: ReadTable, file: string, note: (message: string) => voi
 
 /**
  * The links once each (by target and param keys), sorted. A route only named (`params: null`: a handle used without
- * params, `useHelm(key)`) is left out when the app links to it with params too: those check its name already
+ * params, `useHelm(key)`) is left out when the app links to it with params too: those check its name already, and say
+ * when the app reads its match (`reads`; null says it may)
  */
 const mergeLinks = (links: HelmLinkTarget[], dynamic: number): HelmLinks | undefined => {
   const seen = new Map<string, HelmLinkTarget>()
   const linked = new Set(links.filter((link) => link.params).map((link) => link.to))
-  for (const link of links)
-    if (link.params || !linked.has(link.to)) seen.set(`${link.to} ${link.params?.join(',') ?? '?'}`, link)
+  const read = new Set(links.filter((link) => link.reads).map((link) => link.to))
+  for (const { to, params } of links) {
+    if (!params && linked.has(to)) continue
+    seen.set(`${to} ${params?.join(',') ?? '?'}`, { to, params, ...(params && read.has(to) && { reads: true }) })
+  }
   const targets = [...seen.values()].sort(
     (a, b) => a.to.localeCompare(b.to) || (a.params ?? []).join(',').localeCompare((b.params ?? []).join(',')),
   )
@@ -275,6 +343,7 @@ export const scanAppRoutes = async ({ root, entry, extra = [] }: ScanOptions): P
   const tables: (HelmTable & { declarative?: true })[] = []
   const unread: HelmUnread[] = []
   const links: HelmLinkTarget[] = []
+  const query: Record<string, HelmValueType> = {}
   let dynamic = 0
   let parser: Parser | undefined
 
@@ -300,6 +369,7 @@ export const scanAppRoutes = async ({ root, entry, extra = [] }: ScanOptions): P
         )
       }
     }
+    for (const keys of found.queries) Object.assign(query, queryKeysOf(keys, note))
     links.push(...found.links)
     dynamic += found.dynamicLinks
     if (file.endsWith('.vue')) {
@@ -326,11 +396,13 @@ export const scanAppRoutes = async ({ root, entry, extra = [] }: ScanOptions): P
   }
 
   const recordedLinks = mergeLinks(links, dynamic)
+  const keys = Object.keys(query).sort()
   const helm: HelmUsage | undefined =
-    tables.length > 0 || unread.length > 0 || recordedLinks
+    tables.length > 0 || unread.length > 0 || keys.length > 0 || recordedLinks
       ? {
           tables: tables.map(({ declarative: _, ...table }) => table),
           ...(unread.length > 0 && { unread }),
+          ...(keys.length > 0 && { query: Object.fromEntries(keys.map((key) => [key, query[key]])) }),
           ...(recordedLinks && { links: recordedLinks }),
         }
       : undefined

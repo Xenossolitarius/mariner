@@ -72,6 +72,25 @@ const minifyIsland = (pkgDir: string) => {
   fs.writeFileSync(path.join(dir, 'mariner-island.js.map'), JSON.stringify(map))
 }
 
+/**
+ * Helm's pattern code as the library's server entries use it (`server/helm/match.ts`: which app has a page at a URL): a
+ * copy of their own. Shared with `helm/index.ts`, Rolldown would move it into a chunk, and Helm's core, which every
+ * page loads, would be two files
+ */
+const SERVER_PATTERN = '?server'
+const serverPatterns = {
+  name: 'mariner:server-patterns',
+  resolveId(source: string, importer: string | undefined) {
+    if (source !== '../../helm/pattern' || !importer || !/[\\/]server[\\/]helm[\\/]match\.ts$/.test(importer))
+      return null
+    return `${path.resolve(path.dirname(importer), source)}.ts${SERVER_PATTERN}`
+  },
+  load(id: string) {
+    if (!id.endsWith(SERVER_PATTERN)) return null
+    return { code: fs.readFileSync(id.slice(0, -SERVER_PATTERN.length), 'utf8'), moduleType: 'ts' as const }
+  },
+}
+
 /** The externals the library imports for their side effects alone: kept */
 const SIDE_EFFECT_EXTERNALS = new Set(['@lit-labs/ssr-client/lit-element-hydrate-support.js'])
 
@@ -286,6 +305,7 @@ export default defineBuildConfig({
       // one is dropped: Lit's hydration support (`mariner-fe/navigator/lit`'s first import, which patches LitElement
       // as it evaluates) is an import for its side effect alone
       if (bundle === 'library') {
+        config.plugins = [serverPatterns, config.plugins]
         config.treeshake = {
           ...(typeof config.treeshake === 'object' ? config.treeshake : {}),
           moduleSideEffects: (id, external) => !external || SIDE_EFFECT_EXTERNALS.has(id),

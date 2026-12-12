@@ -3,22 +3,19 @@ import type { MarinerProject } from '../../setup/setup'
 import { type RoutesSource, type ScanApp, scanApp } from './plugin'
 import type { AppScan } from './scan'
 import { pageRoutesOf } from './tables'
-
-/**
- * The apps' named routes: app → name → pattern under its router's base (`__MARINER__.helm.routes`,
- * `MarinerRoutes`)
- */
-export type AppsRoutes = Record<string, Record<string, string>>
+import type { HelmRoutes, HelmUsage } from './types'
 
 /** `sail dev`'s routes: each app's scan, the page's tables for `importmap.js`, read again when an app's files change */
 export type DevRoutes = RoutesSource & {
-  /** The apps' named routes for the page (`window.__MARINER__.helm.routes`), as their source declares them now */
-  pageRoutes(): Promise<AppsRoutes>
+  /** The apps' named routes for the page (`window.__MARINER__.helm`), as their source declares them now */
+  pageRoutes(): Promise<HelmRoutes>
+  /** What each running app declares (`sail dev`'s route lookup: its unnamed routes and what could not be read too) */
+  usages(): Promise<{ name: string; helm?: HelmUsage }[]>
   /**
    * The named routes of these apps for `MarinerRoutes`: the running ones' as their source declares them now, any other
    * (a workspace app `sail dev` does not run) as it was when first asked (its files are not watched)
    */
-  typeRoutes(projects: MarinerProject[]): Promise<AppsRoutes>
+  typeRoutes(projects: MarinerProject[]): Promise<HelmRoutes>
   /**
    * Calls `listener` with the apps whose scan a changed file dropped (their routes may have changed); returns the
    * stop
@@ -30,7 +27,7 @@ export type DevRoutes = RoutesSource & {
  * Every app's named routes, read from its source (`scanApp`): JavaScript apps' too (`sail generate`'s
  * `MarinerRoutes`)
  */
-export const appsRoutesOf = async (projects: MarinerProject[], scan: ScanApp = scanApp): Promise<AppsRoutes> => {
+export const appsRoutesOf = async (projects: MarinerProject[], scan: ScanApp = scanApp): Promise<HelmRoutes> => {
   const apps = projects.filter((project) => project.navigator)
   const read = await Promise.all(apps.map((project) => scan(project)))
   return pageRoutesOf(apps.map((project, i) => ({ name: project.mariner!, helm: read[i].helm })))
@@ -69,6 +66,12 @@ export const createDevRoutes = (projects: MarinerProject[], scan: ScanApp = scan
     return pending
   }
 
+  const usages = async () => {
+    const apps = [...byName.keys()]
+    const read = await Promise.all(apps.map((app) => scanOf(app)))
+    return apps.map((app, i) => ({ name: app, ...(read[i].helm && { helm: read[i].helm }) }))
+  }
+
   return {
     scan: scanOf,
     changed(file) {
@@ -81,11 +84,8 @@ export const createDevRoutes = (projects: MarinerProject[], scan: ScanApp = scan
       if (apps.length > 0) for (const listener of listeners) listener(apps, file)
       return apps
     },
-    async pageRoutes() {
-      const apps = [...byName.keys()]
-      const read = await Promise.all(apps.map((app) => scanOf(app)))
-      return pageRoutesOf(apps.map((app, i) => ({ name: app, helm: read[i].helm })))
-    },
+    pageRoutes: async () => pageRoutesOf(await usages()),
+    usages,
     async typeRoutes(workspace) {
       const apps = workspace.filter((project) => project.navigator)
       const read = await Promise.all(

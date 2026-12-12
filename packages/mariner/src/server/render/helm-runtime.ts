@@ -7,6 +7,9 @@ import type {
   NavigateOptions,
   NavigateTarget,
   NavigationResult,
+  Query,
+  QueryInput,
+  QueryKeys,
   Route,
   RouteHandle,
   RouterPreparer,
@@ -17,6 +20,8 @@ import type {
 import { createRuntime as createGraph } from 'mariner-fe/lighthouse'
 import { HELM_DATA, HELM_PROTOCOL } from '../../helm/exports'
 import type { HelmErrorInfo } from '../../navigator/types'
+import { pathUnder, prefixOf, routeNotes } from '../helm/tables'
+import type { HelmRoutes } from '../helm/types'
 import type { Submission } from './call'
 import { jsonLoss, sameValue } from './json'
 import { development, renderScope, type RenderScope } from './scope'
@@ -77,6 +82,8 @@ type AppView = {
   ran: boolean
   /** Each registration replayed in it: its `Routes` there */
   tables: Map<Registration, Routes>
+  /** The query keys read in it, by the object a module declared them with */
+  queries: WeakMap<QueryKeys, Query>
   /** The registry's version it replayed */
   version: number
   /** What its router prepared (`preparedRouter`) */
@@ -119,7 +126,7 @@ export type PageRoutes = {
 /** The scoped Helm: Helm's runtime object (protocol 1) and what the renderers use of it */
 export type ScopedHelm = HelmRuntime & {
   readonly scoped: true
-  noteRoutes(routes: Record<string, Record<string, string>> | undefined): void
+  noteRoutes(routes: HelmRoutes | undefined): void
   prepareRoutes(options: PrepareRoutesOptions): Promise<void>
   /** `apps`: only those apps' (one app of a call, as its part of the page is given: calls per microfrontend) */
   pageRoutes(scope: RenderScope, apps?: readonly string[]): PageRoutes
@@ -147,16 +154,6 @@ export type PrepareRoutesOptions = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** The base as a path prefix: a leading `/`, no trailing one (`''` for none), as Helm's runtime normalizes it */
-export const normalizeBase = (base = '') => {
-  const trimmed = base.replace(/\/+$/, '')
-  return trimmed && !trimmed.startsWith('/') ? `/${trimmed}` : trimmed
-}
-
-/** The path under the base (null outside it) */
-const under = (base: string, pathname: string) =>
-  !base ? pathname : pathname === base || pathname.startsWith(`${base}/`) ? pathname.slice(base.length) || '/' : null
-
 /** A navigation's result that never commits (a server has no page to move), quietly rejected */
 const refused = (reason: unknown): NavigationResult => {
   const result = Promise.reject(reason as Error)
@@ -180,6 +177,10 @@ const within = <T>(signal: AbortSignal | undefined, promise: Promise<T>) =>
         promise.then(resolve, reject)
       })
 
+/** A table as text: its patterns and its params' types (`Number`, which JSON leaves out, by its name) */
+const tableText = (source: string | undefined, table: RouteTable) =>
+  JSON.stringify([source ?? null, table], (_, value: unknown) => (typeof value === 'function' ? value.name : value))
+
 /**
  * A server's Helm runtime: a server-mode Helm per app of a page view (`runRender`'s scope) over a Lighthouse graph of
  * its own, the tables kept for the process by the app and module they came from and replayed in each page view from
@@ -187,7 +188,8 @@ const within = <T>(signal: AbortSignal | undefined, promise: Promise<T>) =>
  */
 export const createScopedHelm = (): ScopedHelm => {
   /** The apps' routes as the page's import map notes them (`noteRoutes`) */
-  let notes: Record<string, Record<string, string>> = {}
+  let noted: HelmRoutes = {}
+  let notes = routeNotes(noted)
   const registry: Registration[] = []
   /** Bumped on each registration: a page view's app replays what it has not */
   let version = 0
@@ -218,11 +220,11 @@ export const createScopedHelm = (): ScopedHelm => {
       } catch {
         url = undefined
       }
-      const base = normalizeBase(scope.base)
+      const base = prefixOf(scope.base)
       view = {
         ...(url && { url }),
         base,
-        path: url ? under(base, url.pathname) : null,
+        path: url ? pathUnder(base, url.pathname) : null,
         search: url?.search ?? '',
         sources: scope.sources ?? {},
         state: scope.state ?? {},
@@ -247,14 +249,29 @@ export const createScopedHelm = (): ScopedHelm => {
       : undefined
   }
 
+  /** A Helm of no page view, at no URL or base */
+  const loose = () => {
+    const graph = createGraph()
+    return createHelm({ server: { base: '' }, lighthouse: (one) => graph.forApp(one) })
+  }
+
   /** A Helm for one app (null: the process's, outside a page view) at the page view's URL, holding `data` */
   const makeView = (app: string | null, view: PageView | undefined, data: HelmServerData, carried: boolean) => {
     const graph = createGraph()
     const helm = createHelm({
-      server: { ...(view?.url && { url: view.url.href }), base: view?.base ?? '', routes: notes, data },
+      server: { ...(view?.url && { url: view.url.href }), base: view?.base ?? '', ...notes, data },
       lighthouse: (one) => graph.forApp(one),
     })
-    const made: AppView = { app, helm, data, carried, ran: false, tables: new Map(), version: -1 }
+    const made: AppView = {
+      app,
+      helm,
+      data,
+      carried,
+      ran: false,
+      tables: new Map(),
+      queries: new WeakMap(),
+      version: -1,
+    }
     return made
   }
 
@@ -341,6 +358,33 @@ export const createScopedHelm = (): ScopedHelm => {
     return routes
   }
 
+  /**
+   * An app's query keys: their values in the URL of the page view being rendered. Setting them there is a navigation
+   * (the island's redirect, when it changes the URL)
+   */
+  const stableQuery = (app: string | null, keys: QueryKeys): Query => {
+    const now = () => {
+      const { one } = current(app)
+      let query = one.queries.get(keys)
+      if (!query) one.queries.set(keys, (query = one.helm.forApp(app).defineQuery(keys)))
+      return query
+    }
+    // Their types checked now (a bad one throws, as in the browser), in a Helm of no page view
+    loose().forApp(app).defineQuery(keys)
+    return {
+      app,
+      keys,
+      get: () => now().get(),
+      peek: () => now().peek(),
+      subscribe(fn): Stop {
+        call(fn, now().peek(), app)
+        return () => {}
+      },
+      set: (values: QueryInput, options) => navigate(app, now().href(values), options),
+      href: (values: QueryInput) => now().href(values),
+    }
+  }
+
   /** Calls a subscriber once (a server render), its error reported as the app's */
   const call = (fn: (value: never) => unknown, value: unknown, app: string | null) => {
     try {
@@ -361,7 +405,7 @@ export const createScopedHelm = (): ScopedHelm => {
     table: RouteTable,
     load: Record<string, AnyLoader | undefined> = {},
   ) => {
-    const id = JSON.stringify([source ?? null, table])
+    const id = tableText(source, table)
     const same = registry.find((one) => one.app === app && one.id === id)
     if (same) {
       same.load = load
@@ -376,10 +420,7 @@ export const createScopedHelm = (): ScopedHelm => {
       }
     }
     // Its patterns checked now (a bad one throws, as in the browser), matched without a base
-    const graph = createGraph()
-    const matcher = createHelm({ server: { base: '' }, lighthouse: (one) => graph.forApp(one) })
-      .forApp(app)
-      .defineRoutes(table)
+    const matcher = loose().forApp(app).defineRoutes(table)
     const registration = { app, table, load, matcher, id } as Registration
     if (source !== undefined) registration.source = source
     registration.stable = stableRoutes(registration)
@@ -462,6 +503,7 @@ export const createScopedHelm = (): ScopedHelm => {
       app,
       defineRoutes: (table: RouteTable, given?: { load?: Record<string, AnyLoader> }) =>
         register(app, source, table, given?.load).stable,
+      defineQuery: (keys: QueryKeys) => stableQuery(app, keys),
       helm: (key: string) => handleOf(app, key),
       register: (table: RouteTable | Routes) => {
         const found = byStable.get(table as Routes)
@@ -782,8 +824,9 @@ export const createScopedHelm = (): ScopedHelm => {
     inspect: () => helmNow(null).inspect(),
     noteRoutes: (routes) => {
       // The same object as the last call: equal, without serializing both
-      if (routes === notes || JSON.stringify(routes ?? {}) === JSON.stringify(notes)) return
-      notes = routes ?? {}
+      if (routes === noted || JSON.stringify(routes ?? {}) === JSON.stringify(noted)) return
+      noted = routes ?? {}
+      notes = routeNotes(noted)
       outside = undefined
     },
     prepareRoutes,

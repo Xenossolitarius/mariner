@@ -190,15 +190,18 @@ describe('the newest navigation wins', () => {
     await until(() => expect(vue.view()).toBe('item 1'))
     await until(() => expect(react.view()).toBe(''))
     expect(location.pathname).toBe('/hv4/1')
-    expect(
-      inspect()
-        .log()
-        .slice(-2)
-        .map(({ to, app, status }) => [new URL(to).pathname, app, status]),
-    ).toEqual([
-      ['/hr4/2', 'hr4', 'aborted'],
-      ['/hv4/1', 'hv4', 'committed'],
-    ])
+    // Logged once the routers rendered
+    await until(() =>
+      expect(
+        inspect()
+          .log()
+          .slice(-2)
+          .map(({ to, app, status }) => [new URL(to).pathname, app, status]),
+      ).toEqual([
+        ['/hr4/2', 'hr4', 'aborted'],
+        ['/hv4/1', 'hv4', 'committed'],
+      ]),
+    )
   })
 })
 

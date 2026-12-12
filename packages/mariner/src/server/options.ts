@@ -5,6 +5,7 @@ import type { ResolvedFleetGroup } from '../setup/types'
 import type { BuildEventListener } from './build/events'
 import type { DevEventListener } from './dev/events'
 import type { GenerateEventListener } from './generate-types/events'
+import type { HelmRoutes } from './helm/types'
 import type { MarinerProxyOptions } from './proxy/options'
 import type { ServeSocket } from './serve/socket'
 
@@ -150,7 +151,7 @@ export type GenerateTypesOptions = ServerOptions & {
    * Every app's named routes for the file's `MarinerRoutes` (`sail dev`: its scans, kept current). Default: read from
    * the source of the apps given (`projects`), JavaScript apps too
    */
-  routes?: () => Promise<Record<string, Record<string, string>>>
+  routes?: () => Promise<HelmRoutes>
 }
 
 /** The selected apps by group: `fleetGroups`, or one isolated group per app */

@@ -73,7 +73,7 @@ describe('matching the subset of URLPattern', () => {
 describe('ranking: the most specific pattern first', () => {
   it('static before :name before :name? before :name+ before :name*; a pattern before one that only adds to it', () => {
     const sorted = ['/shop/:id', '/shop/:rest*', '/shop/new', '/shop/:id?', '/shop/:rest+', '/shop']
-      .map(compile)
+      .map((source) => compile(source))
       .sort(byRank)
       .map((pattern) => pattern.source)
     expect(sorted).toEqual(['/shop', '/shop/new', '/shop/:id', '/shop/:id?', '/shop/:rest+', '/shop/:rest*'])

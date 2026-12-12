@@ -94,7 +94,7 @@ interface MarinerRoutes {
 }
 ```
 
-So `href('catalog:item', { id })`, `navigate(…)` and `<HelmLink to="catalog:item" :params="…">` check their params in every app. `sail generate` says how many it wrote (`7 routes in MarinerRoutes`), and `sail dev` writes the block again when an app's routes change.
+A param `defineRoutes` gives a type ([Typed Params](./helm#typed-params)) has it here: `id: number`, `view: 'list' | 'grid'`. So `href('catalog:item', { id })`, `navigate(…)` and `<HelmLink to="catalog:item" :params="…">` check their params in every app. `sail generate` says how many it wrote (`7 routes in MarinerRoutes`), and `sail dev` writes the block again when an app's routes change.
 
 ## Navigator Props
 

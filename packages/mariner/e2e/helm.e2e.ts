@@ -193,8 +193,10 @@ const acrossApps = async (page: Page, host: string) => {
   expect(await historyLength(page)).toBe(length + 1)
   await expect.poll(() => navigations(page)).toHaveLength(1)
   const [first] = await navigations(page)
-  // A plain link (HelmLink without replace or state): the page's, in an app mounted outside an island
-  expect(first).toMatchObject({ from: `${host}/catalog`, to: `${host}/orders`, type: 'push', app: null })
+  // A plain link (HelmLink without replace or state) of an app mounted outside an island: that app's. React Router
+  // had rendered orders' page when the navigation ended: the commit waits for it
+  expect(first).toMatchObject({ from: `${host}/catalog`, to: `${host}/orders`, type: 'push', app: 'catalog' })
+  expect(first.text).toContain('Your orders')
   expect(first.ms).toBeGreaterThan(0)
 
   // Back and forward: the browser's traversals, handled the same way
@@ -205,6 +207,8 @@ const acrossApps = async (page: Page, host: string) => {
   await expect(heading(page, 'orders')).toHaveText('Your orders')
   await expect(rendered(page, 'catalog')).toHaveCount(0)
   await expect.poll(() => navigations(page)).toHaveLength(3)
+  // vue-router had rendered catalog's page when the traversal ended
+  expect((await navigations(page))[1].text).toContain('Catalog')
   expect((await navigations(page)).slice(1).map(({ type, app }) => `${type} ${app ?? 'page'}`)).toEqual([
     'traverse page',
     'traverse page',
@@ -227,6 +231,131 @@ const acrossApps = async (page: Page, host: string) => {
   await expect(rendered(page, 'orders')).toHaveCount(0)
   await expect(rendered(page, 'help')).toHaveCount(0)
   expect(await historyLength(page)).toBe(length + 3)
+}
+
+/**
+ * A page of typed params and query keys, over `server`'s core (its map names it): `shop` types its product's id as a
+ * number and owns the query keys `page` and `color`; `cart` links to a product by name, and has two links in shadow
+ * roots of elements it mounted. Every path of the host is this page; `window.page` names the document, to tell a load
+ */
+const typedPage = (server: string) => `<!doctype html>
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>typed</title>
+      <link rel="icon" href="data:," />
+      <style>
+        main { padding-top: 1500px; min-height: 4000px; }
+      </style>
+      <script src="${server}/importmap.js"></script>
+    </head>
+    <body>
+      <main>
+        <p id="shop"></p>
+        <button id="next">Next page</button>
+        <a id="misfit" href="/shop/lamp">Lamp</a>
+        <div id="cart"></div>
+      </main>
+      <script type="module">
+        import { forApp, inspect } from 'mariner-fe/helm'
+        const shop = forApp('shop')
+        const routes = shop.defineRoutes({ product: { path: '/shop/:id', params: { id: Number } } })
+        const query = shop.defineQuery({ page: Number, color: ['red', 'blue'] })
+        const show = () => {
+          const match = routes.current()
+          document.getElementById('shop').textContent = JSON.stringify({ id: match && match.params.id, ...query.get() })
+        }
+        routes.subscribe(show)
+        query.subscribe(show)
+        document.getElementById('next').onclick = () => query.set({ page: (query.peek().page || 1) + 1 })
+
+        const cart = document.getElementById('cart')
+        cart[Symbol.for('mariner.app')] = 'cart'
+        const product = forApp('cart').helm('shop:product')
+        window.roots = ['open', 'closed'].map((mode, index) => {
+          const root = cart.appendChild(document.createElement('div')).attachShadow({ mode })
+          root.innerHTML = '<a href="' + product.href({ id: index + 2 }) + '">Product</a>'
+          return root
+        })
+        window.helm = { product, query, inspect }
+        window.page = {}
+      </script>
+    </body>
+  </html>`
+
+/** Typed params, query keys and links in shadow roots, in the browser's own navigation (`server`'s core) */
+const typedParams = async (page: Page, server: string, host: string) => {
+  type Typed = {
+    roots: ShadowRoot[]
+    page?: { kept?: true }
+    helm: { product: RouteHandle; query: { href(values: object): string }; inspect: HelmRuntime['inspect'] }
+  }
+  await page.context().grantPermissions(['local-network-access'])
+  await page.route(
+    (url) => url.origin === host,
+    (route) =>
+      route.request().resourceType() === 'document'
+        ? route.fulfill({ contentType: 'text/html', body: typedPage(server) })
+        : route.fallback(),
+  )
+  await page.goto(`${host}/shop/1?page=1&color=green&utm=x`)
+  // A number, and a color the list does not have left out
+  const shown = page.locator('#shop')
+  await expect(shown).toHaveText('{"id":1,"page":1}', { timeout: 20000 })
+  await page.evaluate(() => void ((window as unknown as Typed).page!.kept = true))
+
+  // A query key: an entry of its own, the page where it was (its scroll, its focus), the other keys left
+  const length = await historyLength(page)
+  const button = page.getByRole('button', { name: 'Next page' })
+  await button.scrollIntoViewIfNeeded()
+  const scrolled = await page.evaluate(() => scrollY)
+  expect(scrolled).toBeGreaterThan(0)
+  await button.click()
+  await expect(shown).toHaveText('{"id":1,"page":2}')
+  await expect(page).toHaveURL(`${host}/shop/1?page=2&color=green&utm=x`)
+  expect(await historyLength(page)).toBe(length + 1)
+  expect(await page.evaluate(() => scrollY)).toBe(scrolled)
+  await expect(button).toBeFocused()
+  await expect(page.locator('[data-mariner-announcer]')).toHaveText('')
+  await page.goBack()
+  await expect(shown).toHaveText('{"id":1,"page":1}')
+
+  // Links in an app's shadow roots, open and closed: the app's
+  for (const index of [0, 1]) {
+    await page.evaluate((at) => (window as unknown as Typed).roots[at].querySelector('a')!.click(), index)
+    await expect(shown).toHaveText(`{"id":${index + 2}}`)
+  }
+  const log = () =>
+    page.evaluate(() =>
+      (window as unknown as Typed).helm
+        .inspect()
+        .log()
+        .map(({ to, app, status }) => `${new URL(to).pathname} ${app ?? 'page'} ${status}`),
+    )
+  expect((await log()).slice(-2)).toEqual(['/shop/2 cart committed', '/shop/3 cart committed'])
+
+  // What the types refuse: href throws, and a URL that does not fit is no route: the browser loads it
+  expect(
+    await page.evaluate(() => {
+      const { product, query } = (window as unknown as Typed).helm
+      const refused = (run: () => unknown) => {
+        try {
+          return run()
+        } catch (error) {
+          return (error as Error).message
+        }
+      }
+      return [refused(() => product.href({ id: 'lamp' })), refused(() => query.href({ color: 'green' }))]
+    }),
+  ).toEqual([
+    expect.stringContaining('"/shop/:id" does not take "lamp" for the param id'),
+    expect.stringContaining('the query key color does not take "green"'),
+  ])
+  expect(await page.evaluate(() => (window as unknown as Typed).page?.kept)).toBe(true)
+  await page.locator('#misfit').click()
+  await expect(page).toHaveURL(`${host}/shop/lamp`)
+  await expect(shown).toHaveText('{"id":null}')
+  expect(await page.evaluate(() => (window as unknown as Typed).page?.kept)).toBeUndefined()
 }
 
 test.describe('Helm — sail dev', () => {
@@ -291,7 +420,7 @@ test.describe('Helm — sail dev', () => {
     await app(page, 'help').getByRole('link', { name: 'Shipping' }).click()
     await expect.poll(() => navigations(page)).toHaveLength(1)
     const [shipping] = await navigations(page)
-    expect(shipping).toMatchObject({ from: `${HOST}/help`, to: `${HOST}/help/shipping`, type: 'push', app: null })
+    expect(shipping).toMatchObject({ from: `${HOST}/help`, to: `${HOST}/help/shipping`, type: 'push', app: 'help' })
     // Loaded before the commit (150 ms), rendered in it: the article was on the page when the navigation ended
     expect(shipping.text).toContain('Every order leaves port within two days')
     expect(shipping.ms).toBeGreaterThan(100)
@@ -447,6 +576,12 @@ test.describe('Helm — sail dev', () => {
     await expect(rendered(page, 'catalog')).toHaveCount(0)
   })
 
+  test('typed params, query keys, and links in shadow roots', async ({ page }) => {
+    const errors = pageErrors(page)
+    await typedParams(page, DEV, HOST)
+    expect(errors).toEqual([])
+  })
+
   test('the overlay’s Helm section: the tables by app, live, each app’s match and the navigations', async ({
     page,
   }) => {
@@ -481,7 +616,7 @@ test.describe('Helm — sail dev', () => {
     await expect(log.locator('summary')).toHaveText('Navigations (1)')
     await log.locator('summary').click()
     await expect(log.locator('li[data-navigation="committed"]')).toContainText(
-      /^\/catalog\/compass → \/orders\/1 · page · committed · \d+ ms/,
+      /^\/catalog\/compass → \/orders\/1 · catalog · committed · \d+ ms/,
     )
   })
 
@@ -576,6 +711,12 @@ for (const { label, server, root, host } of [
       await expect(page.locator('#help [data-testid="article"]')).toHaveText(/Wipe brass/)
       expect((await navigations(page)).at(-1)?.text).toContain('Wipe brass with a dry cloth')
       expect(await helmErrors(page)).toEqual([])
+      expect(errors).toEqual([])
+    })
+
+    test('typed params, query keys, and links in shadow roots', async ({ page }) => {
+      const errors = pageErrors(page)
+      await typedParams(page, server, host)
       expect(errors).toEqual([])
     })
   })

@@ -274,6 +274,59 @@ describe('Helm on the server (server rendering, experimental)', () => {
     ])
   })
 
+  it("typed params: the app's own, and another app's from the notes; a value that does not fit is no match", async () => {
+    const shop = helm
+      .forApp('shop')
+      .defineRoutes({ product: { path: '/shop/:id', params: { id: Number } }, home: '/shop' })
+    helm.noteRoutes({ shop: { product: { path: '/shop/:id', params: { id: 'number' } }, home: '/shop' } })
+    const at = (path: string) =>
+      page({ url: `https://example.com${path}` }, [
+        ['shop', () => shop.current()?.params],
+        ['header', () => helm.forApp('header').helm('shop:product').get()?.params],
+      ])
+    expect((await at('/shop/42')).html.map((one) => one.html)).toEqual([{ id: 42 }, { id: 42 }])
+    expect((await at('/shop/abc')).html.map((one) => one.html)).toEqual([undefined, undefined])
+  })
+
+  it('an app redefining a table with other types is another table; a bad type throws as the module is loaded', async () => {
+    const api = helm.forApp('shop')
+    const typed = api.defineRoutes({ product: { path: '/shop/:id', params: { id: Number } } })
+    const listed = api.defineRoutes({ product: { path: '/shop/:id', params: { id: ['1', '2'] } } })
+    const result = await page({ url: 'https://example.com/shop/2' }, [
+      ['shop', () => [typed.match('/shop/2')?.params, listed.match('/shop/2')?.params, listed.match('/shop/3')]],
+    ])
+    expect(result.html[0].html).toEqual([{ id: 2 }, { id: '2' }, null])
+    expect(() => api.defineRoutes({ rest: { path: '/:all*', params: { all: Number as never } } })).toThrow('all')
+    expect(() => api.defineQuery({ day: (() => 1) as never })).toThrow('day')
+  })
+
+  it("an app's query keys: each page view's own values, nothing embedded; setting them is the island's redirect", async () => {
+    const query = helm.forApp('shop').defineQuery({ page: Number, color: ['red', 'blue'] })
+    const heard = vi.fn()
+    const [one, two] = await Promise.all([
+      page({ url: 'https://example.com/shop?page=2&color=green&utm=x' }, [
+        ['shop', () => [query.get(), query.peek(), query.href({ page: 3 })]],
+        ['shop', () => void query.subscribe(heard)],
+        ['shop', () => void query.set({ color: 'red', page: undefined })],
+        ['shop', () => void query.set({ page: 2 })],
+      ]),
+      page({ url: 'https://example.com/base/shop?color=blue', base: '/base' }, [
+        ['shop', async () => (await wait(5), query.get())],
+      ]),
+    ])
+    expect(one.html[0].html).toEqual([{ page: 2 }, { page: 2 }, '/shop?page=3&color=green&utm=x'])
+    expect(heard.mock.calls).toEqual([[{ page: 2 }]])
+    expect(one.html.map(({ redirect }) => redirect)).toEqual([
+      undefined,
+      undefined,
+      'https://example.com/shop?color=red&utm=x',
+      undefined,
+    ])
+    expect(two.html[0].html).toEqual({ color: 'blue' })
+    expect(one.state).toEqual({})
+    expect(() => query.href({ page: 'two' as never })).toThrow('page')
+  })
+
   it("outside a page view: the process's Helm, at no URL", async () => {
     const { routes } = helpModule()
     expect(routes.current()).toBeNull()

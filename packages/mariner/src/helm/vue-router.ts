@@ -2,7 +2,6 @@
 // over the page's one Helm: `push`/`replace` are page navigations (the page's guards, the newest
 // wins, one commit), `listen` hears every commit (another app's, back and forward), the app's state is its own in each
 // entry. Imports nothing of vue-router at run time (its types only) and the core by its package name
-import type { RouteTable } from 'mariner-fe/helm'
 import type { HistoryState, NavigationGuardWithThis, RouteRecordRaw, Router, RouterHistory } from 'vue-router'
 import { createPageHistory, HISTORY, type HistoryLink } from './history'
 import { ELSEWHERE, ELSEWHERE_PATH, vueRouterTable } from './normalize'
@@ -15,7 +14,7 @@ export type HelmHistoryOptions = {
   /** The app the router is: its routes, its state in each entry, its navigations (null: the page's) */
   app?: string | null
   /** The app's routes as Helm's table (paths under `base`), registered at once */
-  routes?: RouteTable
+  routes?: Readonly<Record<string, string>>
   /** The router's own base, under the page's (as `createWebHistory(base)`'s) */
   base?: string
 }
@@ -29,11 +28,13 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
  * Helm handles navigations to its routes
  */
 export const createHelmHistory = (options: HelmHistoryOptions = {}): RouterHistory => {
+  /** The router on this history, once something handed it over (the Vue adapter, `registerRoutes`, `pageGuardsFirst`) */
+  let router: Router | undefined
   const core = createPageHistory({
     app: options.app,
     base: options.base,
     live: 'listen',
-    normalize: (router) => vueRouterTable((router as Router).getRoutes(), { flat: true }),
+    normalize: (its) => vueRouterTable((router = its as Router).getRoutes(), { flat: true }),
   })
   if (options.routes) core.register(options.routes)
   const history: RouterHistory = {
@@ -67,13 +68,22 @@ export const createHelmHistory = (options: HelmHistoryOptions = {}): RouterHisto
           delta,
         } as Information
         callback(to, from, information)
+        // vue-router renders where the page is once its own guards let it (a lazy page loaded): the page's commit
+        // waits until it did. Vue's flush is queued by then
+        if (router?.listening)
+          return new Promise<void>((rendered) => {
+            const stop = router!.afterEach(() => {
+              stop()
+              rendered()
+            })
+          })
       })
     },
     createHref: (location) => core.base() + location,
     destroy: () => core.destroy(),
   }
   Object.defineProperties(history, {
-    [HISTORY]: { value: core.link },
+    [HISTORY]: { value: { ...core.link, use: (its) => void (router = its as Router) } satisfies HistoryLink },
     // The same history again: a server's router per page view (`mariner-fe/navigator/vue/server` `pageViewRouter`)
     [Symbol.for('mariner.helm.history.again')]: { value: () => createHelmHistory(options) },
   })
@@ -106,6 +116,7 @@ const linkOf = (router: Router) => {
  */
 export const pageGuardsFirst = (router: Router): (() => void) => {
   const link = linkOf(router)
+  link.use?.(router)
   const guard: NavigationGuardWithThis<undefined> = async (to) => {
     const href = router.options.history.createHref(to.fullPath)
     if (to.name === Symbol.for(ELSEWHERE) || to.fullPath === link.location() || link.at(href)) return true

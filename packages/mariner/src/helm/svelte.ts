@@ -10,6 +10,9 @@ import {
   type Guard,
   type HandleMatch,
   type Navigate,
+  type Query,
+  type QueryKeys,
+  type QueryValues,
   registerRoutes,
   type RouteMatch,
   type RouteParams,
@@ -26,18 +29,20 @@ export type { HelmLinkProps } from 'mariner-fe/helm/svelte/HelmLink.svelte'
 /** A value a component reads reactively: `current` (in markup, a `$derived` or an `$effect`, Svelte tracks it) */
 export type HelmValue<T> = { readonly current: T }
 
-/** What `useHelm` reads: a route handle, or an app's table */
+/** What `useHelm` reads: a route handle, an app's table, or its query keys */
 type Source = { peek(): unknown; subscribe(fn: (match: unknown) => unknown): Stop }
 
 /**
  * Where the page is (`select`: what the component shows of it), as `.current`: Svelte updates what reads it when it
- * changes. Call it while the component initialises (its `<script>`). Two forms:
+ * changes. Call it while the component initialises (its `<script>`). Three forms:
  *
  * - `useHelm('orders:order')`: the route of any app by name (`helm(key)`'s match): `{ params, data? }` while the
  *   page is at it, else null. Typed by `MarinerRoutes`. It never makes that app live
  * - `useHelm(routes)`: what the page's URL matches in the app's own `defineRoutes` table (`null`: none of its routes,
  *   so the component shows nothing of it): `{ name, params, search, data }`. While it is mounted, the app is live:
  *   Helm handles navigations to its routes. A table defined unattributed becomes this app's
+ * - `useHelm(query)`: the app's own query keys (`defineQuery`), their values in the page's URL. While it is mounted, the
+ *   app is live: a navigation that changes only such keys is Helm's
  *
  * Either way, once the component is mounted, the commit of a navigation waits for Svelte to update what reads it.
  * Hydrating, another app's route is its match without that app's data (what the app's server render saw), then the
@@ -60,14 +65,19 @@ export function useHelm<T extends RouteTable, L, S>(
   routes: Routes<T, L>,
   select: (match: RouteMatch<T, L> | null) => S,
 ): HelmValue<S>
-export function useHelm(source: string | Routes, select?: (match: never) => unknown): HelmValue<unknown> {
+export function useHelm<K extends QueryKeys>(query: Query<K>): HelmValue<QueryValues<K>>
+export function useHelm<K extends QueryKeys, S>(query: Query<K>, select: (values: QueryValues<K>) => S): HelmValue<S>
+export function useHelm(source: string | Routes | Query, select?: (match: never) => unknown): HelmValue<unknown> {
   const mount = svelteMount()
   const { app } = mount
-  if (typeof source !== 'string' && source.app === null && app !== null) registerRoutes(app, source)
+  if (typeof source !== 'string' && 'current' in source && source.app === null && app !== null)
+    registerRoutes(app, source)
   const readable: Source =
     typeof source === 'string'
       ? forApp(app).helm<RouteParams>(source)
-      : { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+      : 'current' in source
+        ? { peek: () => source.current(), subscribe: (fn) => source.subscribe(fn) }
+        : (source as Source)
   // Hydrating another app's route: its match without that app's data, until the component is mounted
   let bare = mount.hydrating && typeof source === 'string' && !source.startsWith(`${app}:`)
 

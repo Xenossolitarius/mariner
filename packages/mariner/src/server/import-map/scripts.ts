@@ -3,6 +3,8 @@ import { FILES } from '../../constants'
 import { LIGHTHOUSE_PACKAGE, LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import { HELM_SPECIFIER } from '../../helm/exports'
 import type { AppManifest } from '../build/manifest'
+import { routeNotes } from '../helm/tables'
+import type { HelmRoutes } from '../helm/types'
 import type { OverlayReleases } from '../../preview/shared'
 import type { ReleaseRecord } from '../releases/types'
 import type { SharedPackageBuild } from '../shared/types'
@@ -93,9 +95,6 @@ export const lighthouseImportLines = (path: string | null | undefined) => coreIm
 /** The line that maps `mariner-fe/helm` to Helm's core, as {@link lighthouseImportLines} */
 export const helmImportLines = (path: string | null | undefined) => coreImportLines(HELM_SPECIFIER, path)
 
-/** The apps' route tables for the page (`window.__MARINER__.helm.routes`): app → route name → pattern */
-export type PageRoutes = Record<string, Record<string, string>>
-
 /** Each app's cargo mode, for the page (`window.__MARINER__.cargo`): the apps with a cargo */
 export const cargoModes = (manifests: Pick<AppManifest, 'name' | 'cargo'>[]): Record<string, CargoMode> =>
   Object.fromEntries(
@@ -168,18 +167,27 @@ const noteCargo = (cargo: Record<string, CargoMode>) =>
       ]
 
 /**
- * The apps' route tables, for Helm (`window.__MARINER__.helm.routes`, merged into what the page has): it reads them
- * when it starts, so `href('app:name')` works for an app not on the page. Written only when an app has routes
+ * The apps' route tables, for Helm (`window.__MARINER__.helm.routes`, and `.params`, their params' types, when a route
+ * has some; merged into what the page has): it reads them when it starts, so `href('app:name')` works for an app not on
+ * the page. `page`: the variable holding `window.__MARINER__`. Written only when an app has routes
  */
-const noteRoutes = (routes: PageRoutes | undefined) =>
-  !routes || Object.keys(routes).length === 0
-    ? []
-    : [
-        `  var routes = ${JSON.stringify(routes)}`,
-        '  var helm = page.helm = page.helm || {}',
-        '  helm.routes = helm.routes || {}',
-        '  Object.keys(routes).forEach(function (app) { helm.routes[app] = routes[app] })',
-      ]
+export const noteRoutes = (routes: HelmRoutes | undefined, page = 'page') => {
+  if (!routes || Object.keys(routes).length === 0) return []
+  const notes = routeNotes(routes)
+  return [
+    `  var routes = ${JSON.stringify(notes.routes)}`,
+    `  var helm = ${page}.helm = ${page}.helm || {}`,
+    '  helm.routes = helm.routes || {}',
+    '  Object.keys(routes).forEach(function (app) { helm.routes[app] = routes[app] })',
+    ...(notes.params
+      ? [
+          `  var routeParams = ${JSON.stringify(notes.params)}`,
+          '  helm.params = helm.params || {}',
+          '  Object.keys(routeParams).forEach(function (app) { helm.params[app] = routeParams[app] })',
+        ]
+      : []),
+  ]
+}
 
 /**
  * The apps' beacons, for Lighthouse (`window.__MARINER__.lighthouse.initial`, `.actions` and, when there is a task,
@@ -296,9 +304,9 @@ export type MapPageOptions = {
   overlay?: Record<string, OverlayReleases>
   /**
    * The apps' route tables (`pageRoutesOf` of their manifests, `sail serve`: of the releases the request runs):
-   * `window.__MARINER__.helm.routes`. None or empty: not noted
+   * `window.__MARINER__.helm.routes` and `.params`. None or empty: not noted
    */
-  routes?: PageRoutes
+  routes?: HelmRoutes
   /**
    * The beacons the apps define (`pageBeaconsOf` of their manifests, `sail serve`: of the releases the request runs):
    * `window.__MARINER__.lighthouse.initial`, `.actions` and `.tasks`. None: not noted

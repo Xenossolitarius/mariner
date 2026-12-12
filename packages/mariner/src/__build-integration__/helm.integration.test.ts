@@ -296,8 +296,8 @@ describe('Helm in a build', () => {
       tables: [{ kind: 'defineRoutes', file: 'navigator.ts', routes: { home: '/def', product: '/def/p/:id' } }],
       links: {
         targets: [
-          { to: 'rr-app:order', params: ['id'] },
-          { to: 'vr-app:item', params: ['id'] },
+          { to: 'rr-app:order', params: ['id'], types: { id: 'string' } },
+          { to: 'vr-app:item', params: ['id'], types: { id: 'string' } },
         ],
         dynamic: 1,
       },
@@ -507,7 +507,9 @@ describe("sail check and sail build: the apps' routes", () => {
       report.helm!.problems.map((problem) =>
         problem.kind === 'conflict'
           ? `conflict ${problem.routes.map((route) => `${route.app} ${route.version}`).join(' / ')}`
-          : `${problem.kind} ${problem.from.app} ${problem.from.version}`,
+          : 'from' in problem
+            ? `${problem.kind} ${problem.from.app} ${problem.from.version}`
+            : problem.kind,
       ),
     ).toEqual(['conflict def-app release broken / vr-app live', 'missing-params def-app release broken'])
   })

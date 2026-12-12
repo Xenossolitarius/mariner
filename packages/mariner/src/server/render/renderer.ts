@@ -3,8 +3,11 @@ import { createCargoCache, type CargoLoader } from '../serve/cargo-cache'
 import type { MarinerFiles } from '../serve/files'
 import { onDisk } from '../serve/on-disk'
 import { type SpecStore, specStore } from '../serve/spec-store'
+import { matchDistRoutes, type MatchedRoutes, type MatchRoutesOptions } from '../serve/route-lookup'
 import { createStateCache, loadServeState, servedCargoFiles, unchangingFiles } from '../serve/state'
+import { plainRelease, signedRelease } from '../releases/signing'
 import type { CanaryConfig } from '../releases/types'
+import { urlBase } from '../utils/url'
 import {
   createRenderService,
   type RenderCallOptions,
@@ -88,6 +91,12 @@ export type MarinerRenderer = {
     input: RenderIslandsInput,
     options?: RenderStreamOptions,
   ) => AsyncIterableIterator<RenderStreamPart>
+  /**
+   * Which apps have a page at a URL (`/shop/42`, or a whole one): each matching app with its route, params, release and
+   * module, most specific first, and a head part that preloads them. With no match and nothing `unread` the page is a
+   * 404. Renders nothing and runs no cargo; a `TypeError` for a URL or an option it cannot take
+   */
+  matchRoutes: (url: string | URL, options?: MatchRoutesOptions) => Promise<MatchedRoutes>
   /** The render cache's counts: renders replayed (`hits`) and made to be kept (`misses`), entries, bytes; none without */
   cacheStats: () => RenderCacheStats | undefined
   /** Forgets the server modules it imported and the renders it kept */
@@ -122,7 +131,9 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
       "[mariner] createMarinerRenderer with threads takes a store's spec, not a store: a store object cannot reach the threads (each makes its own from the spec)",
     )
   }
-  const { service, state, dispose } = rendererService(threads === undefined ? options : { ...options, cache: false })
+  const { service, state, choosing, dispose } = rendererService(
+    threads === undefined ? options : { ...options, cache: false },
+  )
   const rendering =
     threads === undefined
       ? service
@@ -150,6 +161,13 @@ export const createMarinerRenderer = (options: MarinerRendererOptions = {}): Mar
   return {
     renderIslands: rendering.renderIslands,
     renderIslandsStream: rendering.renderIslandsStream,
+    matchRoutes: async (url, asked) =>
+      matchDistRoutes(
+        await state(),
+        url,
+        { ...(options.origin !== undefined && { origin: options.origin }), ...asked },
+        choosing,
+      ),
     cacheStats: rendering.cacheStats,
     close: () => {
       rendering.close()
@@ -199,5 +217,12 @@ export const rendererService = (options: MarinerRendererOptions) => {
     ...(options.onCargoRun && { onCargoRun: options.onCargoRun }),
     ...(cache !== undefined && { cache }),
   })
-  return { service, state: state.get, dispose: () => spec?.dispose() ?? Promise.resolve() }
+  const overrides = options.overrides === true
+  /** How a request's releases are chosen, as the service chooses them */
+  const choosing = {
+    root: urlBase(rootBase),
+    overrides,
+    accept: overrides && options.overrideSecret ? signedRelease(options.overrideSecret) : plainRelease,
+  }
+  return { service, state: state.get, choosing, dispose: () => spec?.dispose() ?? Promise.resolve() }
 }

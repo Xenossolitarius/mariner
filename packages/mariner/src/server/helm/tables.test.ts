@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pageRoutesOf, pageTableOf } from './tables'
+import { pageRoutesOf, pageRoutesOfApp, pageTableOf, routeNotes } from './tables'
 import type { HelmUsage } from './types'
 import { routeWarnings } from './warnings'
 
@@ -36,6 +36,40 @@ describe('pageTableOf, pageRoutesOf: the tables an import map carries', () => {
         { name: 'plain' },
       ]),
     ).toEqual({ alpha: { a: '/' }, zeta: { home: '/shop', product: '/shop/p/:id', cart: '/cart' } })
+  })
+})
+
+describe('typed params: a route with its types beside its pattern', () => {
+  const typed: HelmUsage = {
+    tables: [
+      {
+        kind: 'defineRoutes',
+        file: 'src/routes.ts',
+        base: '/shop',
+        routes: { home: '/', product: '/p/:id', '/unnamed/:n': '/unnamed/:n' },
+        params: { product: { id: 'number' }, '/unnamed/:n': { n: ['a', 'b'] } },
+      },
+    ],
+  }
+
+  it('goes through the tables under their base, named and unnamed', () => {
+    expect(pageTableOf(typed)).toEqual({
+      home: '/shop',
+      product: { path: '/shop/p/:id', params: { id: 'number' } },
+    })
+    expect(pageRoutesOfApp(typed)).toEqual([
+      { route: 'home', pattern: '/shop' },
+      { route: 'product', pattern: '/shop/p/:id', params: { id: 'number' } },
+      { route: '/unnamed/:n', pattern: '/shop/unnamed/:n', params: { n: ['a', 'b'] } },
+    ])
+  })
+
+  it("the page's notes: the patterns alone, which a Helm before the types reads, the types beside them when there are some", () => {
+    expect(routeNotes(pageRoutesOf([{ name: 'shop', helm: typed }]))).toEqual({
+      routes: { shop: { home: '/shop', product: '/shop/p/:id' } },
+      params: { shop: { product: { id: 'number' } } },
+    })
+    expect(routeNotes({ shop: { home: '/' } })).toEqual({ routes: { shop: { home: '/' } }, params: undefined })
   })
 })
 

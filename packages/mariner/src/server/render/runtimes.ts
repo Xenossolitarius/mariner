@@ -9,6 +9,7 @@ import {
 } from 'mariner-fe/lighthouse'
 import { HELM_BEACON, HELM_DATA, HELM_GLOBAL } from '../../helm/exports'
 import { BEACON_MEMBERS, LIGHTHOUSE_GLOBAL, LIGHTHOUSE_PROTOCOL } from '../../lighthouse/exports'
+import type { HelmRoutes } from '../helm/types'
 import type { PageBeacons } from '../lighthouse/page-beacons'
 import { createScopedHelm, type PrepareRoutesOptions, type ScopedHelm } from './helm-runtime'
 import { PINIA_STATE } from '../../constants/render'
@@ -865,8 +866,7 @@ export const renderRedirect = (app?: string) => scopedHelm()?.renderRedirect(app
 export const submissions = (scope: RenderScope) => scopedHelm()?.submissions(scope)
 
 /** Gives the scoped Helm the apps' routes, as the browser's import map notes them (`pageRoutesOf`, `createDevRoutes`) */
-export const noteRoutes = (routes: Record<string, Record<string, string>> | undefined) =>
-  scopedHelm()?.noteRoutes(routes)
+export const noteRoutes = (routes: HelmRoutes | undefined) => scopedHelm()?.noteRoutes(routes)
 
 /** Gives the scoped runtime the beacons' `initial` values and action names, as the browser's import map notes them */
 export const noteBeacons = (beacons: PageBeacons | undefined) => scopedRuntime()?.noteBeacons(beacons)

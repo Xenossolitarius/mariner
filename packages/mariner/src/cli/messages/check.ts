@@ -70,7 +70,7 @@ const lighthouseSummary = (report: CheckReport) =>
 /** Helm's part of the summary: the routes and links the apps declare, no URL two apps claim */
 const helmSummary = (report: CheckReport) =>
   report.helm
-    ? `; Helm: ${plural(report.helm.routes, 'route')} of ${plural(new Set(report.helm.apps.map((app) => app.app)).size, 'app')}, no URL two apps claim, ${plural(report.helm.links, 'link')} by name to routes there with their params`
+    ? `; Helm: ${plural(report.helm.routes, 'route')} of ${plural(new Set(report.helm.apps.map((app) => app.app)).size, 'app')}${report.helm.queryKeys > 0 ? ` and ${plural(report.helm.queryKeys, 'query key')}` : ''}, no URL two apps claim, ${plural(report.helm.links, 'link')} by name to routes there with their params`
     : ''
 
 export const CHECK_OK = (report: CheckReport) =>
@@ -86,7 +86,8 @@ export const CHECK_FAILED = (report: CheckReport) => {
   const actions = report.lighthouse?.problems.filter((problem) => problem.kind === 'unknown-action').length ?? 0
   const definitions = (report.lighthouse?.problems.length ?? 0) - actions
   const conflicts = report.helm?.problems.filter((problem) => problem.kind === 'conflict').length ?? 0
-  const links = (report.helm?.problems.length ?? 0) - conflicts
+  const keys = report.helm?.problems.filter((problem) => problem.kind === 'query-keys').length ?? 0
+  const links = (report.helm?.problems.length ?? 0) - conflicts - keys
   return (
     [
       report.problems.length > 0 && `${plural(report.problems.length, 'import')} not exported`,
@@ -95,6 +96,7 @@ export const CHECK_FAILED = (report: CheckReport) => {
       actions > 0 && `${plural(actions, 'Lighthouse action call')} not defined`,
       lighthouseTypes > 0 && `${plural(lighthouseTypes, 'Lighthouse key')} typed differently`,
       conflicts > 0 && `${plural(conflicts, 'route conflict')} (two apps on one URL)`,
+      keys > 0 && `${plural(keys, 'query key conflict')} (two apps on one key)`,
       links > 0 && `${plural(links, 'broken route link')}`,
     ]
       .filter(Boolean)
@@ -103,7 +105,7 @@ export const CHECK_FAILED = (report: CheckReport) => {
 }
 
 export const CHECK_FAILED_HINT =
-  'Export the names again (with their types), or build and deploy the importing apps without them first; define each Lighthouse beacon in its owners only, with one owner list, and the actions the apps call; give each URL one app (a base per app) and link to routes that exist, with their params; then run sail check again'
+  'Export the names again (with their types), or build and deploy the importing apps without them first; define each Lighthouse beacon in its owners only, with one owner list, and the actions the apps call; give each URL one app (a base per app) and each query key one, and link to routes that exist, with their params; then run sail check again'
 
 export const AGAINST_FAILED_HINT =
   'Pass a dist dir, or the URL the apps are served from (its {app}/mariner-manifest.json)'

@@ -276,6 +276,109 @@ describe('scanAppRoutes: defineRoutes and links', () => {
     })
   })
 
+  it("a route's object form: its path, and its params' types in writing; a type it cannot read or Helm refuses said", async () => {
+    const result = await scan('typed-app', {
+      'navigator.ts': `
+        import { defineRoutes } from 'mariner-fe/helm'
+        import { VIEWS } from './src/views'
+        const tabs = ['info', 'care'] as const
+        export const routes = defineRoutes({
+          home: '/shop',
+          plain: { path: '/plain/:slug' },
+          product: { path: '/shop/:id/:tab?', params: { id: Number, tab: tabs } },
+          text: { path: '/text/:slug', params: { slug: String } },
+          list: { path: '/list/:view', params: { view: VIEWS } },
+          custom: { path: '/custom/:day', params: { day: (text) => new Date(text) } },
+          typo: { path: '/typo/:id', params: { idd: Number } },
+          rest: { path: '/rest/:path*', params: { path: Number } },
+          computed: { path: '/x' + suffix },
+        })
+      `,
+      'src/views.ts': "export const VIEWS = ['list', 'grid']",
+    })
+    expect(result.helm).toEqual({
+      tables: [
+        {
+          kind: 'defineRoutes',
+          file: 'navigator.ts',
+          routes: {
+            home: '/shop',
+            plain: '/plain/:slug',
+            product: '/shop/:id/:tab?',
+            text: '/text/:slug',
+            list: '/list/:view',
+            custom: '/custom/:day',
+          },
+          // Any text is no type to record
+          params: { product: { id: 'number', tab: ['info', 'care'] }, list: { view: ['list', 'grid'] } },
+          issues: [
+            {
+              path: '/typo/:id',
+              name: 'typo',
+              problem: '"/typo/:id" takes no such type for the param idd',
+              outcome: 'skipped',
+            },
+            {
+              path: '/rest/:path*',
+              name: 'rest',
+              problem: '"/rest/:path*" takes no such type for the param path',
+              outcome: 'skipped',
+            },
+          ],
+        },
+      ],
+      unread: [
+        {
+          file: 'navigator.ts',
+          message:
+            'the type of day in the route custom of defineRoutes is not Number, String or a list of strings the build can read',
+        },
+        {
+          file: 'navigator.ts',
+          message: 'the route computed of defineRoutes has a pattern that is not a literal the build can read',
+        },
+      ],
+    })
+  })
+
+  it('a Number of the module is not the type: what it names is read', async () => {
+    const result = await scan('shadowed-app', {
+      'navigator.ts': `
+        import { defineRoutes } from 'mariner-fe/helm'
+        const Number = ['one', 'two']
+        export const routes = defineRoutes({ item: { path: '/:n', params: { n: Number } } })
+      `,
+    })
+    expect(result.helm?.tables[0].params).toEqual({ item: { n: ['one', 'two'] } })
+  })
+
+  it("defineQuery()'s keys, every call's together, sorted; a key whose type it cannot read is any text, said", async () => {
+    const result = await scan('query-app', {
+      'navigator.ts': `
+        import { defineQuery, forApp } from 'mariner-fe/helm'
+        import './src/more'
+        export const filters = defineQuery({ page: Number, color: ['red', 'blue'], q: String })
+        export const other = forApp('query-app').defineQuery({ day: parse })
+      `,
+      'src/more.ts': `
+        import { defineQuery } from 'mariner-fe/helm'
+        export const sorting = defineQuery({ sort: ['price', 'name'] })
+        export const computed = defineQuery(keys())
+      `,
+    })
+    expect(result.helm).toEqual({
+      tables: [],
+      query: { color: ['red', 'blue'], day: 'string', page: 'number', q: 'string', sort: ['price', 'name'] },
+      unread: [
+        {
+          file: 'navigator.ts',
+          message: 'the type of the query key day is not Number, String or a list of strings the build can read',
+        },
+        { file: 'src/more.ts', message: 'defineQuery’s keys are not an object literal the build can read' },
+      ],
+    })
+  })
+
   it("route handles: helm(key)'s href and navigate are links with their params; the handle alone and useHelm(key) without", async () => {
     const result = await scan('handles-app', {
       'navigator.ts': `
@@ -322,9 +425,32 @@ describe('scanAppRoutes: defineRoutes and links', () => {
     expect(result.helm?.links).toEqual({
       targets: [
         { to: 'orders:list', params: null },
-        { to: 'orders:order', params: ['id'] },
+        // Its match read in the other module
+        { to: 'orders:order', params: ['id'], reads: true },
       ],
     })
+  })
+
+  it("a link whose route's match the app reads says so: get, peek, subscribe, useHelm; a handle that only links does not", async () => {
+    const result = await scan('reads-app', {
+      'navigator.ts': `
+        import { helm } from 'mariner-fe/helm'
+        import { useHelm } from 'mariner-fe/helm/react'
+        const order = helm('orders:order')
+        export const a = [order.href({ id: 1 }), order.get()?.params.id]
+        export const b = [helm('help:topic').href({ topic: 'a' }), helm('help:topic').peek()]
+        export const c = [helm('shop:item').href({ id: 1 }), helm('shop:item').subscribe(() => {})]
+        export const d = () => [helm('shop:sale').href({ id: 1 }), useHelm('shop:sale')]
+        export const e = helm('shop:cart').href({ id: 1 })
+      `,
+    })
+    expect(result.helm?.links?.targets).toEqual([
+      { to: 'help:topic', params: ['topic'], reads: true },
+      { to: 'orders:order', params: ['id'], reads: true },
+      { to: 'shop:cart', params: ['id'] },
+      { to: 'shop:item', params: ['id'], reads: true },
+      { to: 'shop:sale', params: ['id'], reads: true },
+    ])
   })
 
   it("the links by name: href, navigate, forApp's, useHelmNavigate's, HelmLink; a computed target counted", async () => {

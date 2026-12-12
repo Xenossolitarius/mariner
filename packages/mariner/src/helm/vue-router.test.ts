@@ -243,6 +243,28 @@ describe('guards', () => {
     expect(location.pathname).toBe('/vr5/3')
   })
 
+  it("a redirect of the router's a newer navigation took over, which its own guard refuses: the page and the router at one place", async () => {
+    at('/vr17/1')
+    const { router, view } = await vueRouterApp('vr17', [
+      { path: '/vr17/old', redirect: '/vr17/9' },
+      { path: '/vr17/no', component: Item, beforeEnter: () => false },
+      ...routesOf('/vr17'),
+    ])
+    // As the router shows item 9 and asks the page to go there, the page goes elsewhere
+    const stop = router.afterEach((to) => {
+      stop()
+      expect(to.fullPath).toBe('/vr17/9')
+      void forApp(null).navigate('/vr17/no')
+    })
+    void forApp(null).navigate('/vr17/old')
+    // Taken back to /vr17/old, where the router is not: it goes there, and is redirected again
+    await vi.waitFor(() => expect(location.pathname).toBe('/vr17/9'))
+    await settle()
+    expect(location.pathname).toBe('/vr17/9')
+    expect(router.currentRoute.value.fullPath).toBe('/vr17/9')
+    expect(view()).toBe('item 9')
+  })
+
   it("pageGuardsFirst: the page's guards before vue-router's own, a refusal vue-router's aborted navigation", async () => {
     at('/vr6/1')
     const { router, view } = await vueRouterApp('vr6', routesOf('/vr6'))

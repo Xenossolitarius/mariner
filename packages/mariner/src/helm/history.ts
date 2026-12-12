@@ -8,9 +8,17 @@ import { ELSEWHERE_PATH, type NormalizedRoutes, tableUnder, underBase } from './
 /** Where a router's Helm history is found: on its history (vue-router's `options.history`) or on the router (React Router's) */
 export const HISTORY = Symbol.for('mariner.helm.history')
 
+/** A router's routes as Helm's table: patterns alone (types of params are `defineRoutes`'s) */
+export type PatternTable = Readonly<Record<string, string>>
+
 /** What `registerRoutes(router)` and the guard pre-hooks find there */
 export type HistoryLink = {
   readonly app: string | null
+  /**
+   * The router on this history, for one that cannot say when it rendered a change it heard (vue-router): the Vue
+   * adapter hands it over, so the page's commit waits for it
+   */
+  use?(router: object): void
   /** Registers the routes of `router` (one on this history) that the app has not registered yet; issues warned in development */
   registerRouter(router: object): NormalizedRoutes
   /** Asks the page's guards about a navigation to `href` (see `Helm.ask`) */
@@ -86,7 +94,7 @@ export const createPageHistory = (options: PageHistoryOptions) => {
   const prefix = base + basename
   /** The router's location for a URL that is not the app's: a path only `elsewhereRoute()` matches */
   const elsewhere = underBase(basename, ELSEWHERE_PATH)
-  const listeners = new Set<(change: Change) => void>()
+  const listeners = new Set<(change: Change) => PromiseLike<unknown> | void>()
   let holders = 0
   let stop: Stop | undefined
   let first = false
@@ -119,6 +127,8 @@ export const createPageHistory = (options: PageHistoryOptions) => {
 
   /** The location the router shows: what it read first, then its own navigations and what it heard */
   let known: string | undefined
+  /** The location it showed before the last change it heard: where it stays when it refuses that change */
+  let before: string | undefined
   let last = page.route()
 
   /** The router's location now; the first read is what the router starts on */
@@ -128,8 +138,10 @@ export const createPageHistory = (options: PageHistoryOptions) => {
     return now
   }
 
+  /** Tells the listeners; a promise while their routers render the change (a commit of the page waits for it) */
   const emit = (change: Change) => {
-    for (const listener of [...listeners]) listener(change)
+    const renders = [...listeners].map((listener) => listener(change)).filter((render) => render !== undefined)
+    return renders.length ? Promise.all(renders) : undefined
   }
 
   /** Tells the router where the page is, when that is not where it is */
@@ -140,28 +152,33 @@ export const createPageHistory = (options: PageHistoryOptions) => {
     last = route
     // A router that has not read its location yet starts where the page is when it does
     if (from === undefined || to === from) return
+    before = from
     known = to
-    emit({ to, from, type: route.type, delta, resync })
+    return emit({ to, from, type: route.type, delta, resync })
   }
 
-  /** A commit of the page: the router hears it unless it was its own navigation or a traversal it asked not to hear */
+  /**
+   * A commit of the page: the router hears it unless it was its own navigation or a traversal it asked not to hear.
+   * Returns the router's render, which Helm's commit waits for
+   */
   const commit = (route: Route) => {
     if (first) {
       // At once (subscribing): the page may have moved while the router was not listening. In a microtask, so the
       // router finishes subscribing first
       first = false
       queueMicrotask(() => {
-        if (stop) sync(page.route(), true)
+        if (stop) void sync(page.route(), true)
       })
       return
     }
     if (pausing && route.type === 'traverse') {
+      // The router refused a change and took the page back: the entry it is at is the router's, unless a redirect of
+      // the router's was still on its way when the refused navigation took over
       pausing = undefined
-      known = locate(route)
-      last = route
-      return
+      known = before
+      return sync(route, true)
     }
-    sync(route, false)
+    return sync(route, false)
   }
 
   /** Live while held: subscribed to the page's route (round 1's rule: Helm intercepts only live apps' URLs) */
@@ -191,7 +208,8 @@ export const createPageHistory = (options: PageHistoryOptions) => {
     }
   }
 
-  const listen = (listener: (change: Change) => void): Stop => {
+  /** `listener` may return a promise: its router's render of the change */
+  const listen = (listener: (change: Change) => PromiseLike<unknown> | void): Stop => {
     listeners.add(listener)
     const release = options.live === 'listen' ? hold() : undefined
     return () => {
@@ -213,7 +231,7 @@ export const createPageHistory = (options: PageHistoryOptions) => {
       if (location !== elsewhere) page.setState(state)
       if (options.own) {
         const from = known ?? location
-        emit({ to: location, from, type: replace ? 'replace' : 'push', delta: 0, resync: false })
+        void emit({ to: location, from, type: replace ? 'replace' : 'push', delta: 0, resync: false })
       }
       known = location
       return
@@ -224,7 +242,7 @@ export const createPageHistory = (options: PageHistoryOptions) => {
     const { committed } = page.navigate(href(location), { replace, state })
     void committed.catch(() =>
       page.settled().then((route) => {
-        if (id === latest) sync(route, true)
+        if (id === latest) void sync(route, true)
       }),
     )
   }
@@ -242,7 +260,7 @@ export const createPageHistory = (options: PageHistoryOptions) => {
   }
 
   /** Registers `table` (under the router's bases) for the app: only the routes it has not registered yet */
-  const register = (table: Readonly<Record<string, string>>) => {
+  const register = (table: PatternTable) => {
     const full = tableUnder(prefix, table)
     const have = new Set(
       page
@@ -292,7 +310,7 @@ export const createPageHistory = (options: PageHistoryOptions) => {
     /** Tells the router where the page is, even where it is already (React Router's `go(0)`, which it waits on) */
     announce() {
       const to = location()
-      emit({ to, from: to, type: last.type, delta: 0, resync: true })
+      void emit({ to, from: to, type: last.type, delta: 0, resync: true })
     },
     listen,
     hold,

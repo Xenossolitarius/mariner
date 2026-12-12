@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { FILES, NAVIGATOR_MODULE_PREFIX } from '../../constants'
+import { routeParts } from '../helm/tables'
+import type { HelmRoute, HelmRoutes, HelmValueType } from '../helm/types'
 
 const INDEX_DTS = 'index.d.ts'
 
@@ -78,26 +80,32 @@ const islandsBlock = (apps: string[]) =>
     '}',
   ].join('\n')
 
-/** The apps' named routes for `MarinerRoutes`: app → name → pattern (`helm/tables.ts` `pageRoutesOf`) */
-export type PageRoutes = Record<string, Record<string, string>>
+/** A string as a type literal writes it */
+const quoted = (text: string) => `'${text.replace(/[\\']/g, '\\$&')}'`
 
 /** A property name as a type literal writes it: bare when it is an identifier, else quoted */
-const propertyName = (name: string) => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : `'${name.replace(/[\\']/g, '\\$&')}'`)
+const propertyName = (name: string) => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : quoted(name))
+
+/** What a param holds as a type: `number`, a list's values as a union, else `string` */
+const valueTypeText = (type: HelmValueType | undefined) =>
+  Array.isArray(type) ? type.map(quoted).join(' | ') || 'never' : type === 'number' ? 'number' : 'string'
 
 /**
- * The params of a route pattern as a type literal, as `mariner-fe/helm`'s `ParamsOf` types them: every segment
- * starting with `:` is a param, `:name` and `:name+` required, `:name?` and `:name*` optional, each a string
- * (`/shop/:id/reviews/:page?` → `{ id: string; page?: string }`, `/` → `{}`)
+ * The params of a route as a type literal, as `mariner-fe/helm`'s `ParamsOf` types them: every segment of its pattern
+ * starting with `:` is a param, `:name` and `:name+` required, `:name?` and `:name*` optional, each of the type its
+ * route gives it, else a string (`/shop/:id/reviews/:page?` with `id` a number → `{ id: number; page?: string }`, `/` →
+ * `{}`)
  */
-export const routeParamsType = (pattern: string) => {
+export const routeParamsType = (route: HelmRoute) => {
+  const { path: pattern, params: types } = routeParts(route)
   const params = pattern
     .split('/')
     .filter((segment) => segment.startsWith(':'))
     .map((segment) => {
       const name = segment.slice(1)
       const modifier = /[?*+]$/.exec(name)?.[0]
-      const key = propertyName(modifier ? name.slice(0, -1) : name)
-      return modifier === '?' || modifier === '*' ? `${key}?: string` : `${key}: string`
+      const param = modifier ? name.slice(0, -1) : name
+      return `${propertyName(param)}${modifier === '?' || modifier === '*' ? '?' : ''}: ${valueTypeText(types[param])}`
     })
   return params.length > 0 ? `{ ${params.join('; ')} }` : '{}'
 }
@@ -116,20 +124,20 @@ const ROUTES_BLOCK =
  * apps' source by Mariner's parser, JavaScript apps too. A top-level interface: the file is a global script (only
  * `declare module` blocks), so it merges with the package's, as `MarinerIslands` does. Empty without routes
  */
-export const routesBlock = (routes: PageRoutes) => {
+export const routesBlock = (routes: HelmRoutes) => {
   const entries = Object.keys(routes)
     .sort()
     .flatMap((app) =>
-      Object.entries(routes[app]).map(([name, pattern]) => [
-        `  /** ${pattern.replaceAll('*/', '*\\/')} */`,
-        `  '${`${app}:${name}`.replace(/[\\']/g, '\\$&')}': ${routeParamsType(pattern)}`,
+      Object.entries(routes[app]).map(([name, route]) => [
+        `  /** ${routeParts(route).path.replaceAll('*/', '*\\/')} */`,
+        `  ${quoted(`${app}:${name}`)}: ${routeParamsType(route)}`,
       ]),
     )
   return entries.length > 0 ? [ROUTES_DOC, 'interface MarinerRoutes {', ...entries.flat(), '}'].join('\n') : ''
 }
 
 /** How many routes a routes map names */
-export const routeCount = (routes: PageRoutes) =>
+export const routeCount = (routes: HelmRoutes) =>
   Object.values(routes).reduce((count, table) => count + Object.keys(table).length, 0)
 
 /**
@@ -153,7 +161,7 @@ export type CombineOptions = {
    */
   keep?: string[]
   /** Every app's named routes, for `MarinerRoutes` (`routesBlock`): JavaScript apps' too */
-  routes?: PageRoutes
+  routes?: HelmRoutes
 }
 
 /**
@@ -206,7 +214,7 @@ export const generateMarinerTypeFile = async (
  * file as it is (the file made when there is none). Resolves with the file when that changed it, else null
  */
 export const writeRoutesBlock = async (
-  routes: PageRoutes,
+  routes: HelmRoutes,
   file = path.join(process.cwd(), FILES.typeDir, FILES.typeFile),
 ) => {
   const text = await fs.readFile(file, 'utf-8').catch(() => '')

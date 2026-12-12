@@ -831,11 +831,15 @@ describe('package build — externals', () => {
     expect(code).toContain(`const VERSION = ${JSON.stringify(version)}`)
     expect(code).not.toContain('__MARINER_VERSION__')
     expect(code).toContain('process.env.NODE_ENV')
+    expect(code).toContain('typeof __MARINER_DEV__')
   })
 
-  it('the Helm core is under 18 KiB minified, 7.25 KiB gzipped (Lighthouse not counted: the page has it once)', () => {
+  it('the Helm core is under 18.75 KiB minified, 7.75 KiB gzipped (Lighthouse not counted: the page has it once)', () => {
     const readable = fileContent('helm/index.mjs')
-    const production = readable.replaceAll('process.env.NODE_ENV', '"production"')
+    // What the shared build makes of it in production (`build-shared.ts` `coreDevelopment`), minified
+    const production = readable
+      .replaceAll('process.env.NODE_ENV', '"production"')
+      .replaceAll('__MARINER_DEV__', 'false')
     const minified = minifySync('index.mjs', production, { module: true, compress: true, mangle: { toplevel: true } })
     expect(minified.errors).toEqual([])
     const gzipped = gzipSync(minified.code).length
@@ -846,10 +850,12 @@ describe('package build — externals', () => {
     // loaders, the commit in a View Transition, scroll/focus/announcement, coalescing, the pattern matcher, inspect;
     // (round 2, ~2.2 KB, ~0.7 KB gzipped) what the histories need: go, ask, settled, setState, match,
     // registerRoutes(router); (round 3a, ~0.6 KB) the map's tables; and the route handles, helm('app:name') (~0.85 KB,
-    // ~0.3 KB gzipped: the API's main form, so the budget went from 17 to 18 KiB minified, 32 to 34 KiB readable)
-    expect(minified.code.length).toBeLessThan(18 * 1024)
-    expect(gzipped).toBeLessThan(7.25 * 1024)
-    expect(readable.length).toBeLessThan(34 * 1024)
+    // ~0.3 KB gzipped: the API's main form, so the budget went from 17 to 18 KiB minified, 32 to 34 KiB readable).
+    // Typed params, an app's query keys and a plain link's app out of shadow roots and mounts took it from 18,079 and
+    // 7,422 bytes to 18,962 and 7,911, without the development checks (~0.4 KB, ~0.15 KB gzipped) it had until then
+    expect(minified.code.length).toBeLessThan(18.75 * 1024)
+    expect(gzipped).toBeLessThan(7.75 * 1024)
+    expect(readable.length).toBeLessThan(36 * 1024)
   })
 
   it('the Helm bindings import their framework and the core by its name, nothing else', () => {
@@ -879,13 +885,14 @@ describe('package build — externals', () => {
     // Preact's ~3.3 KB: the subscription React's useSyncExternalStore does for the React binding (preact/hooks has none)
     for (const [entry, limit] of [
       ['helm/vue.mjs', 3 * 1024],
-      ['helm/react.mjs', 3 * 1024],
+      // (3 KiB until it read an app's query keys too)
+      ['helm/react.mjs', 3.25 * 1024],
       ['helm/preact.mjs', 3.5 * 1024],
       ['helm/svelte.mjs', 2.5 * 1024],
       // Solid's ~2.9 KB: `HelmLink` in plain TypeScript (Svelte's is source the app compiles)
       ['helm/solid.mjs', 3.25 * 1024],
-      // Lit's ~3.6 KB: its controllers (`useHelm`, the leave guard) and `helmLink`, which navigates as its app (a click
-      // inside a shadow root is the page's to Helm's core)
+      // Lit's ~3.6 KB: its controllers (`useHelm`, the leave guard) and `helmLink`, which navigates as its app with
+      // `replace` and `state`
       ['helm/lit.mjs', 4 * 1024],
     ] as const) {
       expect(fileSize(entry), entry).toBeLessThan(limit)
@@ -899,7 +906,14 @@ describe('package build — externals', () => {
     const graphImports = (entry: string) => [...new Set(staticGraph(entry).flatMap(packageImports))].sort()
     expect(graphImports('helm/vue-router.mjs')).toEqual(['mariner-fe/helm'])
     // Lighthouse by its name too: `serverValue`, the hydration data a server render gave the app (server rendering)
-    expect(graphImports('helm/react-router.mjs')).toEqual(['mariner-fe/helm', 'mariner-fe/lighthouse', 'react-router'])
+    // (React and its root: the marker a commit of the page waits for, rendered after the router's page)
+    expect(graphImports('helm/react-router.mjs')).toEqual([
+      'mariner-fe/helm',
+      'mariner-fe/lighthouse',
+      'react',
+      'react-dom/client',
+      'react-router',
+    ])
     // TanStack Router: its router and history, its hydration (`/ssr/client`), React for the root's component
     expect(graphImports('helm/tanstack-router.mjs')).toEqual([
       '@tanstack/react-router',
@@ -947,9 +961,12 @@ describe('package build — externals', () => {
       static: ['_chunks/library/history.mjs', 'helm/react-router.mjs'],
       dynamic: [],
     })
+    // (React and its root are the browser entry's: a server module's `react-dom/client` is a stub)
     expect(graphImports('helm/react-router-server.mjs')).toEqual([
       'mariner-fe/helm',
       'mariner-fe/lighthouse',
+      'react',
+      'react-dom/client',
       'react-router',
     ])
     // Small: the preparation, the stable router, the inert one (~7.8 KB readable, ~4.4 KB minified, ~2.2 KB gzipped;
@@ -1058,7 +1075,8 @@ describe('package build — externals', () => {
       expect(gzipped, entry).toBeLessThan(gzipLimit * 1024)
     }
     expect(fileSize('helm/vue-router.mjs')).toBeLessThan(3 * 1024)
-    expect(fileSize('helm/react-router.mjs')).toBeLessThan(9 * 1024)
+    // (9 KiB until the page's commit waited for what React renders)
+    expect(fileSize('helm/react-router.mjs')).toBeLessThan(9.25 * 1024)
     expect(fileSize('helm/tanstack-router.mjs')).toBeLessThan(7 * 1024)
   })
 
@@ -1123,7 +1141,8 @@ describe('package build — externals', () => {
       expect(graph, entry).not.toContain('helm/index.mjs')
       for (const file of graph) {
         expect(fileContent(file), `${entry}: ${file}`).not.toContain('startViewTransition')
-        expect(fileContent(file), `${entry}: ${file}`).not.toContain('mariner.helm')
+        // (the Vue adapter hands an app's vue-router to its Helm history, when it has one: no Helm on its own)
+        expect(fileContent(file), `${entry}: ${file}`).not.toMatch(/mariner\.helm(?!\.history")/)
       }
     }
   })
@@ -1638,10 +1657,9 @@ describe('package build — type declarations', () => {
     for (const name of ['RoutedRouter', 'RouterRoutes', 'RouteIssue', 'AskOptions']) expect(dts, name).toContain(name)
   })
 
-  it("the histories' types: their router's own types, the core by its package", () => {
+  it("the histories' types: their router's own types, nothing of Mariner's but what they declare", () => {
     const vue = fileContent('helm/vue-router.d.mts')
     expect(vue).toMatch(/from ["']vue-router["']/)
-    expect(vue).toMatch(/from ["']mariner-fe\/helm["']/)
     for (const name of [
       'createHelmHistory',
       'elsewhereRoute',
@@ -1656,7 +1674,6 @@ describe('package build — type declarations', () => {
       expect(server, name).toContain(name)
     const react = fileContent('helm/react-router.d.mts')
     expect(react).toMatch(/from ["']react-router["']/)
-    expect(react).toMatch(/from ["']mariner-fe\/helm["']/)
     for (const name of [
       'createHelmRouter',
       'createHelmHistory',
@@ -1670,7 +1687,6 @@ describe('package build — type declarations', () => {
       expect(react, name).toContain(name)
     const tanstack = fileContent('helm/tanstack-router.d.mts')
     expect(tanstack).toMatch(/from ["']@tanstack\/react-router["']/)
-    expect(tanstack).toMatch(/from ["']mariner-fe\/helm["']/)
     for (const name of [
       'createHelmRouter',
       'createHelmHistory',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { HelmLinkTarget, HelmTable, HelmUsage } from '../helm/types'
+import type { HelmLinkTarget, HelmTable, HelmUsage, HelmValueType } from '../helm/types'
 import { type AppVersion, compareImports } from './compare'
 import {
   checkHelm,
@@ -63,6 +63,28 @@ describe('equivalentPatterns, overlappingPatterns', () => {
     expect(overlappingPatterns('/shop/:id', '/shop/:id/reviews')).toBe(false)
     expect(overlappingPatterns('/', '/:a?')).toBe(true)
     expect(overlappingPatterns('/', '/:a+')).toBe(false)
+  })
+
+  it('a typed param: the same paths only as one of its type, an overlap where some value fits both', () => {
+    const id = { path: '/shop/:id', params: { id: 'number' as const } }
+    const view = (...views: string[]) => ({ path: '/shop/:view', params: { view: views } })
+    expect(equivalentPatterns(id, { path: '/shop/:pid/', params: { pid: 'number' } })).toBe(true)
+    expect(equivalentPatterns(view('list', 'grid'), view('grid', 'list', 'grid'))).toBe(true)
+    expect(equivalentPatterns(view('list', 'grid'), view('list'))).toBe(false)
+    expect(equivalentPatterns(id, '/shop/:id')).toBe(false)
+    expect(equivalentPatterns(id, { path: '/shop/:id?', params: { id: 'number' } })).toBe(false)
+
+    expect(overlappingPatterns(id, '/shop/:id')).toBe(true)
+    expect(overlappingPatterns(id, '/shop/42')).toBe(true)
+    expect(overlappingPatterns(id, '/shop/new')).toBe(false)
+    expect(overlappingPatterns(id, view('list', 'grid'))).toBe(false)
+    expect(overlappingPatterns(view('list', '7'), id)).toBe(true)
+    expect(overlappingPatterns(view('list', 'grid'), view('grid', 'map'))).toBe(true)
+    expect(overlappingPatterns(view('list', 'grid'), view('map'))).toBe(false)
+    expect(overlappingPatterns(view('list'), '/shop/list')).toBe(true)
+    expect(overlappingPatterns(id, '/:rest*')).toBe(true)
+    // Left out, it is no segment at all
+    expect(overlappingPatterns({ path: '/shop/:id?', params: { id: 'number' } }, '/shop')).toBe(true)
   })
 })
 
@@ -180,6 +202,128 @@ describe('checkHelm: patterns', () => {
       'app3 live + app4 release r1',
       'app3 live + app5 release r1',
     ])
+  })
+})
+
+describe('checkHelm: typed params', () => {
+  it('two apps on one URL by type: the same type a problem, any text beside it a warning, types apart nothing', () => {
+    const byId = table({ product: '/shop/:id' }, { params: { product: { id: 'number' } } })
+    const report = checkHelm([
+      version('shop', [byId]),
+      version('deals', [table({ item: '/shop/:n' }, { params: { item: { n: 'number' } } })]),
+      version('wiki', [table({ page: '/shop/:slug' })]),
+      version('views', [table({ view: '/shop/:view' }, { params: { view: { view: ['list', 'grid'] } } })]),
+    ])!
+    expect(report.problems.map(ROUTE_PROBLEM)).toEqual([
+      "deals's route item (/shop/:n, n a number) and shop's product (/shop/:id, id a number) match the same URLs: on a page with both, both apps render there",
+    ])
+    expect(report.problems[0]).toMatchObject({ routes: [{ params: { n: 'number' } }, { params: { id: 'number' } }] })
+    expect(report.warnings.map(ROUTE_WARNING)).toEqual([
+      "deals's route item (/shop/:n, n a number) and wiki's page (/shop/:slug) both match some URLs: on a page with both, both apps render there",
+      "shop's route product (/shop/:id, id a number) and wiki's page (/shop/:slug) both match some URLs: on a page with both, both apps render there",
+      "views's route view (/shop/:view, view one of list, grid) and wiki's page (/shop/:slug) both match some URLs: on a page with both, both apps render there",
+    ])
+  })
+
+  /** The problems of a link built when `id` held `was` (`id` given, or the match read) against one that holds `now` */
+  const changed = (was: HelmValueType, now: HelmValueType, link: Partial<HelmLinkTarget> = {}) =>
+    checkHelm([
+      version('shop', [table({ product: '/shop/:id' }, now === 'string' ? {} : { params: { product: { id: now } } })]),
+      version('orders', undefined, [{ to: 'shop:product', params: ['id'], types: { id: was }, ...link }]),
+    ])!.problems
+
+  it('a link built when a param held something else: a problem when a value it may give no longer fits', () => {
+    expect(changed('string', 'number')).toEqual([
+      {
+        kind: 'param-type',
+        from: live('orders'),
+        to: 'shop:product',
+        target: live('shop'),
+        pattern: '/shop/:id',
+        param: 'id',
+        was: 'string',
+        now: 'number',
+      },
+    ])
+    expect(changed('string', 'number').map(ROUTE_PROBLEM)).toEqual([
+      "orders was built when shop:product's id was any text: it is a number in shop's /shop/:id",
+    ])
+    expect(changed('number', ['1', '2'])).toHaveLength(1)
+    expect(changed(['a', 'b'], ['a'])).toHaveLength(1)
+    expect(changed(['a', 'b'], 'number')).toHaveLength(1)
+    // Every value it may give still fits
+    expect(changed('number', 'string')).toEqual([])
+    expect(changed(['a'], ['b', 'a'])).toEqual([])
+    expect(changed(['a', 'b'], 'string')).toEqual([])
+    expect(changed(['1', '2'], 'number')).toEqual([])
+    expect(changed('number', 'number')).toEqual([])
+    expect(changed(['a', 'b'], ['b', 'a'])).toEqual([])
+  })
+
+  it('a match the app reads: a problem when a number becomes text or the reverse; a param it does not give is not', () => {
+    expect(changed('number', 'string', { reads: true })).toHaveLength(1)
+    expect(changed('number', 'string', { params: null })).toHaveLength(1)
+    expect(changed(['1', '2'], 'number', { reads: true })).toHaveLength(1)
+    expect(changed(['a', 'b'], 'string', { reads: true })).toEqual([])
+    // Nothing given or read of the param
+    expect(changed('string', 'number', { params: [] }).map(({ kind }) => kind)).toEqual(['missing-params'])
+    // Built before the types were recorded, or a param the route no longer has
+    expect(changed('string', 'number', { types: undefined })).toEqual([])
+    expect(changed('string', 'number', { types: { gone: 'number' } })).toEqual([])
+  })
+
+  it('says a changed param once for an app, however many links it has to the route', () => {
+    const types: HelmLinkTarget['types'] = { id: 'string', tab: 'string' }
+    const report = checkHelm([
+      version('shop', [table({ product: '/shop/:id/:tab?' }, { params: { product: { id: 'number' } } })]),
+      version('orders', undefined, [
+        { to: 'shop:product', params: ['id'], types },
+        { to: 'shop:product', params: ['id', 'tab'], types },
+      ]),
+    ])!
+    expect(report.problems).toHaveLength(1)
+    expect(report.links).toBe(2)
+  })
+})
+
+describe('checkHelm: query keys', () => {
+  const query = { page: 'number' as const, color: ['red', 'blue'] }
+  const both = { kind: 'query-keys', versions: [live('deals'), live('shop')] }
+
+  it('one key in two apps a URL may show together is a problem; keys of their own are not', () => {
+    const report = checkHelm([
+      version('shop', { tables: [table({ list: '/shop' })], query }),
+      version('deals', {
+        tables: [table({ all: '/:rest*' })],
+        query: { page: 'string', sort: 'string', color: 'string' },
+      }),
+      version('help', { tables: [table({ home: '/help' })], query: { q: 'string' } }),
+    ])!
+    expect(report.problems).toEqual([{ ...both, keys: ['page', 'color'] }])
+    expect(report.queryKeys).toBe(6)
+    expect(ROUTE_PROBLEM(report.problems[0])).toBe(
+      "deals and shop both own the query keys page and color: on a page with both, each changes the other's (what both need is a Lighthouse beacon)",
+    )
+  })
+
+  it('an app with no route reads its keys on any page; apps on URLs of their own share none', () => {
+    const shop = version('shop', { tables: [table({ list: '/shop' })], query: { page: 'number' } })
+    expect(checkHelm([shop, version('deals', { tables: [], query })])!.problems).toEqual([{ ...both, keys: ['page'] }])
+    const apart = checkHelm([shop, version('deals', { tables: [table({ list: '/deals' })], query })])!
+    expect([apart.problems, apart.warnings]).toEqual([[], []])
+  })
+
+  it('a warning when the build could not read the routes of one', () => {
+    const unread = [{ file: 'navigator.ts', message: 'a computed table' }]
+    const report = checkHelm([
+      version('shop', { tables: [table({ list: '/shop' })], query }),
+      version('deals', { tables: [], unread, query: { page: 'number' } }),
+    ])!
+    expect(report.problems).toEqual([])
+    expect(report.warnings).toEqual([{ ...both, keys: ['page'] }])
+    expect(ROUTE_WARNING(report.warnings[0])).toBe(
+      'deals and shop both own the query key page (fine if no URL is a route of both: the build could not read all their routes)',
+    )
   })
 })
 
@@ -373,5 +517,43 @@ describe('withHelm, routeCheckWarnings', () => {
       ],
     )
     expect(routeCheckWarnings(null, new Set(['shop']))).toEqual([])
+  })
+
+  it('sail build: a query key on the first app built and live; a changed param on the linking app, else the target', () => {
+    const report = checkHelm([
+      version('shop', {
+        tables: [table({ product: '/shop/:id' }, { params: { product: { id: 'number' } } })],
+        query: { page: 'number' },
+      }),
+      version('deals', { tables: [], query: { page: 'number' } }),
+      version('orders', undefined, [{ to: 'shop:product', params: ['id'], types: { id: 'string' } }]),
+    ])
+    const shop = routeCheckWarnings(report, new Set(['shop']))
+    expect(shop).toEqual([
+      {
+        app: 'shop',
+        warning: {
+          code: 'helm-link',
+          message: 'has id a number in /shop/:id (product), which was any text when orders was built (sail check)',
+        },
+      },
+      {
+        app: 'shop',
+        warning: {
+          code: 'helm-query',
+          message:
+            "owns the query key page, and so does deals: on a page with both, each changes the other's (sail check)",
+        },
+      },
+    ])
+    expect(
+      routeCheckWarnings(report, new Set(['orders', 'deals'])).map(({ app, warning }) => [app, warning.message]),
+    ).toEqual([
+      ['orders', "was built against shop:product with id any text: it is a number in shop's /shop/:id (sail check)"],
+      [
+        'deals',
+        "owns the query key page, and so does shop: on a page with both, each changes the other's (sail check)",
+      ],
+    ])
   })
 })

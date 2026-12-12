@@ -67,6 +67,8 @@ export { installServerRuntimes, prepareRoutes, renderRedirect } from './render/r
 export type { PrepareRoutesOptions } from './render/helm-runtime'
 /** Server rendering (experimental): the render service in your server's process, over a built dist dir */
 export { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from './render/renderer'
+/** Which apps have a page at a URL: `createMarinerRenderer().matchRoutes`, `GET /{rootBase}/_mariner/route` */
+export type { MatchedRoute, MatchedRoutes, MatchRoutesOptions } from './serve/route-lookup'
 /** Server rendering (experimental): the render cache's options and counts (`ssr: { cache }` apps) */
 export { RENDER_CACHE_SIZE, type RenderCacheOptions, type RenderCacheStats } from './render/cache'
 export { type CacheStore, STORE_TIMEOUT, type StoreStats } from './render/store'
