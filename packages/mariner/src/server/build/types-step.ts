@@ -4,6 +4,7 @@ import path from 'node:path'
 import { FILES } from '../../constants'
 import type { MarinerProject } from '../../setup'
 import { readJsonSync } from '../../utils/json'
+import type { GenerateAppReport } from '../generate-types/events'
 import type { BuildServerOptions } from '../options'
 import { contentTag } from '../utils/sha256'
 import type { BuildWarning, TypesReport } from './events'
@@ -15,21 +16,42 @@ import type { AppManifest, AppTypes } from './manifest'
 /** `navigator-[hash].d.ts`: an app's declarations, named by their content so each release keeps its own */
 export const declarationsFile = (text: string) => `${FILES.navigator}-${contentTag(text)}.d.ts`
 
-/** `imports-[hash].d.ts`: the declarations of the apps an app imports, as its build saw them */
+/** `imports-[hash].d.ts`: the declarations of the apps an app imports or takes types from, as its build saw them */
 export const againstFile = (text: string) => `imports-${contentTag(text)}.d.ts`
+
+/** An app's declarations and the apps they name (`navigator:{app}` in them) */
+export type GeneratedDeclarations = { text: string; names: string[] }
+
+/** Every app reached from some, following the apps each one's declarations name; the ones without declarations left out */
+const reachedFrom = (apps: string[], declarations: ReadonlyMap<string, GeneratedDeclarations>) => {
+  const reached = new Set<string>()
+  const left = [...apps]
+  while (left.length > 0) {
+    const app = left.pop()!
+    const own = declarations.get(app)
+    if (!own || reached.has(app)) continue
+    reached.add(app)
+    left.push(...own.names)
+  }
+  return reached
+}
 
 /**
  * What an app is built against: the `declare module 'navigator:{app}'` blocks (as `.mariner/mariner.d.ts`
- * has them) of the apps it imports that have declarations now; null when none has
+ * has them) of the apps it imports, the ones its own declarations name and the ones theirs do, followed through
+ * (a type an app exports may come from a third app), that have declarations now; null when none has
  */
 export const againstText = (
+  app: string,
   imported: string[],
-  declarations: ReadonlyMap<string, string>,
+  declarations: ReadonlyMap<string, GeneratedDeclarations>,
   block: (app: string, declarations: string) => string,
 ) => {
-  const apps = [...new Set(imported)].filter((app) => declarations.has(app)).sort()
+  const reached = reachedFrom([...imported, ...(declarations.get(app)?.names ?? [])], declarations)
+  reached.delete(app)
+  const apps = [...reached].sort()
   if (apps.length === 0) return null
-  return { apps, text: `${apps.map((app) => block(app, declarations.get(app)!)).join('\n')}\n` }
+  return { apps, text: `${apps.map((one) => block(one, declarations.get(one)!.text)).join('\n')}\n` }
 }
 
 /**
@@ -66,8 +88,9 @@ const errorLine = (error: string | undefined) => (error ?? '').split('\n').find(
 
 /**
  * The step: type generation (the workers `sail generate` runs, into a temp dir, uncombined) for the
- * TypeScript apps built now and the TypeScript apps of the workspace they import, then each built app's
- * files and manifest. An app whose declarations fail gets a `types` warning and no `types`; the build goes on
+ * TypeScript apps built now and the TypeScript apps of the workspace they import, again for the ones those
+ * declarations name that had none yet (a type from a third app), then each built app's files and manifest. An app
+ * whose declarations fail gets a `types` warning and no `types`; the build goes on
  */
 export const writeBuildTypes = async (
   options: BuildServerOptions,
@@ -89,12 +112,11 @@ export const writeBuildTypes = async (
     if (manifest?.name) manifests.set(app, manifest)
   }
   // What the built apps import from TypeScript apps of the workspace, built now or not: what they were built against
-  const providers = [...manifests.values()]
-    .flatMap((manifest) => Object.keys(manifest.imports ?? {}))
-    .filter((app) => isTypeScript(app) && !manifests.has(app))
-  const apps = [...new Set([...manifests.keys(), ...providers])].sort()
+  const imported = [...manifests.values()].flatMap((manifest) => Object.keys(manifest.imports ?? {}))
+  const apps = new Set([...manifests.keys(), ...imported.filter(isTypeScript)])
+  const providers = () => [...apps].filter((app) => !manifests.has(app)).sort()
   const warnings: { app: string; warning: BuildWarning }[] = []
-  if (apps.length === 0) {
+  if (apps.size === 0) {
     return {
       types: { status: 'written', apps: [], providers: [], ms: Math.round(performance.now() - started) },
       warnings,
@@ -105,28 +127,42 @@ export const writeBuildTypes = async (
   try {
     const { createTypeGeneratorServer } = await import('../generate-types/generate-types')
     const { moduleBlock } = await import('../generate-types/combine')
-    const generated = await createTypeGeneratorServer({
-      setup: options.setup,
-      projects: apps.map((app) => workspace.get(app)!),
-      env: options.env,
-      rootBase: options.rootBase,
-      threads: options.threads,
-      typesDir,
-      // Its own events stay here: the build reports the outcome per app
-      onEvent: () => {},
-    })
-    const declarations = new Map<string, string>()
-    for (const app of generated.apps) {
-      if (app.status !== 'generated') continue
-      try {
-        declarations.set(app.name, await fs.readFile(path.join(typesDir, app.name, 'index.d.ts'), 'utf8'))
-      } catch {
-        // Reported below, as an app without declarations
+    const { appsNamed, readDeclarations } = await import('../check/declarations')
+    const { loadParser } = await import('../link/specifiers')
+    const parser = await loadParser()
+    const declarations = new Map<string, GeneratedDeclarations>()
+    const generated: GenerateAppReport[] = []
+    // A second round only when declarations name an app no built one imports: usually there is none
+    for (let round = [...apps].sort(); round.length > 0;) {
+      const result = await createTypeGeneratorServer({
+        setup: options.setup,
+        projects: round.map((app) => workspace.get(app)!),
+        env: options.env,
+        rootBase: options.rootBase,
+        threads: options.threads,
+        typesDir,
+        // Its own events stay here: the build reports the outcome per app
+        onEvent: () => {},
+      })
+      generated.push(...result.apps)
+      const named = new Set<string>()
+      for (const app of result.apps) {
+        if (app.status !== 'generated') continue
+        try {
+          const text = await fs.readFile(path.join(typesDir, app.name, 'index.d.ts'), 'utf8')
+          const names = appsNamed(readDeclarations(parser, text))
+          declarations.set(app.name, { text, names })
+          for (const name of names) if (isTypeScript(name) && !apps.has(name)) named.add(name)
+        } catch {
+          // Reported below, as an app without declarations
+        }
       }
+      round = [...named].sort()
+      for (const app of round) apps.add(app)
     }
     const reports: TypesReport['apps'] = []
     for (const [app, manifest] of [...manifests].sort(([a], [b]) => a.localeCompare(b))) {
-      const report = generated.apps.find((one) => one.name === app)
+      const report = generated.find((one) => one.name === app)
       const own = declarations.get(app)
       if (own === undefined) {
         const why = errorLine(report?.error) || 'no declarations were generated'
@@ -136,8 +172,8 @@ export const writeBuildTypes = async (
         })
         continue
       }
-      const against = againstText(Object.keys(manifest.imports ?? {}), declarations, moduleBlock)
-      const types = await writeAppTypes(path.join(distRoot, app), manifest, own, against)
+      const against = againstText(app, Object.keys(manifest.imports ?? {}), declarations, moduleBlock)
+      const types = await writeAppTypes(path.join(distRoot, app), manifest, own.text, against)
       reports.push({
         name: app,
         file: types.file,
@@ -146,9 +182,9 @@ export const writeBuildTypes = async (
       })
     }
     // A provider not built now whose declarations failed: its importers record nothing of it
-    for (const app of providers) {
+    for (const app of providers()) {
       if (declarations.has(app)) continue
-      const report = generated.apps.find((one) => one.name === app)
+      const report = generated.find((one) => one.name === app)
       const why = errorLine(report?.error) || 'no declarations were generated'
       warnings.push({
         app,
@@ -156,7 +192,12 @@ export const writeBuildTypes = async (
       })
     }
     return {
-      types: { status: 'written', apps: reports, providers, ms: Math.round(performance.now() - started) },
+      types: {
+        status: 'written',
+        apps: reports,
+        providers: providers(),
+        ms: Math.round(performance.now() - started),
+      },
       warnings,
     }
   } catch (error) {
@@ -164,7 +205,7 @@ export const writeBuildTypes = async (
       types: {
         status: 'failed',
         apps: [],
-        providers,
+        providers: providers(),
         ms: Math.round(performance.now() - started),
         error: error instanceof Error ? error.message : String(error),
       },

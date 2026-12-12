@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useLighthouse } from 'mariner-fe/lighthouse/vue'
 import { addToCart } from './cart'
-import type { Product } from './types'
+import type { AddToCartProps } from './types'
 
-const props = defineProps<{ product: Product }>()
+const props = defineProps<AddToCartProps>()
 
 // How many of it the cart holds, a read-only ref: computed again when the cart changes, by any app's action (the
 // orders app's +/−, a clear at checkout) or another tab's (the beacon syncs)

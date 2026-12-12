@@ -313,6 +313,8 @@ describe('package build — bundle sizes', () => {
       expect.stringMatching(/solid-lazy-chunks\.mjs$/),
       expect.stringMatching(/ssr-cache\.mjs$/),
       expect.stringMatching(/top-level\.mjs$/),
+      // What Vue's compiler reads imported prop types with on TypeScript 7: only for an app with @vitejs/plugin-vue
+      expect.stringMatching(/vue-typescript\.mjs$/),
     ])
     // The Vue tools' code (Golar, vue-tsc, content mappers, compiler-sfc sidecars) is a chunk of its own, loaded
     // only for a navigator that reaches .vue files; the Svelte sidecars' (svelte/compiler) too, for .svelte files

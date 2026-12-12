@@ -49,6 +49,18 @@ The props are a `shallowReactive` object: `update` replaces its keys, and the co
 
 TypeScript infers the props from the component when it sees its type: a component made with `defineComponent`, or a `.vue` file in an app that type-checks with Golar (TypeScript 7) or vue-tsc (TypeScript 5/6), as `sail create` sets up. [Type generation](./type-generation#vue-components) reads them too, so other apps and [islands](./islands#typed-islands) get the navigator's props from `defineProps` or the component's `props` option, with no generic. Where TypeScript sees the component only through a `declare module '*.vue'` shim, the navigator takes any props in the app's own code; give them explicitly there, `createVueNavigator<{ title?: string }>(App)`. See [Typing Props](./navigators#typing-props).
 
+The props' type may be another file's:
+
+```vue
+<script setup lang="ts">
+import type { CardProps } from './types'
+
+const props = defineProps<CardProps>()
+</script>
+```
+
+This works with every TypeScript, 7 included. `defineProps<CardProps>()` makes Vue's compiler read `types.ts`, which it does through TypeScript's JavaScript API, and TypeScript 7 no longer has one: with Vue alone the component fails to compile (`[@vue/compiler-sfc] Failed to load TypeScript, which is required for resolving imported types`). On TypeScript 7, `sail dev` and `sail build` give the app's Vue compiler what it needs to find and read those files (relative imports, your `tsconfig.json`'s `paths`, a package's types), so there is nothing to configure; a `script.fs` you pass to `vue()` is still used to read them.
+
 ## Plugins and App Config: `setup`
 
 `setup` runs on each Vue app before it mounts, once per mount. Install plugins and set app-level config there:

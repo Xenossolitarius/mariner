@@ -3,8 +3,7 @@ import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { NAVIGATOR_MODULE_PREFIX } from '../../constants'
-import { loadParser } from '../link/specifiers'
+import { loadParser, type Parser } from '../link/specifiers'
 import { type AppVersion, type CheckOrigin, isReleaseVersion } from './compare'
 import { ALL_NAMES } from './imports'
 import {
@@ -14,14 +13,15 @@ import {
   planLighthouseTypes,
   synthesizeLighthouseCheck,
 } from './lighthouse-types'
+import { createTypeModules, readableModules, type TypeModules } from './type-modules'
 
 /**
  * `sail check --types` and `sail build --types`'s `breaking-type` warning: a name an app imports from another
  * app, kept with another type. Each app built with `sail build --types` keeps its declarations
  * (`navigator-[hash].d.ts`) and the other apps' as its build saw them (`imports-[hash].d.ts`, what it was
- * built against). A provider's version is compatible when the type of each name a consumer imports is
- * assignable to the type the consumer was built against (and, for a `navigator`, when the props the consumer
- * was built to pass are assignable to the props it takes now). TypeScript 7 has no compiler API: a temp
+ * built against, and the third apps' those take types from). A provider's version is compatible when the type of
+ * each name a consumer imports is assignable to the type the consumer was built against (and, for a `navigator`,
+ * when the props the consumer was built to pass are assignable to the props it takes now). TypeScript 7 has no compiler API: a temp
  * project states each comparison as an assignment, the workspace's TypeScript type-checks it, and each
  * diagnostic is mapped back by its line
  */
@@ -30,7 +30,10 @@ import {
 export type VersionTypes = {
   /** The navigator's declarations (`navigator-[hash].d.ts`: a module) */
   declarations: string
-  /** What it was built against: each TypeScript app it imports → its `declare module 'navigator:{app}'` block */
+  /**
+   * What it was built against: each TypeScript app it imports, and each one its declarations or theirs name → its
+   * `declare module 'navigator:{app}'` block
+   */
   against: Record<string, string>
 }
 
@@ -65,13 +68,15 @@ export type TypeProblem = {
  * A comparison that could not be made. `no-declarations`: the version's manifest has none (a JavaScript app,
  * or built without `--types`); `not-built-against`: the consumer's build had no declarations of the provider
  * (a JavaScript app then, or its declarations failed); `not-declared`: the name is exported but not in the
- * declarations (of the provider's version, or the ones the consumer was built against)
+ * declarations (of the provider's version, or the ones the consumer was built against); `not-followed`: the version's
+ * declarations take types from an app (`provider`) its build kept none of (built before Mariner kept them, or that
+ * app's declarations failed), so those types are `any` in the comparisons made
  */
 export type TypeSkip = {
   app: string
   version: string
   origin: CheckOrigin
-  reason: 'no-declarations' | 'not-built-against' | 'not-declared'
+  reason: 'no-declarations' | 'not-built-against' | 'not-declared' | 'not-followed'
   provider?: string
   name?: string
 }
@@ -151,7 +156,10 @@ export const planTypeChecks = (versions: AppVersion[]) => {
   return { pairs, skipped }
 }
 
-/** What a line of the synthesized check states */
+/**
+ * What a line of the synthesized check states: `against` and `now` that the name is in the consumer's and the
+ * provider's declarations (each line that reads it: TypeScript says it at every one), the others an assignment
+ */
 type Statement = {
   pair: number
   name: string
@@ -181,7 +189,6 @@ export type TypeCheckProject = {
 }
 
 const CHECK_FILE = 'check.ts'
-const AGAINST_MODULE = 'mariner-check:'
 
 /** A property of a namespace's type, any name (`(typeof N0)["default"]`) */
 const member = (namespace: string, name: string) => `(typeof ${namespace})[${JSON.stringify(name)}]`
@@ -190,49 +197,38 @@ const member = (namespace: string, name: string) => `(typeof ${namespace})[${JSO
  * The temp project for the pairs: a dir per provider app, holding each of its versions' declarations
  * (`now-{n}.d.ts`), each block a consumer was built against, renamed to a module of its own
  * (`against-{n}.d.ts`), and `check.ts`, which per name probes both types and assigns the provider's to the
- * consumer's. Identical declarations are written once
+ * consumer's; then a dir per other app those take types from (`type-modules.ts`). Identical declarations are written
+ * once
  */
-export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
-  const files = new Map<string, string>()
+export const synthesizeTypeCheck = (
+  parser: Parser,
+  pairs: TypePair[],
+  modules: TypeModules = createTypeModules(parser),
+): TypeCheckProject => {
+  const { files, dirs } = modules
   const statements = new Map<string, Statement>()
-  const dirs = new Map<string, string>()
   const providers = [...new Set(pairs.map((pair) => pair.provider.app))].sort()
-  providers.forEach((provider, index) => {
-    const dir = `${index}-${provider}`
-    dirs.set(dir, provider)
+  for (const provider of providers) modules.dirOf(provider)
+  for (const provider of providers) {
+    const dir = modules.dirOf(provider)
     const nows = new Map<string, string>()
     const againsts = new Map<string, string>()
     const imports: string[] = []
     const body: { text: string; statement?: Statement }[] = []
-    const nowOf = (text: string) => {
-      let name = nows.get(text)
+    /** The name `check.ts` imports a module by */
+    const imported = (names: Map<string, string>, letter: 'N' | 'A', module: string) => {
+      let name = names.get(module)
       if (!name) {
-        name = `N${nows.size}`
-        nows.set(text, name)
-        files.set(`${dir}/now-${nows.size - 1}.d.ts`, text)
-        imports.push(`import type * as ${name} from './now-${nows.size - 1}'`)
-      }
-      return name
-    }
-    const againstOf = (block: string) => {
-      let name = againsts.get(block)
-      if (!name) {
-        const n = againsts.size
-        name = `A${n}`
-        againsts.set(block, name)
-        const module = `${AGAINST_MODULE}${dir}/against-${n}`
-        files.set(
-          `${dir}/against-${n}.d.ts`,
-          block.replace(/^declare module '[^']*' \{/, `declare module '${module}' {`),
-        )
+        name = `${letter}${names.size}`
+        names.set(module, name)
         imports.push(`import type * as ${name} from '${module}'`)
       }
       return name
     }
     pairs.forEach((pair, number) => {
       if (pair.provider.app !== provider) return
-      const now = nowOf(pair.provider.types!.declarations)
-      const against = againstOf(pair.consumer.types!.against[provider])
+      const now = imported(nows, 'N', `.${modules.now(pair.provider).slice(dir.length)}`)
+      const against = imported(againsts, 'A', modules.against(pair.consumer, provider))
       body.push({
         text: `// ${pair.consumer.app} (${pair.consumer.version}, ${pair.consumer.origin}) → ${provider} (${pair.provider.version}, ${pair.provider.origin})`,
       })
@@ -242,13 +238,13 @@ export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
         body.push(
           { text: `type a${id} = ${member(against, name)}`, statement: statement('against') },
           { text: `type n${id} = ${member(now, name)}`, statement: statement('now') },
-          { text: `declare const v${id}: ${member(now, name)}` },
+          { text: `declare const v${id}: ${member(now, name)}`, statement: statement('now') },
           { text: `export const c${id}: ${member(against, name)} = v${id}`, statement: statement('value') },
         )
         // A navigator's methods take the props, which the props check compares one way already
         if (name !== 'navigator') {
           body.push(
-            { text: `declare const s${id}: __MarinerStrict<${member(now, name)}>` },
+            { text: `declare const s${id}: __MarinerStrict<${member(now, name)}>`, statement: statement('now') },
             {
               text: `export const t${id}: __MarinerStrict<${member(against, name)}> = s${id}`,
               statement: statement('methods'),
@@ -257,7 +253,7 @@ export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
         }
         if (name === 'navigator') {
           body.push(
-            { text: `declare const p${id}: __MarinerProps<${member(against, name)}>` },
+            { text: `declare const p${id}: __MarinerProps<${member(against, name)}>`, statement: statement('against') },
             {
               text: `export const q${id}: __MarinerProps<${member(now, name)}> = p${id}`,
               statement: statement('props'),
@@ -277,7 +273,7 @@ export const synthesizeTypeCheck = (pairs: TypePair[]): TypeCheckProject => {
       if (line.statement) statements.set(`${file}:${header.length + index + 1}`, line.statement)
     })
     files.set(file, [...header, ...body.map((line) => line.text), ''].join('\n'))
-  })
+  }
   return { files, statements, dirs }
 }
 
@@ -305,12 +301,6 @@ export const parseDiagnostics = (output: string): Diagnostic[] => {
   }
   return diagnostics
 }
-
-/** A message without the temp project's paths: `import("…/0-shared/now-1")` → `import("navigator:shared")` */
-const readable = (message: string, provider: string) =>
-  message
-    .replace(/import\("[^"]*?\/now-\d+"\)/g, `import("${NAVIGATOR_MODULE_PREFIX}${provider}")`)
-    .replace(new RegExp(`import\\("${AGAINST_MODULE}[^"]*"\\)`, 'g'), `import("${NAVIGATOR_MODULE_PREFIX}${provider}")`)
 
 /** Raised when TypeScript's output is not what the check expects (a diagnostic of no statement, no output) */
 export class TypeCheckError extends Error {}
@@ -368,7 +358,7 @@ export const mapDiagnostics = (pairs: TypePair[], project: TypeCheckProject, dia
       name: statement.name,
       ...(statement.kind === 'props' && { props: true as const }),
       ...(statement.kind === 'methods' && { methods: true as const }),
-      message: readable(diagnostic.message, pair.provider.app),
+      message: readableModules(diagnostic.message, project.dirs),
     })
   }
   return { problems, skipped }
@@ -414,12 +404,15 @@ const runTsc = (typescript: CheckTypeScript, cwd: string) =>
  * Compares the types of what each version imports with what the provider's versions declare (see
  * `planTypeChecks`), in one run of the workspace's TypeScript over a temp project (removed after). Each
  * provider's dir links its app's `node_modules`, so the declarations' package imports (vue, pinia,
- * mariner-fe/navigator) resolve as they did for the app. `navigator:*` imports inside declarations resolve to
- * nothing: a type an app's declarations take from a third app is `any` here
+ * mariner-fe/navigator) resolve as they did for the app. `navigator:*` imports inside a version's declarations are the
+ * declarations its build kept of those apps (`type-modules.ts`); an app it kept none of (a JavaScript app, an older
+ * build) resolves to nothing: `any`
  */
 export const checkTypes = async (versions: AppVersion[], options: CheckTypesOptions): Promise<TypeCheckReport> => {
   const { pairs, skipped } = planTypeChecks(versions)
-  const lighthouse = planLighthouseTypes(await loadParser(), versions)
+  const parser = await loadParser()
+  const lighthouse = planLighthouseTypes(parser, versions)
+  const modules = createTypeModules(parser, new Set(versions.filter(({ types }) => types).map(({ app }) => app)))
   const lighthouseKeys = lighthouse.pairs.reduce(
     (sum, pair) => sum + pair.keys.MarinerState.length + pair.keys.MarinerEvents.length,
     0,
@@ -431,7 +424,7 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
     names: pairs.reduce((sum, pair) => sum + pair.names.length, 0),
     problems: found.problems,
     // A version without declarations is said once, whatever skipped it
-    skipped: [...skipped, ...lighthouse.skipped, ...found.skipped].filter((skip) => {
+    skipped: [...skipped, ...lighthouse.skipped, ...modules.skipped, ...found.skipped].filter((skip) => {
       const key = JSON.stringify(skip)
       return !said.has(key) && !!said.add(key)
     }),
@@ -439,15 +432,16 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
   })
   if (pairs.length === 0 && lighthouse.pairs.length === 0) return report({ problems: [], skipped: [] })
 
-  const project = synthesizeTypeCheck(pairs)
-  const lighthouseProject = synthesizeLighthouseCheck(lighthouse.pairs)
+  const project = synthesizeTypeCheck(parser, pairs, modules)
+  const lighthouseProject = synthesizeLighthouseCheck(parser, lighthouse.pairs, modules)
+  const dirs = new Map([...modules.dirs, ...lighthouseProject.dirs])
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mariner-check-')))
   try {
-    for (const [file, content] of [...project.files, ...(lighthouse.pairs.length > 0 ? lighthouseProject.files : [])]) {
+    for (const [file, content] of [...modules.files, ...(lighthouse.pairs.length > 0 ? lighthouseProject.files : [])]) {
       await fs.mkdir(path.dirname(path.join(tmp, file)), { recursive: true })
       await fs.writeFile(path.join(tmp, file), content)
     }
-    for (const [dir, app] of [...project.dirs, ...lighthouseProject.dirs]) {
+    for (const [dir, app] of dirs) {
       const modules = nearestNodeModules(options.appRoot(app) ?? options.cwd ?? process.cwd())
       if (modules) await fs.symlink(modules, path.join(tmp, dir, 'node_modules'), 'junction')
     }
@@ -463,7 +457,7 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
         types: [],
       },
       files: [
-        ...[...project.files.keys()].filter(
+        ...[...modules.files.keys()].filter(
           (file) => file.endsWith(`/${CHECK_FILE}`) || /\/against-\d+\.d\.ts$/.test(file),
         ),
         ...(lighthouse.pairs.length > 0 ? [LIGHTHOUSE_CHECK_FILE] : []),
@@ -483,7 +477,7 @@ export const checkTypes = async (versions: AppVersion[], options: CheckTypesOpti
       project,
       diagnostics.filter((diagnostic) => diagnostic.file !== LIGHTHOUSE_CHECK_FILE),
     )
-    const lighthouseProblems = mapLighthouseDiagnostics(lighthouse.pairs, lighthouseProject, ofLighthouse)
+    const lighthouseProblems = mapLighthouseDiagnostics(lighthouse.pairs, { ...lighthouseProject, dirs }, ofLighthouse)
     if (!lighthouseProblems) {
       const [first] = ofLighthouse
       throw new TypeCheckError(

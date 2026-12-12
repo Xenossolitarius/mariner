@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { findInstalledPackage } from '../shared/packages'
+import { appTsconfig, mappedExtensions } from './tsconfig'
 
 /**
  * Which tool writes an app's declarations. `typescript`: rolldown-plugin-dts with the app's TypeScript (tsc on
@@ -29,7 +30,7 @@ export type EmitterFacts = {
   vue: boolean
   /** The app's TypeScript */
   typescript: InstalledTool | null
-  /** The app's tsconfig (the nearest `tsconfig.json`): the Vue-aware emitters run with it */
+  /** The navigator's tsconfig (`appTsconfig`): the Vue-aware emitters run with it */
   tsconfig: string | null
   /** `golar` installed for the app */
   golar: InstalledTool | null
@@ -38,8 +39,8 @@ export type EmitterFacts = {
   /** A `golar.config.*` in the app's root (where `golar tsc` runs: it registers `@golar/vue`) */
   golarConfig: boolean
   vueTsc: InstalledTool | null
-  /** The app's tsconfig has a content mapper for `.vue` (`contentMappers`, TypeScript 7.1+) */
-  contentMappers: boolean
+  /** The extensions its content mappers take (`contentMappers`, TypeScript 7.1+: `.vue`) */
+  contentMappers: string[]
   /** The app's `vue/compiler-sfc` (its `vue` package's dir), for the fallback */
   compilerSfc: string | null
 }
@@ -81,18 +82,22 @@ export const takesNoCheck = (version: string) => {
 }
 
 /**
- * The tool for an app's declarations. Without `.vue` files: TypeScript (through rolldown-plugin-dts). With
- * them, the app's own Vue-aware declaration emit, the official tools first: content mappers on TypeScript
- * 7.1+ when the tsconfig names one (what `tsc --runExternalCode` type-checks with), Golar on TypeScript 7
+ * The tool for an app's declarations. Without `.vue` files: TypeScript (through rolldown-plugin-dts), or its own
+ * `tsc --runExternalCode` when the tsconfig has content mappers (TypeScript 7.1+; the plugin takes no such config).
+ * With them, the app's own Vue-aware declaration emit, the official tools first: content mappers on TypeScript
+ * 7.1+ when one takes `.vue` (what `tsc --runExternalCode` type-checks with), Golar on TypeScript 7
  * (`golar tsc --declaration`: `golar`, `@golar/vue` and a `golar.config.ts`), vue-tsc on TypeScript 5/6;
  * else `@vue/compiler-sfc`, with a note naming what to install. Without even that, the shim's types
  */
 export const chooseEmitter = (facts: EmitterFacts): EmitterChoice<Exclude<DeclarationTool, 'svelte-compiler'>> => {
-  if (!facts.vue) return { tool: 'typescript' }
   const version = facts.typescript?.version
   const native = version !== undefined && isNativeTypeScript(version)
+  const mappers = version !== undefined && hasContentMappers(version)
+  if (facts.tsconfig && mappers && (facts.vue ? facts.contentMappers.includes('.vue') : facts.contentMappers.length)) {
+    return { tool: 'content-mappers' }
+  }
+  if (!facts.vue) return { tool: 'typescript' }
   if (facts.tsconfig && version) {
-    if (native && facts.contentMappers && hasContentMappers(version)) return { tool: 'content-mappers' }
     if (native && facts.golar && facts.golarVue && facts.golarConfig) return { tool: 'golar' }
     if (!native && facts.vueTsc) return { tool: 'vue-tsc' }
   }
@@ -100,11 +105,13 @@ export const chooseEmitter = (facts: EmitterFacts): EmitterChoice<Exclude<Declar
     ? 'install typescript'
     : !facts.tsconfig
       ? 'add a tsconfig.json'
-      : native
-        ? !facts.golar || !facts.golarVue
-          ? 'install golar and @golar/vue, with a golar.config.ts importing @golar/vue'
-          : 'add a golar.config.ts importing @golar/vue'
-        : 'install vue-tsc'
+      : mappers
+        ? "install @vue/content-mapper and name it in the tsconfig's contentMappers"
+        : native
+          ? !facts.golar || !facts.golarVue
+            ? 'install golar and @golar/vue, with a golar.config.ts importing @golar/vue'
+            : 'add a golar.config.ts importing @golar/vue'
+          : 'install vue-tsc'
   if (facts.compilerSfc) {
     return {
       tool: 'compiler-sfc',
@@ -128,67 +135,12 @@ export const installedTool = (name: string, from: string, bin?: string): Install
   return { dir: found.dir, version: found.version, ...(file && { bin: path.join(found.dir, file) }) }
 }
 
-/** The nearest `tsconfig.json` from the app's root up (as TypeScript and rolldown-plugin-dts find it) */
-export const findTsconfig = (root: string): string | null => {
-  let dir = path.resolve(root)
-  while (true) {
-    const file = path.join(dir, 'tsconfig.json')
-    if (fs.existsSync(file)) return file
-    const parent = path.dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
-}
-
-/** A tsconfig's text as JSON: comments and trailing commas (which tsconfig allows) dropped; null if it is not */
-export const parseJsonc = (text: string): unknown => {
-  let out = ''
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]
-    if (char === '"') {
-      const start = i
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++
-      out += text.slice(start, i + 1)
-    } else if (char === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++
-      out += '\n'
-    } else if (char === '/' && text[i + 1] === '*') {
-      i = text.indexOf('*/', i + 2)
-      if (i === -1) break
-      i++
-    } else out += char
-  }
-  try {
-    return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'))
-  } catch {
-    return null
-  }
-}
-
-/** Whether a tsconfig names a content mapper for `.vue` files (its own `contentMappers`, not an extended config's) */
-export const mapsVueContent = (tsconfig: unknown) => {
-  const mappers = (tsconfig as { contentMappers?: unknown } | null)?.contentMappers
-  return (
-    Array.isArray(mappers) &&
-    mappers.some(
-      (mapper) =>
-        Array.isArray((mapper as { extensions?: unknown })?.extensions) &&
-        (mapper as { extensions: unknown[] }).extensions.includes('.vue'),
-    )
-  )
-}
-
-/** The facts `chooseEmitter` decides on, from the app's install (packages found as Node finds them, from its root up) */
-export const emitterFacts = (root: string, vue: boolean): EmitterFacts => {
-  const tsconfig = findTsconfig(root)
-  let contentMappers = false
-  if (vue && tsconfig) {
-    try {
-      contentMappers = mapsVueContent(parseJsonc(fs.readFileSync(tsconfig, 'utf8')))
-    } catch {
-      // An unreadable tsconfig: no content mappers (the emitter reports the tsconfig)
-    }
-  }
+/**
+ * The facts `chooseEmitter` decides on for a navigator (`entry`), from the app's install (packages found as Node finds
+ * them, from its root up)
+ */
+export const emitterFacts = (root: string, entry: string, vue: boolean): EmitterFacts => {
+  const tsconfig = appTsconfig(root, entry)
   const vuePackage = vue ? findInstalledPackage('vue', root) : null
   return {
     vue,
@@ -198,7 +150,32 @@ export const emitterFacts = (root: string, vue: boolean): EmitterFacts => {
     golarVue: vue && findInstalledPackage('@golar/vue', root) !== null,
     golarConfig: vue && GOLAR_CONFIGS.some((file) => fs.existsSync(path.join(root, file))),
     vueTsc: vue ? installedTool('vue-tsc', root) : null,
-    contentMappers,
+    contentMappers: tsconfig ? mappedExtensions(tsconfig) : [],
     compilerSfc: vuePackage && fs.existsSync(path.join(vuePackage.dir, 'compiler-sfc')) ? vuePackage.dir : null,
   }
 }
+
+/**
+ * The tsconfig sidecars (the TypeScript that stands for an app's `.vue` or `.svelte` components) are compiled with, as
+ * JSON: the app's (`tsconfig`) or, without one, a strict one for `entry` alone. The sidecars read as if they were
+ * beside the components (`rootDirs`); none of the app's content mappers (nothing is left for them, and
+ * rolldown-plugin-dts refuses them); its build information neither read nor written
+ */
+export const sidecarConfig = (tsconfig: string | null, entry: string, rootDirs: string[]) =>
+  JSON.stringify({
+    ...(tsconfig ? { extends: tsconfig } : { files: [entry] }),
+    compilerOptions: {
+      rootDirs,
+      composite: false,
+      incremental: false,
+      tsBuildInfoFile: null,
+      ...(!tsconfig && {
+        target: 'ES2022',
+        module: 'ESNext',
+        moduleResolution: 'Bundler',
+        strict: true,
+        skipLibCheck: true,
+      }),
+    },
+    contentMappers: [],
+  })

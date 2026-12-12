@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { moduleBlock } from '../generate-types/combine'
 import { installedTool } from '../generate-types/emitter'
 import type { LighthouseUsage } from '../lighthouse/usage'
 import { loadParser, type Parser } from '../link/specifiers'
@@ -107,7 +108,7 @@ describe('synthesizeLighthouseCheck and mapLighthouseDiagnostics', () => {
     ]).pairs
 
   it("a dir per app with each version's declarations once, and each key assigned both ways", () => {
-    const project = synthesizeLighthouseCheck(plan())
+    const project = synthesizeLighthouseCheck(parser, plan())
     // app2's canary has the same declarations as its live version: one file
     expect([...project.files.keys()].sort()).toEqual([
       'L0-app1/state-0.d.ts',
@@ -135,7 +136,7 @@ describe('synthesizeLighthouseCheck and mapLighthouseDiagnostics', () => {
 
   it('one problem per pair and key (both ways failing is one), paths named by the app; an unasked line is null', () => {
     const pairs = plan()
-    const project = synthesizeLighthouseCheck(pairs)
+    const project = synthesizeLighthouseCheck(parser, pairs)
     const where = [...project.statements].filter(([, statement]) => statement.key === 'cart')
     const diagnostics = where.map(([at]) => ({
       file: LIGHTHOUSE_CHECK_FILE,
@@ -188,6 +189,27 @@ describe('checkTypes: the Lighthouse keys, with the TypeScript of the workspace'
         name: 'user',
         lighthouse: 'MarinerState',
         message: expect.stringContaining("Type 'string | null' is not assignable to type 'string'"),
+      }),
+    ])
+  })
+
+  it('a type both take from a third app is the one each was built with', async () => {
+    const state = declarations("    cart: import('navigator:shop').Item[]")
+    const built = (app: string, id: string) => {
+      const one = version(app, state)
+      return {
+        ...one,
+        types: { ...one.types!, against: { shop: moduleBlock('shop', `export type Item = { id: ${id} }`) } },
+      }
+    }
+    const check = (id: string) =>
+      checkTypes([built('app1', 'string'), built('app2', id)], { typescript, appRoot }).then(({ problems }) => problems)
+    expect(await check('string')).toEqual([])
+    expect(await check('number')).toEqual([
+      expect.objectContaining({
+        name: 'cart',
+        lighthouse: 'MarinerState',
+        message: expect.stringContaining("Type 'string' is not assignable to type 'number'"),
       }),
     ])
   })

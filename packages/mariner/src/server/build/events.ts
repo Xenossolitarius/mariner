@@ -163,14 +163,15 @@ export type ImportMapReport = {
 
 /**
  * `--types`: each TypeScript app's declarations written next to its code (`navigator-[hash].d.ts`, and
- * `imports-[hash].d.ts`: the apps it imports as its build saw them), named in its manifest's `types`
+ * `imports-[hash].d.ts`: the apps it imports or takes types from, as its build saw them), named in its manifest's
+ * `types`
  */
 export type TypesReport = {
   /** `failed`: type generation could not run (no app got declarations); an app's own failure is its `types` warning */
   status: 'written' | 'failed'
   /** The built apps that got declarations, with the apps they were built against */
   apps: { name: string; file: string; against: string[]; tool?: DeclarationTool }[]
-  /** The workspace's apps generated only for what the built apps import (not built now) */
+  /** The workspace's apps generated only for what the built apps import or take types from (not built now) */
   providers: string[]
   ms: number
   error?: string

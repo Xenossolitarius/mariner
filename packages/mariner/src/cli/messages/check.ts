@@ -39,6 +39,8 @@ export const TYPE_SKIP = (skip: TypeSkip) => {
       return `${version}: no declarations in its manifest (a JavaScript app, or built without sail build --types): its types are not compared`
     case 'not-built-against':
       return `${version} was built without navigator:${skip.provider}'s declarations (a JavaScript app, or its declarations failed): the types it imports from it are not compared`
+    case 'not-followed':
+      return `${version} was built without the declarations of navigator:${skip.provider}, which its types name (an older mariner-fe's build, or they failed): the types it takes from it are not compared`
     case 'not-declared':
       return `${version}: ${skip.name} is not in its declarations${skip.provider !== skip.app ? ` of navigator:${skip.provider}` : ''}: its type is not compared`
   }

@@ -87,6 +87,16 @@ defineProps<{ size: Size }>()
       kind: 'unknown',
       reason: 'it is a generic component',
     })
+    // The types it exports stay, for the components that import them
+    expect(
+      read(
+        '<script lang="ts">\nexport interface Own { tone: string }\n</script>\n<script setup lang="ts" generic="T">\nimport type { A } from \'./a\'\ndefineProps<Own & A & { items: T[] }>()\n</script>',
+      ),
+    ).toEqual({
+      props: { kind: 'unknown', reason: 'it is a generic component' },
+      imports: ["import type { A } from './a'"],
+      declarations: ['export interface Own { tone: string }'],
+    })
     expect(read('<script>\nexport default make()\n</script>').props.kind).toBe('unknown')
     expect(read('<script setup lang="ts">\nconst = \n</script>').props).toEqual({
       kind: 'unknown',

@@ -113,7 +113,7 @@ export type BuildServerOptions = ServerOptions & {
    */
   release?: false | { id?: string; promote?: boolean }
   /**
-   * `--types`: each TypeScript app's declarations, and the other apps' as it is built against them, are
+   * `--types`: each TypeScript app's declarations, and those of the apps it imports or takes types from, are
    * written next to its code and named in its manifest (`types`), for `sail check --types`; the build warns
    * (`breaking-type`) when an app it built changes the type of a name another app of the dir imports
    */

@@ -141,7 +141,7 @@ describe('the Vue-aware emitters', () => {
     golarVue: true,
     golarConfig: true,
     vueTsc: { dir: '/ws/node_modules/vue-tsc', version: '3.4.0', bin: '/ws/node_modules/vue-tsc/bin/vue-tsc.js' },
-    contentMappers: true,
+    contentMappers: ['.vue'],
     compilerSfc: '/ws/node_modules/vue',
   }
   const tscArgs = [
@@ -157,6 +157,12 @@ describe('the Vue-aware emitters', () => {
     '/tmp/out',
     '--rootDir',
     '/',
+    '--composite',
+    'false',
+    '--incremental',
+    'false',
+    '--tsBuildInfoFile',
+    'null',
     '--noCheck',
   ]
 

@@ -8,7 +8,7 @@ import { dts } from 'rolldown-plugin-dts'
 import type { MarinerProject } from '../../setup'
 import { isSvelteFile } from '../dev/sources'
 import { findCommonRoot } from '../utils/common-root'
-import { type EmitterChoice, emitterFacts } from './emitter'
+import { type EmitterChoice, emitterFacts, sidecarConfig } from './emitter'
 import type { DeclarationsEvent } from './generate-types'
 import { readSvelteComponent, type SvelteCompiler, svelteSidecar } from './svelte-props'
 
@@ -68,7 +68,7 @@ export const svelteDeclarations = async ({
   const choice: EmitterChoice = { tool: 'svelte-compiler' }
   emit?.({ type: 'declarations', tool: choice.tool })
 
-  const facts = emitterFacts(project.root, false)
+  const facts = emitterFacts(project.root, entry, false)
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mariner-types-')))
   try {
     const appRoot = await fs.realpath(project.root)
@@ -89,23 +89,7 @@ export const svelteDeclarations = async ({
     if (modules) await fs.symlink(modules, path.join(tmp, 'node_modules'), 'junction')
 
     const tsconfig = path.join(tmp, 'tsconfig.json')
-    const compilerOptions = facts.tsconfig
-      ? { rootDirs: [base, side] }
-      : {
-          rootDirs: [base, side],
-          target: 'ES2022',
-          module: 'ESNext',
-          moduleResolution: 'Bundler',
-          strict: true,
-          skipLibCheck: true,
-        }
-    await fs.writeFile(
-      tsconfig,
-      JSON.stringify({
-        ...(facts.tsconfig ? { extends: facts.tsconfig } : { files: [await fs.realpath(entry)] }),
-        compilerOptions,
-      }),
-    )
+    await fs.writeFile(tsconfig, sidecarConfig(facts.tsconfig, await fs.realpath(entry), [base, side]))
 
     /** A sidecar's path back in the app (its relative imports are the app's) */
     const inApp = (file: string) =>

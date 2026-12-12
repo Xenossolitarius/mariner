@@ -141,9 +141,9 @@ export type AppTypes = {
   /** `navigator-[hash].d.ts`: what the navigator exports, as `sail generate` writes it for the app */
   file: string
   /**
-   * `imports-[hash].d.ts`: the declarations of the TypeScript apps it imports, as its build saw them in the
-   * workspace (`declare module 'navigator:{app}'` blocks, as in `.mariner/mariner.d.ts`), and those apps.
-   * Absent: it imports no TypeScript app
+   * `imports-[hash].d.ts`: the declarations of the TypeScript apps it imports, and of the ones its own declarations
+   * or theirs take types from, as its build saw them in the workspace (`declare module 'navigator:{app}'` blocks, as
+   * in `.mariner/mariner.d.ts`), and those apps. Absent: there are none
    */
   against?: { file: string; apps: string[] }
 }

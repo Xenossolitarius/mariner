@@ -167,9 +167,10 @@ export const readVueComponent = (sfc: CompilerSfc, source: string, filename: str
       else if (isTypeDeclaration(statement)) declarations.push(textOf(block.content, statement))
     }
     if (block === descriptor.scriptSetup) {
-      // Its props may name the type parameters, which no sidecar can declare
-      if (block.attrs.generic) return unknown('it is a generic component')
-      props = setupProps(block.content, body)
+      // Its props may name the type parameters, which no sidecar can declare; the types it exports stay
+      props = block.attrs.generic
+        ? { kind: 'unknown', reason: 'it is a generic component' }
+        : setupProps(block.content, body)
     } else if (!descriptor.scriptSetup) {
       props = optionsProps(block.content, body)
     }

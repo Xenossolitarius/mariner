@@ -11,6 +11,7 @@ import { poolSize, withoutConfigs, WorkerPool } from '../worker-pool'
 import { generateMarinerTypeFile, routeCount } from './combine'
 import type { DeclarationTool, EmitterChoice } from './emitter'
 import type { GenerateAppReport, GenerateReport } from './events'
+import { appTsconfig, mappedExtensions } from './tsconfig'
 
 // Only the app's own files are bundled into its declarations. Package and virtual
 // imports (vue, pinia, mariner-fe/navigator, navigator:*) stay as imports.
@@ -119,8 +120,11 @@ export const generateTypes = async (
   const sources = declarationSources(entry)
   const vueFiles = sources.filter(isVueFile)
   const augmentations = globalAugmentations(entry, sources)
-  if (vueFiles.length > 0) {
-    // A chunk of its own: only a navigator whose declarations can come from .vue files loads the Vue tools' code
+  const svelteFiles = sources.filter(isSvelteFile)
+  const tsconfig = appTsconfig(project.root, entry)
+  if (vueFiles.length > 0 || (svelteFiles.length === 0 && tsconfig && mappedExtensions(tsconfig).length > 0)) {
+    // A chunk of its own: only a navigator whose declarations can come from .vue files, or whose tsconfig has content
+    // mappers (TypeScript 7.1+: rolldown-plugin-dts takes no such config), loads the Vue tools' code
     const { vueDeclarations } = await import('./vue-declarations')
     return vueDeclarations({
       project,
@@ -131,7 +135,6 @@ export const generateTypes = async (
       bundle: (input, cwd, dir, plugins) => bundleDeclarations(input, cwd, dir, plugins, augmentations),
     })
   }
-  const svelteFiles = sources.filter(isSvelteFile)
   if (svelteFiles.length > 0) {
     // A chunk of its own too: only a navigator whose declarations can come from .svelte files loads it
     const { svelteDeclarations } = await import('./svelte-declarations')
@@ -147,7 +150,8 @@ export const generateTypes = async (
   emit?.({ type: 'declarations', tool: 'typescript' })
   // Declarations only: rolldown-plugin-dts runs the project's TypeScript against the app's own tsconfig (tsc on
   // TS 5/6, tsgo on TS 7), so no Vite plugins are involved
-  await bundleDeclarations(entry, project.root, outDir, [dts({ dtsOnly: true, cwd: project.root })], augmentations)
+  const plugins = [dts({ dtsOnly: true, cwd: project.root, tsconfig: tsconfig ?? undefined })]
+  await bundleDeclarations(entry, project.root, outDir, plugins, augmentations)
   return { tool: 'typescript' }
 }
 

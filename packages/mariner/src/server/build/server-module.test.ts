@@ -330,6 +330,7 @@ describe('buildServerModule', () => {
     expect(names).toEqual([
       'app-plugin',
       'mariner-app-adapters',
+      'mariner-vue-types',
       'mariner-helm-modules',
       'mariner-server-module',
       'mariner-server-module-source',
@@ -371,6 +372,7 @@ describe('buildServerModule', () => {
       'only-/ws/cart',
       'mariner-resolve-fleet-public-assets',
       'mariner-app-adapters',
+      'mariner-vue-types',
       'mariner-helm-modules',
       'mariner-server-module',
       'mariner-server-module-source',

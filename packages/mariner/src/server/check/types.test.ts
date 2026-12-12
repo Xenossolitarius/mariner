@@ -1,7 +1,9 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { moduleBlock } from '../generate-types/combine'
 import { installedTool } from '../generate-types/emitter'
+import { loadParser } from '../link/specifiers'
 import type { AppVersion } from './compare'
 import {
   checkTypes,
@@ -12,6 +14,8 @@ import {
   TypeCheckError,
   type VersionTypes,
 } from './types'
+
+const parser = await loadParser()
 
 const block = (app: string, body: string) => `declare module 'navigator:${app}' {\n\n  ${body}\n}`
 
@@ -101,7 +105,7 @@ describe('synthesizeTypeCheck', () => {
       app1(against),
       app1(against, ['greet', 'count'], { app: 'app2' }),
     ])
-    const project = synthesizeTypeCheck(pairs)
+    const project = synthesizeTypeCheck(parser, pairs)
     expect([...project.files.keys()]).toEqual(['0-shared/now-0.d.ts', '0-shared/against-0.d.ts', '0-shared/check.ts'])
     expect(project.dirs).toEqual(new Map([['0-shared', 'shared']]))
     // The same block, once, as a module of its own
@@ -120,9 +124,17 @@ describe('synthesizeTypeCheck', () => {
     // Every statement is where its line says
     for (const [where, statement] of project.statements) {
       const line = check[Number(where.split(':')[1]) - 1]
-      expect(line, where).toContain(
-        `${{ against: 'type a', now: 'type n', value: 'export const c', props: 'export const q', methods: 'export const t' }[statement.kind]}${statement.pair}_`,
-      )
+      const starts = {
+        against: ['type a', 'declare const p'],
+        now: ['type n', 'declare const v', 'declare const s'],
+        value: ['export const c'],
+        props: ['export const q'],
+        methods: ['export const t'],
+      }[statement.kind].map((start) => `${start}${statement.pair}_`)
+      expect(
+        starts.some((start) => line!.startsWith(start)),
+        `${where}: ${line}`,
+      ).toBe(true)
       expect(line).toContain(JSON.stringify(statement.name))
     }
   })
@@ -135,7 +147,7 @@ describe('synthesizeTypeCheck', () => {
       { app2: ['navigator'] },
       { declarations: '', against: { app2: block('app2', 'x') } },
     )
-    const check = synthesizeTypeCheck(planTypeChecks([provider, consumer]).pairs).files.get('0-app2/check.ts')!
+    const check = synthesizeTypeCheck(parser, planTypeChecks([provider, consumer]).pairs).files.get('0-app2/check.ts')!
     expect(check).toContain('export const q0_0: __MarinerProps<(typeof N0)["navigator"]> = p0_0')
     expect(check).toContain('declare const p0_0: __MarinerProps<(typeof A0)["navigator"]>')
   })
@@ -166,7 +178,7 @@ describe('parseDiagnostics', () => {
 
 describe('mapDiagnostics', () => {
   const { pairs } = planTypeChecks([shared('x'), app1(block('shared', 'x'), ['greet', 'count'])])
-  const project = synthesizeTypeCheck(pairs)
+  const project = synthesizeTypeCheck(parser, pairs)
   const lineOf = (kind: string, name: string) =>
     Number(
       [...project.statements]
@@ -308,6 +320,169 @@ describe('checkTypes, with the TypeScript of the workspace', () => {
       ['cart', true],
     ])
     expect(report.problems[1]!.message).toContain('add')
+  })
+
+  it('an unchanged class with private members, or a unique symbol, is no problem; what one of them has changed is', async () => {
+    const text = (add: string, kept: string) =>
+      [
+        `export declare class Store { #private; private items; protected kept: ${kept}; add(item: ${add}): void }`,
+        'export declare const store: Store;',
+        'export declare const key: unique symbol;',
+        'export declare enum Tone { Red = 0 }',
+      ].join('\n')
+    const names = ['Store', 'store', 'key', 'Tone']
+    const check = async (now: string) =>
+      (
+        await checkTypes(
+          [
+            version('shared', names, {}, { declarations: now, against: {} }),
+            version(
+              'app1',
+              [],
+              { shared: names },
+              { declarations: '', against: { shared: moduleBlock('shared', text('string', 'number')) } },
+            ),
+          ],
+          { typescript, appRoot },
+        )
+      ).problems.map((problem) => problem.name)
+    expect(await check(text('string', 'number'))).toEqual([])
+    expect(await check(text('string', 'string'))).toEqual(['Store', 'store'])
+  })
+
+  it('a name the provider exports and its declarations lack is skipped, whatever else is compared', async () => {
+    const report = await checkTypes(
+      [
+        version('shared', ['greet', 'navigator'], {}, { declarations: 'export declare const other: 1;', against: {} }),
+        version(
+          'app1',
+          [],
+          { shared: ['greet', 'navigator'] },
+          {
+            declarations: '',
+            against: { shared: block('shared', 'export const greet: 1; export const navigator: {}') },
+          },
+        ),
+      ],
+      { typescript, appRoot },
+    )
+    expect(report.problems).toEqual([])
+    expect(report.skipped.map(({ app, reason, name }) => [app, reason, name])).toEqual([
+      ['shared', 'not-declared', 'greet'],
+      ['shared', 'not-declared', 'navigator'],
+    ])
+  })
+
+  describe('a type the provider takes from a third app', () => {
+    const theme = (color: string) => `export interface Theme { color: ${color}; parent?: Theme }`
+    const provided = [
+      "import { Theme } from 'navigator:theme';",
+      'export declare const getTheme: () => Theme;',
+      "export declare const setTheme: (theme: import('navigator:theme').Theme) => void;",
+    ].join('\n')
+    const names = ['getTheme', 'setTheme']
+    const blocks = (color: string) => ({ theme: moduleBlock('theme', theme(color)) })
+    const provider = (against: Record<string, string>, extra: Partial<AppVersion> = {}) =>
+      version('shared', names, { theme: ['tokens'] }, { declarations: provided, against }, extra)
+    const consumer = (against: Record<string, string>) =>
+      version(
+        'app1',
+        [],
+        { shared: names },
+        { declarations: '', against: { shared: moduleBlock('shared', provided), ...against } },
+      )
+    const check = (versions: AppVersion[]) => checkTypes(versions, { typescript, appRoot })
+
+    it('is compared as each side was built with it: built with another one, the provider changed it', async () => {
+      expect(await check([provider(blocks('string')), consumer(blocks('string'))])).toMatchObject({
+        checked: 1,
+        problems: [],
+        skipped: [],
+      })
+      const { problems } = await check([provider(blocks('number')), consumer(blocks('string'))])
+      expect(problems.map(({ consumer, provider, name }) => [consumer, provider, name])).toEqual([
+        ['app1', 'shared', 'getTheme'],
+        ['app1', 'shared', 'setTheme'],
+      ])
+      expect(problems[0]!.message).toContain('import("navigator:theme").Theme')
+      expect(problems[0]!.message).toContain("Type 'number' is not assignable to type 'string'")
+    })
+
+    it('what the third app declares now changes nothing until the provider is built with it', async () => {
+      const now = version('theme', ['tokens'], {}, { declarations: theme('number'), against: {} })
+      expect((await check([now, provider(blocks('string')), consumer(blocks('string'))])).problems).toEqual([])
+    })
+
+    it('a version its build kept none of is `any`, said once when the app has declarations here', async () => {
+      const now = version('theme', ['tokens'], {}, { declarations: theme('number'), against: {} })
+      const report = await check([now, provider(blocks('number')), consumer({})])
+      expect(report.problems).toEqual([])
+      // The provider imports theme's tokens, which theme's declarations lack: another skip
+      expect(report.skipped.filter((skip) => skip.reason === 'not-followed')).toEqual([
+        { app: 'app1', version: 'live', origin: 'dist', reason: 'not-followed', provider: 'theme' },
+      ])
+      // A JavaScript app has none to keep: nothing to say
+      expect((await check([provider({}), consumer({})])).skipped).toEqual([])
+    })
+
+    it('apps that name each other, and the consumer itself, resolve too', async () => {
+      const a = (kind: string) =>
+        `export interface Panel { kind: ${kind}; owner?: import('navigator:shared').Owner; mine?: import('navigator:app1').Mine }`
+      const shared = (size: string) =>
+        [
+          `export interface Owner { size: ${size}; panel?: import('navigator:panel').Panel }`,
+          "export declare const panel: import('navigator:panel').Panel;",
+        ].join('\n')
+      const own = 'export interface Mine { id: string }'
+      const side = (size: string) => ({
+        provider: version(
+          'shared',
+          ['panel'],
+          {},
+          {
+            declarations: shared(size),
+            against: { panel: moduleBlock('panel', a('1')), app1: moduleBlock('app1', own) },
+          },
+        ),
+        consumer: version(
+          'app1',
+          [],
+          { shared: ['panel'] },
+          {
+            declarations: own,
+            against: { shared: moduleBlock('shared', shared(size)), panel: moduleBlock('panel', a('1')) },
+          },
+        ),
+      })
+      expect((await check([side('1').provider, side('1').consumer])).problems).toEqual([])
+      const { problems, skipped } = await check([side('2').provider, side('1').consumer])
+      expect(problems.map((problem) => problem.name)).toEqual(['panel'])
+      expect(skipped).toEqual([])
+    })
+
+    it('identical declarations are one module, whoever kept them', () => {
+      const { pairs } = planTypeChecks([
+        provider(blocks('string')),
+        provider(blocks('number'), { version: 'canary v2' }),
+        consumer(blocks('string')),
+      ])
+      const { files, dirs } = synthesizeTypeCheck(parser, pairs)
+      expect([...files.keys()].sort()).toEqual([
+        '0-shared/against-0.d.ts',
+        '0-shared/check.ts',
+        '0-shared/now-0.d.ts',
+        '0-shared/now-1.d.ts',
+        '1-theme/against-0.d.ts',
+        '1-theme/against-1.d.ts',
+      ])
+      expect([...dirs]).toEqual([
+        ['0-shared', 'shared'],
+        ['1-theme', 'theme'],
+      ])
+      expect(files.get('0-shared/now-0.d.ts')).toContain("from 'mariner-check:1-theme/against-0'")
+      expect(files.get('0-shared/now-1.d.ts')).toContain("from 'mariner-check:1-theme/against-1'")
+      expect(files.get('0-shared/against-0.d.ts')).toContain("from 'mariner-check:1-theme/against-0'")
+    })
   })
 
   it('nothing to compare: no TypeScript run', async () => {

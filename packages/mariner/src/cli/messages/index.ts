@@ -254,10 +254,12 @@ export const TYPES_WRITTEN = (file: string, apps: number, routes = 0) =>
 
 /**
  * What wrote an app's declarations, when its navigator has `.vue` components (`.vue: golar`) or `.svelte` ones
- * (`.svelte: svelte/compiler`)
+ * (`.svelte: svelte/compiler`); TypeScript's own content mappers by themselves, as they run for any navigator
  */
-export const VUE_DECLARATIONS = (tool: string) =>
-  tool === 'svelte-compiler' ? '.svelte: svelte/compiler' : `.vue: ${tool}`
+export const VUE_DECLARATIONS = (tool: string) => {
+  if (tool === 'svelte-compiler') return '.svelte: svelte/compiler'
+  return tool === 'content-mappers' ? tool : `.vue: ${tool}`
+}
 
 export const TYPES_NOT_WRITTEN = 'Kept the last .mariner/mariner.d.ts: an app failed'
 

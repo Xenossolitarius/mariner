@@ -9,13 +9,20 @@ import { dts } from 'rolldown-plugin-dts'
 import type { MarinerProject } from '../../setup'
 import { isVueFile } from '../dev/sources'
 import { findCommonRoot } from '../utils/common-root'
-import { chooseEmitter, type EmitterChoice, type EmitterFacts, emitterFacts, takesNoCheck } from './emitter'
+import {
+  chooseEmitter,
+  type EmitterChoice,
+  type EmitterFacts,
+  emitterFacts,
+  sidecarConfig,
+  takesNoCheck,
+} from './emitter'
 import type { DeclarationsEvent } from './generate-types'
 import { type CompilerSfc, readVueComponent, vueSidecar } from './vue-props'
 
-// The declarations of a navigator that can come from `.vue` files: the tool `chooseEmitter` picks from the
-// app's install. Loaded on demand by `generateTypes` (its own chunk of the types worker), so a worker that
-// generates plain TypeScript apps never loads it
+// The declarations of a navigator that can come from `.vue` files, or whose tsconfig has content mappers: the tool
+// `chooseEmitter` picks from the app's install. Loaded on demand by `generateTypes` (its own chunk of the types
+// worker), so a worker that generates plain TypeScript apps never loads it
 
 /** Runs a Node script (a tool's bin) and resolves when it exits 0; else rejects with what it printed */
 const runNode = (script: string, args: string[], cwd: string) =>
@@ -40,7 +47,9 @@ const runNode = (script: string, args: string[], cwd: string) =>
 /**
  * The command line of a Vue-aware declaration emit: the app's `golar tsc`, `vue-tsc`, or TypeScript 7.1+'s
  * `tsc --runExternalCode` (content mappers), each with the arguments `tsc` takes: declarations only, the
- * whole program (`--rootDir` the filesystem's root, so every file keeps its path under `outDir`), unchecked
+ * whole program (`--rootDir` the filesystem's root, so every file keeps its path under `outDir`), unchecked, with no
+ * build information read or written: an incremental config's would skip what it noted as emitted before, and
+ * overwrite the app's
  */
 export const emitterCommand = (
   tool: 'golar' | 'vue-tsc' | 'content-mappers',
@@ -62,6 +71,12 @@ export const emitterCommand = (
     outDir,
     '--rootDir',
     path.parse(tsconfig).root,
+    '--composite',
+    'false',
+    '--incremental',
+    'false',
+    '--tsBuildInfoFile',
+    'null',
     ...(takesNoCheck(typescript.version) ? ['--noCheck'] : []),
   ]
   if (tool === 'golar') return { script: facts.golar!.bin!, args: ['tsc', ...args] }
@@ -154,23 +169,7 @@ const writeSidecars = async (
   if (modules) await fs.symlink(modules, path.join(side, 'node_modules'), 'junction')
 
   const tsconfig = path.join(tmp, 'tsconfig.json')
-  const compilerOptions = facts.tsconfig
-    ? { rootDirs: [base, side] }
-    : {
-        rootDirs: [base, side],
-        target: 'ES2022',
-        module: 'ESNext',
-        moduleResolution: 'Bundler',
-        strict: true,
-        skipLibCheck: true,
-      }
-  await fs.writeFile(
-    tsconfig,
-    JSON.stringify({
-      ...(facts.tsconfig ? { extends: facts.tsconfig } : { files: [await fs.realpath(entry)] }),
-      compilerOptions,
-    }),
-  )
+  await fs.writeFile(tsconfig, sidecarConfig(facts.tsconfig, await fs.realpath(entry), [base, side]))
 
   /** A sidecar's path back in the app (its relative imports are the app's) */
   const inApp = (file: string) => (file.startsWith(side + path.sep) ? path.join(base, path.relative(side, file)) : file)
@@ -213,11 +212,12 @@ export const vueDeclarations = async ({
   emit,
   bundle,
 }: VueDeclarationsOptions): Promise<EmitterChoice> => {
-  const facts = emitterFacts(project.root, true)
+  const facts = emitterFacts(project.root, entry, vueFiles.length > 0)
   const choice = chooseEmitter(facts)
   emit?.({ type: 'declarations', tool: choice.tool, ...(choice.note && { note: choice.note }) })
   if (choice.tool === 'typescript') {
-    await bundle(entry, project.root, outDir, [dts({ dtsOnly: true, cwd: project.root })])
+    const tsconfig = facts.tsconfig ?? undefined
+    await bundle(entry, project.root, outDir, [dts({ dtsOnly: true, cwd: project.root, tsconfig })])
     return choice
   }
 

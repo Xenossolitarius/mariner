@@ -6,11 +6,9 @@ import {
   chooseEmitter,
   type EmitterFacts,
   emitterFacts,
-  findTsconfig,
   hasContentMappers,
   isNativeTypeScript,
-  mapsVueContent,
-  parseJsonc,
+  sidecarConfig,
   takesNoCheck,
 } from './emitter'
 
@@ -25,7 +23,7 @@ const facts = (overrides: Partial<EmitterFacts> = {}): EmitterFacts => ({
   golarVue: false,
   golarConfig: false,
   vueTsc: null,
-  contentMappers: false,
+  contentMappers: [],
   compilerSfc: '/app/node_modules/vue',
   ...overrides,
 })
@@ -42,11 +40,19 @@ describe('chooseEmitter', () => {
   })
 
   it('TypeScript 7.1+ whose tsconfig maps .vue: content mappers, before Golar', () => {
-    expect(chooseEmitter(facts({ typescript: tool('7.1.0-beta'), contentMappers: true, ...golar }))).toEqual({
+    const typescript = tool('7.1.0-beta')
+    expect(chooseEmitter(facts({ typescript, contentMappers: ['.vue'], ...golar }))).toEqual({
       tool: 'content-mappers',
     })
-    // 7.0 has no content mappers: Golar
-    expect(chooseEmitter(facts({ contentMappers: true, ...golar }))).toEqual({ tool: 'golar' })
+    // Mappers of other files only, or 7.0, which has none: Golar
+    expect(chooseEmitter(facts({ typescript, contentMappers: ['.astro'], ...golar }))).toEqual({ tool: 'golar' })
+    expect(chooseEmitter(facts({ contentMappers: ['.vue'], ...golar }))).toEqual({ tool: 'golar' })
+  })
+
+  it('TypeScript 7.1+ with any content mapper and no .vue file: its own tsc too (the plugin takes no such config)', () => {
+    const plain = { vue: false, contentMappers: ['.vue'] }
+    expect(chooseEmitter(facts({ ...plain, typescript: tool('7.1.1-rc') }))).toEqual({ tool: 'content-mappers' })
+    expect(chooseEmitter(facts(plain))).toEqual({ tool: 'typescript' })
   })
 
   it('TypeScript 5/6 with vue-tsc: vue-tsc (Golar is for TypeScript 7)', () => {
@@ -62,6 +68,7 @@ describe('chooseEmitter', () => {
       note: ".vue props read with @vue/compiler-sfc (install golar and @golar/vue, with a golar.config.ts importing @golar/vue for Vue's own declarations)",
     })
     expect(chooseEmitter(facts({ golar: tool('0.1.11'), golarVue: true })).note).toContain('add a golar.config.ts')
+    expect(chooseEmitter(facts({ typescript: tool('7.1.1') })).note).toContain('install @vue/content-mapper')
     expect(chooseEmitter(facts({ typescript: tool('5.9.3') })).note).toContain('install vue-tsc')
     expect(chooseEmitter(facts({ ...golar, tsconfig: null })).note).toContain('add a tsconfig.json')
     expect(chooseEmitter(facts({ typescript: null })).note).toContain('install typescript')
@@ -91,23 +98,6 @@ describe('TypeScript versions', () => {
   })
 })
 
-describe('tsconfig', () => {
-  it('parseJsonc: comments and trailing commas, strings left alone', () => {
-    expect(
-      parseJsonc('{\n  // a comment\n  "a": "x // not a comment", /* block */ "b": [1, 2,],\n  "c": "\\"/*\\"",\n}'),
-    ).toEqual({ a: 'x // not a comment', b: [1, 2], c: '"/*"' })
-    expect(parseJsonc('{ nope')).toBeNull()
-  })
-
-  it('mapsVueContent: a content mapper whose extensions include .vue', () => {
-    const mapper = { package: '@vue/content-mapper', extensions: ['.vue'], options: { target: 3.5 } }
-    expect(mapsVueContent({ contentMappers: [mapper] })).toBe(true)
-    expect(mapsVueContent({ contentMappers: [{ ...mapper, extensions: ['.astro'] }] })).toBe(false)
-    expect(mapsVueContent({ compilerOptions: {} })).toBe(false)
-    expect(mapsVueContent(null)).toBe(false)
-  })
-})
-
 describe('emitterFacts', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'mariner-emitter-')))
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -129,8 +119,9 @@ describe('emitterFacts', () => {
       '{\n  // TypeScript 7.1\n  "contentMappers": [{ "package": "@vue/content-mapper", "extensions": [".vue"] }],\n}',
     )
     const app = path.join(root, 'app')
+    const entry = path.join(app, 'navigator.ts')
 
-    expect(emitterFacts(app, true)).toEqual({
+    expect(emitterFacts(app, entry, true)).toEqual({
       vue: true,
       typescript: {
         dir: path.join(root, 'node_modules/typescript'),
@@ -146,22 +137,30 @@ describe('emitterFacts', () => {
       golarVue: true,
       golarConfig: true,
       vueTsc: null,
-      contentMappers: true,
+      contentMappers: ['.vue'],
       compilerSfc: path.join(app, 'node_modules/vue'),
     })
-    expect(chooseEmitter(emitterFacts(app, true)).tool).toBe('content-mappers')
-    // Without .vue files only TypeScript is looked up
-    expect(emitterFacts(app, false)).toMatchObject({
+    expect(chooseEmitter(emitterFacts(app, entry, true)).tool).toBe('content-mappers')
+    // Without .vue files only TypeScript and its mappers are looked up
+    expect(emitterFacts(app, entry, false)).toMatchObject({
       vue: false,
       golar: null,
-      contentMappers: false,
+      contentMappers: ['.vue'],
       compilerSfc: null,
     })
   })
+})
 
-  it('findTsconfig: the nearest tsconfig.json from the root up, else none', () => {
-    write('nested/deep/x.ts', '')
-    write('nested/tsconfig.json', '{}')
-    expect(findTsconfig(path.join(root, 'nested/deep'))).toBe(path.join(root, 'nested/tsconfig.json'))
+describe('sidecarConfig', () => {
+  it("the app's tsconfig, or a strict one for the entry; no content mappers, no build information", () => {
+    const none = { composite: false, incremental: false, tsBuildInfoFile: null }
+    expect(JSON.parse(sidecarConfig('/app/tsconfig.app.json', '/app/navigator.ts', ['/app', '/tmp/side']))).toEqual({
+      extends: '/app/tsconfig.app.json',
+      compilerOptions: { rootDirs: ['/app', '/tmp/side'], ...none },
+      contentMappers: [],
+    })
+    const own = JSON.parse(sidecarConfig(null, '/app/navigator.ts', ['/app', '/tmp/side']))
+    expect(own.files).toEqual(['/app/navigator.ts'])
+    expect(own.compilerOptions).toMatchObject({ ...none, strict: true, moduleResolution: 'Bundler' })
   })
 })

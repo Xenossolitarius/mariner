@@ -458,14 +458,14 @@ Every build also produces Vite's standard `.vite/manifest.json`.
 
 `sail build --types` also writes each TypeScript app's declarations into its directory, for [`sail check --types`](./check#types):
 
-| File                    | What it is                                                                                                                          |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `navigator-[hash].d.ts` | The app's own declarations: what [`sail generate`](./type-generation) writes for it, `.vue` props included                          |
-| `imports-[hash].d.ts`   | The apps it imports, as it was built against them: their `declare module 'navigator:…'` blocks, as `.mariner/mariner.d.ts` has them |
+| File                    | What it is                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `navigator-[hash].d.ts` | The app's own declarations: what [`sail generate`](./type-generation) writes for it, `.vue` props included                                                                      |
+| `imports-[hash].d.ts`   | The apps it imports, and the ones its types or theirs come from, as it was built against them: their `declare module 'navigator:…'` blocks, as `.mariner/mariner.d.ts` has them |
 
 The manifest names them in `types` (`{ file, against: { file, apps } }`) and in `files`, so each release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. No page loads them, and the build report's sizes leave them out. A JavaScript app gets none; an app whose declarations fail gets a `types` warning and the build goes on.
 
-They come from type generation run during the build, for the TypeScript apps built and the TypeScript apps of the workspace they import (built now or not: what the importer was built against is the workspace's source). Then the build compares the types as `sail check --types` does and warns `breaking-type` ([below](#breaking-export)).
+They come from type generation run during the build, for the TypeScript apps built and the TypeScript apps of the workspace they import or take types from (built now or not: what the importer was built against is the workspace's source). An app no built app imports, found only in their types, takes a second round. Then the build compares the types as `sail check --types` does and warns `breaking-type` ([below](#breaking-export)).
 
 It is opt-in because it costs a type generation. On the playground (7 TypeScript apps, 3 of them with `.vue` props read by Golar; an Apple M5, 4 threads, warm):
 

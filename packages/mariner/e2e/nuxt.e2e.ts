@@ -107,6 +107,15 @@ const mounted = async (page: Page, ids: string[]) => {
   return events(page)
 }
 
+/**
+ * Nuxt's own app hydrated: until then a `<NuxtLink>` is a plain link, and a click loads the page. The islands do not
+ * wait for it
+ */
+const nuxtHydrated = (page: Page) =>
+  page.waitForFunction(
+    () => (window as unknown as { useNuxtApp?: () => { isHydrating?: boolean } }).useNuxtApp?.().isHydrating === false,
+  )
+
 /** The page's requests whose path ends with `suffix` */
 const requestsEnding = (page: Page, suffix: string) => {
   const urls: string[] = []
@@ -223,6 +232,7 @@ for (const { nuxt, APP, HTTP_APP, DEV_APP } of VERSIONS) {
     await page.goto(`${APP}/`)
     await mounted(page, ['shop', 'react', 'who'])
     const src = await page.locator('#shop').getAttribute('src')
+    await nuxtHydrated(page)
     await page.evaluate(() => Object.assign(window, { sameDocument: true }))
 
     await page.locator('#to-other').click()
@@ -383,6 +393,7 @@ for (const { nuxt, APP, HTTP_APP, DEV_APP } of VERSIONS) {
     await expect(page.locator('#shop button')).toHaveText('clicked 1')
 
     // A client-side navigation: the next page's islands mounted in the browser with sail dev's code
+    await nuxtHydrated(page)
     await page.evaluate(() => Object.assign(window, { sameDocument: true }))
     await page.locator('#to-dev-next').click()
     await expect(page).toHaveURL(`${DEV_APP}/dev/next`)

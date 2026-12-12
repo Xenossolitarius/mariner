@@ -5,7 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { moduleBlock, moduleBlocksOf } from '../generate-types/combine'
 import { contentTag } from '../utils/sha256'
 import type { AppManifest } from './manifest'
-import { againstFile, againstText, declarationsFile, isDeclarationFile, writeAppTypes } from './types-step'
+import {
+  againstFile,
+  againstText,
+  declarationsFile,
+  type GeneratedDeclarations,
+  isDeclarationFile,
+  writeAppTypes,
+} from './types-step'
 
 let dir: string
 beforeEach(() => {
@@ -40,16 +47,35 @@ describe('the files', () => {
 
 describe('againstText', () => {
   it('the blocks of the apps imported that have declarations, as .mariner/mariner.d.ts has them', () => {
-    const declarations = new Map([
-      ['shared', 'export declare const pinia: Pinia;'],
-      ['app3', 'export declare const x: 1;'],
+    const declarations = new Map<string, GeneratedDeclarations>([
+      ['shared', { text: 'export declare const pinia: Pinia;', names: [] }],
+      ['app3', { text: 'export declare const x: 1;', names: [] }],
     ])
-    const against = againstText(['shared', 'legacy', 'shared'], declarations, moduleBlock)!
+    const against = againstText('app1', ['shared', 'legacy', 'shared'], declarations, moduleBlock)!
     expect(against.apps).toEqual(['shared'])
     expect(against.text).toBe("declare module 'navigator:shared' {\n\n  export const pinia: Pinia;\n}\n")
     // What sail check reads back
     expect(moduleBlocksOf(against.text).get('shared')).toBe(against.text.trimEnd())
-    expect(againstText(['legacy'], declarations, moduleBlock)).toBeNull()
+    expect(againstText('app1', ['legacy'], declarations, moduleBlock)).toBeNull()
+  })
+
+  it("the apps their declarations and the app's own take types from too, followed through, never the app itself", () => {
+    const declarations = new Map<string, GeneratedDeclarations>([
+      ['app1', { text: '', names: ['theme'] }],
+      ['shared', { text: '', names: ['tokens', 'js-app', 'app1'] }],
+      ['theme', { text: '', names: [] }],
+      ['tokens', { text: '', names: ['units', 'shared'] }],
+      ['units', { text: '', names: [] }],
+      ['other', { text: '', names: ['app1'] }],
+    ])
+    expect(againstText('app1', ['shared'], declarations, moduleBlock)!.apps).toEqual([
+      'shared',
+      'theme',
+      'tokens',
+      'units',
+    ])
+    // It imports no one: what its own declarations name is what it was built against
+    expect(againstText('app1', [], declarations, moduleBlock)!.apps).toEqual(['theme'])
   })
 })
 

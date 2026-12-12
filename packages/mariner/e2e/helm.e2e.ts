@@ -629,6 +629,8 @@ test.describe('Helm — sail dev', () => {
     const island = (name: string) => page.locator(`mariner-island[name="${name}"]`)
     await expect(island('catalog').locator('h1')).toHaveText('Compass', { timeout: 20000 })
     await expect(island('orders').locator('h1')).toHaveCount(0)
+    // The page comes rendered: until the apps run, a link is a plain one, which loads a page
+    await expect.poll(() => liveApps(page), { timeout: 20000 }).toEqual(APPS)
 
     const order = island('catalog').getByRole('link', { name: 'Order 1' })
     await expect(order).toHaveAttribute('href', '/_preview/catalog,orders,help/orders/1')

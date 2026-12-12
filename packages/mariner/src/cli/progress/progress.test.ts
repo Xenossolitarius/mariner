@@ -796,4 +796,16 @@ describe('createGeneratePrinter', () => {
     ])
     expect(err.raw()).toBe(`note: app2: ${note}\n`)
   })
+
+  it("the other tools: Svelte's compiler, and TypeScript's content mappers, which run for any navigator", () => {
+    const out = recorder()
+    const plain = createGeneratePrinter({ live: false, stdout: out.output, stderr: recorder().output })
+    plain.event({ type: 'start', threads: 2, apps: ['app1', 'app2'], skipped: [] })
+    plain.event({ type: 'task-end', task: 'app1', ms: 374, tool: 'svelte-compiler' })
+    plain.event({ type: 'task-end', task: 'app2', ms: 290, tool: 'content-mappers' })
+    expect(out.raw().split('\n').slice(1, 3)).toEqual([
+      'done     app1  374 ms  .svelte: svelte/compiler',
+      'done     app2  290 ms  content-mappers',
+    ])
+  })
 })

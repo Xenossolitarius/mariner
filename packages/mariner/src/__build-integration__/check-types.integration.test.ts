@@ -300,3 +300,101 @@ describe('--against a server', () => {
     ])
   })
 })
+
+describe("a type from a third app: page-app imports shell-app's getTheme, whose Theme is theme-app's", () => {
+  const BASE = 'third'
+  const dir = (app: string) => path.join(workspace, 'dist', BASE, app)
+  const typesOf = (app: string) =>
+    (JSON.parse(fs.readFileSync(path.join(dir(app), 'mariner-manifest.json'), 'utf-8')) as AppManifest).types!
+  const themeApp = (color: string) =>
+    write(
+      'theme-app/navigator.ts',
+      `export type Theme = { color: ${color} }
+export const navigator = { mount() { return { update() {}, unmount() {} } } }
+`,
+    )
+
+  beforeAll(() => {
+    for (const app of ['theme-app', 'shell-app', 'page-app']) {
+      write(`${app}/mariner.config.js`, `export default { mariner: '${app}' }\n`)
+      write(`${app}/tsconfig.json`, TSCONFIG)
+    }
+    themeApp('string')
+    // A type alone: nothing of theme-app is in shell-app's code, or in its manifest's imports
+    write(
+      'shell-app/navigator.ts',
+      `import type { Theme } from 'navigator:theme-app'
+
+export const getTheme = (): Theme => ({ color: 'red' }) as never
+export const navigator = { mount() { return { update() {}, unmount() {} } } }
+`,
+    )
+    write(
+      'page-app/navigator.ts',
+      `import { getTheme } from 'navigator:shell-app'
+
+export const navigator = {
+  mount(target: Element) {
+    target.textContent = getTheme().color
+    return { update() {}, unmount() {} }
+  },
+}
+`,
+    )
+    expect(sail(['generate', '--all'], BASE).status).toBe(0)
+  }, 120_000)
+
+  it("the build keeps theme-app's declarations with page-app's, though no app built imports it", () => {
+    const report = build(['-n', 'page-app'], BASE)
+    expect(report.types).toMatchObject({ status: 'written', providers: ['shell-app', 'theme-app'] })
+    expect(typesOf('page-app').against!.apps).toEqual(['shell-app', 'theme-app'])
+    const kept = fs.readFileSync(path.join(dir('page-app'), typesOf('page-app').against!.file), 'utf-8')
+    expect(kept).toMatch(/getTheme: \(\) => (?:import\("navigator:theme-app"\)\.)?Theme/)
+    expect(kept).toContain("declare module 'navigator:theme-app' {")
+
+    expect(build(['-n', 'shell-app,theme-app'], BASE).apps.flatMap((app) => app.warnings)).toEqual([])
+    expect(typesOf('shell-app').against!.apps).toEqual(['theme-app'])
+    const { status, report: checked } = checkJson([], BASE)
+    expect(status, JSON.stringify(checked.types)).toBe(0)
+    expect(checked.types).toMatchObject({ checked: 1, names: 1, problems: [], skipped: [] })
+  })
+
+  it('theme-app alone changed and built: shell-app still gives what it was built with', () => {
+    themeApp('number')
+    build(['-n', 'theme-app'], BASE)
+    expect(checkJson([], BASE).status).toBe(0)
+  })
+
+  it('shell-app built with the changed type: the build warns, sail check --types names page-app and getTheme', () => {
+    expect(sail(['generate', '--all'], BASE).status).toBe(0)
+    const report = build(['-n', 'shell-app'], BASE)
+    expect(report.apps[0].warnings).toEqual([
+      {
+        code: 'breaking-type',
+        message: expect.stringMatching(/^changed the type of getTheme, which page-app imports/),
+      },
+    ])
+    const { status, report: checked } = checkJson([], BASE)
+    expect(status).toBe(1)
+    expect(checked.types!.problems).toEqual([
+      expect.objectContaining({
+        consumer: 'page-app',
+        provider: 'shell-app',
+        name: 'getTheme',
+        message: expect.stringContaining("Type 'number' is not assignable to type 'string'"),
+      }),
+    ])
+  })
+
+  it('a build made before Mariner kept them: the type is not compared, and the check says so', () => {
+    const file = path.join(dir('page-app'), typesOf('page-app').against!.file)
+    const text = fs.readFileSync(file, 'utf-8')
+    fs.writeFileSync(file, text.slice(0, text.indexOf("declare module 'navigator:theme-app'")))
+    const result = sail(['check', '--types'], BASE)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(result.stdout + result.stderr).toContain(
+      'page-app was built without the declarations of navigator:theme-app, which its types name',
+    )
+    fs.writeFileSync(file, text)
+  })
+})

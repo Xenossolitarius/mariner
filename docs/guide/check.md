@@ -214,7 +214,7 @@ A name can stay exported and still break its importers: `formatPrice(cents: numb
 
 ### What a build records
 
-`sail build --types` writes each TypeScript app's declarations next to its code, and the declarations of the apps it imports as its build saw them:
+`sail build --types` writes each TypeScript app's declarations next to its code, and the declarations of the apps it imports, and of the ones their types come from, as its build saw them:
 
 ```text
 dist/app1/
@@ -234,7 +234,7 @@ dist/app1/
 }
 ```
 
-"Built against" is the provider's source in the workspace at the moment the importer was built: the declarations [type generation](./type-generation) writes, generated during the build for the apps built and the TypeScript apps they import (built now or not). The files are named by their content and listed in the manifest's `files`, so every release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. They are never imported by a page. The cost is a type generation of those apps: about 0.1 s for one app and 0.5 s for the playground's six TypeScript apps, which is why it is opt-in. See [Building](./building#declarations-types).
+"Built against" is the provider's source in the workspace at the moment the importer was built: the declarations [type generation](./type-generation) writes, generated during the build for the apps built and the TypeScript apps they import or take types from (built now or not). The files are named by their content and listed in the manifest's `files`, so every release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. They are never imported by a page. The cost is a type generation of those apps: about 0.1 s for one app and 0.5 s for the playground's six TypeScript apps, which is why it is opt-in. See [Building](./building#declarations-types).
 
 ### The comparison
 
@@ -249,6 +249,15 @@ Error: app1 mounts navigator:card's navigator with props card does not take:
   Property 'price' is missing in type 'Props' but required in type 'Props'.
 2 types changed (2 pairs checked). Export the names again (with their types), or build and deploy the importing apps without them first; then run sail check again
 ```
+
+A type may come from a third app: `shared` exports `getTheme(): Theme`, and `Theme` is `navigator:theme`'s. Each side is compared with the `Theme` its own build saw, which its `imports-[hash].d.ts` keeps. So when `theme` changes `Theme` and `shared` is built again with it, `app1`, built against the old one, fails the check although `shared`'s own source did not change:
+
+```text
+Error: app1 imports getTheme from navigator:shared, whose type in shared is not the one it was built against:
+  …
+```
+
+Classes and symbols are compared by their shape. TypeScript takes two declarations of a class with a private or protected member, or of a `unique symbol`, for two types even when nothing changed, and here there are always two declarations: a private member is left out (no other app can use it), a protected one counts as public, a `unique symbol` as a `symbol`.
 
 Methods are compared strictly too. TypeScript checks a method's parameters both ways (`strictFunctionTypes` covers function properties, not methods), so the plain assignment lets a method whose parameter narrowed through: `cart.add(item: { id: string })` built against, `add(item: { id: string; size: number })` now, and the importer's calls without `size` break. So each name is assigned a second time with its methods turned into function properties (its members' methods and theirs too, three levels deep; a class's instance methods through its `prototype`), whose parameters TypeScript compares one way: a narrower parameter fails, a wider one (`item: { id: string } | string`) passes. Such a problem says so (`methods: true` in `--json`):
 
@@ -267,6 +276,7 @@ What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 - a version with no `types` in its manifest: a JavaScript app, or a build without `--types`
 - an importer built without the provider's declarations (the provider is JavaScript, or its declarations failed)
 - a name not in one side's declarations (a JavaScript re-export, say)
+- a type from a third app whose declarations that version's build did not keep (built by an older mariner-fe, or the third app's declarations failed): that type alone is taken as `any`, the rest is compared. Build the app again with `--types`
 
 `--json` adds `types` to the report:
 
@@ -276,7 +286,7 @@ What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 | `checked`    | Importer and provider versions compared                                                                                                                                                                                |
 | `names`      | Names compared                                                                                                                                                                                                         |
 | `problems`   | `{ consumer, consumerVersion, consumerOrigin, provider, providerVersion, providerOrigin, name, props?, methods?, message }`: `message` is TypeScript's, whole; `methods`: only the strict comparison of methods failed |
-| `skipped`    | `{ app, version, origin, reason, provider?, name? }`, `reason` being `no-declarations`, `not-built-against` or `not-declared`                                                                                          |
+| `skipped`    | `{ app, version, origin, reason, provider?, name? }`, `reason` being `no-declarations`, `not-built-against`, `not-declared` or `not-followed` (a third app's types, `provider` the third app)                          |
 
 With `--against` a URL, the declarations are fetched from `{url}/{app}/{file}` as the manifest names them (the release index gives each release's).
 
@@ -308,7 +318,7 @@ A warning, as `breaking-export`: the build succeeds.
 
 - Names only without `--types`: a name that is still exported with another type or meaning is caught only by `--types` (and only its type: not what it does)
 - `*` imports (a namespace, `export *`, `import()`) check no name; with `--types`, a namespace import compares every name the provider exports that its declarations had when the importer was built
-- With `--types`, a type in the declarations that comes from a third app (`navigator:*` inside a provider's declarations) is `any`: only the provider's own types are compared. Props are compared as declared, not as the importer passes them
+- With `--types`, a type that comes from a JavaScript app (`navigator:*` inside a provider's declarations) is `any`: it has no declarations. Two apps are compared when one's code imports from the other: an app that imports only types (`import type`) from another one is not checked against it. Props are compared as declared, not as the importer passes them
 - What the strict comparison of methods cannot see, by how TypeScript infers a signature: an overloaded method's other signatures than its last (the plain assignment still compares them all, both ways); a generic method's type parameters (its parameters are compared as their constraints, `unknown` without one); a constructor's parameters (`new (…)`, compared both ways as a method's); methods deeper than three levels down (a framework's types, say, a component's); and `any` anywhere, which passes either way
 - "Built against" is the workspace at build time: an importer built in a checkout with another version of the provider's source records that version
 - Two releases only an override runs are never compared with each other, even with `--all-releases`; two deployed versions neither

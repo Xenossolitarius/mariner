@@ -1,5 +1,6 @@
 import type { Parser } from '../link/specifiers'
 import { type AppVersion, isReleaseVersion } from './compare'
+import { createTypeModules, readableModules, type TypeModules } from './type-modules'
 import type { TypeProblem, TypeSkip } from './types'
 
 /**
@@ -124,10 +125,14 @@ export type LighthouseCheckProject = {
 
 /**
  * The temp project's Lighthouse part: a dir per app (`L{n}-{app}/`) with each of its versions' declarations as
- * {@link lighthouseDeclarationsOf} rewrites them (`state-{k}.d.ts`, identical ones once), and
- * `lighthouse-check.ts`, which assigns each key both declare, each way
+ * {@link lighthouseDeclarationsOf} rewrites them (`state-{k}.d.ts`, identical ones once; the apps they name in
+ * `modules`), and `lighthouse-check.ts`, which assigns each key both declare, each way
  */
-export const synthesizeLighthouseCheck = (pairs: ReturnType<typeof planLighthouseTypes>['pairs']) => {
+export const synthesizeLighthouseCheck = (
+  parser: Parser,
+  pairs: ReturnType<typeof planLighthouseTypes>['pairs'],
+  typeModules: TypeModules = createTypeModules(parser),
+) => {
   const files = new Map<string, string>()
   const statements = new Map<string, LighthouseStatement>()
   const dirs = new Map<string, string>()
@@ -137,20 +142,22 @@ export const synthesizeLighthouseCheck = (pairs: ReturnType<typeof planLighthous
   const body: { text: string; statement?: LighthouseStatement }[] = []
   const dirOf = new Map<string, string>()
   const modules = new Map<string, string>()
-  const moduleOf = (app: string, declarations: LighthouseDeclarations) => {
+  const moduleOf = (version: AppVersion, declarations: LighthouseDeclarations) => {
+    const { app } = version
     let dir = dirOf.get(app)
     if (!dir) {
       dir = `L${dirOf.size}-${app}`
       dirOf.set(app, dir)
       dirs.set(dir, app)
     }
-    const key = `${dir}\n${declarations.text}`
+    const text = typeModules.rewrite(version, declarations.text)
+    const key = `${dir}\n${text}`
     let name = modules.get(key)
     if (!name) {
       const n = [...files.keys()].filter((file) => file.startsWith(`${dir}/`)).length
       name = `G${modules.size}`
       modules.set(key, name)
-      files.set(`${dir}/state-${n}.d.ts`, declarations.text)
+      files.set(`${dir}/state-${n}.d.ts`, text)
       header.push(`import type * as ${name} from './${dir}/state-${n}'`)
       for (const face of INTERFACES) {
         if (declarations.keys[face].length > 0) {
@@ -161,8 +168,8 @@ export const synthesizeLighthouseCheck = (pairs: ReturnType<typeof planLighthous
     return name
   }
   pairs.forEach((pair, number) => {
-    const a = moduleOf(pair.a.app, pair.declarations[0])
-    const b = moduleOf(pair.b.app, pair.declarations[1])
+    const a = moduleOf(pair.a, pair.declarations[0])
+    const b = moduleOf(pair.b, pair.declarations[1])
     body.push({
       text: `// ${pair.a.app} (${pair.a.version}, ${pair.a.origin}) ↔ ${pair.b.app} (${pair.b.version}, ${pair.b.origin})`,
     })
@@ -188,13 +195,6 @@ export const synthesizeLighthouseCheck = (pairs: ReturnType<typeof planLighthous
   return { files, statements, dirs } satisfies LighthouseCheckProject
 }
 
-/** A message without the temp project's paths: `import("…/L0-app1/state-1")` → `import("navigator:app1")` */
-const readable = (message: string, dirs: Map<string, string>) =>
-  message.replace(
-    /import\("[^"]*?\/(L\d+-[^/"]+)\/state-\d+"\)/g,
-    (_, dir: string) => `import("navigator:${dirs.get(dir) ?? dir}")`,
-  )
-
 /** The problems the check's diagnostics say: one per pair and key (both ways failing is one problem) */
 export const mapLighthouseDiagnostics = (
   pairs: LighthouseTypePair[],
@@ -219,7 +219,7 @@ export const mapLighthouseDiagnostics = (
       providerOrigin: b.origin,
       name: statement.key,
       lighthouse: statement.interface,
-      message: readable(diagnostic.message, project.dirs),
+      message: readableModules(diagnostic.message, project.dirs),
     })
   }
   return problems

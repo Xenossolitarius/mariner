@@ -18,6 +18,7 @@ import type { BuildServerOptions } from '../options'
 import { appAdapters } from '../plugins/app-adapters'
 import { type CargoResult, type CargoRun, resolveCargo } from '../plugins/resolve-cargo'
 import { resolveFleetPublicAssets } from '../plugins/resolve-fleet-public-assets'
+import { vueTypes } from '../plugins/vue-types'
 import { serverAssetUrl } from '../render/code'
 import { findCommonRoot } from '../utils/common-root'
 import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
@@ -433,6 +434,7 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
     plugins: [
       ...plugins,
       appAdapters(projects),
+      vueTypes(),
       helmModules(projects),
       server,
       serverModuleSource(project),

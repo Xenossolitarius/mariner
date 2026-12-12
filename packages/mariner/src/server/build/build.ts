@@ -26,6 +26,7 @@ import { lighthouseUsage } from '../lighthouse/usage'
 import { initialWarnings } from '../lighthouse/warnings'
 import { helmModules } from '../helm/plugin'
 import { appAdapters } from '../plugins/app-adapters'
+import { vueTypes } from '../plugins/vue-types'
 import { routeWarnings } from '../helm/warnings'
 import { findCommonRoot } from '../utils/common-root'
 import { removeBuiltCargo } from '../utils/built-cargo'
@@ -155,6 +156,7 @@ export const buildNavigator = async (
       ...plugins,
       ...(css ? css.plugins : [cssInjectedByJs(CSS_INJECTION)]),
       appAdapters([project]),
+      vueTypes(),
       helm,
       shared,
       resolveVirtualNavigators({ navigators: navigatorNames(options), rootBase: options.rootBase }),

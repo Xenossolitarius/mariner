@@ -29,6 +29,7 @@ import { createDevRoutes, type DevRoutes } from '../helm/dev-routes'
 import { createDevBeacons } from '../lighthouse/dev-beacons'
 import { helmModules } from '../helm/plugin'
 import { appAdapters } from '../plugins/app-adapters'
+import { vueTypes } from '../plugins/vue-types'
 import { createSharedDev, type SharedDev } from '../shared/dev-shared'
 import { compatibilityLine, findInstalledPackage, normalizeShared } from '../shared/packages'
 import { LIGHTHOUSE_PACKAGE } from '../../lighthouse/exports'
@@ -169,6 +170,8 @@ export const createNavServer = async (
       ...(config.plugins ?? []),
       // The app's navigators named after it
       appAdapters([project]),
+      // Props typed in another file, with TypeScript 7
+      vueTypes(),
       // Helm's per-app history modules, from the app's routes as its source declares them now
       ...(devRoutes ? [helmModules([project], devRoutes)] : []),
       // Shared dependencies, and mariner-fe's cores (shared by every app without listing them)
