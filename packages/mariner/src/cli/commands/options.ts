@@ -358,7 +358,7 @@ export const parsePageBase = (value: string) => {
 /**
  * `sail serve --proxy <origin>` and `sail dev --proxy <origin>` (server rendering, experimental): Mariner in front of
  * the site, with `--proxy-mode` and `--proxy-base`, each with its variable (`SAIL_PROXY`, `SAIL_PROXY_MODE`,
- * `SAIL_PROXY_BASE`)
+ * `SAIL_PROXY_BASE`), and `--island-redirects` (no variable, as the other on/off flags)
  */
 export const proxyOptions = (command: Command) =>
   command
@@ -385,6 +385,10 @@ export const proxyOptions = (command: Command) =>
       )
         .env(ENV.proxyBase)
         .argParser(parsePageBase),
+    )
+    .option(
+      '--island-redirects',
+      'With --proxy: a buffered page whose island redirects while it renders is a 302 to its target',
     )
 
 /**

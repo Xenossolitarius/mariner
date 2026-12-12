@@ -14,7 +14,7 @@ import time
 import urllib.parse
 
 import pytest
-from conftest import PAGE, SECRET, echo_of, socket_dir
+from conftest import PAGE, REDIRECT_PAGE, SECRET, echo_of, socket_dir
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
@@ -98,6 +98,30 @@ def test_calls_reuse_a_kept_connection_to_the_socket(socket_endpoint, form, path
     answers = renders(path, core, core, core)
     connections = [echo_of(body.decode())["socket"]["connection"] for body, _ in answers]
     assert connections[0] == connections[1] == connections[2]
+
+
+@PATHS
+@FORMS
+def test_an_islands_redirect_keeps_the_connection(socket_endpoint, form, path):
+    # The answer, longer than one part, is read to its end though the page goes nowhere
+    core = on_socket(socket_endpoint, path, form=form, island_redirects=True)
+    page = REDIRECT_PAGE.replace("</body>", "<p>x</p>" * 50_000 + "</body>").encode()
+
+    request = {"url": URL, "request_headers": {}}
+
+    def wsgi():
+        before = core.render(PAGE.encode(), HEADERS, **request)
+        assert core.pipe(page, HEADERS, **request).status == 302
+        return before, core.render(PAGE.encode(), HEADERS, **request)
+
+    async def asgi():
+        before = await core.render_async(PAGE.encode(), HEADERS, **request)
+        assert (await core.pipe_async(page, HEADERS, **request)).status == 302
+        return before, await core.render_async(PAGE.encode(), HEADERS, **request)
+
+    answers = wsgi() if path == "wsgi" else asyncio.run(asgi())
+    before, after = [echo_of(body.decode())["socket"]["connection"] for body, _ in answers]
+    assert before == after
 
 
 @PATHS

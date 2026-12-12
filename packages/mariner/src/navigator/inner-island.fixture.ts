@@ -44,3 +44,9 @@ export const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** The text of the inner app in `host`, or null when it is not mounted there */
 export const innerText = (host: Element) => host.querySelector('mariner-island > b')?.textContent ?? null
+
+/** From now on (until the mocks are restored) `innerHTML` refuses strings, as under a Trusted Types policy */
+export const refuseHtml = () =>
+  vi.spyOn(Element.prototype, 'innerHTML', 'set').mockImplementation(() => {
+    throw new TypeError("This document requires 'TrustedHTML' assignment.")
+  })

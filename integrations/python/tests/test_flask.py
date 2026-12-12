@@ -7,7 +7,7 @@ import time
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
-from conftest import PAGE, SECRET, echo_of
+from conftest import PAGE, REDIRECT_PAGE, SECRET, echo_of
 from flask import Flask, Response, render_template_string, send_file
 from werkzeug.test import Client
 
@@ -40,6 +40,10 @@ def make_app(config: MarinerConfig, tmp_path) -> Flask:
     @app.get("/file")
     def file():
         return send_file(page_file, mimetype="text/html")
+
+    @app.get("/redirect")
+    def redirect():
+        return Response(REDIRECT_PAGE, headers={"Set-Cookie": "session=1; Path=/", "ETag": '"page"'}, mimetype="text/html")
 
     @app.get("/error")
     def error():
@@ -94,6 +98,35 @@ def test_proxy_mode(render_url, tmp_path):
     response = app.test_client().get("/page")
     assert "fixture-echo" not in response.get_data(as_text=True)
     assert response.headers["Mariner-Base"] == "/shop"
+    assert "Mariner-Island-Redirects" not in response.headers
+    app = make_app(MarinerConfig(proxy=True, island_redirects=True), tmp_path)
+    assert app.test_client().get("/page").headers["Mariner-Island-Redirects"] == "1"
+
+
+@FORMS
+def test_an_islands_redirect_is_the_pages(render_url, tmp_path, form, caplog):
+    config = MarinerConfig(url=render_url, secret=SECRET, form=form, island_redirects=True)
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        response = make_app(config, tmp_path).test_client().get("/redirect")
+    assert response.status == "302 Found" and response.get_data() == b""
+    assert response.headers["Location"] == "/login?next=1"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers.getlist("Set-Cookie") == [
+        "session=1; Path=/",
+        "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly",
+    ]
+    assert response.headers["Content-Length"] == "0"
+    assert "Content-Type" not in response.headers and "ETag" not in response.headers
+    assert caplog.records == []
+
+
+@FORMS
+def test_an_islands_redirect_not_asked_for_is_the_browsers(client, caplog):
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        response = client.get("/redirect")
+    assert response.status_code == 200 and "Location" not in response.headers
+    assert '<mariner-island name="redirect-login"' in response.get_data(as_text=True)
+    assert len(caplog.records) == 1 and "redirect-login" in caplog.records[0].getMessage()
 
 
 @FORMS

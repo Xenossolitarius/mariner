@@ -31,18 +31,21 @@ class MiddlewareTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir
   end
 
-  def app(secret: Fixture::SECRET, base: "/shop", stream: "buffered", form: "pipe", &block)
+  def app(secret: Fixture::SECRET, base: "/shop", stream: "buffered", form: "pipe", island_redirects: false, &block)
     inner = block || lambda do |env|
       case env["PATH_INFO"]
       when "/page"
         [200, { "content-type" => "text/html; charset=utf-8", "set-cookie" => "session=1; Path=/" }, env["REQUEST_METHOD"] == "HEAD" ? [] : [PAGE]]
       when "/streamed" then [200, { "content-type" => "text/html" }, Streamed.new]
+      when "/redirect"
+        [200, { "content-type" => "text/html", "etag" => '"page"', "set-cookie" => "session=1; Path=/" }, [Fixture::REDIRECT_PAGE]]
       when "/missing" then [404, { "content-type" => "text/html" }, [ISLAND]]
       when "/data" then [200, { "content-type" => "application/json" }, [JSON.generate(html: ISLAND)]]
       else Rack::Files.new(@dir).call(env)
       end
     end
-    config = Mariner::Config.new(url: Fixture.render_url, secret: secret, base: base, stream: stream, form: form)
+    config = Mariner::Config.new(url: Fixture.render_url, secret: secret, base: base, stream: stream, form: form,
+                                 island_redirects: island_redirects)
     Rack::Lint.new(Mariner::Middleware.new(Rack::Lint.new(inner), config, logger: @warnings))
   end
 
@@ -82,6 +85,31 @@ class MiddlewareTest < Minitest::Test
     refute_includes response.body, "fixture-echo"
     assert_equal "/shop", response.headers["mariner-base"]
     assert_nil request("/data", "HTTP_MARINER_PROXY" => "1").headers["mariner-base"]
+    assert_nil response.headers["mariner-island-redirects"]
+    response = request("/page", app: app(island_redirects: true), "HTTP_MARINER_PROXY" => "1")
+    assert_equal "1", response.headers["mariner-island-redirects"]
+  end
+
+  %w[pipe json].each do |form|
+    define_method("test_an_islands_redirect_is_the_pages: #{form}") do
+      response = request("/redirect", app: app(form: form, island_redirects: true))
+      assert_equal 302, response.status
+      assert_equal "/login?next=1", response.headers["location"]
+      assert_equal "no-store", response.headers["cache-control"]
+      assert_equal ["session=1; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"], response.headers["set-cookie"]
+      assert_empty response.body
+      %w[content-type etag].each { |name| assert_nil response.headers[name], name }
+      assert_empty @warnings.lines
+    end
+
+    define_method("test_an_islands_redirect_not_asked_for_is_the_browsers: #{form}") do
+      response = request("/redirect", app: app(form: form))
+      assert_equal 200, response.status
+      assert_nil response.headers["location"]
+      assert_includes response.body, '<mariner-island name="redirect-login"'
+      assert_equal 1, @warnings.lines.size
+      assert_includes @warnings.lines.first, "redirect-login"
+    end
   end
 
   # The middleware called as a server calls it, under `Rack::Lint`: the response, its body not read yet

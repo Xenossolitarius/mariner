@@ -71,6 +71,7 @@ The page's own headers count: its `Cache-Control` goes out as the strictest of i
 | `renderer`                                                                                                                                                          | A renderer of your own (`createMarinerRenderer`'s), in place of one made from the options: one for several middlewares                                                                                                                                                                                    |
 | `mode`                                                                                                                                                              | `buffered` (default), `in-order` or `any-order`: [below](#streamed-pages)                                                                                                                                                                                                                                 |
 | `base`                                                                                                                                                              | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server)                                                                                                                                                                                                              |
+| `islandRedirects`                                                                                                                                                   | An island that redirects while it renders makes the page a `302` there ([below](#an-island-s-redirect)). Off by default                                                                                                                                                                                   |
 | `serve`                                                                                                                                                             | Answer every request under `/{rootBase}/` with the build (navigators, CSS, per-request cargo, the island runtime, releases and canaries: [`createMarinerHandler`](../api/server)), so the islands' URLs are the page's own origin. Needs `rootBase`. Off by default                                       |
 
 The middleware has `renderer` (the one it renders with) and `close()` (forgets what the renderer it made imported and kept).
@@ -117,9 +118,13 @@ A streamed page is `no-store, private`, sends `X-Accel-Buffering: no` and a seed
 
 `base` (or a route's `Mariner-Base` header, which is never sent on) is the page base the apps' routes match under, as the [proxy's](./proxy). The page's URL is the request's (`req.protocol`, the `Host` header, `req.originalUrl`: set Express's `trust proxy` behind a proxy).
 
+### An island's redirect
+
+An app may redirect while it renders on the server: a loader's `redirect()`, a guard. By default the page goes out with that island left to the browser, where its app navigates. With `islandRedirects: true` the page is a `302` to where the island went ([what it carries](./server-rendering#an-island-s-redirect)), with your response's cookies. A route decides for its own page with `res.set('Mariner-Island-Redirects', '1')` (or `'0'`), which is never sent on. Buffered pages only: a streamed page's status has left by then.
+
 ## Mariner in front
 
-Behind [`sail serve --proxy`](./proxy) (a request with `Mariner-Proxy: 1`), the middleware renders nothing: the page goes out with its `ssr` islands, `Mariner-Base` from `base` and `Mariner-Stream` from `mode` (unless the route set them), and Mariner renders it.
+Behind [`sail serve --proxy`](./proxy) (a request with `Mariner-Proxy: 1`), the middleware renders nothing: the page goes out with its `ssr` islands, `Mariner-Base` from `base`, `Mariner-Stream` from `mode` and `Mariner-Island-Redirects` from `islandRedirects` (unless the route set them), and Mariner renders it.
 
 ## Failures
 

@@ -67,6 +67,12 @@ export type MarinerNuxtOptions = {
   serve?: boolean
   /** The pages' Helm base (`/shop`): the apps' routes match the page's path under it. An island's `base` wins */
   base?: string
+  /**
+   * An island that redirects while it renders (a route guard, a loader's `redirect()`) redirects the visitor: the page
+   * is answered `302` with the island's target, through `navigateTo` (default `false`: the page goes out, the island's
+   * app navigates in the browser)
+   */
+  islandRedirects?: boolean
   /** The island runtime's script on every page (`app.head`): default on */
   runtime?: boolean
   /** Overrides (the forwarded `mariner-release` header and `mariner_release` cookie). Off by default */
@@ -127,7 +133,7 @@ type ComponentLike = Record<string, unknown> & { pascalName: string }
 export type NitroConfigLike = {
   plugins?: string[]
   handlers?: { route: string; handler: string; method?: string }[]
-  externals?: { external?: (string | RegExp | ((id: string) => boolean))[] }
+  externals?: { external?: (string | RegExp | ((id: string) => boolean))[]; traceInclude?: string[] }
   noExternals?: boolean | (string | RegExp)[]
   traceDeps?: (string | RegExp)[]
 }
@@ -164,6 +170,9 @@ export const checkNuxtOptions = (options: MarinerNuxtOptions) => {
   if (options.base !== undefined && !isPageBase(options.base)) {
     throw new TypeError("[mariner] nuxt: base is a path starting with / (no query or hash), or ''")
   }
+  if (options.islandRedirects !== undefined && typeof options.islandRedirects !== 'boolean') {
+    throw new TypeError('[mariner] nuxt: islandRedirects is a boolean')
+  }
   try {
     renderOrigin(options.origin)
   } catch (error) {
@@ -180,9 +189,9 @@ export const checkNuxtOptions = (options: MarinerNuxtOptions) => {
 /** The component's module, written into Nuxt's build dir: the factory over Nuxt's composables */
 export const islandTemplate = (component: string) =>
   [
-    "import { useAsyncData, useHead, useRequestEvent } from '#imports'",
+    "import { navigateTo, useAsyncData, useHead, useRequestEvent } from '#imports'",
     `import { createIslandComponent } from ${JSON.stringify(component)}`,
-    'export default createIslandComponent({ useAsyncData, useHead, useRequestEvent })',
+    'export default createIslandComponent({ navigateTo, useAsyncData, useHead, useRequestEvent })',
     '',
   ].join('\n')
 
@@ -240,6 +249,13 @@ export const traceMariner = (config: NitroConfigLike, root: string) => {
   config.traceDeps ??= []
   if (!config.traceDeps.includes('mariner-fe')) config.traceDeps.push('mariner-fe')
 }
+
+/**
+ * The render threads' script (`threads`; `render/pool-node.ts` `threadFile`): a path a `new Worker` is given, which no
+ * import names, so Nitro's tracing leaves it out of the server build unless it is told the file. It brings what it
+ * imports with it
+ */
+const threadScript = () => path.join(marinerPackage().root, 'dist', 'server', 'render', 'thread.mjs')
 
 /** Nitro 3's config (Nuxt 5): no `externals`, its rules in `noExternals` and `traceDeps` */
 const onNitro3 = (config: NitroConfigLike) =>
@@ -306,6 +322,7 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
     ...(rootBase !== undefined && { rootBase }),
     ...(origin && { origin }),
     ...(options.base !== undefined && { base: options.base }),
+    ...(options.islandRedirects && { islandRedirects: true }),
     ...(options.overrides !== undefined && { overrides: options.overrides }),
     ...(options.overrideSecret !== undefined && { overrideSecret: options.overrideSecret }),
     ...(options.canary !== undefined && { canary: options.canary }),
@@ -339,15 +356,19 @@ const marinerNuxt = (inline: MarinerNuxtOptions, nuxt: NuxtLike) => {
       write: true,
     })
   }
+  // Threads render the dir on disk: none over HTTP
+  const traced = options.threads && dist !== undefined ? [threadScript()] : []
   nuxt.hook('nitro:config', (config: NitroConfigLike) => {
     config.plugins ??= []
     config.plugins.push(path.join(nuxt.options.buildDir, SERVER_PLUGIN))
     if (onNitro3(config)) {
       traceMariner(config, marinerPackage().root)
+      config.traceDeps!.push(...traced)
     } else {
       config.externals ??= {}
       config.externals.external ??= []
       config.externals.external.push(marinerExternal(marinerPackage().root))
+      if (traced.length) (config.externals.traceInclude ??= []).push(...traced)
     }
     if (!serve) return
     config.handlers ??= []

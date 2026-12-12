@@ -20,6 +20,8 @@
  *   table cell, react-app in a list item, then the page's tail held 800 ms (`#tail`); `window.arrived` each island's
  *   and the tail's arrival as parsed (time, `stream`), `window.colors` each island's first element's color at its
  *   `mariner-island:mount`;
+ * - `/routed/gone`: `Mariner-Base: /routed`, `Mariner-Island-Redirects: 1` (none with `?redirects=0`), react-routes,
+ *   whose loader redirects to `/routed/orders`, the same page at that route;
  * - `/routed/item/1`: `Mariner-Base: /routed`, vue-routes at its route (the page base for the browser in a script);
  * - `/kept`: `Cache-Control: public, s-maxage=60`, kept-plain (its renders kept, no cargo): the proxy keeps the page
  *   whole; `/kept-hits` (JSON) how often the site was asked for it;
@@ -223,6 +225,19 @@ const site = http.createServer((request, response) => {
       setTimeout(() => response.end(rest), 800)
       return
     }
+    case '/routed/gone':
+    case '/routed/orders':
+      return html(
+        response,
+        page(island('react-routes', 'orders'), {
+          head: '<script>window.__MARINER__ = { helm: { base: "/routed" } }</script>',
+        }),
+        {
+          'Mariner-Base': '/routed',
+          'Set-Cookie': 'site_session=abc; Path=/',
+          ...(url.searchParams.get('redirects') !== '0' && { 'Mariner-Island-Redirects': '1' }),
+        },
+      )
     case '/routed/item/1':
       return html(
         response,

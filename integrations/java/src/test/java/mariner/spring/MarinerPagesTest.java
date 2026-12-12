@@ -16,12 +16,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /** The core the filter uses, against the fake page endpoint */
 class MarinerPagesTest {
@@ -31,6 +37,11 @@ class MarinerPagesTest {
       "<!doctype html><html><head><title>Shop</title></head><body>"
           + "<mariner-island ssr name=\"cart\" props=\"{&quot;count&quot;:2}\">Loading…</mariner-island>"
           + "</body></html>";
+  static final String REDIRECTING =
+      PAGE.replace(
+          "<body>",
+          "<body><mariner-island ssr name=\"redirect-login\" props=\"{&quot;to&quot;:&quot;/login?next=1&quot;}\">"
+              + "</mariner-island>");
   static final Map<String, String> REQUEST =
       Map.of(
           "cookie", "session=abc; mariner_release=cart@v2; theme=dark",
@@ -40,8 +51,13 @@ class MarinerPagesTest {
           "x-private", "not forwarded");
   static final String SEED = "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly";
 
-  /** An endpoint of the test's own: {@code /json/…} answers every call 200 with JSON, {@code /empty/…} with nothing */
+  /**
+   * An endpoint of the test's own: {@code /json/…} answers every call 200 with JSON, {@code /empty/…} with nothing,
+   * {@code /redirect/…} with a large page whose island redirected (the port each call came from kept)
+   */
   static HttpServer stub;
+
+  static final List<Integer> CALLERS = new CopyOnWriteArrayList<>();
 
   final List<String> warnings = new ArrayList<>();
 
@@ -64,6 +80,18 @@ class MarinerPagesTest {
           exchange.getRequestBody().readAllBytes();
           exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
           exchange.sendResponseHeaders(200, -1);
+          exchange.close();
+        });
+    stub.createContext(
+        "/redirect/_mariner/page",
+        exchange -> {
+          CALLERS.add(exchange.getRemoteAddress().getPort());
+          exchange.getRequestBody().readAllBytes();
+          byte[] answer = "<p>a long page</p>".repeat(40_000).getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+          exchange.getResponseHeaders().set("Mariner-Island-Redirect", "https://id.example/login");
+          exchange.sendResponseHeaders(200, answer.length);
+          exchange.getResponseBody().write(answer);
           exchange.close();
         });
     stub.start();
@@ -261,6 +289,62 @@ class MarinerPagesTest {
     assertThat(core.proxyBase(headers("Content-Type", "application/json"))).isNull();
     assertThat(pages(MarinerConfig.defaults().withProxy(true)).proxied(Map.of())).isTrue();
     assertThat(pages(MarinerConfig.defaults()).proxyBase(PAGE_HEADERS)).isNull();
+    assertThat(core.proxyRedirects(PAGE_HEADERS)).isFalse();
+    MarinerPages redirecting = pages(MarinerConfig.defaults().withIslandRedirects(true));
+    assertThat(redirecting.proxyRedirects(PAGE_HEADERS)).isTrue();
+    assertThat(redirecting.proxyRedirects(headers("Content-Type", "text/html", "Mariner-Island-Redirects", "0")))
+        .isFalse();
+    assertThat(redirecting.proxyRedirects(headers("Content-Type", "application/json"))).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {MarinerConfig.FORM_PIPE, MarinerConfig.FORM_JSON})
+  void anIslandsRedirectIsThePages(String form) {
+    byte[] sent = REDIRECTING.getBytes(StandardCharsets.UTF_8);
+    MarinerConfig config = config().withForm(form).withIslandRedirects(true);
+    PipedPage page = pages(config).pipe(sent, PAGE_HEADERS, URL, REQUEST);
+    assertThat(page.redirect()).isEqualTo("/login?next=1");
+    assertThat(page.cacheControl()).isEqualTo("no-store");
+    assertThat(page.vary()).isNull();
+    assertThat(page.cookies()).containsExactly(SEED);
+    assertThat(page.contentLength()).isZero();
+    assertThat(page.readAll()).isEmpty();
+    assertThat(warnings).isEmpty();
+    // Not asked for: the page, the island left to the browser
+    PipedPage left = pages(config().withForm(form)).pipe(sent, PAGE_HEADERS, URL, REQUEST);
+    assertThat(left.redirect()).isNull();
+    assertThat(left.cacheControl()).isEqualTo("no-store, private");
+    byte[] body = left.readAll();
+    assertThat(new String(body, StandardCharsets.UTF_8))
+        .contains("<mariner-island name=\"redirect-login\"", "<fixture-render app=\"cart\">");
+    String warning =
+        "Mariner: islands left to the browser: redirect-login: fixture: redirect-login redirected to /login?next=1";
+    assertThat(warnings).containsExactly(warning);
+    // Read whole there is no status to give: the page
+    assertThat(pages(config).render(sent, PAGE_HEADERS, URL, REQUEST).body()).isEqualTo(body);
+    assertThat(warnings).containsExactly(warning, warning);
+  }
+
+  @Test
+  void aStreamedPageIsNoRedirect() {
+    // Its status has left before its islands render
+    MarinerConfig config = config().withStream(MarinerConfig.STREAM_IN_ORDER).withIslandRedirects(true);
+    PipedPage page = pages(config).pipe(REDIRECTING.getBytes(StandardCharsets.UTF_8), PAGE_HEADERS, URL, REQUEST);
+    assertThat(page.redirect()).isNull();
+    assertThat(new String(page.readAll(), StandardCharsets.UTF_8))
+        .contains("<mariner-island name=\"redirect-login\"", "<fixture-render app=\"cart\">");
+  }
+
+  @Test
+  void aRedirectsConnectionIsKept() {
+    CALLERS.clear();
+    MarinerPages pages = pages(MarinerConfig.defaults().withUrl(stubUrl("/redirect")).withIslandRedirects(true));
+    for (int call = 0; call < 3; call++) {
+      try (PipedPage page = pages.pipe(PAGE.getBytes(StandardCharsets.UTF_8), PAGE_HEADERS, URL, REQUEST)) {
+        assertThat(page.redirect()).isEqualTo("https://id.example/login");
+      }
+    }
+    assertThat(CALLERS).hasSize(3).containsOnly(CALLERS.get(0));
   }
 
   @Test
@@ -486,6 +570,22 @@ class MarinerPagesTest {
     assertThat(config)
         .isEqualTo(new MarinerConfig("http://m/_mariner/render", "s", 2.5, "/shop", "in-order", true, null, null));
     assertThat(MarinerConfig.fromEnv(Map.of("MARINER_RENDER_TIMEOUT", "soon")).timeout()).isEqualTo(1.5);
+    assertThat(config.islandRedirects()).isFalse();
+    assertThat(MarinerConfig.fromEnv(Map.of("MARINER_ISLAND_REDIRECTS", "Yes")).islandRedirects()).isTrue();
+    assertThat(MarinerConfig.fromEnv(Map.of("MARINER_ISLAND_REDIRECTS", "0")).islandRedirects()).isFalse();
+    // A copy of the config keeps it
+    assertThat(config.withIslandRedirects(true).withBase("/").withForwardCookies(List.of()).islandRedirects()).isTrue();
+    // Spring Boot binds MARINER_ISLAND_REDIRECTS to mariner.island-redirects
+    MarinerProperties properties =
+        new Binder(
+                ConfigurationPropertySources.from(
+                    new SystemEnvironmentPropertySource(
+                        StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                        Map.<String, Object>of("MARINER_ISLAND_REDIRECTS", "true"))))
+            .bind("mariner", Bindable.ofInstance(new MarinerProperties()))
+            .get();
+    assertThat(properties.toConfig().islandRedirects()).isTrue();
+    assertThat(new MarinerProperties().toConfig().islandRedirects()).isFalse();
     assertThat(MarinerConfig.fromEnv(Map.of()).forwardHeaders())
         .containsExactly("cookie", "mariner-release", "accept-language", "user-agent");
     // MARINER_STREAM, as the Laravel package reads it

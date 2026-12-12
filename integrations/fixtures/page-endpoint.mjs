@@ -20,7 +20,8 @@
 // `stream`, not `data-mariner-rendered`) gets `src="/fixture/{app}/navigator.js"` and
 // `<fixture-render app="{app}">{its props as JSON, HTML-escaped}</fixture-render>` as its
 // content; an island named `broken…`, or whose props are not JSON, fails: `ssr` removed, its
-// fallback kept, an `error` in `islands`. The head part goes before `</head>` (else after
+// fallback kept, an `error` in `islands`. One named `redirect…` redirects to its `to` prop: as a
+// failed one, and the answer's `redirect` names the first island's target. The head part goes before `</head>` (else after
 // `<body>`, else before the first island): per app a stylesheet link and, last, the echo
 // `<script type="application/json" id="fixture-echo">`, what the fixture read from the call
 // (`request`, `headers`, `base`, `authorization`, `cargo`: each page cargo script's JSON by app,
@@ -46,7 +47,8 @@
 // 400. The same pretend render; the echo adds `stream` (the mode). The answer is the page itself,
 // `text/html; charset=utf-8`, its metadata as headers: buffered, `Cache-Control` and `Vary` (the
 // page's with `Cookie`) when an island renders here, `Set-Cookie` when it drew a seed, the
-// islands' errors as `Mariner-Island-Errors` (JSON, `[{ app, id?, error }]`), a `Content-Length`;
+// islands' errors as `Mariner-Island-Errors` (JSON, `[{ app, id?, error }]`), an island's redirect
+// as `Mariner-Island-Redirect` (its target; never on a streamed page), a `Content-Length`;
 // streamed (`in-order`, `any-order`), `Cache-Control: no-store, private`, `X-Accel-Buffering: no`,
 // `Set-Cookie` for a visitor without a seed, chunked, the page in two parts (before its first
 // island, then the rest). The status and delay markers work as above (the delay before the
@@ -178,6 +180,7 @@ function render(input) {
   const echoed = []
   const apps = []
   let firstIsland = -1
+  let redirect
   let index = 0
   for (;;) {
     const start = lower.indexOf('<mariner-island', index)
@@ -211,6 +214,10 @@ function render(input) {
       }
     }
     if (!error && app.startsWith('broken')) error = `fixture: ${app} failed`
+    if (!error && app.startsWith('redirect')) {
+      error = `fixture: ${app} redirected to ${props.to}`
+      redirect ??= props.to
+    }
     echoed.push({ app, ...(id === undefined ? {} : { id }), props })
     if (error) {
       edits.push({ from: start, to: end, text: writeTag(attributes.filter((attribute) => attribute.name !== 'ssr')) })
@@ -262,7 +269,7 @@ function render(input) {
     at = edit.to
   }
   out += html.slice(at)
-  return { html: out, islands, rendered: true }
+  return { html: out, islands, rendered: true, redirect }
 }
 
 function checkInput(input) {
@@ -398,6 +405,7 @@ async function pipe(request, type, text) {
     if (drew) headers['set-cookie'] = [seedCookie]
     const errors = islandErrors(result.islands)
     if (errors) headers['mariner-island-errors'] = errors
+    if (result.redirect !== undefined) headers['mariner-island-redirect'] = result.redirect
   }
   return { status: 200, headers, parts, pause, cut }
 }
@@ -453,6 +461,7 @@ async function answer(request, text) {
     cookies: drew ? ['mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly'] : [],
     islands: result.islands,
     rendered: result.rendered,
+    ...(result.redirect !== undefined && { redirect: result.redirect }),
   })
 }
 

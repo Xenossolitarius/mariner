@@ -49,7 +49,8 @@
  *   `?calls=app` one call per app; `?ask-client` puts client-app's island in the call too (no server module: it falls
  *   back alone);
  * - `/nested`: the three holders rendered, each holding a client-only island of client-app (`inner-vue`, `inner-react`,
- *   `inner-plain`) with its fallback in the server's HTML;
+ *   `inner-plain`) with its fallback in the server's HTML; `?trusted` the Vue and React holders client-only (the
+ *   frameworks create the islands inside them in the browser) under a CSP with Trusted Types;
  * - `/canary` (`?seed=` sends that canary seed, else the page's cookies): canary-app, v1 or v2 by the seed;
  * - `/context`: one page view in two calls, the second with the first's `context` (vue-shop, then vue-shop and
  *   react-app);
@@ -1425,6 +1426,10 @@ const islandTag = (island: PageIsland, rendered: RenderedIsland) => {
   return `<mariner-island id="${island.id}" name="${island.app}"${attributes} props='${attribute(island.props)}'>${rendered.html ?? ''}</mariner-island>`
 }
 
+/** A page of client-only islands: nothing rendered, each mounts in the browser */
+const clientPage = (islands: PageIsland[]) =>
+  page('', islands.map((island) => islandTag(island, { app: island.app, attributes: {}, ms: 0 })).join(''))
+
 /** What a test reads of each call: its result without the islands' HTML */
 const callsScript = (results: RenderIslandsResult[]) =>
   `<script type="application/json" id="render-calls">${scriptJson(
@@ -1968,7 +1973,12 @@ const pagesServer = http.createServer((request, response) => {
     )
     return
   }
-  const answer = async () => {
+  const answer = async (): Promise<{
+    html: string
+    cacheControl: string
+    cookies: string[]
+    policy?: string
+  } | null> => {
     if (routed) {
       if (perApp) return appCallsPage(ROUTED_ISLANDS, forwarded, ROUTED)
       return servicePage(url.searchParams.get('calls') === '2' ? ROUTED_CALLS : [ROUTED_ISLANDS], forwarded, ROUTED)
@@ -1993,6 +2003,14 @@ const pagesServer = http.createServer((request, response) => {
       case '/cargo':
         return servicePage([CARGO_ISLANDS], forwarded, undefined, CALL_CARGO)
       case '/nested':
+        if (url.searchParams.has('trusted')) {
+          return {
+            html: clientPage(NESTED_ISLANDS.filter((island) => island.app !== 'plain-holder')),
+            cacheControl: 'no-store',
+            cookies: [],
+            policy: "require-trusted-types-for 'script'; trusted-types mariner vue",
+          }
+        }
         return servicePage([NESTED_ISLANDS], forwarded)
       case '/kept':
         // kept-react's renders, kept by the service (ssr: { cache }): replayed on the next page view
@@ -2024,13 +2042,7 @@ const pagesServer = http.createServer((request, response) => {
         return pageEndpointPage(forwarded, url.searchParams.has('broken'))
       case '/client':
         return {
-          html: page(
-            '',
-            ISLANDS.map(
-              (island) =>
-                `<mariner-island id="${island.id}" name="${island.app}" props='${attribute(island.props)}'></mariner-island>`,
-            ).join(''),
-          ),
+          html: clientPage(ISLANDS),
           cacheControl: 'no-store',
           cookies: [],
         }
@@ -2068,6 +2080,7 @@ const pagesServer = http.createServer((request, response) => {
         'Content-Type': 'text/html',
         'Cache-Control': answered.cacheControl,
         ...(answered.cookies.length > 0 && { 'Set-Cookie': answered.cookies }),
+        ...(answered.policy && { 'Content-Security-Policy': answered.policy }),
       })
       response.end(answered.html)
     },

@@ -15,14 +15,19 @@ namespace Mariner.AspNetCore;
 /// </summary>
 public sealed class PageEndpointException(string message) : Exception(message);
 
-/// <summary>What the page endpoint answered in the JSON form</summary>
+/// <summary>
+/// What the page endpoint answered in the JSON form. <c>Redirect</c>: where an island redirected while it rendered, a
+/// path on the page's own origin or a URL (null: none did); <c>Html</c> is the page all the same, that island left to
+/// the browser.
+/// </summary>
 public sealed record PageAnswer(
     string Html,
     string? CacheControl,
     string? Vary,
     IReadOnlyList<string> Cookies,
     IReadOnlyList<JsonElement> Islands,
-    bool Rendered)
+    bool Rendered,
+    string? Redirect = null)
 {
   /// <summary>
   /// The answer's JSON, checked: <c>html</c> a string, <c>headers</c> an object of strings, <c>cookies</c> a list of
@@ -83,7 +88,10 @@ public sealed record PageAnswer(
         islands.AddRange(islandList.EnumerateArray().Select(island => island.Clone()));
       }
       var rendered = !(root.TryGetProperty("rendered", out var flag) && flag.ValueKind == JsonValueKind.False);
-      return new PageAnswer(html.GetString()!, cacheControl, vary, cookies, islands, rendered);
+      var redirect = root.TryGetProperty("redirect", out var location) && location.ValueKind == JsonValueKind.String
+          ? location.GetString()
+          : null;
+      return new PageAnswer(html.GetString()!, cacheControl, vary, cookies, islands, rendered, redirect);
     }
   }
 
@@ -139,6 +147,11 @@ public sealed class PageClient : IDisposable
 
   /// <summary>The answer's islands left to the browser, JSON: <c>[{ "app", "id", "error" }]</c></summary>
   public const string IslandErrorsHeader = "Mariner-Island-Errors";
+
+  /// <summary>
+  /// Where an island redirected while it rendered (a buffered answer's): <see cref="MarinerOptions.IslandRedirects"/>
+  /// </summary>
+  public const string IslandRedirectHeader = "Mariner-Island-Redirect";
 
   /// <summary>
   /// The call's own headers: a forwarded header of these names cannot go (Mariner would take it for the call's); every

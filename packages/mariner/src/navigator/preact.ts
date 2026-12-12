@@ -1,5 +1,6 @@
 import { type ComponentType, hydrate as preactHydrate, options as preactOptions, render } from 'preact'
 import { appName, knownAppName, measure, nextInstance, now, reportError } from './instrument'
+import { ISLAND_ELEMENT } from './island-tag'
 import type { PreactMount } from './preact-app'
 import { appTree, Boundary, type BoundaryProps, preactIdPrefix } from './preact-tree'
 import { instanceId, resolveTarget } from './target'
@@ -67,6 +68,12 @@ const mismatchError = (vnode: InternalVNode, excess: (Node | null)[]) => {
     `Hydration mismatch: Preact created a <${type}> where the server's HTML has ${found.length > 0 ? found.map((name) => `<${name}>`).join(', ') : 'none'}`,
   )
 }
+
+/** The islands the app's server HTML holds itself: not those inside one of them, another app's */
+const serverIslands = (element: Element) =>
+  [...element.querySelectorAll(ISLAND_ELEMENT)].filter(
+    (island) => island.parentElement!.closest(ISLAND_ELEMENT) === element.closest(ISLAND_ELEMENT),
+  )
 
 /**
  * One instance of the app on `target`: `mount` renders it (`render`), `hydrate` adopts the server's HTML
@@ -136,8 +143,12 @@ const start = (
   }
   // The mount around the tree: `mariner-fe/lighthouse/preact` and `mariner-fe/helm/preact` attribute what it does to
   // the app (only a name the page gave: `name`, the island's; else the page's, as `navigator` is no app) and know
-  // it hydrates. One object for the mount's life
-  const mount: PreactMount = { app: knownAppName(options.name, element), hydrating }
+  // it hydrates; `MarinerIsland` which of the server's islands wait for it. One object for the mount's life
+  const mount: PreactMount = {
+    app: knownAppName(options.name, element),
+    hydrating,
+    islands: new Set(hydrating ? serverIslands(element) : []),
+  }
   const tree = (next: AnyProps) => appTree(component, next, mount, Boundary, boundary)
 
   try {

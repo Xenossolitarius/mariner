@@ -25,6 +25,13 @@ public sealed partial class MarinerPages
   /// <summary>The response header telling Mariner in front the page base</summary>
   public const string BaseHeader = "Mariner-Base";
 
+  /// <summary>The response header telling Mariner in front to answer an island's redirect as the page's</summary>
+  public const string RedirectsHeader = "Mariner-Island-Redirects";
+
+  /// <summary>The page's headers a redirect in its place does not carry: they say what the body is (its length is 0)</summary>
+  private static readonly string[] BodyHeaders =
+      ["Content-Disposition", "Content-Encoding", "Content-Language", "Content-Type", "ETag", "Last-Modified"];
+
   /// <summary>The page headers the answer depends on</summary>
   private static readonly string[] PageHeaders = ["cache-control", "content-security-policy", "vary"];
 
@@ -73,14 +80,16 @@ public sealed partial class MarinerPages
   public bool Proxied(IHeaderDictionary requestHeaders) =>
       _options.Proxy || !string.IsNullOrWhiteSpace(requestHeaders[ProxyHeader].ToString());
 
-  /// <summary>Proxy mode: <c>Mariner-Base</c> on an HTML response, when configured, unless it has one</summary>
+  /// <summary>
+  /// Proxy mode: <c>Mariner-Base</c> on an HTML response, when configured, and <c>Mariner-Island-Redirects</c> with
+  /// <see cref="MarinerOptions.IslandRedirects"/>, unless it has them
+  /// </summary>
   public void ForProxy(IHeaderDictionary responseHeaders)
   {
+    if (!IsHtml(responseHeaders)) return;
     var pageBase = _options.Base.Trim();
-    if (pageBase.Length > 0 && IsHtml(responseHeaders) && !responseHeaders.ContainsKey(BaseHeader))
-    {
-      responseHeaders[BaseHeader] = pageBase;
-    }
+    if (pageBase.Length > 0 && !responseHeaders.ContainsKey(BaseHeader)) responseHeaders[BaseHeader] = pageBase;
+    if (_options.IslandRedirects && !responseHeaders.ContainsKey(RedirectsHeader)) responseHeaders[RedirectsHeader] = "1";
   }
 
   /// <summary>An HTML page (or a response of no type), not a download</summary>
@@ -116,7 +125,8 @@ public sealed partial class MarinerPages
   /// middleware does, so the browser and any cache see it incomplete). <paramref name="url"/> is the visitor's URL,
   /// <paramref name="requestHeaders"/> their headers; <paramref name="cancellationToken"/> ends the call (the visitor
   /// gone). In the JSON form the page is rendered whole (<see cref="RenderAsync"/>), then written: it never throws for
-  /// the call.
+  /// the call. <see cref="MarinerOptions.IslandRedirects"/> does not apply (it has no status to give): it writes the
+  /// page.
   /// </summary>
   public async Task WriteAsync(
       byte[] body,
@@ -128,23 +138,42 @@ public sealed partial class MarinerPages
   {
     if (Json)
     {
-      await output.WriteAsync(await RenderJsonAsync(body, responseHeaders, url, requestHeaders, cancellationToken), cancellationToken);
-      return;
-    }
-    var (answer, page) = await OpenAsync(body, responseHeaders, url, requestHeaders, cancellationToken);
-    if (answer is null)
-    {
+      var (page, _) = await RenderJsonAsync(body, responseHeaders, url, requestHeaders, redirects: false, cancellationToken);
       await output.WriteAsync(page, cancellationToken);
       return;
     }
+    await PipeAsync(body, responseHeaders, url, requestHeaders, output, redirects: false, cancellationToken);
+  }
+
+  /// <summary>
+  /// <see cref="WriteAsync"/> through the pipe. With <paramref name="redirects"/>, true when an island redirected while
+  /// it rendered: <paramref name="responseHeaders"/> are the redirect's, nothing is written, the response is a 302.
+  /// </summary>
+  internal async Task<bool> PipeAsync(
+      byte[] body,
+      IHeaderDictionary responseHeaders,
+      string url,
+      IHeaderDictionary requestHeaders,
+      Stream output,
+      bool redirects,
+      CancellationToken cancellationToken)
+  {
+    var (answer, page, redirected) = await OpenAsync(body, responseHeaders, url, requestHeaders, redirects, cancellationToken);
+    if (redirected) return true;
+    if (answer is null)
+    {
+      await output.WriteAsync(page, cancellationToken);
+      return false;
+    }
     using (answer) await CopyAsync(answer, output, cancellationToken);
+    return false;
   }
 
   /// <summary>
   /// <see cref="WriteAsync"/> into memory, for a caller that needs the page's bytes (the answer read whole):
   /// <paramref name="responseHeaders"/> get the answer's headers and the page's <c>Content-Length</c>. It never throws:
   /// an answer that broke off gives the page as far as it came. In the JSON form, the page the answer's
-  /// <c>html</c>.
+  /// <c>html</c>. <see cref="MarinerOptions.IslandRedirects"/> does not apply: it gives the page.
   /// </summary>
   public async Task<byte[]> RenderAsync(
       byte[] body,
@@ -153,8 +182,8 @@ public sealed partial class MarinerPages
       IHeaderDictionary requestHeaders,
       CancellationToken cancellationToken = default)
   {
-    if (Json) return await RenderJsonAsync(body, responseHeaders, url, requestHeaders, cancellationToken);
-    var (answer, page) = await OpenAsync(body, responseHeaders, url, requestHeaders, cancellationToken);
+    if (Json) return (await RenderJsonAsync(body, responseHeaders, url, requestHeaders, redirects: false, cancellationToken)).Page;
+    var (answer, page, _) = await OpenAsync(body, responseHeaders, url, requestHeaders, redirects: false, cancellationToken);
     if (answer is null) return page;
     using (answer)
     {
@@ -175,16 +204,18 @@ public sealed partial class MarinerPages
   /// <summary>
   /// The call and its answer's first part (read before anything is written: an answer ending before it is a failure),
   /// its headers applied; or no answer and the page to send: as it was without an island, minus <c>ssr</c> on a
-  /// failure (one warning). It never throws.
+  /// failure (one warning); or, with <paramref name="redirects"/>, an island's redirect in place of the page, the
+  /// headers the redirect's. It never throws.
   /// </summary>
-  private async Task<(PipedAnswer? Answer, byte[] Page)> OpenAsync(
+  private async Task<(PipedAnswer? Answer, byte[] Page, bool Redirected)> OpenAsync(
       byte[] body,
       IHeaderDictionary responseHeaders,
       string url,
       IHeaderDictionary requestHeaders,
+      bool redirects,
       CancellationToken cancellationToken)
   {
-    if (body.AsSpan().IndexOf(Island) < 0 && !ContainsIsland(body)) return (null, body);
+    if (body.AsSpan().IndexOf(Island) < 0 && !ContainsIsland(body)) return (null, body, false);
     HttpResponseMessage? response = null;
     byte[]? buffer = null;
     try
@@ -221,6 +252,13 @@ public sealed partial class MarinerPages
         Stream = _options.Stream,
       };
       response = await _client.PipeAsync(call, cancellationToken);
+      var answerHeaders = response.Headers.NonValidated;
+      if (redirects && Joined(answerHeaders, PageClient.IslandRedirectHeader) is { Length: > 0 } location)
+      {
+        RedirectTo(responseHeaders, location, answerHeaders.TryGetValues("Set-Cookie", out var cookies) ? [.. cookies] : []);
+        await DrainAsync(response, cancellationToken);
+        return (null, [], true);
+      }
       // The body read with the visitor's token only: the timeout ended with the headers
       var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
       buffer = ArrayPool<byte>.Shared.Rent(PartSize);
@@ -238,7 +276,7 @@ public sealed partial class MarinerPages
       var answer = new PipedAnswer(response, stream, buffer, first, utf8 ? null : new Recoder(encoding));
       response = null;
       buffer = null;
-      return (answer, []);
+      return (answer, [], false);
     }
     catch (Exception error)
     {
@@ -246,8 +284,38 @@ public sealed partial class MarinerPages
       response?.Dispose();
       if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
       _logger.LogWarning("Mariner: the page endpoint failed, the page's islands render in the browser: {Reason}", error.Message);
-      return (null, WithoutSsr(body, responseHeaders));
+      return (null, WithoutSsr(body, responseHeaders), false);
     }
+  }
+
+  /// <summary>The answer read to its end and left: the connection is kept for the next call</summary>
+  private static async Task DrainAsync(HttpResponseMessage answer, CancellationToken cancellationToken)
+  {
+    using (answer)
+    {
+      try
+      {
+        await answer.Content.CopyToAsync(Stream.Null, cancellationToken);
+      }
+      catch (Exception)
+      {
+        // Broke off, or the visitor gone: what its headers said stands
+      }
+    }
+  }
+
+  /// <summary>
+  /// The page's headers made a redirect's in its place: where to, never stored, the answer's cookies after the page's
+  /// own, without what says what the body is. The location first: one the server refuses throws with the page's headers
+  /// as they were.
+  /// </summary>
+  private static void RedirectTo(IHeaderDictionary headers, string location, string[] cookies)
+  {
+    headers.Location = location;
+    headers.CacheControl = "no-store";
+    foreach (var name in BodyHeaders) headers.Remove(name);
+    headers.ContentLength = 0;
+    if (cookies.Length > 0) headers.SetCookie = StringValues.Concat(headers.SetCookie, cookies);
   }
 
   /// <summary>
@@ -356,18 +424,21 @@ public sealed partial class MarinerPages
   /// <summary>
   /// The JSON form: the page with its <c>ssr</c> islands rendered: <paramref name="responseHeaders"/> get the answer's
   /// <c>Cache-Control</c>, its <c>Vary</c> names, its cookies and the new <c>Content-Length</c>. On any failure the
-  /// page as it was with every <c>&lt;mariner-island ssr </c> a client-only island, and one warning. It never throws.
+  /// page as it was with every <c>&lt;mariner-island ssr </c> a client-only island, and one warning. With
+  /// <paramref name="redirects"/>, an island's redirect in place of the page: an empty one, the headers the redirect's,
+  /// the response a 302. It never throws.
   /// </summary>
-  private async Task<byte[]> RenderJsonAsync(
+  internal async Task<(byte[] Page, bool Redirected)> RenderJsonAsync(
       byte[] body,
       IHeaderDictionary responseHeaders,
       string url,
       IHeaderDictionary requestHeaders,
+      bool redirects,
       CancellationToken cancellationToken)
   {
     try
     {
-      if (body.AsSpan().IndexOf(Island) < 0 && !ContainsIsland(body)) return body;
+      if (body.AsSpan().IndexOf(Island) < 0 && !ContainsIsland(body)) return (body, false);
       var encoding = EncodingOf(responseHeaders);
       string html;
       try
@@ -404,13 +475,18 @@ public sealed partial class MarinerPages
         payload["base"] = pageBase;
       }
       var answer = await _client.PostAsync(payload, cancellationToken);
-      return Applied(answer, encoding, responseHeaders);
+      if (redirects && answer.Redirect is { Length: > 0 } location)
+      {
+        RedirectTo(responseHeaders, location, [.. answer.Cookies]);
+        return ([], true);
+      }
+      return (Applied(answer, encoding, responseHeaders), false);
     }
     catch (Exception error)
     {
       // Never take the page down
       _logger.LogWarning("Mariner: the page endpoint failed, the page's islands render in the browser: {Reason}", error.Message);
-      return WithoutSsr(body, responseHeaders);
+      return (WithoutSsr(body, responseHeaders), false);
     }
   }
 

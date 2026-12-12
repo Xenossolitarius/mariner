@@ -12,6 +12,7 @@ import type { RenderIslandsInput } from '../render/call'
 import type { RenderService } from '../render/service'
 import { nodeSocketFetch } from '../serve/node-fetch'
 import { proxySettings } from './options'
+import { pageRedirect, redirectLocation } from './buffered'
 import { createProxy, strictestCache } from './proxy'
 
 // Mariner in front of the page: the handler over a bundled dist dir, the site's server a fetch function of the test's
@@ -54,11 +55,19 @@ const table = (files: Record<string, string>): Record<string, BundledFile> =>
 /** What a render waits for (by the island's props `wait`), released by the test */
 const gates = new Map<string, Promise<void>>()
 
+/** Helm of the page view being rendered, as an app's code has it */
+const pageHelm = (app: string) =>
+  (globalThis as unknown as Record<symbol, { forApp: (app: string) => { navigate: (to: string) => unknown } }>)[
+    Symbol.for('mariner.helm')
+  ]!.forApp(app)
+
 const navigatorOf = (app: string) => ({
   navigator: {
     render: async (props: Record<string, unknown>, context: { id?: string }) => {
       if (typeof props.wait === 'string') await gates.get(props.wait)
       if (props.fail) throw new Error(`${app} failed on purpose`)
+      // A route guard's or a loader's redirect, as Helm's server runtime takes it
+      if (typeof props.go === 'string') pageHelm(app).navigate(props.go)
       const scope = renderScope()
       return {
         html: `<p class="${app}">${String(props.name)} cargo=${JSON.stringify(scope?.cargo?.[app] ?? null)} base=${scope?.base ?? '-'} #${context.id ?? ''}</p>`,
@@ -334,6 +343,96 @@ describe('the proxy: buffered pages', () => {
     )
     const out = await (await get('/')).text()
     expect(out).toMatch(/^<body class="x"><link rel="stylesheet" [^>]* nonce="abc123">/)
+  })
+})
+
+describe("the proxy: an island's redirect (islandRedirects)", () => {
+  const going = (to: string, more = '') =>
+    `<html><head></head><body><mariner-island ssr name="shop" props='{"name":"first"}'>a</mariner-island>${more}<mariner-island ssr name="tags" props='{"go":"${to}"}'>wait</mariner-island></body></html>`
+
+  it("off by default: the page goes out, the island's fallback in place for its app to navigate", async () => {
+    const { get } = proxied(() => html(going('/login')))
+    const response = await get('/account')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('>wait</mariner-island>')
+  })
+
+  it("on: a 302 to the island's target with the site's other headers and cookies, never stored, no body", async () => {
+    const { get } = proxied(
+      () =>
+        html(going('/login?next=%2Faccount#form'), {
+          'Cache-Control': 'public, max-age=60',
+          'Set-Cookie': 'session=1',
+          ETag: '"page"',
+          'Last-Modified': 'Mon, 07 Dec 2026 00:00:00 GMT',
+          'Content-Length': '500',
+          'X-Frame-Options': 'DENY',
+          'Mariner-Base': '',
+        }),
+      {},
+      { islandRedirects: true },
+    )
+    const response = await get('/account')
+    expect(response.status).toBe(302)
+    expect(Object.fromEntries(response.headers)).toEqual({
+      location: '/login?next=%2Faccount#form',
+      'cache-control': 'no-store',
+      'set-cookie': 'session=1',
+      'x-frame-options': 'DENY',
+    })
+    expect(await response.text()).toBe('')
+  })
+
+  it("the page's Mariner-Island-Redirects wins over the option, and never reaches the visitor", async () => {
+    const asks = (value: string, islandRedirects: boolean) =>
+      proxied(() => html(going('/login'), { 'Mariner-Island-Redirects': value }), {}, { islandRedirects }).get(
+        '/account',
+      )
+    expect((await asks('1', false)).status).toBe(302)
+    expect((await asks('true', false)).status).toBe(302)
+    const off = await asks('0', true)
+    expect(off.status).toBe(200)
+    expect(off.headers.get('mariner-island-redirects')).toBeNull()
+    expect((await asks('false', true)).status).toBe(200)
+    expect((await asks('perhaps', true)).status).toBe(302)
+  })
+
+  it('a streamed page goes out: its status is sent before its islands render', async () => {
+    for (const mode of ['in-order', 'any-order']) {
+      const { get } = proxied(() => html(going('/login'), { 'Mariner-Stream': mode }), {}, { islandRedirects: true })
+      const response = await get('/account')
+      expect(response.status, mode).toBe(200)
+      expect(await response.text(), mode).toContain('wait')
+    }
+  })
+
+  it("names where to: a path on the page's origin, another site's URL, nothing for the page itself", () => {
+    const at = 'https://shop.test/account?tab=1'
+    expect(redirectLocation('https://shop.test/login?a=b#c', at)).toBe('/login?a=b#c')
+    expect(redirectLocation('/login', at)).toBe('/login')
+    expect(redirectLocation('https://id.test/sign-in', at)).toBe('https://id.test/sign-in')
+    expect(redirectLocation('http://shop.test/login', at)).toBe('http://shop.test/login')
+    // The page itself, its hash aside (a server never sees one): the visitor would come back for ever
+    expect(redirectLocation('https://shop.test/account?tab=1', at)).toBeUndefined()
+    expect(redirectLocation('https://shop.test/account?tab=1#top', at)).toBeUndefined()
+    expect(redirectLocation('https://shop.test/account?tab=2', at)).toBe('/account?tab=2')
+    // `//host` in a Location is another host's: one slash
+    expect(redirectLocation('https://shop.test//evil.test/x', at)).toBe('/evil.test/x')
+    expect(redirectLocation('https://shop.test/\\evil.test/x', at)).toBe('/evil.test/x')
+    expect(redirectLocation('javascript:alert(1)', at)).toBeUndefined()
+    expect(redirectLocation('https://', at)).toBeUndefined()
+    // A header's characters only
+    expect(redirectLocation('/é\r\nSet-Cookie: a=1', at)).toBe('/%C3%A9Set-Cookie:%20a=1')
+    // A call that gave no URL
+    expect(redirectLocation('/login?a=b')).toBe('/login?a=b')
+    expect(redirectLocation('https://id.test/')).toBe('https://id.test/')
+    expect(
+      pageRedirect(
+        [{}, { redirect: at }, { redirect: 'https://shop.test/b' }, { redirect: 'https://shop.test/c' }],
+        at,
+      ),
+    ).toBe('/b')
+    expect(pageRedirect([{}, { redirect: at }], at)).toBeUndefined()
   })
 })
 
@@ -810,6 +909,22 @@ describe('the proxy: whole pages kept', () => {
     }
   })
 
+  it("keeps no page whose island redirects, the visitor's 302 or the page itself", async () => {
+    for (const islandRedirects of [true, false]) {
+      const { get, asked, handler } = keeping(
+        () =>
+          html(`<body><mariner-island ssr name="keep" props='{"go":"/login"}'>x</mariner-island></body>`, {
+            'Cache-Control': 'public, max-age=60',
+          }),
+        { islandRedirects },
+      )
+      expect((await get('/')).status).toBe(islandRedirects ? 302 : 200)
+      await get('/')
+      expect(asked).toHaveLength(2)
+      expect(handler.pageCacheStats()?.entries).toBe(0)
+    }
+  })
+
   it('answers a page another process kept from the store they share: the site asked once for both', async () => {
     const storage = createStorage()
     const one = keeping(undefined, { cache: { store: storage } })
@@ -897,6 +1012,10 @@ describe('the proxy: its options', () => {
         parts,
       ),
     ).toThrow('proxy.mode')
+    expect(() => proxySettings({ origin: 'http://a.test', islandRedirects: 'yes' as unknown as boolean })).toThrow(
+      'proxy.islandRedirects: a boolean',
+    )
+    expect(proxySettings('http://a.test').islandRedirects).toBe(false)
     expect(() => createHandler({ files, serverModules, rootBase: 'm', proxy: 'http://a.test' }, {})).toThrow(
       'needs createMarinerHandler',
     )

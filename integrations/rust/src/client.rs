@@ -25,6 +25,9 @@ pub const STREAM_HEADER: &str = "mariner-stream";
 pub const PAGE_HEADER_PREFIX: &str = "mariner-page-";
 /// The answer's header listing the islands left to the browser, JSON: `[{ "app", "id"?, "error" }]`
 pub const ISLAND_ERRORS_HEADER: &str = "mariner-island-errors";
+/// The answer's header saying where an island redirected while it rendered (a buffered answer's):
+/// `Config::island_redirects`
+pub const ISLAND_REDIRECT_HEADER: &str = "mariner-island-redirect";
 
 // The call's own headers: a forwarded header of these names cannot go (Mariner would take it for the call's); every
 // mariner-* header but mariner-release is the call's too
@@ -72,7 +75,8 @@ pub struct PageCall {
 /// it arrives (hyper's body: dropping it ends the call)
 #[derive(Debug)]
 pub struct PipedAnswer {
-    /// The answer's headers (`Cache-Control`, `Vary`, `Set-Cookie`, `X-Accel-Buffering`, `Mariner-Island-Errors`)
+    /// The answer's headers (`Cache-Control`, `Vary`, `Set-Cookie`, `X-Accel-Buffering`, `Mariner-Island-Errors`,
+    /// `Mariner-Island-Redirect`)
     pub headers: HeaderMap,
     /// Its `Content-Length`: a buffered page has one, a streamed page none
     pub length: Option<u64>,
@@ -101,6 +105,9 @@ pub struct PageAnswer {
     pub cookies: Vec<String>,
     pub islands: Vec<IslandResult>,
     pub rendered: bool,
+    /// Where an island redirected while it rendered, a path on the page's own origin or a URL (`None`: none did);
+    /// `html` is the page all the same, that island left to the browser
+    pub redirect: Option<String>,
 }
 
 /// The answer's JSON, checked: `html` a string, `headers` an object of strings, `cookies` a list of strings,
@@ -111,6 +118,7 @@ pub fn parse_answer(body: &[u8]) -> Result<PageAnswer, String> {
     let mut answer = PageAnswer {
         html: html.to_string(),
         rendered: data.get("rendered") != Some(&Value::Bool(false)),
+        redirect: data.get("redirect").and_then(Value::as_str).map(str::to_string),
         ..PageAnswer::default()
     };
     match data.get("headers") {

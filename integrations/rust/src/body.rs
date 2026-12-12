@@ -2,6 +2,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
+use http::StatusCode;
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
 use pin_project_lite::pin_project;
@@ -71,8 +72,10 @@ where
 /// A page as it goes to the visitor ([`crate::Pages::pipe`]): Mariner's answer, its first part (already read) then the
 /// rest as it arrives, in the page's charset; or, when the page went to no call (no island, a failure) or through the
 /// JSON form (read whole), the page whole. An answer that breaks off after its first part: one warning, then an error frame (the server aborts the
-/// response: the visitor sees no whole page). Dropping it ends the call.
+/// response: the visitor sees no whole page). Dropping it ends the call. With `Config::island_redirects`, an island's
+/// redirect in the page's place: its [`PipedPage::status`] `302`, the body empty.
 pub struct PipedPage {
+    status: StatusCode,
     first: Option<Bytes>,
     answer: Option<Answer>,
 }
@@ -86,7 +89,11 @@ struct Answer {
 
 impl PipedPage {
     pub(crate) fn whole(page: Bytes) -> Self {
-        PipedPage { first: Some(page), answer: None }
+        PipedPage { status: StatusCode::OK, first: Some(page), answer: None }
+    }
+
+    pub(crate) fn redirect() -> Self {
+        PipedPage { status: StatusCode::FOUND, first: None, answer: None }
     }
 
     pub(crate) fn piped(first: Bytes, body: Incoming, mut recoder: Option<Recoder>, warn: Warn) -> Self {
@@ -94,7 +101,12 @@ impl PipedPage {
             Some(recoder) => recoder.recode(&first),
             None => first,
         };
-        PipedPage { first: Some(first), answer: Some(Answer { body, recoder, warn }) }
+        PipedPage { status: StatusCode::OK, first: Some(first), answer: Some(Answer { body, recoder, warn }) }
+    }
+
+    /// The response's status: `200`, or `302` for an island's redirect (`Config::island_redirects`)
+    pub fn status(&self) -> StatusCode {
+        self.status
     }
 
     /// The page is Mariner's answer as it arrives (not the page as it was, nor the JSON form's page, whole)

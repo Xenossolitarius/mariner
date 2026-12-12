@@ -2,13 +2,18 @@ use std::fmt::Write;
 use std::sync::{Arc, Once};
 
 use bytes::Bytes;
-use http::header::{CACHE_CONTROL, CONTENT_LENGTH, SET_COOKIE, VARY};
-use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
+    LAST_MODIFIED, LOCATION, SET_COOKIE, VARY,
+};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::Value;
 
 use crate::body::PipedPage;
-use crate::client::{ISLAND_ERRORS_HEADER, PageCall, PageClient, PagePayload, PageRequest, joined};
+use crate::client::{
+    ISLAND_ERRORS_HEADER, ISLAND_REDIRECT_HEADER, PageCall, PageClient, PagePayload, PageRequest, joined,
+};
 use crate::config::{Config, PageForm, StreamMode};
 
 pub(crate) type Warn = Arc<dyn Fn(&str) + Send + Sync>;
@@ -17,11 +22,16 @@ pub(crate) type Warn = Arc<dyn Fn(&str) + Send + Sync>;
 pub const PROXY_HEADER: &str = "mariner-proxy";
 /// The response header telling Mariner in front the page base
 pub const BASE_HEADER: &str = "mariner-base";
+/// The response header telling Mariner in front to answer an island's redirect as the page's
+pub const REDIRECTS_HEADER: &str = "mariner-island-redirects";
 /// The most of a page the layer holds (the page endpoint's own limit): a larger body passes as it is
 pub const MAX_HELD: u64 = 8 << 20;
 
 // The page headers the answer depends on
 const PAGE_HEADERS: [&str; 3] = ["cache-control", "content-security-policy", "vary"];
+// The page's headers a redirect in its place does not carry: they say what the body is
+const BODY_HEADERS: [HeaderName; 7] =
+    [CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED];
 // The island helper's exact form, which the failure path turns into a client-only island
 const SSR_FORM: &[u8] = b"<mariner-island ssr ";
 const CLIENT_FORM: &[u8] = b"<mariner-island ";
@@ -132,15 +142,21 @@ impl Pages {
         self.config().proxy || !joined(request, PROXY_HEADER).trim().is_empty()
     }
 
-    /// Proxy mode: `Mariner-Base` on an HTML response, when a base is configured, unless it has one
+    /// Proxy mode: `Mariner-Base` on an HTML response, when a base is configured, and `Mariner-Island-Redirects` with
+    /// `Config::island_redirects`, unless it has them
     pub fn for_proxy(&self, headers: &mut HeaderMap) {
+        if !is_html(headers) {
+            return;
+        }
         let base = self.config().base.trim();
         if !base.is_empty()
-            && is_html(headers)
             && !headers.contains_key(BASE_HEADER)
             && let Ok(value) = HeaderValue::from_str(base)
         {
             headers.insert(BASE_HEADER, value);
+        }
+        if self.config().island_redirects && !headers.contains_key(REDIRECTS_HEADER) {
+            headers.insert(REDIRECTS_HEADER, HeaderValue::from_static("1"));
         }
     }
 
@@ -156,12 +172,28 @@ impl Pages {
     /// timeout: the body is its page whole, `headers` get its `Cache-Control`, its `Vary` names, its cookies and the
     /// page's `Content-Length`, the islands it left to the browser one warning. It is buffered only: a streamed
     /// `Config::stream` is ignored, with one warning (the first time).
+    ///
+    /// With `Config::island_redirects`, a page whose island redirected while it rendered is a `302` to where it went
+    /// instead ([`PipedPage::status`], which the response is to have): no body, `headers` the page's without what says
+    /// what its body is, `Location`, `Cache-Control: no-store` and the answer's cookies (buffered answers only).
     pub async fn pipe(&self, body: Bytes, headers: &mut HeaderMap, url: &str, request: &HeaderMap) -> PipedPage {
+        self.answered(body, headers, url, request, self.config().island_redirects).await
+    }
+
+    // `pipe`; `redirects`: an island's redirect in place of the page
+    async fn answered(
+        &self,
+        body: Bytes,
+        headers: &mut HeaderMap,
+        url: &str,
+        request: &HeaderMap,
+        redirects: bool,
+    ) -> PipedPage {
         if !has_island(&body) {
             return PipedPage::whole(body);
         }
         let page = match self.config().form {
-            PageForm::Pipe => self.piped(&body, headers, url, request).await,
+            PageForm::Pipe => self.piped(&body, headers, url, request, redirects).await,
             PageForm::Json => {
                 let stream = self.config().stream;
                 if stream != StreamMode::Buffered {
@@ -172,7 +204,7 @@ impl Pages {
                         ));
                     });
                 }
-                self.rendered(&body, headers, url, request).await.map(PipedPage::whole)
+                self.rendered(&body, headers, url, request, redirects).await
             }
         };
         match page {
@@ -188,8 +220,9 @@ impl Pages {
 
     /// [`Pages::pipe`] read whole, for a caller that needs the page's bytes: `headers` get the answer's headers and
     /// the page's `Content-Length`. It never fails: an answer that broke off gives the page as far as it came.
+    /// `Config::island_redirects` does not apply (there is no status to give): it gives the page.
     pub async fn render(&self, body: Bytes, headers: &mut HeaderMap, url: &str, request: &HeaderMap) -> Bytes {
-        let mut page = self.pipe(body, headers, url, request).await;
+        let mut page = self.answered(body, headers, url, request, false).await;
         if !page.is_piped() {
             return page.into_whole();
         }
@@ -209,6 +242,7 @@ impl Pages {
         headers: &mut HeaderMap,
         url: &str,
         request: &HeaderMap,
+        redirects: bool,
     ) -> Result<PipedPage, String> {
         let charset = charset(&joined(headers, "content-type"));
         let (page, recoder) = utf8_page(body, &charset)?;
@@ -232,7 +266,14 @@ impl Pages {
             }
             call.base = Some(base.to_string());
         }
-        let answer = self.client.pipe(call).await?;
+        let mut answer = self.client.pipe(call).await?;
+        let location = answer.headers.get(ISLAND_REDIRECT_HEADER).filter(|location| !location.is_empty());
+        if let Some(location) = location.filter(|_| redirects) {
+            redirect_to(headers, location.clone(), answer.headers.get_all(SET_COOKIE).iter().cloned());
+            // The page read to its end and left: the connection is kept for the next call
+            while let Some(Ok(_)) = answer.body.frame().await {}
+            return Ok(PipedPage::redirect());
+        }
         self.apply(&answer.headers, answer.length.filter(|_| recoder.is_none()), headers);
         Ok(PipedPage::piped(answer.first, answer.body, recoder, self.warn.clone()))
     }
@@ -244,7 +285,8 @@ impl Pages {
         headers: &mut HeaderMap,
         url: &str,
         request: &HeaderMap,
-    ) -> Result<Bytes, String> {
+        redirects: bool,
+    ) -> Result<PipedPage, String> {
         let charset = charset(&joined(headers, "content-type"));
         let (page, recoder) = utf8_page(body, &charset)?;
         let html = String::from_utf8(page.into()).map_err(|_| format!("the page is not {charset} text"))?;
@@ -268,13 +310,18 @@ impl Pages {
             payload.base = Some(base.to_string());
         }
         let answer = self.client.post(&payload).await?;
+        let value =
+            |text: &str| HeaderValue::from_str(text).map_err(|_| format!("the answer's header is not one: {text}"));
+        if let Some(location) = answer.redirect.as_deref().filter(|location| redirects && !location.is_empty()) {
+            let cookies: Vec<_> = answer.cookies.iter().map(|cookie| value(cookie)).collect::<Result<_, _>>()?;
+            redirect_to(headers, value(location)?, cookies);
+            return Ok(PipedPage::redirect());
+        }
         // Back in the page's charset, the characters it lacks as character references
         let page = match recoder {
             Some(mut recoder) => recoder.recode(answer.html.as_bytes()),
             None => Bytes::from(answer.html),
         };
-        let value =
-            |text: &str| HeaderValue::from_str(text).map_err(|_| format!("the answer's header is not one: {text}"));
         if let Some(cache_control) = answer.cache_control.as_deref() {
             headers.insert(CACHE_CONTROL, value(cache_control)?);
         }
@@ -300,7 +347,7 @@ impl Pages {
         if !left.is_empty() {
             (self.warn)(&format!("Mariner: islands left to the browser: {}", left.join("; ")));
         }
-        Ok(page)
+        Ok(PipedPage::whole(page))
     }
 
     // The answer's headers on the page's: Cache-Control replaced, Vary merged, Set-Cookie added, X-Accel-Buffering,
@@ -334,6 +381,18 @@ impl Pages {
         if !report.is_empty() {
             (self.warn)(&format!("Mariner: islands left to the browser: {}", island_errors(&report)));
         }
+    }
+}
+
+// The page's headers made a redirect's in its place: where to, never stored, without what says what the body is
+fn redirect_to(headers: &mut HeaderMap, location: HeaderValue, cookies: impl IntoIterator<Item = HeaderValue>) {
+    for name in &BODY_HEADERS {
+        headers.remove(name);
+    }
+    headers.insert(LOCATION, location);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for cookie in cookies {
+        headers.append(SET_COOKIE, cookie);
     }
 }
 

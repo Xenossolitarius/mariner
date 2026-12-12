@@ -6,7 +6,7 @@ defmodule Mariner.SocketTest do
 
   @moduletag :fixture
 
-  alias Mariner.{Config, Fixture, Pages, PipedPage}
+  alias Mariner.{Config, Fixture, Html, Pages, PipedPage}
 
   @url "https://shop.example/product/1?color=red"
   @proxies ~w(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy)
@@ -333,6 +333,9 @@ defmodule Mariner.SocketTest do
     {{tcp, _}, []} = render(config(url: Fixture.render_url(), socket: ""))
     refute Map.has_key?(Fixture.echo_of(tcp), "socket")
     {{second, _}, []} = render(config(form: :json))
+    # An island's redirect, its answer's page read and left
+    login = Html.island("redirect-login", %{to: "/login"})
+    assert Pages.pipe(config(island_redirects: true), login, response_headers(login), @url, []).status == 302
     {{third, _}, []} = render(config(stream: :in_order))
     assert socket_of(first)["connection"] == socket_of(second)["connection"]
     assert socket_of(second)["connection"] == socket_of(third)["connection"]

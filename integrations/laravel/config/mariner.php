@@ -115,12 +115,25 @@ return [
     'base' => env('MARINER_BASE'),
 
     /*
+    | An island's redirect as the page's. An app may navigate while it renders
+    | on the server (its router's redirect(), a guard). `false`: the page goes
+    | out with that island left to the browser, where its app navigates.
+    | `true`: a page rendered buffered is a 302 to where the first such island
+    | went, in place of the page. Not a streamed page (its status has left) nor
+    | Mariner::island(). In proxy mode it tells Mariner the same
+    | (`Mariner-Island-Redirects: 1`).
+    */
+
+    'island_redirects' => env('MARINER_ISLAND_REDIRECTS', false),
+
+    /*
     | Proxy mode: Mariner stands in front of this site (`sail serve --proxy`)
     | and renders the pages' ssr islands itself. The middleware then makes no
     | render calls and does not stream: it leaves the islands' `ssr`, writes
     | the cargo scripts (Mariner::cargo()) and tells Mariner how to send the
-    | page (`Mariner-Stream`, from `stream` or the route's parameter) and its
-    | base (`Mariner-Base`); Mariner::island() writes the bare tag. On for a
+    | page (`Mariner-Stream`, from `stream` or the route's parameter), its
+    | base (`Mariner-Base`) and what an island's redirect does (see
+    | island_redirects); Mariner::island() writes the bare tag. On for a
     | request Mariner sent (its `Mariner-Proxy` header) whatever this says;
     | `true` for every request.
     */

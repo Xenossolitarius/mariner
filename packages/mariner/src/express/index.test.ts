@@ -54,10 +54,17 @@ const table = (files: Record<string, string>): Record<string, BundledFile> =>
     ]),
   )
 
+/** Helm of the page view being rendered, as an app's code has it */
+const pageHelm = (app: string) =>
+  (globalThis as unknown as Record<symbol, { forApp: (app: string) => { navigate: (to: string) => unknown } }>)[
+    Symbol.for('mariner.helm')
+  ]!.forApp(app)
+
 const navigatorOf = (app: string) => ({
   navigator: {
     render: async (props: Record<string, unknown>, context: { id?: string }) => {
       if (props.fail) throw new Error(`${app} failed on purpose`)
+      if (typeof props.go === 'string') pageHelm(app).navigate(props.go)
       const scope = renderScope()
       return {
         html: `<p class="${app}">${String(props.name)} cargo=${JSON.stringify(scope?.cargo?.[app] ?? null)} base=${scope?.base ?? '-'} #${context.id ?? ''}</p>`,
@@ -124,6 +131,14 @@ const start = async (options: MarinerExpressOptions = {}, renderer?: ExpressRend
   app.get('/based', (_req, res) => {
     res.setHeader('Mariner-Base', '/based')
     res.render('page', { title: 'based' })
+  })
+  app.all('/guarded', (req, res) => {
+    if (typeof req.query.redirects === 'string') res.setHeader('Mariner-Island-Redirects', req.query.redirects)
+    if (req.query.stream) res.setHeader('Mariner-Stream', 'in-order')
+    res.setHeader('Cache-Control', 'public, max-age=60')
+    res.cookie('session', 'three')
+    const island = islandTag('shop', { go: '/login?next=%2Fguarded' }, { fallback: 'wait' })
+    res.send(`<!doctype html><body>${island}</body>`)
   })
   app.get('/plain', (_req, res) => res.render('plain'))
   app.get('/json', (_req, res) => res.json({ html: '<mariner-island ssr name="shop"></mariner-island>' }))
@@ -260,6 +275,38 @@ describe('the middleware', () => {
     const head = await fetch(`${url}/`, { method: 'HEAD' })
     expect(head.status).toBe(200)
     expect(calls).toEqual([])
+  })
+
+  it("answers an island's redirect 302 with islandRedirects, or a page's Mariner-Island-Redirects; not a streamed page", async () => {
+    const ask = async (url: string, path: string, init: RequestInit = {}) =>
+      fetch(`${url}${path}`, { redirect: 'manual', ...init })
+    const off = await start()
+    const page = await ask(off.url, '/guarded')
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('>wait</mariner-island>')
+    expect((await ask(off.url, '/guarded?redirects=1')).status).toBe(302)
+
+    const on = await start({ islandRedirects: true })
+    const response = await ask(on.url, '/guarded')
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe('/login?next=%2Fguarded')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('set-cookie')).toBe('session=three; Path=/')
+    for (const name of ['content-type', 'etag', 'mariner-island-redirects']) {
+      expect(response.headers.get(name), name).toBeNull()
+    }
+    expect(await response.text()).toBe('')
+    expect((await ask(on.url, '/guarded', { method: 'POST' })).status).toBe(302)
+    const kept = await ask(on.url, '/guarded?redirects=0')
+    expect(kept.status).toBe(200)
+    expect(kept.headers.get('mariner-island-redirects')).toBeNull()
+    const streamed = await ask(on.url, '/guarded?stream=1')
+    expect(streamed.status).toBe(200)
+    expect(await streamed.text()).toContain('wait')
+    // Behind Mariner in front: what the option says, for the proxy to do
+    const proxied = await ask(on.url, '/guarded', { headers: { 'mariner-proxy': '1' } })
+    expect(proxied.status).toBe(200)
+    expect(proxied.headers.get('mariner-island-redirects')).toBe('1')
   })
 
   it('renders nothing behind Mariner in front (Mariner-Proxy: 1): the page as the view made it, its base said', async () => {

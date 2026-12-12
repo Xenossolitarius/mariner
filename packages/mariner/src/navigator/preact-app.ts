@@ -6,10 +6,11 @@ import { createContext } from 'preact'
 
 /**
  * One mount: the app (the adapter's name for it; null: the page's, unattributed), and whether Preact is hydrating
- * the server's HTML (the adapter sets it back once `hydrate` returned: Preact hydrates in one pass). The same object
- * for the mount's life, so no consumer renders again for it
+ * the server's HTML (the adapter sets it back once `hydrate` returned: Preact hydrates in one pass, but for what
+ * suspends). `islands`, in the browser: the `<mariner-island>`s of the server's HTML the app's `MarinerIsland`s have
+ * not adopted yet (none for a mount). The same object for the mount's life, so no consumer renders again for it
  */
-export type PreactMount = { readonly app: string | null; hydrating: boolean }
+export type PreactMount = { readonly app: string | null; hydrating: boolean; readonly islands?: Set<Element> }
 
 /** The mount of the tree under it; `{ app: null, hydrating: false }` outside a mount of the adapter */
 export const AppContext = createContext<PreactMount>({ app: null, hydrating: false })

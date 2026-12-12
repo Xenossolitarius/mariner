@@ -3,6 +3,7 @@ package mariner.spring.app;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.http.MediaType;
@@ -66,6 +67,21 @@ public class TestApp {
     @ResponseBody
     String failing() {
       return marked("<!-- fixture:status=500 -->");
+    }
+
+    /** An island that redirects to {@code /login?next=1}, the page with every header that says what its body is */
+    @GetMapping(value = "/redirecting", produces = MediaType.TEXT_HTML_VALUE)
+    @ResponseBody
+    String redirecting(HttpServletResponse response) {
+      response.addHeader("Set-Cookie", "theme=dark; Path=/");
+      response.setHeader("X-Own", "kept");
+      response.setHeader("ETag", "\"page\"");
+      response.setHeader("Last-Modified", "Sat, 12 Dec 2026 10:00:00 GMT");
+      response.setHeader("Content-Disposition", "inline");
+      response.setLocale(Locale.forLanguageTag("hr"));
+      return marked(
+          "<mariner-island ssr name=\"redirect-login\" props=\"{&quot;to&quot;:&quot;/login?next=1&quot;}\">"
+              + "</mariner-island>");
     }
 
     @GetMapping("/stream")

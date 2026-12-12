@@ -24,7 +24,8 @@ type RequestUrl = Arc<dyn Fn(&http::request::Parts) -> String + Send + Sync>;
 /// SSE), a file (`Accept-Ranges`), `HEAD` or a page past [`MAX_HELD`] passes as it is. An answer that breaks off
 /// after its first part ends the body with an error: the server aborts the response. With the JSON form
 /// (`Config::form`) the page is posted in a JSON object and the answer's page goes out whole, with its
-/// `Content-Length` (buffered only). In proxy mode it only adds `Mariner-Base`.
+/// `Content-Length` (buffered only). With `Config::island_redirects` a buffered page whose island redirected while it
+/// rendered is a `302` to where it went. In proxy mode it only adds `Mariner-Base` (and `Mariner-Island-Redirects`).
 /// `Router::new().route(…).layer(MarinerLayer::from_env())`.
 #[derive(Clone)]
 pub struct MarinerLayer {
@@ -131,6 +132,7 @@ where
                 Err(error) => return Ok(Response::from_parts(parts, MarinerBody::failed(error.into()))),
             };
             let page = pages.pipe(page, &mut parts.headers, &url, &request_headers).await;
+            parts.status = page.status();
             Ok(Response::from_parts(parts, MarinerBody::rendered(page)))
         })
     }

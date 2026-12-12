@@ -20,7 +20,14 @@ const (
 	ProxyHeader = "Mariner-Proxy"
 	// BaseHeader is the response header telling Mariner in front the page base
 	BaseHeader = "Mariner-Base"
+	// RedirectsHeader is the response header telling Mariner in front to answer an island's redirect as the page's
+	RedirectsHeader = "Mariner-Island-Redirects"
 )
+
+// The page's headers a redirect in its place does not carry: they say what the body is
+var bodyHeaders = []string{
+	"Content-Disposition", "Content-Encoding", "Content-Language", "Content-Length", "Content-Type", "ETag", "Last-Modified",
+}
 
 // The page headers the answer depends on
 var pageHeaders = []string{"cache-control", "content-security-policy", "vary"}
@@ -84,11 +91,17 @@ func (p *Pages) Proxied(request http.Header) bool {
 	return p.Config.Proxy || strings.TrimSpace(request.Get(ProxyHeader)) != ""
 }
 
-// ForProxy sets Mariner-Base on an HTML response, when a base is configured, unless it has one.
+// ForProxy sets Mariner-Base on an HTML response, when a base is configured, and Mariner-Island-Redirects with
+// Config.IslandRedirects, unless it has them.
 func (p *Pages) ForProxy(header http.Header) {
-	base := strings.TrimSpace(p.Config.Base)
-	if base != "" && IsHTML(header) && header.Get(BaseHeader) == "" {
+	if !IsHTML(header) {
+		return
+	}
+	if base := strings.TrimSpace(p.Config.Base); base != "" && header.Get(BaseHeader) == "" {
 		header.Set(BaseHeader, base)
+	}
+	if p.Config.IslandRedirects && header.Get(RedirectsHeader) == "" {
+		header.Set(RedirectsHeader, "1")
 	}
 }
 
@@ -101,17 +114,29 @@ func (p *Pages) ForProxy(header http.Header) {
 // panic(http.ErrAbortHandler), as the middleware does, so the browser and any cache see it incomplete). url is the
 // visitor's URL, request their headers; ctx ends the call (the visitor gone).
 //
+// With Config.IslandRedirects, a page whose island redirected while it rendered is a 302 to where it went instead: no
+// body, Cache-Control no-store, the page's other headers and cookies and the answer's cookies (buffered answers only).
+//
 // With Config.Form FormJSON the page goes in the JSON form instead (one call, its answer read whole within the
 // timeout): the page written with its Content-Length, or as it was on any failure; it never returns an error. It is
 // buffered only: a streamed Config.Stream is warned about once and ignored.
 func (p *Pages) Write(ctx context.Context, w http.ResponseWriter, body []byte, url string, request http.Header) error {
+	return p.write(ctx, w, body, url, request, p.Config.IslandRedirects)
+}
+
+func (p *Pages) write(ctx context.Context, w http.ResponseWriter, body []byte, url string, request http.Header, redirects bool) error {
 	header := w.Header()
 	if !islandPattern.Match(body) {
 		writePage(w, body)
 		return nil
 	}
 	if p.Config.Form == FormJSON {
-		writePage(w, p.renderJSON(ctx, body, header, url, request))
+		page, redirect := p.renderJSON(ctx, body, header, url, request, redirects)
+		if redirect != "" {
+			w.WriteHeader(http.StatusFound)
+			return nil
+		}
+		writePage(w, page)
 		return nil
 	}
 	answer, limit, err := p.call(ctx, body, header, url, request)
@@ -121,6 +146,13 @@ func (p *Pages) Write(ctx context.Context, w http.ResponseWriter, body []byte, u
 		return nil
 	}
 	defer answer.Body.Close()
+	if location := answer.Header.Get(IslandRedirectHeader); redirects && location != "" {
+		// The page read to its end and left: the connection is kept for the next call
+		_, _ = io.Copy(io.Discard, answer.Body)
+		redirectTo(header, location, answer.Header.Values("Set-Cookie"))
+		w.WriteHeader(http.StatusFound)
+		return nil
+	}
 	buffer := copyBuffers.Get().(*[]byte)
 	defer copyBuffers.Put(buffer)
 	// Nothing is written before the answer's first part came: an answer that ends before it is a failure too
@@ -178,10 +210,10 @@ func (p *Pages) Write(ctx context.Context, w http.ResponseWriter, body []byte, u
 
 // Render is Write into memory, for a caller that needs the page's bytes (the answer read whole): header (changed in
 // place) gets the answer's headers and the page's Content-Length. It never fails: an answer that broke off gives the
-// page as far as it came. Either form (Config.Form).
+// page as far as it came. Either form (Config.Form). Config.IslandRedirects does not apply: it gives the page.
 func (p *Pages) Render(ctx context.Context, body []byte, header http.Header, url string, request http.Header) []byte {
 	page := &pageBuffer{header: header}
-	_ = p.Write(ctx, page, body, url, request)
+	_ = p.write(ctx, page, body, url, request, false)
 	header.Set("Content-Length", strconv.Itoa(page.body.Len()))
 	return page.body.Bytes()
 }
@@ -221,31 +253,33 @@ func (p *Pages) call(ctx context.Context, body []byte, header http.Header, url s
 
 // The JSON form: the page with its ssr islands rendered, header (changed in place) with the answer's Cache-Control,
 // its Vary names, its cookies and the new Content-Length; on any failure the page as it was with every
-// <mariner-island ssr a client-only island, and one warning
-func (p *Pages) renderJSON(ctx context.Context, body []byte, header http.Header, url string, request http.Header) []byte {
+// <mariner-island ssr a client-only island, and one warning. With redirects, an island's redirect in place of the page:
+// where to, header the redirect's
+func (p *Pages) renderJSON(ctx context.Context, body []byte, header http.Header, url string, request http.Header, redirects bool) ([]byte, string) {
 	p.bufferedOnly.Do(func() {
 		if stream := StreamMode(p.Config.Stream); stream != StreamBuffered {
 			p.warn("Mariner: the JSON form is buffered only; MARINER_STREAM=" + stream + " is ignored")
 		}
 	})
-	rendered, err := p.post(ctx, body, header, url, request)
+	rendered, redirect, err := p.post(ctx, body, header, url, request, redirects)
 	if err != nil {
 		p.warn("Mariner: the page endpoint failed, the page's islands render in the browser: " + err.Error())
-		return WithoutSSR(body, header)
+		return WithoutSSR(body, header), ""
 	}
-	return rendered
+	return rendered, redirect
 }
 
 // The JSON form's call: the page decoded with its charset, the payload, the answer applied to header and written
-// back in the page's charset; the islands left to the browser one warning
-func (p *Pages) post(ctx context.Context, body []byte, header http.Header, url string, request http.Header) ([]byte, error) {
+// back in the page's charset; the islands left to the browser one warning. With redirects, an island's redirect in
+// place of the page: where to, header the redirect's
+func (p *Pages) post(ctx context.Context, body []byte, header http.Header, url string, request http.Header, redirects bool) ([]byte, string, error) {
 	charset := "utf-8"
 	if match := charsetParam.FindStringSubmatch(header.Get("Content-Type")); match != nil {
 		charset = strings.ToLower(match[1])
 	}
 	html, err := decoded(body, charset)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	payload := PagePayload{HTML: html, Request: PageRequest{URL: url, Headers: p.Config.Forwarded(request)}}
 	for _, name := range pageHeaders {
@@ -258,7 +292,7 @@ func (p *Pages) post(ctx context.Context, body []byte, header http.Header, url s
 	}
 	if base := strings.TrimSpace(p.Config.Base); base != "" {
 		if !strings.HasPrefix(base, "/") || strings.HasPrefix(base, "//") {
-			return nil, failed("MARINER_BASE is not a path starting with /: %s", base)
+			return nil, "", failed("MARINER_BASE is not a path starting with /: %s", base)
 		}
 		payload.Base = base
 	}
@@ -268,7 +302,11 @@ func (p *Pages) post(ctx context.Context, body []byte, header http.Header, url s
 	}
 	answer, err := client.Post(ctx, payload)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if redirects && answer.Redirect != "" {
+		redirectTo(header, answer.Redirect, answer.Cookies)
+		return nil, answer.Redirect, nil
 	}
 	page := encoded(answer.HTML, charset)
 	if answer.CacheControl != "" {
@@ -297,7 +335,19 @@ func (p *Pages) post(ctx context.Context, body []byte, header http.Header, url s
 	if len(left) > 0 {
 		p.warn("Mariner: islands left to the browser: " + strings.Join(left, "; "))
 	}
-	return page, nil
+	return page, "", nil
+}
+
+// The page's headers made a redirect's in its place: where to, never stored, without what says what the body is
+func redirectTo(header http.Header, location string, cookies []string) {
+	for _, name := range bodyHeaders {
+		header.Del(name)
+	}
+	header.Set("Location", location)
+	header.Set("Cache-Control", "no-store")
+	for _, cookie := range cookies {
+		header.Add("Set-Cookie", cookie)
+	}
 }
 
 // The answer's headers on the page's: Cache-Control replaced, Vary merged, Set-Cookie added, X-Accel-Buffering,

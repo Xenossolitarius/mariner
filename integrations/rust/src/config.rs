@@ -97,8 +97,10 @@ impl SocketBuffer {
 /// (the JSON form: for the whole answer), `base` (`MARINER_BASE`) is the page base of the apps' routes, `stream`
 /// (`MARINER_STREAM`) how the page comes back, `form` (`MARINER_PAGE_FORM`) the page endpoint's form the call takes
 /// (the pipe, or the JSON form: buffered only, `stream` ignored), `proxy` (`MARINER_PROXY`) says Mariner is in front of
-/// every request (it renders the page itself). `forward_cookies`: the cookies of the forwarded `Cookie` header
-/// (`None`: all).
+/// every request (it renders the page itself). `island_redirects` (`MARINER_ISLAND_REDIRECTS`): a page whose island
+/// redirected while it rendered is a `302` to where it went, in place of the page (buffered pages only; false, the
+/// default: the page goes out and that island's app navigates in the browser). `forward_cookies`: the cookies of the
+/// forwarded `Cookie` header (`None`: all).
 #[derive(Clone, Debug)]
 pub struct Config {
     pub url: String,
@@ -110,6 +112,7 @@ pub struct Config {
     pub stream: StreamMode,
     pub form: PageForm,
     pub proxy: bool,
+    pub island_redirects: bool,
     pub forward_headers: Vec<String>,
     pub forward_cookies: Option<Vec<String>>,
 }
@@ -126,6 +129,7 @@ impl Default for Config {
             stream: StreamMode::Buffered,
             form: PageForm::Pipe,
             proxy: false,
+            island_redirects: false,
             forward_headers: DEFAULT_FORWARD_HEADERS.iter().map(|name| name.to_string()).collect(),
             forward_cookies: None,
         }
@@ -231,6 +235,7 @@ impl Config {
             stream: stream_mode(&text("MARINER_STREAM")),
             form: page_form(&form),
             proxy: truthy(&text("MARINER_PROXY")),
+            island_redirects: truthy(&text("MARINER_ISLAND_REDIRECTS")),
             ..Config::default()
         }
     }

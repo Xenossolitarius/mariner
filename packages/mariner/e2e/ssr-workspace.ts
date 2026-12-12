@@ -30,11 +30,12 @@ export const EXPRESS_E2E = { port: 4913 }
 export const NEXT_E2E = { port: 4914, dev: 4917 }
 
 /**
- * nuxt-entry.ts: a Nuxt app rendering the same build's islands in its own process (`mariner-fe/nuxt`), serving it too,
- * the same app on Nuxt 5 (`five`), one rendering them over HTTP through `SSR_E2E.port`'s render endpoint (`http`), and
- * `nuxt dev` (`dev`) rendering them from the apps' sources through `SSR_E2E.dev`'s `sail dev`
+ * nuxt-entry.ts: a Nuxt 4 app rendering the same build's islands in its own process (`mariner-fe/nuxt`), serving it too,
+ * one rendering them over HTTP through `SSR_E2E.port`'s render endpoint (`http`), and `nuxt dev` (`dev`) rendering them
+ * from the apps' sources through `SSR_E2E.dev`'s `sail dev`; `NUXT5_E2E` the same three on Nuxt 5
  */
-export const NUXT_E2E = { port: 4915, http: 4916, dev: 4918, five: 4919 }
+export const NUXT_E2E = { port: 4915, http: 4916, dev: 4918 }
+export const NUXT5_E2E = { port: 4919, http: 4920, dev: 4923 }
 
 /**
  * proxy-dev-entry.ts: `sail dev --proxy` (port 4931) on a workspace of its own, in front of a site of its own (4932;

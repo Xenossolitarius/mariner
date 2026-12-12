@@ -98,7 +98,10 @@ if Code.ensure_loaded?(Plug) do
     (buffered), else chunked, each part as it comes (`MARINER_STREAM`). A chunked response (`send_chunked`), a file
     (`send_file`, `Accept-Ranges`), another status or type, `HEAD` and a WebSocket upgrade pass as they are. An answer
     that breaks off after its first part ends the response with a `Mariner.PageEndpointError` raised once what came went
-    out, so the server leaves it incomplete. In proxy mode it only adds `Mariner-Base`.
+    out, so the server leaves it incomplete. In proxy mode it only adds `Mariner-Base` (and `Mariner-Island-Redirects`).
+
+    With `island_redirects: true` (`MARINER_ISLAND_REDIRECTS`), a page whose island redirected while it rendered is a
+    `302` to where it went, in place of the page (buffered only).
 
     With the page endpoint's JSON form (`form: :json`, `MARINER_PAGE_FORM=json`) the answer is read whole and the page
     sent whole, buffered.
@@ -186,7 +189,7 @@ if Code.ensure_loaded?(Plug) do
           conn.req_headers
         )
 
-      conn = %{conn | status: 200, state: :unset}
+      conn = %{conn | status: page.status, state: :unset}
 
       if PipedPage.streamed?(page) do
         streamed(conn, page)
@@ -195,7 +198,7 @@ if Code.ensure_loaded?(Plug) do
         case PipedPage.read_all(page) do
           {:ok, whole} ->
             {adapter, payload} = conn.adapter
-            {:ok, sent, payload} = adapter.send_resp(payload, 200, page.headers, whole)
+            {:ok, sent, payload} = adapter.send_resp(payload, page.status, page.headers, whole)
             %{conn | adapter: {adapter, payload}, resp_headers: page.headers, resp_body: sent, state: :sent}
 
           {:broken, part} ->
@@ -275,7 +278,7 @@ if Code.ensure_loaded?(Plug) do
                 do: Pages.put(page.headers, "content-length", Integer.to_string(byte_size(whole))),
                 else: page.headers
 
-            %{conn | resp_body: whole, resp_headers: headers}
+            %{conn | status: page.status, resp_body: whole, resp_headers: headers}
 
           {:broken, _part} ->
             broke_off()

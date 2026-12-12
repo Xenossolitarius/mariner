@@ -61,9 +61,12 @@ streamed (`MARINER_STREAM`: `in-order`, `any-order`) chunked. Any failure before
 network, the timeout, a status other than `200`, an answer that is not a page) sends the page as it was, every
 `<mariner-island ssr ` made `<mariner-island `, so those islands mount in the browser, and logs one warning
 (`tracing::warn!`). After it the answer is the page: one that breaks off ends the body with an error (one warning), so
-the server aborts the response, the page cut short. `Pages::pipe` does the same for a server of your own,
-`Pages::render` reads the page whole. With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy`
-header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+the server aborts the response, the page cut short. With `MARINER_ISLAND_REDIRECTS=1` (`config.island_redirects =
+true`) a buffered page whose island's app redirected while it rendered is a `302` to where it went instead: no body,
+`Cache-Control: no-store`, the page's other headers and cookies and the answer's cookies. `Pages::pipe` does the same
+for a server of your own (its `status()` is the response's), `Pages::render` reads the page whole. With Mariner in front
+(`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds
+`Mariner-Base` when one is configured (and `Mariner-Island-Redirects: 1` with `island_redirects`).
 
 The page endpoint has two forms; the pipe is the default. `MARINER_PAGE_FORM=json` (`config.form =
 mariner::PageForm::Json`) takes the JSON form (`docs/api/server.md`, "The page endpoint"): the page in a JSON object
@@ -75,19 +78,20 @@ is ignored, with one warning.
 
 ## Configuration
 
-| Environment                    | `mariner::Config` | Default                                                               |
-| ------------------------------ | ----------------- | --------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser              |
-| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port                                  |
-| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | 128 KiB: a socket connection's buffers at least that; `off`: the OS's |
-| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                             |
-| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds                                                         |
-| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                               |
-| `MARINER_STREAM`               | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed               |
-| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: the JSON form, buffered only                          |
-| `MARINER_PROXY`                | `proxy`           | off: Mariner in front for every request                               |
-|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`          |
-|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                           |
+| Environment                    | `mariner::Config`  | Default                                                               |
+| ------------------------------ | ------------------ | --------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `url`              | none: nothing rendered, the islands mount in the browser              |
+| `MARINER_RENDER_SOCKET`        | `socket`           | none: TCP to the URL's host and port                                  |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`    | 128 KiB: a socket connection's buffers at least that; `off`: the OS's |
+| `MARINER_RENDER_SECRET`        | `secret`           | none (`Authorization: Bearer …` when set)                             |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`          | `1.5` seconds                                                         |
+| `MARINER_BASE`                 | `base`             | none: the page base of the apps' routes                               |
+| `MARINER_STREAM`               | `stream`           | buffered; `in-order`, or `any-order` (`true`): streamed               |
+| `MARINER_PAGE_FORM`            | `form`             | `pipe`; `json`: the JSON form, buffered only                          |
+| `MARINER_PROXY`                | `proxy`            | off: Mariner in front for every request                               |
+| `MARINER_ISLAND_REDIRECTS`     | `island_redirects` | off: an island's redirect left to its app in the browser              |
+|                                | `forward_headers`  | `cookie`, `mariner-release`, `accept-language`, `user-agent`          |
+|                                | `forward_cookies`  | `None`: every cookie of the `Cookie` header                           |
 
 `Config::from_env()` reads the environment; change the fields after it and give it to `MarinerLayer::new`. The timeout
 is the deadline for the answer's first byte (the JSON form's: for the whole answer). A `MARINER_PAGE_FORM` that is

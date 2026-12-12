@@ -39,6 +39,9 @@ final class RenderClient
     /** The answer's header telling Mariner in front the page's Helm base */
     public const BASE_HEADER = 'Mariner-Base';
 
+    /** The answer's header telling Mariner in front to answer an island's redirect as the page's (`1`) */
+    public const REDIRECTS_HEADER = 'Mariner-Island-Redirects';
+
     /** The form that calls the render endpoint, the package placing the islands itself (`mariner.form`, the default) */
     public const FORM_RENDER = 'render';
 
@@ -53,6 +56,9 @@ final class RenderClient
 
     /** A piped answer's header naming the islands that did not render, `[{ app, id?, error }]` as JSON */
     public const ISLAND_ERRORS_HEADER = 'Mariner-Island-Errors';
+
+    /** A buffered piped answer's header naming where an island redirected while it rendered */
+    public const ISLAND_REDIRECT_HEADER = 'Mariner-Island-Redirect';
 
     /**
      * A piped call's own headers, never the visitor's (the page endpoint's `CALL_HEADERS`): a forwarded header of one
@@ -110,6 +116,12 @@ final class RenderClient
     public function configuredBase(): string
     {
         return trim((string) ($this->config->get('mariner.base') ?? ''));
+    }
+
+    /** Whether an island's redirect is the page's (`mariner.island_redirects`) */
+    public function islandRedirects(): bool
+    {
+        return filter_var($this->config->get('mariner.island_redirects', false), FILTER_VALIDATE_BOOL);
     }
 
     /** Whether a render service is configured (`MARINER_RENDER_URL`) */

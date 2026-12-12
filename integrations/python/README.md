@@ -51,13 +51,16 @@ page's bytes (in UTF-8) as the body, with the request's URL and forwarded header
 `Content-Security-Policy` and `Vary` (as `Mariner-Page-*`), the page base and the stream mode as headers, and sends the
 answer as it arrives: the page itself (its `Content-Length` when Mariner sends one), its `Cache-Control`, its `Vary`
 names added to the page's, its cookies after the page's own, `X-Accel-Buffering`; the islands left to the browser
-(`Mariner-Island-Errors`) one warning. With `MARINER_STREAM` (`in-order`, `any-order`) Mariner streams the page and each
-part goes to the server as it comes (an ASGI body message, a WSGI iterable's part). The timeout is the deadline for the
+(`Mariner-Island-Errors`) one warning. With `MARINER_ISLAND_REDIRECTS` a buffered page whose island redirected while it
+rendered goes out as a `302` to where the island went (`Cache-Control: no-store`, the page's cookies and the answer's, no
+body) in place of the page. With `MARINER_STREAM` (`in-order`, `any-order`) Mariner streams the page and each part goes
+to the server as it comes (an ASGI body message, a WSGI iterable's part). The timeout is the deadline for the
 answer's first byte. Any failure before it (no URL, the network, the timeout, a status other than `200`, an answer
 that is not a page) sends the page as it was, every `<mariner-island ssr ` made `<mariner-island `, so those islands
 mount in the browser, and logs one warning (logger `mariner_fe`); an answer that breaks off after it leaves the page cut
 short, one warning, and the response aborted (the body raises). With Mariner in front (`sail serve --proxy`: the
-request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured,
+and `Mariner-Island-Redirects: 1` with `MARINER_ISLAND_REDIRECTS`.
 
 The WSGI middleware calls with `http.client` (the standard library). The ASGI middleware awaits the call and each part
 of the answer on the event loop through aiohttp, the `asgi` extra (`aiohttp>=3.13`; one pool of kept connections per
@@ -78,19 +81,20 @@ once (`Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignor
 
 ## Configuration
 
-| Environment                    | `MarinerConfig`   | Default                                                                        |
-| ------------------------------ | ----------------- | ------------------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser                       |
-| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                                      |
-| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
-| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port                                           |
-| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | `128k`: the socket's buffers, never lowered; `0` or `off`: the system's        |
-| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                                        |
-| `MARINER_STREAM`               | `stream`          | buffered; `in-order`, or `any-order` (`true`): streamed                        |
-| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: the JSON form, buffered only                                   |
-| `MARINER_PROXY`                | `proxy`           | off: Mariner in front for every request                                        |
-|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
-|                                | `forward_cookies` | `None`: every cookie of the `Cookie` header                                    |
+| Environment                    | `MarinerConfig`    | Default                                                                        |
+| ------------------------------ | ------------------ | ------------------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `url`              | none: nothing rendered, the islands mount in the browser                       |
+| `MARINER_RENDER_SECRET`        | `secret`           | none (`Authorization: Bearer …` when set)                                      |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`          | `1.5` seconds, until the answer's first byte (the JSON form: the whole answer) |
+| `MARINER_RENDER_SOCKET`        | `socket`           | none: TCP to the URL's host and port                                           |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`    | `128k`: the socket's buffers, never lowered; `0` or `off`: the system's        |
+| `MARINER_BASE`                 | `base`             | none: the page base of the apps' routes                                        |
+| `MARINER_STREAM`               | `stream`           | buffered; `in-order`, or `any-order` (`true`): streamed                        |
+| `MARINER_PAGE_FORM`            | `form`             | `pipe`; `json`: the JSON form, buffered only                                   |
+| `MARINER_PROXY`                | `proxy`            | off: Mariner in front for every request                                        |
+| `MARINER_ISLAND_REDIRECTS`     | `island_redirects` | off: an island's redirect left to its app in the browser                       |
+|                                | `forward_headers`  | `cookie`, `mariner-release`, `accept-language`, `user-agent`                   |
+|                                | `forward_cookies`  | `None`: every cookie of the `Cookie` header                                    |
 
 `MARINER_RENDER_URL` is the render endpoint (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is
 its sibling, `…/_mariner/page`. `MarinerASGIMiddleware(app, MarinerConfig.from_env(forward_cookies=("mariner_seed",

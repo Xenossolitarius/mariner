@@ -180,6 +180,37 @@ public class PagesTests
     var none = new HeaderDictionary { ["Content-Type"] = "text/html" };
     Pages().ForProxy(none);
     Assert.False(none.ContainsKey("Mariner-Base"));
+    Assert.False(headers.ContainsKey("Mariner-Island-Redirects"));
+    var redirecting = Pages(options => options.IslandRedirects = true);
+    redirecting.ForProxy(none);
+    Assert.Equal("1", none["Mariner-Island-Redirects"]);
+    var off = new HeaderDictionary { ["Content-Type"] = "text/html", ["Mariner-Island-Redirects"] = "0" };
+    redirecting.ForProxy(off);
+    Assert.Equal("0", off["Mariner-Island-Redirects"]);
+    redirecting.ForProxy(json);
+    Assert.False(json.ContainsKey("Mariner-Island-Redirects"));
+  }
+
+  [FixtureTheory]
+  [InlineData(MarinerOptions.FormPipe)]
+  [InlineData(MarinerOptions.FormJson)]
+  public async Task WithNoStatusToGiveARedirectIsThePage(string form)
+  {
+    var page = Page.Replace("<body>", "<body>" + TestApp.RedirectingIsland, StringComparison.Ordinal);
+    var pages = Pages(options =>
+    {
+      options.Form = form;
+      options.IslandRedirects = true;
+    });
+    var (html, headers) = await Render(pages, page);
+    Assert.Contains("<mariner-island name=\"redirect-login\"", html);
+    Assert.Contains("<fixture-render app=\"cart\">", html);
+    Assert.False(headers.ContainsKey("Location"));
+    var written = Response(page);
+    var output = new MemoryStream();
+    await pages.WriteAsync(Encoding.UTF8.GetBytes(page), written, Url, Request(), output);
+    Assert.Equal(html, Encoding.UTF8.GetString(output.ToArray()));
+    Assert.False(written.ContainsKey("Location"));
   }
 
   [Fact]
@@ -304,12 +335,19 @@ public class PagesTests
       ["MARINER_RENDER_TIMEOUT"] = "2.5",
       ["MARINER_BASE"] = "/shop",
       ["MARINER_PROXY"] = "Yes",
+      ["MARINER_ISLAND_REDIRECTS"] = "On",
     }).Build());
     Assert.Equal("http://mariner/_mariner/render", options.Url);
     Assert.Equal("s", options.Secret);
     Assert.Equal(TimeSpan.FromSeconds(2.5), options.Timeout);
     Assert.Equal("/shop", options.Base);
     Assert.True(options.Proxy);
+    Assert.True(options.IslandRedirects);
+    Assert.False(new MarinerOptions().IslandRedirects);
+    Assert.False(options.ReadFrom(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    {
+      ["MARINER_ISLAND_REDIRECTS"] = "0",
+    }).Build()).IslandRedirects);
     Assert.Equal(MarinerOptions.DefaultTimeout, MarinerOptions.Seconds("soon"));
     Assert.Equal(MarinerOptions.DefaultTimeout, MarinerOptions.Seconds("-1"));
     Assert.Equal(["cookie", "mariner-release", "accept-language", "user-agent"], options.ForwardHeaders);

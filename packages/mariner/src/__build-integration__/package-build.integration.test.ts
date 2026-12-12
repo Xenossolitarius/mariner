@@ -467,17 +467,19 @@ describe('package build — externals', () => {
       /^import "@lit-labs\/ssr-client\/lit-element-hydrate-support\.js";$/m,
     )
     // Not bundled: the adapters are a few kilobytes with the chunks they load (their error handling, measures and
-    // hydrate included; ~6.7 KB and ~6.9 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
+    // hydrate included; ~6.7 KB and ~7.9 KB). `navigator/react.mjs` re-exports the chunk holding the adapter and
     // the tree it renders, which its server entry renders too. Raised from 5.5 and 6.5 KiB (5,616 and 5,702 bytes)
     // for `MarinerIsland`, an island inside an app, with the attributes it shares with `islandHtml` (~1 KB each,
     // React's with `escapeHtml` for its fallback); an app that never renders one leaves it out (Vue's definition is
     // pure). React's raised from 7 KiB (7,023 bytes) for the hydration a router holds (a React Router app's `lazy`
-    // route: `mariner-fe/helm/react-router`'s holds, an update meanwhile rendered once hydrated), ~500 bytes
+    // route: `mariner-fe/helm/react-router`'s holds, an update meanwhile rendered once hydrated), ~500 bytes, and
+    // from 7.5 KiB (7,513 bytes) for `MarinerIsland`'s fallback as text in the browser (Trusted Types), ~340
     const graphSize = (entry: string) => staticGraph(entry).reduce((sum, file) => sum + fileSize(file), 0)
     expect(graphSize('navigator/vue.mjs')).toBeLessThan(6.75 * 1024)
-    expect(graphSize('navigator/react.mjs')).toBeLessThan(7.5 * 1024)
-    // Preact's (~7.6 KB): React's parts, and the hydration mismatches Preact tells through its `options` hook
-    expect(graphSize('navigator/preact.mjs')).toBeLessThan(7.75 * 1024)
+    expect(graphSize('navigator/react.mjs')).toBeLessThan(7.75 * 1024)
+    // Preact's (~8.2 KB): React's parts, and the hydration mismatches Preact tells through its `options` hook. Raised
+    // from 7.75 KiB (~7.6 KB) for the same fallback, the server's islands counted until Preact adopted them
+    expect(graphSize('navigator/preact.mjs')).toBeLessThan(8.25 * 1024)
     // Svelte's (~6.1 KB with its chunks, and ~2.9 KB of Svelte source the app compiles: the root (an error boundary)
     // and `MarinerIsland`)
     expect(graphSize('navigator/svelte.mjs')).toBeLessThan(6.25 * 1024)
@@ -1271,7 +1273,7 @@ describe('package build — externals', () => {
 describe('package build — CLI runs from dist', () => {
   it('has no "#" subpath imports left (mariner-fe defines no imports map to resolve them)', () => {
     // The Nuxt module's template: code it writes into Nuxt's build dir, importing Nuxt's composables from its alias
-    const nuxtTemplate = `"import { useAsyncData, useHead, useRequestEvent } from '#imports'"`
+    const nuxtTemplate = `"import { navigateTo, useAsyncData, useHead, useRequestEvent } from '#imports'"`
     expect(fileContent('nuxt/index.mjs')).toContain(nuxtTemplate)
     const offenders: string[] = []
     const walk = (dir: string) => {

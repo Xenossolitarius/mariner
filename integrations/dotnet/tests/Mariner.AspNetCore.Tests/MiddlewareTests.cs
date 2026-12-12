@@ -144,6 +144,84 @@ public class MiddlewareTests(RenderingApp rendering) : IClassFixture<RenderingAp
   }
 }
 
+/// <summary>The middleware with an island that redirects while it renders, each on an app of its own</summary>
+public class MiddlewareRedirectTests
+{
+  private static Task<TestApp> Start(string form, bool redirects, string stream = MarinerOptions.StreamBuffered) =>
+      TestApp.StartAsync(options =>
+      {
+        options.Url = RenderUrl;
+        options.Secret = Secret;
+        options.Form = form;
+        options.Stream = stream;
+        options.IslandRedirects = redirects;
+      });
+
+  [FixtureTheory]
+  [InlineData(MarinerOptions.FormPipe)]
+  [InlineData(MarinerOptions.FormJson)]
+  public async Task AnIslandsRedirectIsThePages(string form)
+  {
+    await using var app = await Start(form, redirects: true);
+    using var response = await app.Http.GetAsync("/redirecting");
+    Assert.Equal(302, (int)response.StatusCode);
+    // As Mariner gave it, not made absolute
+    Assert.Equal(["/login?next=1"], response.Headers.GetValues("Location"));
+    Assert.Equal(["no-store"], response.Headers.GetValues("Cache-Control"));
+    Assert.Equal(
+        ["theme=dark; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"],
+        response.Headers.GetValues("Set-Cookie"));
+    Assert.Equal(["kept"], response.Headers.GetValues("X-Own"));
+    Assert.False(response.Headers.Contains("ETag"));
+    // No header of a body but its length
+    var field = Assert.Single(response.Content.Headers.NonValidated);
+    Assert.Equal(("Content-Length", "0"), (field.Key, field.Value.ToString()));
+    Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+    // A page whose islands render is the page
+    Assert.Contains("<fixture-render app=\"cart\">", await app.Http.GetStringAsync("/minimal"));
+    // Mariner in front: told, on an HTML page
+    using var proxied = await SendProxied(app, "/redirecting");
+    Assert.Equal(200, (int)proxied.StatusCode);
+    Assert.Equal(["1"], proxied.Headers.GetValues("Mariner-Island-Redirects"));
+    Assert.Contains(TestApp.RedirectingIsland, await proxied.Content.ReadAsStringAsync());
+    using var data = await SendProxied(app, "/data");
+    Assert.False(data.Headers.Contains("Mariner-Island-Redirects"));
+    Assert.Empty(app.MarinerWarnings);
+  }
+
+  /// <summary>Not asked for, or a streamed page (its status has left): the page, the island left to the browser</summary>
+  [FixtureTheory]
+  [InlineData(MarinerOptions.FormPipe, false, MarinerOptions.StreamBuffered)]
+  [InlineData(MarinerOptions.FormJson, false, MarinerOptions.StreamBuffered)]
+  [InlineData(MarinerOptions.FormPipe, true, MarinerOptions.StreamInOrder)]
+  public async Task OrThePage(string form, bool redirects, string stream)
+  {
+    await using var app = await Start(form, redirects, stream);
+    using var response = await app.Http.GetAsync("/redirecting");
+    Assert.Equal(200, (int)response.StatusCode);
+    Assert.False(response.Headers.Contains("Location"));
+    Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+    var html = await response.Content.ReadAsStringAsync();
+    Assert.Contains("<mariner-island name=\"redirect-login\"", html);
+    Assert.Contains("<fixture-render app=\"cart\">", html);
+    if (stream == MarinerOptions.StreamBuffered)
+    {
+      Assert.Equal(
+          ["Mariner: islands left to the browser: redirect-login: fixture: redirect-login redirected to /login?next=1"],
+          app.MarinerWarnings);
+    }
+    using var proxied = await SendProxied(app, "/redirecting");
+    Assert.Equal(redirects, proxied.Headers.Contains("Mariner-Island-Redirects"));
+  }
+
+  private static Task<HttpResponseMessage> SendProxied(TestApp app, string path)
+  {
+    var request = new HttpRequestMessage(HttpMethod.Get, path);
+    request.Headers.Add("Mariner-Proxy", "1");
+    return app.Http.SendAsync(request);
+  }
+}
+
 /// <summary>The middleware when the call fails: the page as it was, its islands client-only</summary>
 public class MiddlewareFailureTests
 {

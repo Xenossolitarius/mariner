@@ -9,23 +9,36 @@ import { createIslandComponent, type HeadInput, headInput, type NuxtComposables 
 /** Nuxt's composables as the component uses them: `useAsyncData` over a payload, `useHead` recorded */
 const composables = (mode: 'server' | 'browser', payload: Record<string, unknown>, event?: unknown) => {
   const heads: (() => HeadInput)[] = []
+  const navigations: unknown[][] = []
+  let inContext = false
+  const nuxtApp = {
+    runWithContext: (run: () => unknown) => {
+      inContext = true
+      try {
+        return run()
+      } finally {
+        inContext = false
+      }
+    },
+  }
   const nuxt: NuxtComposables = {
+    navigateTo: (...given) => navigations.push([...given, inContext]),
     useAsyncData: (key, handler) => {
       const data = shallowRef<unknown>(payload[key] ?? null)
       if (mode === 'server') {
         onServerPrefetch(async () => {
-          data.value = payload[key] = await handler()
+          data.value = payload[key] = await handler(nuxtApp)
         })
       } else if (!(key in payload)) {
         // A client-side navigation: Nuxt runs the handler in the browser
-        void handler().then((value) => (data.value = value))
+        void handler(nuxtApp).then((value) => (data.value = value))
       }
       return { data }
     },
     useHead: (input) => heads.push(input),
     useRequestEvent: () => event as ReturnType<NuxtComposables['useRequestEvent']>,
   }
-  return { nuxt, heads }
+  return { nuxt, heads, navigations }
 }
 
 /** The request's Mariner server: each island answered with its app's HTML and a head part */
@@ -94,6 +107,14 @@ describe('<MarinerIsland> on the server', () => {
       { link: [{ rel: 'stylesheet', href: '/mfe/shop/style.css' }] },
       { link: [{ rel: 'stylesheet', href: '/mfe/cart/style.css' }] },
     ])
+  })
+
+  it('redirects the page through navigateTo, in Nuxt’s context, when the island did', async () => {
+    const server = fakeServer()
+    server.island.mockResolvedValueOnce({ attributes: { src: '/a.js' }, head: [], redirect: '/login?to=7' })
+    const { nuxt, navigations } = composables('server', {}, { context: { [NUXT_CONTEXT]: server } })
+    await renderToString(createSSRApp(Page(createIslandComponent(nuxt))))
+    expect(navigations).toEqual([['/login?to=7', { external: true, redirectCode: 302 }, true]])
   })
 
   it('asks for a client-only island’s cargo alone (ssr: false): the fallback, no HTML or src', async () => {

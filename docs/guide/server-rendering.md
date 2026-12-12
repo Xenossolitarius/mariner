@@ -222,7 +222,7 @@ The page carries what the renders did, one script per app in the head, after the
 - **The route**: give the call the page's URL (`request.url`) and its Helm base (`base`, as the page sets `window.__MARINER__.helm.base`; `''` or none: no base). Each app's `useHelm(routes)`, `current()`, route handles and `href` see the path under the base. Without a URL, or outside the base, there is no route. `sail dev`'s preview pages give their own path and base, so `/_preview/help/topic/returns` renders that route
 - **Loaders**: before an app's islands render, the app's `defineRoutes` loaders whose route matches run (in parallel, with the call's signal; a failure is reported and the island renders without that data). Only the app's own: **another app's route handle gives its match, with `data` undefined on the server**, and `useHelm('other:route')` (Vue, React, Preact and Svelte) hydrates with that match, then shows the data the page has. Define the table at module scope: a table defined while rendering runs no loader
 - **The browser gets the data** in the app's state script (`seen`, the key `mariner:helm:data`: the path, search, base and each route's data). While the page is at that path and search, the browser's Helm uses it and runs no loader again; a page without a base takes the server's (in development, `importmap.js` warns when the two differ). A loader's data JSON cannot keep is left out (a warning): the island renders without it and the browser runs the loader. The `context` carries the data: the page view's next call at the same URL runs no loader. A call where a loader ran answers `cacheControl: 'no-store'`
-- **Redirects**: a `navigate` to another URL while rendering leaves that island to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (the backend may redirect the page there). The same URL is no navigation
+- **Redirects**: a `navigate` to another URL while rendering leaves that island to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL. The page itself can redirect there instead, when you ask for it ([An island's redirect](#an-island-s-redirect)). The same URL is no navigation
 - **No history on the server**: guards (`addGuard`, `useLeaveGuard`) and history state do nothing, `setHelmBase` warns in development. vue-router, React Router and TanStack Router render there ([below](#vue-router-and-pinia-on-the-server), [React Router](#react-router-on-the-server), [TanStack Router](#tanstack-router-on-the-server))
 - **Two releases in one process** keep their tables apart, as Lighthouse's definitions
 
@@ -323,6 +323,35 @@ export const navigator = createReactNavigator(() => <RouterProvider router={rout
 - **Redirects**: a `redirect()` thrown by `beforeLoad` or a loader leaves the app's islands to the browser: no HTML, `error` says it was redirected, and `redirect` names the URL (under the page base). In the browser the island mounts, its router's first load redirects again, and that is a navigation of the page (no page load)
 - **Matching**: the server decides the app's location with TanStack's own matcher, which matches static segments case-insensitively unless a route says `caseSensitive`. A URL in another case renders the app's route on the server, while the browser's Helm (case-sensitive patterns) does not intercept a link to it
 - **Not on the server**: TanStack Start (server functions, `head()` written into the page's head: `<HeadContent>` renders where the app puts it), deferred data (a loader's unawaited promise: JSON cannot keep it), TanStack Router for Solid or Vue. A route's `ssr` option (selective server rendering) is untested
+
+## An island's redirect
+
+An app may go elsewhere while it renders on the server: a loader's `redirect()`, a vue-router guard that sends a visitor without a session to `/login`, Helm's `navigate`. Its island then has no HTML, and its result says where the app went (`redirect`).
+
+**By default the browser follows it.** The page goes out with that island left to the browser: its app mounts, redirects again, and the page navigates. The visitor sees the page for a moment, and a crawler gets a `200`.
+
+**The page itself can be the redirect**: a `302` to where the island went, in place of the page. Off by default, as one app then decides for the whole page:
+
+| Where the page is rendered                                                                            | To turn it on                                                                                           |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [Mariner in front of the site](./proxy) (`sail serve --proxy`, `sail dev --proxy`)                    | `--island-redirects`                                                                                    |
+| `createMarinerHandler({ proxy })`, the [Nitro module](./nitro#mariner-in-front-of-the-page)'s `proxy` | `proxy: { islandRedirects: true }`                                                                      |
+| One page of a site behind the proxy, or of an Express app                                             | The response header `Mariner-Island-Redirects: 1` (`0`: not this page), over the setting                |
+| [Express](./express), [Nuxt](./nuxt)                                                                  | `islandRedirects: true`                                                                                 |
+| [Next](./next)                                                                                        | `islandRedirects: true`: Next's own `redirect()`, a `307`. The Pages Router: `pageIslands`'s `redirect` |
+| The packages: [Laravel](./laravel), Go, Python, Ruby, Java, .NET, Elixir, Rust                        | `MARINER_ISLAND_REDIRECTS=true`                                                                         |
+| Your own code over the [render endpoint](#the-render-service-over-http) or `createMarinerRenderer`    | Answer with the island's `redirect`, an absolute URL                                                    |
+| Your own code over the [page endpoint](/api/server#the-page-endpoint)                                 | Answer with the JSON form's `redirect`, or the buffered pipe's `Mariner-Island-Redirect` header         |
+
+Everywhere but in your own code:
+
+- the first island in page order that redirected decides, and the other islands' HTML is dropped;
+- `Location` is a path on the page's own origin (what stands in front may have another scheme or host than the server sees), or the whole URL of another site;
+- a redirect to the page's own URL (its hash aside) is none, as the visitor would come back for ever; nor is one to anything but `http` or `https`;
+- the answer is `Cache-Control: no-store` with no body, and keeps the page's cookies and the render's (a canary's seed);
+- **buffered pages only**: a [streamed page](#streamed-pages) has sent its `200` before its islands render, so its island is left to the browser.
+
+The apps redirect by the page's URL and [base](#helm-on-the-server), so the call needs both. A redirect is decided per visitor in a guard that reads the request (`context.request`, a loader's `request`): check the session there as your server would, and keep the server's own check on what the page protects.
 
 ## Rendering a page in your server: `createMarinerRenderer`
 
@@ -493,7 +522,7 @@ Both:
 
 - **Headers before any render**: `Cache-Control: no-store, private` (whether a loader, a canary or per-request cargo makes the page the visitor's is known only after rendering), and for a visitor without a `mariner_seed` cookie a seed the backend draws: its cookie set with the page, the seed sent as every call's `seed`. Every new visitor gets the cookie, whether a canary runs or not: a functional cookie (random, 30 days)
 - **Load the island runtime with `async`**: a module script without it runs only once the whole document has arrived, so nothing would start before the last result
-- **Status 200 always**: a redirect while rendering leaves the island to the browser, as in a buffered page
+- **Status 200 always**: a redirect while rendering leaves the island to the browser, whatever a buffered page would do ([An island's redirect](#an-island-s-redirect)): the status has left before the islands render
 - **No inline script**: a result is `<template>`s and the `<mariner-swap>` marker, so a strict CSP with Trusted Types needs nothing more (the tags carry the page's nonce)
 - **The first byte before any render**: Mariner sends a streamed call's first part (the NDJSON start line, the page up to its first island) a turn of its event loop before the islands render. On the bench's heavy page (an island of about 30 ms of CPU) it leaves after 0.7–0.9 ms instead of about 30 ms, and on the light page 31–38% sooner. Mariner's CPU and the page's total time are unchanged
 - **The cost**: a streamed page is never cached whole, and it costs the backend more CPU. The first part arrives on its own, so the backend reads, writes and flushes it apart from the rest: the Go package measured +0.13–0.16 ms per streamed light page (+40–48%) and +6–7% on the heavy page. A buffered page costs the backend least; a streamed one trades backend CPU for an early first byte
@@ -928,7 +957,7 @@ Left: a helper for each of the Islands guide's other template engines over the e
 Limits today:
 
 - An `ssr` app importing another gets that app's exports from the other app's own server module: framework objects come from its framework copy, a dynamic import's `default` is the namespace, `export *` from it is refused ([above](#an-app-importing-another)). And when another app imports an `ssr` app in the browser, the page's import map names `navigator.js`, not the island's pinned module: that app gets a second instance of the module
-- Helm renders `defineRoutes` tables, vue-router, React Router and TanStack Router for React on the server ([above](#helm-on-the-server)); React Router's actions, middleware and `patchRoutesOnNavigation` do not run there ([React Router](#react-router-on-the-server)), nor TanStack Start's server functions or deferred data ([TanStack Router](#tanstack-router-on-the-server)). A redirect while rendering does not redirect the page: the result names it (`redirect`) for the backend, and the island renders in the browser. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
+- Helm renders `defineRoutes` tables, vue-router, React Router and TanStack Router for React on the server ([above](#helm-on-the-server)); React Router's actions, middleware and `patchRoutesOnNavigation` do not run there ([React Router](#react-router-on-the-server)), nor TanStack Start's server functions or deferred data ([TanStack Router](#tanstack-router-on-the-server)). A redirect while rendering redirects a buffered page only when you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one. Lighthouse has a graph per app and page view ([above](#lighthouse-on-the-server)), and an `emit` during a render reaches only that render's listeners (it is not replayed in the browser); a module-scope `effect` runs once in the process, outside every page view: effects are browser work
 - A page that adds state scripts itself after the Lighthouse core started is not read (a [streamed result](#streamed-pages)'s are handed to it)
 - The render origin is per process: one renderer, one origin for the apps' assets
 - `createMarinerRenderer` reads a dist dir on disk (or `files` with loaders you give it); the [Nitro module](./nitro#server-rendering) bundles the server modules into its server build (with `render` or `proxy`): a new release of an `ssr` app needs a new server build

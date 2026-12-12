@@ -5,7 +5,14 @@ import { renderScope } from '../render/scope'
 import { type BundledFile, bundledFiles } from '../serve/files'
 import { createHandler, type MarinerHandlerOptions } from '../serve/handler'
 import { contentTag } from '../utils/sha256'
-import { checkPageInput, createPageEndpoint, ISLAND_ERRORS_HEADER, type PageAnswer, renderPage } from './page-endpoint'
+import {
+  checkPageInput,
+  createPageEndpoint,
+  ISLAND_ERRORS_HEADER,
+  ISLAND_REDIRECT_HEADER,
+  type PageAnswer,
+  renderPage,
+} from './page-endpoint'
 import type { ProxyRenderer } from './proxy'
 
 // The page endpoint: a backend's page posted whole and answered as the proxy answers a buffered page. The handler over
@@ -46,10 +53,18 @@ const table = (files: Record<string, string>): Record<string, BundledFile> =>
     ]),
   )
 
+/** Helm of the page view being rendered, as an app's code has it */
+const pageHelm = (app: string) =>
+  (globalThis as unknown as Record<symbol, { forApp: (app: string) => { navigate: (to: string) => unknown } }>)[
+    Symbol.for('mariner.helm')
+  ]!.forApp(app)
+
 const navigatorOf = (app: string) => ({
   navigator: {
     render: async (props: Record<string, unknown>, context: { id?: string }) => {
       if (props.fail) throw new Error(`${app} failed on purpose`)
+      // A route guard's or a loader's redirect, as Helm's server runtime takes it
+      if (typeof props.go === 'string') pageHelm(app).navigate(props.go)
       const scope = renderScope()
       return {
         html: `<p class="${app}">${String(props.name)} cargo=${JSON.stringify(scope?.cargo?.[app] ?? null)} base=${scope?.base ?? '-'} #${context.id ?? ''}</p>`,
@@ -204,6 +219,44 @@ describe('the page endpoint: a posted page', () => {
       { app: 'shop', id: 'n', error: expect.stringContaining('the props attribute is not JSON') },
       { app: 'shop' },
     ])
+  })
+})
+
+describe("the page endpoint: an island's redirect", () => {
+  const page = (to: string) =>
+    `<html><head></head><body><mariner-island ssr name="shop" props='{"name":"Bob"}'>a</mariner-island><mariner-island ssr name="tags" id="t" props='{"go":"${to}"}'>wait</mariner-island></body></html>`
+
+  it('JSON: redirect says where to; the page is whole all the same, the island an error as before', async () => {
+    const { page: posted } = served()
+    const answer = await posted({ html: page('/login'), request: REQUEST })
+    expect(answer.redirect).toBe('/login')
+    expect(answer.html).toContain('Bob cargo=')
+    expect(answer.html).toContain('>wait</mariner-island>')
+    expect(answer.islands[1]).toMatchObject({ app: 'tags', id: 't', error: expect.stringContaining('/login') })
+    // To another site, and to the page itself
+    expect((await posted({ html: page('https://id.test/in'), request: REQUEST })).redirect).toBe('https://id.test/in')
+    expect(await posted({ html: page('/shop#top'), request: REQUEST })).not.toHaveProperty('redirect')
+    expect(await posted({ html: PAGE, request: REQUEST })).not.toHaveProperty('redirect')
+  })
+
+  it('the pipe: Mariner-Island-Redirect beside the page; none on a streamed page', async () => {
+    const { handler } = served()
+    const pipe = (headers: Record<string, string> = {}) =>
+      handler(
+        new Request('http://localhost/mfe/_mariner/page', {
+          method: 'POST',
+          body: page('/login?é=1'),
+          headers: { 'Content-Type': 'text/html', 'Mariner-Url': REQUEST.url, ...headers },
+        }),
+      )
+    const buffered = await pipe()
+    expect(buffered.status).toBe(200)
+    expect(buffered.headers.get(ISLAND_REDIRECT_HEADER)).toBe('/login?%C3%A9=1')
+    expect(buffered.headers.get('location')).toBeNull()
+    expect(await buffered.text()).toContain('>wait</mariner-island>')
+    const streamed = await pipe({ 'Mariner-Stream': 'in-order' })
+    expect(streamed.headers.get(ISLAND_REDIRECT_HEADER)).toBeNull()
+    expect(await streamed.text()).toContain('wait')
   })
 })
 

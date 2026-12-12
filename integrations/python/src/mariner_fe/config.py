@@ -56,7 +56,10 @@ class MarinerConfig:
     and send buffers of each new connection to ``socket``, raised to it where the system's are lower (a larger one
     left alone); ``None`` the default, ``DEFAULT_SOCKET_BUFFER`` (128 KiB); ``0`` the system's left alone; else bytes,
     at least 1024 (the environment's text, ``256k`` or ``off``, taken too); TCP connections never touched.
-    ``socket_buffer_size`` is the size in force. The last fields: the others keep their positions.
+    ``socket_buffer_size`` is the size in force. ``island_redirects`` (``MARINER_ISLAND_REDIRECTS``): a page whose
+    island redirected while it rendered is a ``302`` to where it went, in place of the page (buffered pages only);
+    off, the default, the page goes out and that island's app navigates in the browser. The last fields: the others
+    keep their positions.
     """
 
     url: str = ""
@@ -70,6 +73,7 @@ class MarinerConfig:
     form: str = FORM_PIPE
     socket: str = ""
     socket_buffer: Union[int, str, None] = None
+    island_redirects: bool = False
 
     def __post_init__(self) -> None:
         # Given directly: checked as the environment's value is (the text forms too), an int or None from here on
@@ -95,6 +99,7 @@ class MarinerConfig:
             socket_buffer=None
             if "socket_buffer" in overrides
             else buffer_size(env.get("MARINER_RENDER_SOCKET_BUFFER"), "MARINER_RENDER_SOCKET_BUFFER"),
+            island_redirects=env.get("MARINER_ISLAND_REDIRECTS", "").strip().lower() in _TRUE,
         )
         if "forward_headers" in overrides and overrides["forward_headers"] is not None:
             overrides["forward_headers"] = tuple(str(name).strip().lower() for name in overrides["forward_headers"])  # type: ignore[union-attr]

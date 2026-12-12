@@ -31,6 +31,13 @@ export type MarinerProxyOptions = {
    * match the page URL's path under it
    */
   base?: string
+  /**
+   * An island that redirects while it renders (a route guard, a loader's `redirect()`) redirects the visitor: the page
+   * is answered `302` with the island's target (default `false`: the page goes out, the island's app navigates once it
+   * runs in the browser). Buffered pages only: a streamed page's status is sent before its islands render. The origin's
+   * `Mariner-Island-Redirects` header (`1` or `0`) chooses for its page
+   */
+  islandRedirects?: boolean
   /** How long a page's renders may take, in ms (default: the render endpoint's `timeout`, else 3000) */
   timeout?: number
   /** The largest page a buffered render reads, in bytes (default 4 MiB): a larger one goes out as it came */
@@ -60,7 +67,7 @@ export type ProxyCacheOptions = false | { maxSize?: number; store?: CacheStore; 
 export const PROXY_CACHE_SIZE = 64 * 1024 * 1024
 
 /** The proxy's options, checked: the origin without a trailing slash, the mode, base and body limit settled */
-export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody'>> &
+export type ProxySettings = Required<Pick<MarinerProxyOptions, 'mode' | 'maxBody' | 'islandRedirects'>> &
   Pick<MarinerProxyOptions, 'base' | 'timeout' | 'fetch'> & {
     /** The site's origin (`http://localhost:8000`), or `unix:{path}` for a site on a socket */
     origin: string
@@ -99,6 +106,16 @@ export const PROXY_HEADER = 'mariner-proxy'
 export const STREAM_HEADER = 'mariner-stream'
 /** The origin's answer: this page's Helm base */
 export const BASE_HEADER = 'mariner-base'
+/** The origin's answer: whether an island's redirect is this page's (`1`, `true`; `0`, `false`) */
+export const REDIRECTS_HEADER = 'mariner-island-redirects'
+
+/** An on/off header's value (`1`, `true`, `0`, `false`), else undefined */
+export const switchOf = (value: string | null | undefined) => {
+  const given = value?.trim().toLowerCase()
+  if (given === '1' || given === 'true') return true
+  if (given === '0' || given === 'false') return false
+  return undefined
+}
 
 /** A buffered page's largest size, in bytes */
 export const PROXY_MAX_BODY = 4 * 1024 * 1024
@@ -146,6 +163,9 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
   if (options.base !== undefined && (typeof options.base !== 'string' || !isPageBase(options.base))) {
     throw new TypeError("proxy.base: a path starting with / (no query or hash), or ''")
   }
+  if (options.islandRedirects !== undefined && typeof options.islandRedirects !== 'boolean') {
+    throw new TypeError('proxy.islandRedirects: a boolean')
+  }
   for (const name of ['timeout', 'maxBody'] as const) {
     const value = options[name]
     if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
@@ -174,6 +194,7 @@ export const proxySettings = (proxy: string | MarinerProxyOptions): ProxySetting
     origin,
     ...(socket !== undefined && { socket }),
     mode,
+    islandRedirects: options.islandRedirects ?? false,
     maxBody: options.maxBody ?? PROXY_MAX_BODY,
     cache:
       cache === false

@@ -23,8 +23,8 @@ pub mod minijinja;
 
 pub use body::{MarinerBody, PipedPage};
 pub use client::{
-    ISLAND_ERRORS_HEADER, IslandResult, PAGE_HEADER_PREFIX, PageAnswer, PageCall, PageClient, PagePayload, PageRequest,
-    PipedAnswer, STREAM_HEADER, URL_HEADER, parse_answer,
+    ISLAND_ERRORS_HEADER, ISLAND_REDIRECT_HEADER, IslandResult, PAGE_HEADER_PREFIX, PageAnswer, PageCall, PageClient,
+    PagePayload, PageRequest, PipedAnswer, STREAM_HEADER, URL_HEADER, parse_answer,
 };
 pub use config::{
     Config, DEFAULT_FORWARD_HEADERS, DEFAULT_SOCKET_BUFFER, DEFAULT_TIMEOUT, PageForm, SocketBuffer, StreamMode,
@@ -32,4 +32,6 @@ pub use config::{
 };
 pub use html::{AttributeValue, HtmlError, IslandOptions, cargo, escape, island, island_start, json, props_json};
 pub use layer::{MarinerLayer, MarinerService};
-pub use pages::{BASE_HEADER, MAX_HELD, PROXY_HEADER, Pages, is_html, is_page, merged_vary, without_ssr};
+pub use pages::{
+    BASE_HEADER, MAX_HELD, PROXY_HEADER, Pages, REDIRECTS_HEADER, is_html, is_page, merged_vary, without_ssr,
+};

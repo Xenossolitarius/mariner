@@ -2,9 +2,9 @@
 
 module Mariner
   # Rails: `config.mariner` (`url`, `secret`, `timeout`, `socket`, `socket_buffer`, `base`, `stream`, `form`, `proxy`,
-  # `forward_headers`, `forward_cookies`, on top of the environment's `MARINER_*`), the middleware at the end of the
-  # stack (inside `Rack::ETag`, so the ETag is the rendered page's when the answer is buffered), the request's CSP nonce
-  # for the call, and the view helper.
+  # `island_redirects`, `forward_headers`, `forward_cookies`, on top of the environment's `MARINER_*`), the middleware
+  # at the end of the stack (inside `Rack::ETag`, so the ETag is the rendered page's when the answer is buffered), the
+  # request's CSP nonce for the call, and the view helper.
   class Railtie < ::Rails::Railtie
     config.mariner = ActiveSupport::OrderedOptions.new
 

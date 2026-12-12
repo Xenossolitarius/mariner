@@ -1,4 +1,4 @@
-import type { RenderIslandsInput, RenderIslandsResult, RenderRequestInfo } from '../render/call'
+import type { RenderedIsland, RenderIslandsInput, RenderIslandsResult, RenderRequestInfo } from '../render/call'
 import { describeError } from '../render/page'
 import { attributeOf, createHtmlScanner, type HtmlStartTag, mentionsTag, tagAttribute } from './html'
 import {
@@ -209,6 +209,45 @@ export const placeAnswers = (read: BufferedPage, result: RenderIslandsResult) =>
   }
   return failed
 }
+
+/** What a page base a call gives no URL is resolved against: never in an answer */
+const NO_URL = 'http://mariner.invalid/'
+
+/**
+ * Where an island's redirect sends the visitor of the page at `url`, as a `Location`: a path on the page's own origin
+ * (what is in front may have another scheme or host than this server sees), else the target's http(s) URL. Undefined
+ * when there is nowhere to go: the page itself (its hash aside: the visitor would come back for ever), or no http(s) URL
+ */
+export const redirectLocation = (target: string, url?: string) => {
+  const page = new URL(url ?? NO_URL)
+  if (!URL.canParse(target, page)) return undefined
+  const to = new URL(target, page)
+  if (to.protocol !== 'http:' && to.protocol !== 'https:') return undefined
+  if (to.origin !== page.origin) return to.href
+  if (url !== undefined && to.pathname === page.pathname && to.search === page.search) return undefined
+  // One slash: `//host/…` in a Location is another host's
+  return to.pathname.replace(/^\/+/, '/') + to.search + to.hash
+}
+
+/** The page's redirect: the first island's, in page order, that has somewhere to go ({@link redirectLocation}) */
+export const pageRedirect = (islands: readonly Pick<RenderedIsland, 'redirect'>[], url?: string) => {
+  for (const { redirect } of islands) {
+    const location = redirect === undefined ? undefined : redirectLocation(redirect, url)
+    if (location !== undefined) return location
+  }
+  return undefined
+}
+
+/** The page's headers that say what its body is: a redirect has none */
+export const BODY_HEADERS = [
+  'content-disposition',
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-type',
+  'etag',
+  'last-modified',
+] as const
 
 /** The page with its edits, and the head part (if any) where it goes */
 export const bufferedBody = (read: BufferedPage, head?: string) => {

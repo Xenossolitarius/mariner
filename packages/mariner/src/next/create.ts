@@ -2,6 +2,7 @@ import type http from 'node:http'
 import { headers as requestHeaders } from 'next/headers.js'
 import type { ReactElement } from 'react'
 import type { IslandTagOptions } from '../navigator/island-tag'
+import { pageRedirect, redirectLocation } from '../server/proxy/buffered'
 import { isPageBase } from '../server/proxy/options'
 import type { RenderIslandInput } from '../server/render/call'
 import type { DevServerFinder } from '../server/dev/registry'
@@ -29,7 +30,7 @@ import { urlBase } from '../server/utils/url'
 import { islandElements, type IslandView, runtimeElement } from './elements'
 import { clientView, trustedView } from './views'
 import { headTags } from './head'
-import { URL_HEADER } from './proxy-headers'
+import { BASE_PATH_HEADER, URL_HEADER } from './proxy-headers'
 
 // `mariner-fe/next` (server rendering, experimental): Mariner's islands in a Next.js app, the code its two entries
 // share (`index.ts` in Node's runtime, `edge.ts` in the edge runtime: the package's `edge-light` condition). The App
@@ -81,6 +82,14 @@ export type MarinerNextOptions = MarinerRendererOptions &
      * for a policy the request does not carry (a header from `next.config` or a CDN), `false` never
      */
     trustedTypes?: boolean
+    /**
+     * An island that redirects while it renders (a route guard, a loader's `redirect()`) redirects the visitor through
+     * Next's `redirect()`: a `307` while nothing of the page was sent, else the page navigates in the browser (inside a
+     * Suspense boundary, on a client navigation). Default `false`: the page goes out, the island's app navigates in the
+     * browser. Needs `marinerProxy` (the page's URL: the app redirects by it). The Pages Router: `pageIslands`'s
+     * `redirect`, whatever this says
+     */
+    islandRedirects?: boolean
   }
 
 /** An island's props in a Server Component (or `pageIslands`'s islands) */
@@ -110,6 +119,11 @@ export type MarinerPageData = {
   nonce?: string
   /** The islands, in the order asked (each app's head part before its first) */
   islands: IslandView[]
+  /**
+   * An island redirected while it rendered: where to, for `getServerSideProps` to answer with
+   * (`{ redirect: { destination: data.redirect, statusCode: 302 } }`). Ignored, the island's app navigates in the browser
+   */
+  redirect?: string
 }
 
 /** What `getServerSideProps` gets as its context (the parts `pageIslands` reads) */
@@ -152,6 +166,18 @@ const pageUrl = (headers: Record<string, string>, path?: string) => {
   return `${protocol}://${headers['x-forwarded-host'] ?? headers.host ?? 'localhost'}${path ?? '/'}`
 }
 
+/** A path Next's `redirect()` sends to `location`: it puts the app's `basePath` before it, so one without it */
+const nextLocation = (headers: Record<string, string>, location: string) => {
+  const basePath = headers[BASE_PATH_HEADER]
+  if (!basePath || !location.startsWith('/')) return location
+  // Outside the app: its whole URL, which Next leaves alone
+  if (!location.startsWith(basePath) || !['', '/', '?', '#'].includes(location.charAt(basePath.length))) {
+    return pageUrl(headers, location)
+  }
+  const rest = location.slice(basePath.length)
+  return rest.startsWith('/') ? rest : `/${rest}`
+}
+
 const checkName = (name: unknown) => {
   if (typeof name !== 'string' || !name) throw new TypeError('[mariner] next: an island needs its app as name')
 }
@@ -174,6 +200,7 @@ const plainKey = (options: MarinerRendererOptions) => {
 }
 
 let seedWarned = false
+let redirectWarned = false
 
 /** A policy that requires Trusted Types for scripts (React's `innerHTML` is then refused) */
 const requiresTrustedTypes = (policy: string | undefined) =>
@@ -219,6 +246,7 @@ export const createMarinerWith = (
     fetch: send,
     dev,
     trustedTypes,
+    islandRedirects = false,
     ...rendering
   } = options
   if (defaultBase !== undefined && !isPageBase(defaultBase)) {
@@ -320,6 +348,23 @@ export const createMarinerWith = (
     },
   })
 
+  /** Throws Next's redirect to an island's target, where there is one to go to */
+  const redirected = async (view: PageView, target: string) => {
+    if (view.headers[URL_HEADER] === undefined) {
+      if (redirectWarned) return
+      redirectWarned = true
+      console.warn(
+        `[mariner] next: an island redirected to ${target}, but the page's URL is not known: call marinerProxy (mariner-fe/next/proxy) in proxy.ts for islandRedirects`,
+      )
+      return
+    }
+    const location = redirectLocation(target, view.url)
+    if (location === undefined) return
+    // Loaded for the first redirect only
+    const { redirect } = await import('next/navigation.js')
+    redirect(nextLocation(view.headers, location))
+  }
+
   const MarinerIsland = async <Name extends string>(props: MarinerIslandProps<Name>): Promise<ReactElement[]> => {
     checkName(props.name)
     const { name, ssr = true, cargo, base = defaultBase } = props
@@ -338,6 +383,7 @@ export const createMarinerWith = (
     const input: RenderIslandInput = { app: name, id, ...(props.props !== undefined && { props: props.props }) }
     const result = await calls.island(view, input, cargo, base)
     const island = result.rendered
+    if (islandRedirects && island?.redirect !== undefined) await redirected(view, island.redirect)
     return elementsOf(view, {
       ...client,
       attributes: { ...client.attributes, ...island?.attributes },
@@ -406,7 +452,9 @@ export const createMarinerWith = (
         const cookies = set === undefined ? [] : Array.isArray(set) ? set : [String(set)]
         context.res.setHeader('Set-Cookie', [...cookies, ...result.cookies])
       }
-      const failed = result.islands.filter((island) => island.error !== undefined)
+      const redirect = pageRedirect(result.islands, url)
+      if (redirect !== undefined) data.redirect = redirect
+      const failed = result.islands.filter((island) => island.error !== undefined && island.redirect === undefined)
       if (failed.length > 0) {
         console.warn(
           `[mariner] next ${new URL(url).pathname}: islands left to the browser: ${failed.map((island) => `${island.app} (${island.error})`).join('; ')}`,

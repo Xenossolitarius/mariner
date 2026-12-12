@@ -73,6 +73,20 @@ final class ProxyModeTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function testTellsMarinerThatAnIslandsRedirectIsThePages(): void
+    {
+        Route::get('/shop', fn () => self::PAGE)->middleware('mariner');
+        Route::get('/own', fn () => response(self::PAGE)->header('Mariner-Island-Redirects', '0'))
+            ->middleware('mariner');
+        Route::get('/json', fn () => response()->json(['ok' => true]))->middleware('mariner');
+
+        $this->assertFalse($this->get('/shop', self::PROXIED)->headers->has('Mariner-Island-Redirects'));
+        config(['mariner.island_redirects' => true]);
+        $this->assertSame('1', $this->get('/shop', self::PROXIED)->headers->get('Mariner-Island-Redirects'));
+        $this->assertSame('0', $this->get('/own', self::PROXIED)->headers->get('Mariner-Island-Redirects'));
+        $this->assertFalse($this->get('/json', self::PROXIED)->headers->has('Mariner-Island-Redirects'));
+    }
+
     public function testKeepsTheHeadersTheResponseSetAndLeavesOtherResponsesAlone(): void
     {
         Route::get('/own', fn () => response(self::PAGE)->header('Mariner-Stream', 'buffered'))

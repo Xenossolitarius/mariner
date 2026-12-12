@@ -37,6 +37,8 @@ BASE_HEADER = "Mariner-Base"
 PAGE_HEADER_PREFIX = "Mariner-Page-"
 #: The answer's islands that could not render here and were left to the browser (JSON, ``[{ app, id?, error }]``)
 ISLAND_ERRORS_HEADER = "Mariner-Island-Errors"
+#: Where an island redirected while it rendered (a buffered answer's): ``MarinerConfig.island_redirects``
+ISLAND_REDIRECT_HEADER = "Mariner-Island-Redirect"
 
 # The call's own headers, never the visitor's (Mariner leaves them out of what it forwards; so does every
 # ``mariner-*`` header but ``mariner-release``)
@@ -86,7 +88,9 @@ class PageCall:
 
 @dataclass
 class PageAnswer:
-    """What the page endpoint answered in its JSON form."""
+    """What the page endpoint answered in its JSON form. ``redirect``: where an island redirected while it rendered, a
+    path on the page's own origin or a URL (``None``: none did); ``html`` is the page all the same, that island left to
+    the browser."""
 
     html: str
     cache_control: Optional[str] = None
@@ -94,6 +98,7 @@ class PageAnswer:
     cookies: List[str] = field(default_factory=list)
     islands: List[dict] = field(default_factory=list)
     rendered: bool = True
+    redirect: Optional[str] = None
 
 
 def parse_answer(body: bytes) -> PageAnswer:
@@ -108,6 +113,7 @@ def parse_answer(body: bytes) -> PageAnswer:
     headers = data.get("headers") or {}
     cookies = data.get("cookies") or []
     islands = data.get("islands") or []
+    redirect = data.get("redirect")
     if not isinstance(headers, dict) or not all(isinstance(value, str) for value in headers.values()):
         raise PageEndpointError("the answer's headers are not an object of strings")
     if not isinstance(cookies, list) or not all(isinstance(cookie, str) for cookie in cookies):
@@ -121,6 +127,7 @@ def parse_answer(body: bytes) -> PageAnswer:
         cookies=cookies,
         islands=islands,
         rendered=data.get("rendered") is not False,
+        redirect=redirect if isinstance(redirect, str) and redirect else None,
     )
 
 

@@ -3,8 +3,7 @@ package mariner.spring;
 import java.util.List;
 
 /**
- * A page after the middleware, read whole ({@link MarinerPages#render}; the JSON form's answer): its body, and the
- * response headers to change
+ * A page after the middleware, read whole ({@link MarinerPages#render}): its body, and the response headers to change
  *
  * @param body the page to send
  * @param cacheControl the {@code Cache-Control} to set; null: unchanged
@@ -14,9 +13,4 @@ import java.util.List;
  * @param changed whether the body is not the one given
  */
 public record PageResult(
-    byte[] body, String cacheControl, String vary, List<String> cookies, String accelBuffering, boolean changed) {
-
-  static PageResult unchanged(byte[] body) {
-    return new PageResult(body, null, null, List.of(), null, false);
-  }
-}
+    byte[] body, String cacheControl, String vary, List<String> cookies, String accelBuffering, boolean changed) {}

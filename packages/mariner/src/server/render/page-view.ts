@@ -122,7 +122,8 @@ export const createPageViewCalls = (renderer: PageViewRenderer, { label, answere
       const result = await renderer.renderIslands(input)
       release(result.context || context)
       answered?.(view, result)
-      const failed = result.islands.filter((island) => island.error !== undefined)
+      // A redirect is no failure: the framework's to follow, else the island's app's in the browser
+      const failed = result.islands.filter((island) => island.error !== undefined && island.redirect === undefined)
       if (failed.length > 0) {
         console.warn(
           `[mariner] ${label} ${view.path}: islands left to the browser: ${failed.map((island) => `${island.app} (${island.error})`).join('; ')}`,

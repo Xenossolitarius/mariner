@@ -21,8 +21,9 @@ module Mariner
     end
   end
 
-  # What the page endpoint answered in the JSON form
-  PageAnswer = Data.define(:html, :cache_control, :vary, :cookies, :islands, :rendered) do
+  # What the page endpoint answered in the JSON form. `redirect`: where an island redirected while it rendered, a path
+  # on the page's own origin or a URL (nil: none did); `html` is the page all the same, that island left to the browser
+  PageAnswer = Data.define(:html, :cache_control, :vary, :cookies, :islands, :rendered, :redirect) do
     # The answer's JSON, checked: `html` a string, `headers` an object of strings, `cookies` a list of strings,
     # `islands` a list of objects
     def self.parse(body)
@@ -50,7 +51,8 @@ module Mariner
         vary: headers["vary"],
         cookies: cookies,
         islands: islands,
-        rendered: data["rendered"] != false
+        rendered: data["rendered"] != false,
+        redirect: data["redirect"].is_a?(String) && !data["redirect"].empty? ? data["redirect"] : nil
       )
     end
   end
@@ -354,6 +356,8 @@ module Mariner
     PAGE_HEADER_PREFIX = "Mariner-Page-"
     # The answer's islands that could not render here and were left to the browser (JSON, `[{ app, id?, error }]`)
     ISLAND_ERRORS_HEADER = "Mariner-Island-Errors"
+    # Where an island redirected while it rendered (a buffered answer's): the config's `island_redirects`
+    ISLAND_REDIRECT_HEADER = "Mariner-Island-Redirect"
     # The call's own headers, never the visitor's (Mariner leaves them out of what it forwards; so does every
     # `mariner-*` header but `mariner-release`)
     CALL_HEADERS = %w[

@@ -57,19 +57,20 @@ config.mariner.base = "/shop"
 config.mariner.forward_cookies = %w[mariner_seed mariner_release]
 ```
 
-| Environment                    | `config.mariner.` | Default                                                                                 |
-| ------------------------------ | ----------------- | --------------------------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`           | `url`             | none: nothing rendered, the islands mount in the browser                                |
-| `MARINER_RENDER_SECRET`        | `secret`          | none (`Authorization: Bearer …` when set)                                               |
-| `MARINER_RENDER_TIMEOUT`       | `timeout`         | `1.5` seconds, until the answer's first byte (JSON form: the whole answer)              |
-| `MARINER_BASE`                 | `base`            | none: the page base of the apps' routes                                                 |
-| `MARINER_STREAM`               | `stream`          | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)               |
-| `MARINER_PAGE_FORM`            | `form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                          |
-| `MARINER_PROXY`                | `proxy`           | off (`1`, `true`, `on`, `yes`): Mariner in front for every request                      |
-| `MARINER_RENDER_SOCKET`        | `socket`          | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)         |
-| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`   | `128k`: a socket connection's buffers; `off`: the system's ([why](#over-a-unix-socket)) |
-|                                | `forward_headers` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                            |
-|                                | `forward_cookies` | nil: every cookie of the `Cookie` header                                                |
+| Environment                    | `config.mariner.`  | Default                                                                                 |
+| ------------------------------ | ------------------ | --------------------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `url`              | none: nothing rendered, the islands mount in the browser                                |
+| `MARINER_RENDER_SECRET`        | `secret`           | none (`Authorization: Bearer …` when set)                                               |
+| `MARINER_RENDER_TIMEOUT`       | `timeout`          | `1.5` seconds, until the answer's first byte (JSON form: the whole answer)              |
+| `MARINER_BASE`                 | `base`             | none: the page base of the apps' routes                                                 |
+| `MARINER_STREAM`               | `stream`           | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)               |
+| `MARINER_PAGE_FORM`            | `form`             | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                          |
+| `MARINER_PROXY`                | `proxy`            | off (`1`, `true`, `on`, `yes`): Mariner in front for every request                      |
+| `MARINER_ISLAND_REDIRECTS`     | `island_redirects` | off; `true`: [an island's redirect](#an-island-s-redirect) is the page's                |
+| `MARINER_RENDER_SOCKET`        | `socket`           | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)         |
+| `MARINER_RENDER_SOCKET_BUFFER` | `socket_buffer`    | `128k`: a socket connection's buffers; `off`: the system's ([why](#over-a-unix-socket)) |
+|                                | `forward_headers`  | `cookie`, `mariner-release`, `accept-language`, `user-agent`                            |
+|                                | `forward_cookies`  | nil: every cookie of the `Cookie` header                                                |
 
 `MARINER_RENDER_URL` is the render endpoint, `https://mariner.internal/cdn/_mariner/render`; the gem calls its sibling, the page endpoint `…/_mariner/page`.
 
@@ -145,6 +146,10 @@ run App
 
 An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Helm on the server](./server-rendering#helm-on-the-server)) renders the route of the page's URL. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls: `MARINER_BASE` (`config.mariner.base`). A base that is not a path starting with `/` fails the call: the page's islands mount in the browser, with one warning.
 
+### An island's redirect
+
+An app may go elsewhere while it renders on the server: a loader's `redirect()`, a guard that sends a visitor without a session to `/login`. By default the page goes out with that island left to the browser, where its app navigates. With `MARINER_ISLAND_REDIRECTS=true` (`config.mariner.island_redirects`) the page itself is the redirect: a `302` to where the island went, with `Cache-Control: no-store`, the page's cookies and the answer's, and no body. The first island of the page that redirected decides; a redirect to the page's own URL is none. A [streamed page](#streamed-pages) has sent its status before its islands render, so it goes out as by default. With [Mariner in front](#proxy-mode) the middleware passes the setting on as the response header `Mariner-Island-Redirects: 1`, which a controller can set for its own page (`1` or `0`). For code that calls `pipe` itself, the `PipedPage`'s `status` is `302` and its `headers` are the redirect's; `render` has no status to give, so it gives the page.
+
 ## What is forwarded
 
 Each call sends the page's full URL (`Rack::Request#url`) and the request headers in `forward_headers`:
@@ -178,7 +183,7 @@ The page is never made more cacheable than it was. The answer's `Cache-Control` 
 
 ## Proxy mode
 
-With [Mariner in front of the site](./proxy) (`sail serve --proxy http://rails.internal --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the gem renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the middleware makes no call, the page keeps its `ssr` islands as the view wrote them, and an HTML response gets `Mariner-Base` (from `MARINER_BASE`) unless it has one. `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner still renders through the endpoint.
+With [Mariner in front of the site](./proxy) (`sail serve --proxy http://rails.internal --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the gem renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the middleware makes no call, the page keeps its `ssr` islands as the view wrote them, and an HTML response gets `Mariner-Base` (from `MARINER_BASE`), and `Mariner-Island-Redirects: 1` with `MARINER_ISLAND_REDIRECTS`, unless it has them. `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner still renders through the endpoint.
 
 ## In development
 
@@ -240,7 +245,7 @@ Content-Length: …
 <!doctype html>… (the islands rendered, the head part in) …
 ```
 
-The gem passes the body on as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `Mariner::PageClient.new(config).pipe(Mariner::PageCall.new(…))` makes the call alone and gives the answer (a `Mariner::PipedAnswer`) with its body unread, to `read` part by part and `close`.
+The gem passes the body on as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A buffered answer whose island redirected names where in `Mariner-Island-Redirect`, for the page's own [redirect](#an-island-s-redirect). A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `Mariner::PageClient.new(config).pipe(Mariner::PageCall.new(…))` makes the call alone and gives the answer (a `Mariner::PipedAnswer`) with its body unread, to `read` part by part and `close`.
 
 ### The JSON call
 
@@ -267,7 +272,7 @@ With `MARINER_PAGE_FORM=json` the same endpoint gets the page in JSON ([in the S
 }
 ```
 
-The gem sends `html` (in the page's charset) with its `Content-Length`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `rendered: false`: nothing to render here, `html` is the page as sent. `Mariner::PageClient.new(config).post(payload)` makes the call alone and gives the answer parsed (a `Mariner::PageAnswer`: `html`, `cache_control`, `vary`, `cookies`, `islands`, `rendered`).
+The gem sends `html` (in the page's charset) with its `Content-Length`, sets `cache-control`, adds `vary`'s names, appends `cookies`, and logs the `islands` with an `error`. `redirect`, when an island redirected, is where to. `rendered: false`: nothing to render here, `html` is the page as sent. `Mariner::PageClient.new(config).post(payload)` makes the call alone and gives the answer parsed (a `Mariner::PageAnswer`: `html`, `cache_control`, `vary`, `cookies`, `islands`, `rendered`).
 
 ## Testing your app
 
@@ -277,6 +282,6 @@ Leave `MARINER_RENDER_URL` unset in tests: the middleware then calls nothing and
 
 - The page waits for the view: a streamed response is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Islands do not nest: an island's content is its fallback or its HTML.
-- A redirect while an app renders does not redirect the page: the island is left to the browser.
+- A redirect while an app renders does not redirect the page unless you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one: the island is left to the browser.
 - The JSON form is buffered only ([The JSON form](#the-json-form)).
 - The gem is not on RubyGems yet ([Install](#install)).

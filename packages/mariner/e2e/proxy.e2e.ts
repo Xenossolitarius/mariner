@@ -263,6 +263,39 @@ test("Mariner-Base gives the page base: a routed app rendered at its route, Helm
   await expect(page.locator('#routes .stock')).toHaveText('stock 3')
 })
 
+test("an island's redirect is the page's where the page says so: a 302, the target rendered, no other document", async ({
+  page,
+  request,
+}) => {
+  const answer = await request.get(`${SITE}/routed/gone`, { maxRedirects: 0 })
+  expect(answer.status()).toBe(302)
+  expect(answer.headers().location).toBe('/routed/orders')
+  expect(answer.headers()['cache-control']).toBe('no-store')
+  expect(answer.headers()['set-cookie']).toContain('site_session=abc')
+  expect(answer.headers()['mariner-island-redirects']).toBeUndefined()
+  expect(answer.headers()['content-type']).toBeUndefined()
+  expect(await answer.text()).toBe('')
+
+  const documents: string[] = []
+  page.on('request', (one) => {
+    if (one.isNavigationRequest()) documents.push(new URL(one.url()).pathname)
+  })
+  const response = (await page.goto(`${SITE}/routed/gone`))!
+  expect(response.url()).toBe(`${SITE}/routed/orders`)
+  const recorded = await mounted(page, ['orders'])
+  expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+  expect(documents).toEqual(['/routed/gone', '/routed/orders'])
+
+  // Not asked for: the page goes out, the app redirects once it runs in the browser
+  const off = await request.get(`${SITE}/routed/gone?redirects=0`, { maxRedirects: 0 })
+  expect(off.status()).toBe(200)
+  expect(await off.text()).toContain('loading react-routes')
+  await page.goto(`${SITE}/routed/gone?redirects=0`)
+  await expect(page).toHaveURL(`${SITE}/routed/orders`)
+  await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+})
+
 test('a page the site lets shared caches keep, whose apps keep their renders, is kept whole: the site asked once', async ({
   page,
   request,

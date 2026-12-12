@@ -239,7 +239,9 @@ end
 defmodule Mariner.PageAnswer do
   @moduledoc "What the page endpoint answered in its JSON form (`Mariner.PageClient.post/2`)"
 
-  defstruct html: "", cache_control: nil, vary: nil, cookies: [], islands: [], rendered: true
+  # `redirect`: where an island redirected while it rendered, a path on the page's own origin or a URL (nil: none did);
+  # `html` is the page all the same, that island left to the browser
+  defstruct html: "", cache_control: nil, vary: nil, cookies: [], islands: [], rendered: true, redirect: nil
 
   @type t :: %__MODULE__{
           html: String.t(),
@@ -247,7 +249,8 @@ defmodule Mariner.PageAnswer do
           vary: String.t() | nil,
           cookies: [String.t()],
           islands: [map()],
-          rendered: boolean()
+          rendered: boolean(),
+          redirect: String.t() | nil
         }
 
   @doc """
@@ -278,7 +281,8 @@ defmodule Mariner.PageAnswer do
          vary: headers["vary"],
          cookies: cookies,
          islands: islands,
-         rendered: data["rendered"] != false
+         rendered: data["rendered"] != false,
+         redirect: if(is_binary(data["redirect"]), do: data["redirect"])
        }}
     end
   end

@@ -107,6 +107,36 @@ final class PipeEndpointTest extends TestCase
         $this->assertSame(['Cookie'], $response->getVary());
     }
 
+    public function testAnIslandsRedirectIsThePagesWhenAskedFor(): void
+    {
+        Log::spy();
+        $page = str_replace('<body>', '<body><mariner-island name="redirect-login" ssr '
+            . 'props="{&quot;to&quot;:&quot;/login?next=1&quot;}"></mariner-island>', self::page());
+        Route::get('/shop', fn () => $page)->middleware('mariner');
+        Route::get('/streamed', fn () => $page)->middleware('mariner:in-order');
+
+        // Not asked for: the page, the island left to the browser
+        $this->assertStringContainsString(
+            '<mariner-island name="redirect-login" props=',
+            (string) $this->get('/shop')->assertOk()->getContent(),
+        );
+        Log::shouldHaveReceived('warning')->once();
+
+        config(['mariner.island_redirects' => true]);
+        $response = $this->get('/shop')->assertStatus(302);
+        $this->assertSame('/login?next=1', $response->headers->get('Location'));
+        $this->assertSame('', $response->getContent());
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        $this->assertSame('fixture-seed', $response->getCookie('mariner_seed', false)?->getValue());
+        Log::shouldHaveReceived('warning')->once();
+
+        // Streamed: the status has left
+        $this->assertStringContainsString(
+            '<mariner-island name="redirect-login" props=',
+            $this->get('/streamed')->assertOk()->streamedContent(),
+        );
+    }
+
     public function testAStreamedPageGoesOutAsItArrives(): void
     {
         $parts = $this->recordParts();

@@ -1107,4 +1107,27 @@ test.describe('server rendering — islands inside an app (client-only)', () => 
     expect(recorded.filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
     expect(recorded).toHaveLength(6)
   })
+
+  test('under Trusted Types, the islands an app creates in the browser take their fallback as text and mount', async ({
+    page,
+  }) => {
+    const complaints: string[] = []
+    page.on('pageerror', (error) => complaints.push(error.message))
+    page.on('console', (message) => {
+      if (/Content Security Policy|Trusted ?Type/i.test(message.text())) complaints.push(message.text())
+    })
+    const response = (await page.goto(`${PAGES}/nested?trusted`))!
+    expect((await response.allHeaders())['content-security-policy']).toContain("require-trusted-types-for 'script'")
+    await mounted(page, 4)
+    expect((await events(page)).filter((event) => event.type !== 'mariner-island:mount')).toEqual([])
+    for (const { holder, inner, label } of HOLDERS.slice(0, 2)) {
+      await expect(page.locator(`#${inner} .client-note`)).toHaveText(`${label} client cargo`)
+      await expect(page.locator(`#${inner}`)).not.toContainText('loading client')
+      // The holder's own re-render leaves the app in it alone
+      await page.locator(`#${holder} button`).click()
+      await expect(page.locator(`#${holder} button`)).toHaveText('clicked 1')
+      await expect(page.locator(`#${inner} .client-note`)).toHaveText(`${label} client cargo`)
+    }
+    expect(complaints).toEqual([])
+  })
 })

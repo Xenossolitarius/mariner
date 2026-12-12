@@ -27,6 +27,18 @@ defmodule Mariner.PlugTest do
       |> send_resp(200, @page)
     end
 
+    # An island the fake redirects to its `to` prop, beside the cart
+    get "/redirecting" do
+      login = ~s(<mariner-island ssr name="redirect-login" props="{&quot;to&quot;:&quot;/login?next=1&quot;}">)
+
+      conn
+      |> put_resp_content_type("text/html")
+      |> put_resp_header("etag", ~s("page"))
+      |> put_resp_header("x-page", "kept")
+      |> put_resp_cookie("session", "1")
+      |> send_resp(200, String.replace(@page, "<body>", "<body>#{login}</mariner-island>"))
+    end
+
     # The fake's markers: its answer paused for 600 ms after the page's first part, or broken off there
     get "/paused" do
       page = String.replace(@page, "</body>", "<!-- fixture:pause=600 --></body>")
@@ -107,6 +119,13 @@ defmodule Mariner.PlugTest do
     end)
   end
 
+  # The site after `plug Mariner.Plug`, the first form
+  defp plugged(path, options) do
+    Fixture.warnings(fn ->
+      conn(:get, path) |> Mariner.Plug.call(Mariner.Plug.init(options(options))) |> Site.call(Site.init([]))
+    end)
+  end
+
   defp recorded(path, options) do
     conn(:get, path)
     |> then(fn %{adapter: {_, payload}} = conn -> %{conn | adapter: {Recorder, payload}} end)
@@ -167,7 +186,49 @@ defmodule Mariner.PlugTest do
     assert get_resp_header(data, "mariner-base") == []
     {streamed, _} = request(:get, "/streamed", [{"mariner-proxy", "1"}])
     assert get_resp_header(streamed, "mariner-base") == ["/shop"]
+    assert get_resp_header(conn, "mariner-island-redirects") == []
+    {redirecting, _} = request(:get, "/page", [{"mariner-proxy", "1"}], island_redirects: true)
+    assert get_resp_header(redirecting, "mariner-island-redirects") == ["1"]
     assert warnings == []
+  end
+
+  for form <- [:pipe, :json], entry <- [:wrap, :plug] do
+    test "an island's redirect is the page's: #{form}, #{entry}" do
+      answered = fn options ->
+        options = [form: unquote(form)] ++ options
+
+        if unquote(entry) == :wrap,
+          do: request(:get, "/redirecting", [], options),
+          else: plugged("/redirecting", options)
+      end
+
+      {conn, warnings} = answered.(island_redirects: true)
+      assert {conn.status, conn.state, conn.resp_body} == {302, :sent, ""}
+      assert get_resp_header(conn, "location") == ["/login?next=1"]
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+      assert get_resp_header(conn, "x-page") == ["kept"]
+
+      assert ["session=1" <> _, "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"] =
+               get_resp_header(conn, "set-cookie")
+
+      for name <- ~w(content-type content-length etag), do: assert(get_resp_header(conn, name) == [])
+      assert warnings == []
+
+      # Not asked for: the page, the island left to the browser
+      {conn, warnings} = answered.([])
+      assert {conn.status, get_resp_header(conn, "location")} == {200, []}
+      assert conn.resp_body =~ ~s(<mariner-island name="redirect-login")
+      assert conn.resp_body =~ ~s(<fixture-render app="cart">)
+      assert get_resp_header(conn, "etag") == [~s("page")]
+      assert [warning] = warnings
+      assert warning =~ "Mariner: islands left to the browser: redirect-login: "
+    end
+  end
+
+  test "a streamed page keeps its status: an island's redirect is the browser's" do
+    {conn, _warnings} = request(:get, "/redirecting", [], stream: :in_order, island_redirects: true)
+    assert {conn.status, conn.state, get_resp_header(conn, "location")} == {200, :chunked, []}
+    assert conn.resp_body =~ ~s(<mariner-island name="redirect-login")
   end
 
   test "a failing endpoint leaves the page as it was" do

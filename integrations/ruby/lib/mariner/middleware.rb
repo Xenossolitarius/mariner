@@ -10,9 +10,10 @@ module Mariner
   # (`MARINER_STREAM`) a body whose `each` yields each part as it arrives (`PipedPage`; its `close` ends the call). In
   # the JSON form the page is posted and the answer applied whole: an Array body, as a buffered answer. A streamed
   # body (`ActionController::Live`, a body that only responds to `each` or `call`) or a file (`to_path`,
-  # `Accept-Ranges`) passes as it is. In proxy mode it only adds `Mariner-Base`. `use Mariner::Middleware` (Rails: the
-  # Railtie adds it). `nonce`: a callable giving the page's CSP nonce from the Rack env, for a framework that sets the
-  # `Content-Security-Policy` header after this middleware.
+  # `Accept-Ranges`) passes as it is. With `island_redirects` an island's redirect is the response, a `302` with an
+  # empty body (buffered answers only). In proxy mode it only adds `Mariner-Base` and `Mariner-Island-Redirects`.
+  # `use Mariner::Middleware` (Rails: the Railtie adds it). `nonce`: a callable giving the page's CSP nonce from the
+  # Rack env, for a framework that sets the `Content-Security-Policy` header after this middleware.
   class Middleware
     def initialize(app, config = nil, pages: nil, logger: nil, nonce: nil)
       @app = app
@@ -34,7 +35,7 @@ module Mariner
       page = @pages.pipe(read(body), headers, url: url(env), request_headers: request_headers, nonce: nonce(env))
       # Streamed: each part goes out as it arrives (an answer that breaks off raises from `each`, the server drops the
       # connection); else the page read whole
-      [status, headers, page.streamed? ? page : page.buffered]
+      [page.status, headers, page.streamed? ? page : page.buffered]
     end
 
     # The request's headers by lower-case name, from the Rack env's `HTTP_*` keys

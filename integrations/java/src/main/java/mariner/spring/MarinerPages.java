@@ -38,6 +38,9 @@ public final class MarinerPages {
   /** The response header telling Mariner in front the page base */
   public static final String BASE_HEADER = "Mariner-Base";
 
+  /** The response header telling Mariner in front to answer an island's redirect as the page's */
+  public static final String REDIRECTS_HEADER = "Mariner-Island-Redirects";
+
   private static final List<String> PAGE_HEADERS = List.of("cache-control", "content-security-policy", "vary");
   private static final byte[] ISLAND = "<mariner-island".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SSR_FORM = "<mariner-island ssr ".getBytes(StandardCharsets.US_ASCII);
@@ -88,6 +91,14 @@ public final class MarinerPages {
     return config.base();
   }
 
+  /**
+   * Proxy mode: {@code Mariner-Island-Redirects: 1} is to be added to a response: an HTML page without one, with
+   * {@link MarinerConfig#islandRedirects}
+   */
+  public boolean proxyRedirects(Function<String, String> responseHeader) {
+    return config.islandRedirects() && isHtml(responseHeader) && responseHeader.apply(REDIRECTS_HEADER) == null;
+  }
+
   /** An HTML page (or a response of no type), not a download */
   public static boolean isHtml(Function<String, String> header) {
     String disposition = header.apply("Content-Disposition");
@@ -120,7 +131,8 @@ public final class MarinerPages {
    * it was with those islands left to the browser (one warning) when anything fails before that first part; unchanged
    * when it holds no {@code <mariner-island} (in any case), no call made. Never throws. With {@code form}
    * {@link MarinerConfig#FORM_JSON} the page is posted in the JSON form instead ({@link #render}'s), the answer's page
-   * whole, its length known.
+   * whole, its length known. With {@link MarinerConfig#islandRedirects}, a page whose island redirected while it
+   * rendered is that redirect instead ({@link PipedPage#redirect}; buffered answers only).
    *
    * @param responseHeader the response's headers by name (any case; several values joined with {@code ", "})
    * @param url the visitor's URL, absolute
@@ -128,8 +140,17 @@ public final class MarinerPages {
    */
   public PipedPage pipe(
       byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
-    if (json()) {
-      return PipedPage.whole(posted(body, responseHeader, url, requestHeaders));
+    return piped(body, responseHeader, url, requestHeaders, config.islandRedirects());
+  }
+
+  private PipedPage piped(
+      byte[] body,
+      Function<String, String> responseHeader,
+      String url,
+      Map<String, String> requestHeaders,
+      boolean redirects) {
+    if (config.form().equals(MarinerConfig.FORM_JSON)) {
+      return posted(body, responseHeader, url, requestHeaders, redirects);
     }
     if (indexOf(body, ISLAND, true, 0) < 0) {
       return PipedPage.whole(body, false);
@@ -151,6 +172,11 @@ public final class MarinerPages {
       byte[] page = utf8 ? body : utf8(body, charset);
       PageCall call = new PageCall(page, url, forwarded(requestHeaders), pageHeaders, config.base(), config.stream());
       answer = client.pipe(call);
+      String redirect = answer.headers().firstValue(PageClient.ISLAND_REDIRECT_HEADER).orElse("");
+      if (redirects && !redirect.isEmpty()) {
+        PageClient.drain(answer.body());
+        return PipedPage.redirected(redirect, answer.headers().allValues("Set-Cookie"));
+      }
       // Nothing goes to the visitor before the answer's first part came: an answer that ends before it is a failure
       byte[] buffer = new byte[PipedPage.PART_SIZE];
       int read;
@@ -183,7 +209,8 @@ public final class MarinerPages {
           utf8 ? length : -1,
           length < 0,
           true,
-          warn);
+          warn,
+          null);
     } catch (PageEndpointException | RuntimeException error) {
       if (answer != null) {
         PageClient.close(answer.body());
@@ -200,30 +227,31 @@ public final class MarinerPages {
    * browser (one warning); unchanged when it holds no island. Never throws. With {@code form}
    * {@link MarinerConfig#FORM_JSON}: the page posted in the JSON form, one call within the timeout, its answer's
    * {@code html} in the page's charset, the islands with an {@code error} logged in one warning.
+   * {@link MarinerConfig#islandRedirects} does not apply: it gives the page.
    *
    * @param responseHeader the response's headers by name (any case; several values joined with {@code ", "})
    * @param requestHeaders the request's headers, names lower case
    */
   public PageResult render(
       byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
-    if (json()) {
-      return posted(body, responseHeader, url, requestHeaders);
-    }
-    PipedPage page = pipe(body, responseHeader, url, requestHeaders);
+    PipedPage page = piped(body, responseHeader, url, requestHeaders, false);
     return new PageResult(
         page.readAll(), page.cacheControl(), page.vary(), page.cookies(), page.accelBuffering(), page.changed());
   }
 
-  private boolean json() {
-    return config.form().equals(MarinerConfig.FORM_JSON);
-  }
-
-  /** The JSON form's call: the page in {@code html}, the answer applied, or the failure path */
-  private PageResult posted(
-      byte[] body, Function<String, String> responseHeader, String url, Map<String, String> requestHeaders) {
+  /**
+   * The JSON form's call: the page in {@code html}, the answer applied (with {@code redirects}, an island's redirect in
+   * place of the page), or the failure path
+   */
+  private PipedPage posted(
+      byte[] body,
+      Function<String, String> responseHeader,
+      String url,
+      Map<String, String> requestHeaders,
+      boolean redirects) {
     try {
       if (indexOf(body, ISLAND, true, 0) < 0) {
-        return PageResult.unchanged(body);
+        return PipedPage.whole(body, false);
       }
       Charset charset = charsetOf(responseHeader.apply("Content-Type"));
       String html = decode(body, charset);
@@ -247,6 +275,9 @@ public final class MarinerPages {
         payload.put("base", config.base());
       }
       PageAnswer answer = client.post(payload);
+      if (redirects && answer.redirect() != null && !answer.redirect().isEmpty()) {
+        return PipedPage.redirected(answer.redirect(), answer.cookies());
+      }
       List<String> left = new ArrayList<>();
       for (Map<String, Object> island : answer.islands()) {
         Object error = island.get("error");
@@ -259,11 +290,11 @@ public final class MarinerPages {
         warn.accept("Mariner: islands left to the browser: " + String.join("; ", left));
       }
       String vary = answer.vary() == null ? null : mergedVary(responseHeader.apply("Vary"), answer.vary());
-      return new PageResult(answer.html().getBytes(charset), answer.cacheControl(), vary, answer.cookies(), null, true);
+      return PipedPage.whole(answer.html().getBytes(charset), answer.cacheControl(), vary, answer.cookies());
     } catch (PageEndpointException | RuntimeException error) {
       warn.accept("Mariner: the page endpoint failed, the page's islands render in the browser: " + error.getMessage());
       byte[] stripped = withoutSsr(body);
-      return new PageResult(stripped, null, null, List.of(), null, stripped != body);
+      return PipedPage.whole(stripped, stripped != body);
     }
   }
 

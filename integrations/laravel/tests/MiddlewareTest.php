@@ -166,6 +166,74 @@ final class MiddlewareTest extends TestCase
             str_contains($message, 'orders to http://localhost/shop/orders'));
     }
 
+    /** @return array<string, array{string, string|null}> */
+    public static function redirects(): array
+    {
+        return [
+            'a path of the site' => ['http://localhost/login?next=1#form', '/login?next=1#form'],
+            'another site' => ['https://id.test/in?a=1', 'https://id.test/in?a=1'],
+            'another port' => ['http://localhost:81/in', 'http://localhost:81/in'],
+            'slashes another host could be read from' => ['http://localhost//evil.test/x', '/evil.test/x'],
+            'no page' => ['javascript:alert(1)', null],
+            'the page itself' => ['http://localhost/shop/gone?a=1#top', null],
+        ];
+    }
+
+    #[DataProvider('redirects')]
+    public function testAnIslandsRedirectIsThePagesWhenAskedFor(string $target, ?string $location): void
+    {
+        Log::spy();
+        config(['mariner.island_redirects' => true]);
+        $answer = self::answer([
+            self::rendered('cart', '<p>3 items</p>'),
+            self::redirected('orders', '/mfe/orders/navigator-v1.js', $target),
+        ]);
+        $answer['cookies'] = ['mariner_seed=s33d; Path=/; SameSite=Lax; HttpOnly'];
+        $this->fakeAnswer($answer);
+        $page = '<mariner-island name="cart" ssr></mariner-island><mariner-island name="orders" ssr></mariner-island>';
+        Route::get('/shop/gone', fn () => response($page)
+            ->header('ETag', '"page"')
+            ->header('Cache-Control', 'public, max-age=60')
+            ->cookie('basket', '1'))->middleware('mariner');
+
+        $response = $this->get('/shop/gone?a=1');
+
+        if ($location === null) {
+            $response->assertOk()->assertHeaderMissing('Location');
+            $this->assertStringContainsString('<p>3 items</p>', (string) $response->getContent());
+            Log::shouldHaveReceived('info')->once();
+
+            return;
+        }
+        $response->assertStatus(302);
+        $this->assertSame($location, $response->headers->get('Location'));
+        $this->assertSame('', $response->getContent());
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        $this->assertFalse($response->headers->hasCacheControlDirective('max-age'));
+        $this->assertFalse($response->headers->has('ETag'));
+        $this->assertNotNull($response->getCookie('basket', false));
+        $this->assertSame('s33d', $response->getCookie('mariner_seed', false)?->getValue());
+        Log::shouldNotHaveReceived('warning');
+        Log::shouldNotHaveReceived('info');
+    }
+
+    public function testTheFirstIslandsRedirectInPageOrderWinsInEveryCallsMode(): void
+    {
+        config(['mariner.island_redirects' => '1', 'mariner.calls' => 'app']);
+        Http::preventStrayRequests();
+        Http::fake([self::URL => fn (\Illuminate\Http\Client\Request $request) => Http::response(self::answer(array_map(
+            fn (array $island): array => self::redirected($island['app'], '/x.js', "http://localhost/{$island['id']}"),
+            self::body($request)['islands'],
+        )))]);
+        // cart's call comes first, then orders': the page's first island of them is cart's, its second orders'
+        Route::get('/shop', fn () => '<mariner-island name="cart" id="one" ssr></mariner-island>'
+            . '<mariner-island name="orders" id="two" ssr></mariner-island>'
+            . '<mariner-island name="cart" id="three" ssr></mariner-island>')->middleware('mariner');
+
+        $this->assertSame('/one', $this->get('/shop')->assertStatus(302)->headers->get('Location'));
+        Http::assertSentCount(2);
+    }
+
     public function testSendsThePageBaseConfiguredOrTheRoutesOwn(): void
     {
         config(['mariner.base' => ' /shop ']);

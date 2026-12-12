@@ -201,8 +201,8 @@ class MarinerPagesSocketTest {
   }
 
   /**
-   * A kept connection to the socket serves the next call (any mode, both forms); each client keeps its own, never
-   * another's: the fake numbers its connections
+   * A kept connection to the socket serves the next call (any mode, both forms, after a redirect); each client keeps
+   * its own, never another's: the fake numbers its connections
    */
   @Test
   @SuppressWarnings("unchecked")
@@ -226,7 +226,13 @@ class MarinerPagesSocketTest {
     }
     PageAnswer posted = client.post(Map.of("html", PAGE, "request", Map.of("url", URL, "headers", Map.of())));
     connections.add(socketOf(echoOf(posted.html())).get("connection"));
-    assertThat(connections).hasSize(5).doesNotContainNull().containsOnly(connections.get(0));
+    // An island's redirect in place of the page: its answer read to its end, so the connection serves the next call
+    MarinerPages redirecting = new MarinerPages(config().withIslandRedirects(true), client, warnings::add);
+    byte[] redirects = MarinerPagesTest.REDIRECTING.getBytes(StandardCharsets.UTF_8);
+    assertThat(redirecting.pipe(redirects, PAGE_HEADERS, URL, Map.of()).redirect()).isEqualTo("/login?next=1");
+    PageResult next = redirecting.render(PAGE.getBytes(StandardCharsets.UTF_8), PAGE_HEADERS, URL, Map.of());
+    connections.add(socketOf(echoOf(new String(next.body(), StandardCharsets.UTF_8))).get("connection"));
+    assertThat(connections).hasSize(6).doesNotContainNull().containsOnly(connections.get(0));
     // Another client: a connection of its own
     HttpResponse<InputStream> other =
         new PageClient(config())

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import pytest
 import uvicorn
-from conftest import PAGE, SECRET, echo_of
+from conftest import PAGE, REDIRECT_PAGE, SECRET, echo_of
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
@@ -65,6 +65,10 @@ def make_app(config: MarinerConfig, page_file=None) -> FastAPI:
     def late():
         return HTMLResponse(PAGE.replace("<body>", "<body><!-- fixture:delay=1500 -->"))
 
+    @app.get("/redirect")
+    def redirect():
+        return HTMLResponse(REDIRECT_PAGE, headers={"set-cookie": "session=1; Path=/", "etag": '"page"'})
+
     app.add_middleware(MarinerASGIMiddleware, config=config)
     return app
 
@@ -119,6 +123,13 @@ def test_proxy_mode_adds_the_base_and_calls_nothing(client):
     assert '<mariner-island ssr name="cart"' in response.text
     assert "fixture-echo" not in response.text
     assert response.headers["mariner-base"] == "/shop"
+    assert "mariner-island-redirects" not in response.headers
+
+
+def test_proxy_mode_passes_the_redirects_on():
+    client = TestClient(make_app(MarinerConfig(proxy=True, island_redirects=True)))
+    assert client.get("/page").headers["mariner-island-redirects"] == "1"
+    assert "mariner-island-redirects" not in client.get("/data").headers
 
 
 @FORMS
@@ -149,6 +160,38 @@ def test_the_json_form_with_a_streamed_mode_warns_once_and_buffers(render_url, c
     assert [record.getMessage() for record in caplog.records] == [
         "Mariner: the JSON form is buffered only; MARINER_STREAM=any-order is ignored"
     ]
+
+
+@FORMS
+def test_an_islands_redirect_is_the_pages(render_url, form, caplog):
+    config = MarinerConfig(url=render_url, secret=SECRET, form=form, island_redirects=True)
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"), served(make_app(config)) as port:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/redirect")
+        response = connection.getresponse()
+        assert response.status == 302 and response.read() == b""
+        assert response.getheader("location") == "/login?next=1"
+        assert response.getheader("cache-control") == "no-store"
+        assert response.headers.get_all("set-cookie") == [
+            "session=1; Path=/",
+            "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly",
+        ]
+        assert response.getheader("content-length") == "0"
+        assert response.getheader("content-type") is None and response.getheader("etag") is None
+        # The visitor's connection goes on
+        connection.request("GET", "/page")
+        assert b"<fixture-render" in connection.getresponse().read()
+        connection.close()
+    assert caplog.records == []
+
+
+@FORMS
+def test_an_islands_redirect_not_asked_for_is_the_browsers(client, caplog):
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        response = client.get("/redirect", follow_redirects=False)
+    assert response.status_code == 200 and "location" not in response.headers
+    assert '<mariner-island name="redirect-login"' in response.text
+    assert len(caplog.records) == 1 and "redirect-login" in caplog.records[0].getMessage()
 
 
 @contextmanager

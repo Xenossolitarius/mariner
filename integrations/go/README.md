@@ -61,24 +61,30 @@ timeout the deadline for the whole answer. It fits a backend that wants each isl
 (`PageClient.Post`: `Islands` with `Error` and `Cached`, `Rendered`) or whose calls pass a WAF or proxy that refuses
 HTML request bodies. It is buffered only: a streamed `MARINER_STREAM` is logged once and ignored.
 
+An app may redirect while it renders (its router's `redirect()`, a guard). By default that island is left to the
+browser, where its app navigates. With `MARINER_ISLAND_REDIRECTS` (`Config.IslandRedirects`) a buffered page, in either
+form, is a `302` there instead: `Cache-Control: no-store`, the page's cookies and the answer's, no body. A streamed page
+has sent its status by then. `Pages.Render`, which gives back a body, never redirects.
+
 With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing
-and adds `Mariner-Base` when one is configured.
+and adds `Mariner-Base` when one is configured, and `Mariner-Island-Redirects: 1` with `MARINER_ISLAND_REDIRECTS`.
 
 ## Configuration
 
-| Environment                    | `mariner.Config` | Default                                                            |
-| ------------------------------ | ---------------- | ------------------------------------------------------------------ |
-| `MARINER_RENDER_URL`           | `URL`            | none: nothing rendered, the islands mount in the browser           |
-| `MARINER_RENDER_SOCKET`        | `Socket`         | none: TCP, at the URL                                              |
-| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`   | 128 KiB (`0` in the code); `off` (`SocketBufferOff`): the system's |
-| `MARINER_RENDER_SECRET`        | `Secret`         | none (`Authorization: Bearer …` when set)                          |
-| `MARINER_RENDER_TIMEOUT`       | `Timeout`        | `1.5` seconds                                                      |
-| `MARINER_BASE`                 | `Base`           | none: the page base of the apps' routes                            |
-| `MARINER_STREAM`               | `Stream`         | buffered; `in-order`, or `any-order` (`true`): streamed            |
-| `MARINER_PAGE_FORM`            | `Form`           | `pipe`; `json`: the JSON form (buffered only)                      |
-| `MARINER_PROXY`                | `Proxy`          | off: Mariner in front for every request                            |
-|                                | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
-|                                | `ForwardCookies` | nil: every cookie of the `Cookie` header                           |
+| Environment                    | `mariner.Config`  | Default                                                            |
+| ------------------------------ | ----------------- | ------------------------------------------------------------------ |
+| `MARINER_RENDER_URL`           | `URL`             | none: nothing rendered, the islands mount in the browser           |
+| `MARINER_RENDER_SOCKET`        | `Socket`          | none: TCP, at the URL                                              |
+| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`    | 128 KiB (`0` in the code); `off` (`SocketBufferOff`): the system's |
+| `MARINER_RENDER_SECRET`        | `Secret`          | none (`Authorization: Bearer …` when set)                          |
+| `MARINER_RENDER_TIMEOUT`       | `Timeout`         | `1.5` seconds                                                      |
+| `MARINER_BASE`                 | `Base`            | none: the page base of the apps' routes                            |
+| `MARINER_STREAM`               | `Stream`          | buffered; `in-order`, or `any-order` (`true`): streamed            |
+| `MARINER_PAGE_FORM`            | `Form`            | `pipe`; `json`: the JSON form (buffered only)                      |
+| `MARINER_PROXY`                | `Proxy`           | off: Mariner in front for every request                            |
+| `MARINER_ISLAND_REDIRECTS`     | `IslandRedirects` | off: an island's redirect left to its app in the browser           |
+|                                | `ForwardHeaders`  | `cookie`, `mariner-release`, `accept-language`, `user-agent`       |
+|                                | `ForwardCookies`  | nil: every cookie of the `Cookie` header                           |
 
 `ConfigFromEnv()` reads the environment; change the fields after it. The timeout is the deadline for the answer's first
 byte (the JSON form: the whole answer). `MARINER_PAGE_FORM` other than `pipe` or `json` is the pipe, with one warning.

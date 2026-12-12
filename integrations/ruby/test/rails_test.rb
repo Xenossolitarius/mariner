@@ -24,6 +24,7 @@ module MarinerRails
     config.content_security_policy_nonce_generator = ->(_request) { "r4nd0m" }
     config.content_security_policy_nonce_directives = %w[script-src]
     config.mariner.base = "/shop"
+    config.mariner.island_redirects = true
   end
 
   class PagesController < ActionController::Base
@@ -41,6 +42,10 @@ module MarinerRails
     def show
       @cart = { title: "Fish & <Chips> é" }
       render inline: PAGE, layout: false
+    end
+
+    def redirect
+      render html: Fixture::REDIRECT_PAGE.html_safe, layout: false
     end
 
     def data
@@ -74,6 +79,7 @@ module MarinerRails
       Application.initialize!
       Application.routes.draw do
         get "/page" => "mariner_rails/pages#show"
+        get "/redirect" => "mariner_rails/pages#redirect"
         get "/data" => "mariner_rails/pages#data"
         get "/file" => "mariner_rails/pages#file"
         get "/live" => "mariner_rails/live#show"
@@ -131,5 +137,17 @@ class RailsTest < Minitest::Test
     assert_includes response.body, '<mariner-island ssr name="cart"'
     refute_includes response.body, "fixture-echo"
     assert_equal "/shop", response.headers["mariner-base"]
+    assert_equal "1", response.headers["mariner-island-redirects"]
+  end
+
+  def test_an_islands_redirect_is_the_pages
+    response = request("/redirect")
+    assert_equal 302, response.status
+    assert_equal "/login?next=1", response.headers["location"]
+    assert_equal "no-store", response.headers["cache-control"]
+    assert_includes Array(response.headers["set-cookie"]), "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"
+    assert_empty response.body
+    %w[content-type etag].each { |name| assert_nil response.headers[name], name }
+    refute_includes MarinerRails::LOG.string, "redirect-login"
   end
 end

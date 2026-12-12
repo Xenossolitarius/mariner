@@ -13,7 +13,9 @@
  * - `/stream`: `Mariner-Stream: in-order` (the route's header), vue-shop, vue-broken (it throws on the server) and
  *   react-app;
  * - `/any`: the same in any order, react-app in a list item;
- * - `/cargo`: page-ssr and vue-shop with their cargo from the view (`mariner.cargo`): no run.
+ * - `/cargo`: page-ssr and vue-shop with their cargo from the view (`mariner.cargo`): no run;
+ * - `/routed/gone`: `Mariner-Base: /routed`, `Mariner-Island-Redirects: 1`, react-routes, whose loader redirects to
+ *   `/routed/orders`, the same page at that route.
  *
  * Every page records `mariner:error`, `mariner-island:error` and `mariner-island:mount` (`window.events`). SIGTERM
  * (playwright.config.ts) stops the app and removes its views; the workspace is ssr-entry.ts's.
@@ -83,6 +85,7 @@ write(
   `<%- mariner.island('page-ssr', null, { id: 'who' }) %>
 <%- mariner.island('vue-shop', { name: 'Ada' }, { id: 'shop' }) %>`,
 )
+write('routed', `<%- mariner.island('react-routes', {}, { id: 'orders', fallback: 'loading the orders' }) %>`)
 
 type Ejs = { __express: (file: string, data: object, done: (error: Error | null, html?: string) => void) => void }
 const ejs = createRequire(import.meta.url)('ejs') as Ejs
@@ -126,6 +129,13 @@ app.get('/cargo', (_req, res) => {
     helpers.cargo('page-ssr', { user: 'Ada <the app>' }) +
     helpers.cargo('vue-shop', { greeting: 'cargo from the view', run: 0 })
   res.render('cargo')
+})
+
+app.get(['/routed/gone', '/routed/orders'], (_req, res) => {
+  res.setHeader('Mariner-Base', '/routed')
+  res.setHeader('Mariner-Island-Redirects', '1')
+  res.cookie('app_session', 'abc')
+  res.render('routed')
 })
 
 const server = app.listen(EXPRESS_E2E.port, 'localhost')

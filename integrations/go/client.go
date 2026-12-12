@@ -26,6 +26,8 @@ const (
 	PageHeaderPrefix = "Mariner-Page-"
 	// IslandErrorsHeader is the answer's islands left to the browser, JSON: [{"app", "id", "error"}]
 	IslandErrorsHeader = "Mariner-Island-Errors"
+	// IslandRedirectHeader is where an island redirected while it rendered (a buffered answer's): Config.IslandRedirects
+	IslandRedirectHeader = "Mariner-Island-Redirect"
 )
 
 // The call's own headers: a forwarded header of these names cannot go (Mariner would take it for the call's); every
@@ -91,6 +93,9 @@ type PageAnswer struct {
 	Cookies  []string
 	Islands  []IslandResult
 	Rendered bool
+	// Redirect is where an island redirected while it rendered, a path on the page's own origin or a URL ("": none
+	// did); HTML is the page all the same, that island left to the browser
+	Redirect string
 }
 
 // ParsePageAnswer reads the JSON form's answer, checked: html a string, headers an object of strings, cookies a list
@@ -106,6 +111,7 @@ func ParsePageAnswer(body []byte) (*PageAnswer, error) {
 		return nil, failed("the answer has no html")
 	}
 	answer := &PageAnswer{HTML: html, Rendered: object["rendered"] != false}
+	answer.Redirect, _ = object["redirect"].(string)
 	if headers, present := object["headers"]; present && headers != nil {
 		fields, ok := headers.(map[string]any)
 		if !ok {

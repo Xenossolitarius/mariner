@@ -19,6 +19,8 @@ use Symfony\Component\HttpFoundation\ResponseHeaderBag;
  * `any-order`), it is written to the client as it arrives. Until the answer's first byte (within `mariner.timeout`),
  * any failure sends the page as it was posted, its islands without `ssr`, with one log line; after it the answer is
  * the page: a streamed one that breaks off ends short, with one log line (a buffered one, not sent yet, falls back).
+ * With `mariner.island_redirects`, a buffered answer naming an island's redirect (`Mariner-Island-Redirect`) makes the
+ * page that redirect.
  */
 final class PagePipe
 {
@@ -113,6 +115,19 @@ final class PagePipe
         }
         $vary = $head->getHeaderLine('Vary');
         $cookies = $head->getHeader('Set-Cookie');
+        $location = $stream === null ? $head->getHeaderLine(RenderClient::ISLAND_REDIRECT_HEADER) : '';
+        if ($location !== '' && $this->client->islandRedirects()) {
+            try {
+                // The page read to its end and left: the connection is kept for the next call
+                $answer->rest();
+            } catch (RenderFailed) {
+                // Where to go is known
+            } finally {
+                $answer->close();
+            }
+
+            return new PipedPage(cookies: $cookies, location: $location);
+        }
         self::logErrors($head->getHeaderLine(RenderClient::ISLAND_ERRORS_HEADER));
 
         if ($stream === null) {

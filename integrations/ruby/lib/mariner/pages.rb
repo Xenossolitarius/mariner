@@ -7,12 +7,20 @@ module Mariner
   # The page endpoint's side in the backend: `pipe` takes a page's bytes and its response headers and gives the page as
   # it goes to the visitor (a `PipedPage`, a Rack body), its `ssr` islands rendered (streamed as the answer arrives when
   # `stream` says so), or as it was with those islands left to the browser; `render` the same read whole. Neither
-  # raises. The config's `form` picks the call: the pipe, or the JSON form (buffered only: the page one part).
+  # raises. The config's `form` picks the call: the pipe, or the JSON form (buffered only: the page one part). With its
+  # `island_redirects`, a page whose island redirected while it rendered comes back from `pipe` as a `302` to where it
+  # went (`PipedPage#status`; buffered answers only); `render` has no status to give, so it gives the page.
   class Pages
     # The response header telling Mariner in front the page base
     BASE_HEADER = "mariner-base"
+    # The response header telling Mariner in front to answer an island's redirect as the page's
+    REDIRECTS_HEADER = "mariner-island-redirects"
     # The page headers the answer depends on
     PAGE_HEADERS = %w[cache-control content-security-policy vary].freeze
+    # The page's headers a redirect in its place does not carry: they say what the body is
+    BODY_HEADERS = %w[
+      content-disposition content-encoding content-language content-length content-type etag last-modified
+    ].freeze
     ISLAND = /<mariner-island/i
     # The island helper's exact form, which the failure path turns into a client-only island
     SSR_FORM = "<mariner-island ssr ".b.freeze
@@ -73,11 +81,13 @@ module Mariner
       config.proxy || !request_headers["mariner-proxy"].to_s.strip.empty?
     end
 
-    # Proxy mode: `Mariner-Base` on an HTML response, when configured, unless it has one
+    # Proxy mode: `Mariner-Base` on an HTML response, when configured, and `Mariner-Island-Redirects` with
+    # `island_redirects`, unless it has them
     def for_proxy(headers)
-      return headers if config.base.empty? || !self.class.html?(headers) || self.class.header(headers, BASE_HEADER)
+      return headers unless self.class.html?(headers)
 
-      headers[BASE_HEADER] = config.base
+      headers[BASE_HEADER] = config.base unless config.base.empty? || self.class.header(headers, BASE_HEADER)
+      headers[REDIRECTS_HEADER] = "1" if config.island_redirects && !self.class.header(headers, REDIRECTS_HEADER)
       headers
     end
 
@@ -87,23 +97,16 @@ module Mariner
     # failure before that part the page as it was with every `<mariner-island ssr ` a client-only island, and one
     # warning. `request_headers` maps lower-case names to values; `nonce` is the page's CSP nonce when its response
     # does not say it (Rails sets the header later). In the JSON form (`form` json) the page is posted and its answer
-    # applied whole (`posted`): one part.
+    # applied whole (`posted`): one part. With `island_redirects` an island's redirect is the page's (`redirected`).
     def pipe(body, headers, url:, request_headers:, nonce: nil)
-      body = body.b
-      return PipedPage.new(headers, body) unless ISLAND.match?(body)
-      return PipedPage.new(headers, posted(body, headers, url, request_headers, nonce)) if json?
-
-      call, encoding = prepared(body, headers, url, request_headers, nonce)
-      opened(call, encoding, headers)
-    rescue StandardError => e # never take the page down
-      @logger.warn("Mariner: the page endpoint failed, the page's islands render in the browser: #{e.message}")
-      PipedPage.new(headers, self.class.without_ssr(body, headers))
+      piped(body, headers, url, request_headers, nonce, config.island_redirects)
     end
 
     # `pipe` read whole: the page's bytes (an answer that broke off: as far as it came), `headers` with their
     # `content-length`; never raises. In the JSON form the page with the answer applied, as the gem did before the pipe.
+    # `island_redirects` does not apply: it gives the page.
     def render(body, headers, url:, request_headers:, nonce: nil)
-      pipe(body, headers, url: url, request_headers: request_headers, nonce: nonce).read_all
+      piped(body, headers, url, request_headers, nonce, false).read_all
     end
 
     # Every `<mariner-island ssr ` turned into `<mariner-island `: those islands mount in the browser
@@ -224,12 +227,27 @@ module Mariner
                    "number with k or m, at least 1024) or off; #{Config::DEFAULT_SOCKET_BUFFER} bytes are used")
     end
 
-    # The JSON form: the page posted, its answer applied (`headers` changed in place); a failure raises
-    def posted(body, headers, url, request_headers, nonce)
+    # `pipe`; with `redirects`, an island's redirect in place of the page
+    def piped(body, headers, url, request_headers, nonce, redirects)
+      body = body.b
+      return PipedPage.new(headers, body) unless ISLAND.match?(body)
+      return posted(body, headers, url, request_headers, nonce, redirects) if json?
+
+      call, encoding = prepared(body, headers, url, request_headers, nonce)
+      opened(call, encoding, headers, redirects)
+    rescue StandardError => e # never take the page down
+      @logger.warn("Mariner: the page endpoint failed, the page's islands render in the browser: #{e.message}")
+      PipedPage.new(headers, self.class.without_ssr(body, headers))
+    end
+
+    # The JSON form: the page posted, its answer applied (`headers` changed in place), one part; a failure raises
+    def posted(body, headers, url, request_headers, nonce, redirects)
       charset = self.class.header(headers, "content-type").to_s[CHARSET, 1] || "utf-8"
       html = decoded(body, charset)
       answer = @client.post(payload(html, headers, url, request_headers, nonce))
-      answered(answer, charset, headers)
+      return redirected(headers, answer.redirect, answer.cookies) if redirects && answer.redirect
+
+      PipedPage.new(headers, answered(answer, charset, headers))
     end
 
     # The JSON form's page: its text in UTF-8, read by its charset
@@ -301,11 +319,18 @@ module Mariner
       raise PageEndpointError, "the page is not #{charset} text"
     end
 
-    # The call, its answer's first part read (an answer that ends before it is a failure) and its headers applied
-    def opened(call, encoding, headers)
+    # The call, its answer's first part read (an answer that ends before it is a failure) and its headers applied; with
+    # `redirects`, an island's redirect in place of the page
+    def opened(call, encoding, headers, redirects)
       answer = @client.pipe(call)
       begin
         first = first_part(answer)
+        location = redirects ? answer[PageClient::ISLAND_REDIRECT_HEADER].to_s : ""
+        unless location.empty?
+          # The page read to its end and left: the connection is kept for the next call
+          PipedPage.new({}, first, answer).read_all
+          return redirected(headers, location, answer.fields("set-cookie"))
+        end
         recoder = encoding && Recoder.new(encoding)
         first = recoder.recode(first) if recoder
         applied(answer, headers, recoder.nil?)
@@ -348,6 +373,16 @@ module Mariner
       @logger.warn("Mariner: islands left to the browser: #{self.class.island_errors(report)}") if report && !report.empty?
     end
 
+    # An island's redirect in place of the page: a `302` to `location`, never stored, its body empty; `headers` (changed
+    # in place) without those that say what the page's body is, the answer's cookies after the page's own
+    def redirected(headers, location, cookies)
+      BODY_HEADERS.each { |name| self.class.remove(headers, name) }
+      self.class.set(headers, "location", location)
+      self.class.set(headers, "cache-control", "no-store")
+      append_cookies(headers, cookies) unless cookies.empty?
+      PipedPage.new(headers, "".b, status: 302)
+    end
+
     # The answer's cookies after the page's own: an Array in Rack 3, lines in Rack 2
     def append_cookies(headers, cookies)
       key = headers.each_key.find { |name| name.to_s.casecmp?("set-cookie") } || "set-cookie"
@@ -363,15 +398,17 @@ module Mariner
     end
   end
 
-  # A page as it goes to the visitor, and a Rack body: its `headers` (the page's, the answer's applied), then its parts
-  # as the page endpoint's answer arrives (`each`, each part written by the server as it comes); `close` ends the call.
-  # A page that went to no call (no island, a failure) is one part. An answer that breaks off after its first part:
-  # one warning, then a `PageEndpointError` raised from `each` (the server drops the connection: the visitor's client
-  # sees an error, not a whole page).
+  # A page as it goes to the visitor, and a Rack body: its `status` (200; 302: an island's redirect in place of the
+  # page, its body empty), its `headers` (the page's, the answer's applied), then its parts as the page endpoint's answer
+  # arrives (`each`, each part written by the server as it comes); `close` ends the call. A page that went to no call (no
+  # island, a failure) is one part. An answer that breaks off after its first part: one warning, then a
+  # `PageEndpointError` raised from `each` (the server drops the connection: the visitor's client sees an error, not a
+  # whole page).
   class PipedPage
-    attr_reader :headers
+    attr_reader :status, :headers
 
-    def initialize(headers, first, answer = nil, recoder: nil, logger: nil)
+    def initialize(headers, first, answer = nil, recoder: nil, logger: nil, status: 200)
+      @status = status
       @headers = headers
       @held = first
       @answer = answer

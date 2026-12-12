@@ -141,3 +141,21 @@ test('the view’s cargo scripts are the render’s cargo: no run, one script pe
   }
   expect(cargoData).toEqual([])
 })
+
+test('answers an island’s redirect as the page’s where the route says so: a 302 with the app’s cookie', async ({
+  page,
+  request,
+}) => {
+  const answer = await request.get(`${APP}/routed/gone`, { maxRedirects: 0 })
+  expect(answer.status()).toBe(302)
+  expect(answer.headers().location).toBe('/routed/orders')
+  expect(answer.headers()['cache-control']).toBe('no-store')
+  expect(answer.headers()['set-cookie']).toContain('app_session=abc')
+  expect(await answer.text()).toBe('')
+
+  const response = (await page.goto(`${APP}/routed/gone`))!
+  expect(response.url()).toBe(`${APP}/routed/orders`)
+  const recorded = await mounted(page, ['orders'])
+  expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+})

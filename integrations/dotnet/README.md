@@ -58,17 +58,21 @@ a page in another charset is converted, and the answer converted back as it arri
 forwarded headers, the page's `Cache-Control`, `Content-Security-Policy` and `Vary` (as `Mariner-Page-*`), the page
 base and the stream mode, and sends the answer as it arrives: its `Cache-Control` in place of the page's, its `Vary`
 names added to the page's, its cookies after the page's own, `X-Accel-Buffering`, its `Content-Length` when it has one
-(buffered), else chunked and flushed part by part (`MARINER_STREAM`: `in-order`, `any-order`). Islands left to the
+(buffered), else chunked and flushed part by part (`MARINER_STREAM`: `in-order`, `any-order`). With
+`MARINER_ISLAND_REDIRECTS` a buffered page whose island redirected while it rendered is sent as a `302` to where the
+island went instead: `Cache-Control: no-store`, the page's cookies then the answer's, no body. Islands left to the
 browser (`Mariner-Island-Errors`) are one warning. A Blazor page with `[StreamRendering]` is held whole and rendered
 too. Until the answer's first byte, within the timeout, any failure (no URL, the network, the timeout, a status other
 than `200`, an answer that is not a page) sends the page as it was, every `<mariner-island ssr ` made
-`<mariner-island `, so those islands mount in the browser, and logs one warning (`ILogger<MarinerPages>`). After it
-the answer is the page, not bounded by the timeout: one that breaks off leaves it cut short, logs one warning and
-aborts the response (`HttpContext.Abort()`). With Mariner in front (`sail serve --proxy`: the request's
-`Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+`<mariner-island `, so those islands mount in the browser, and logs one warning (`ILogger<MarinerPages>`). After it the
+answer is the page, not bounded by the timeout: one that breaks off leaves it cut short, logs one warning and aborts the
+response (`HttpContext.Abort()`). With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or
+`MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured, and `Mariner-Island-Redirects: 1` with
+`MARINER_ISLAND_REDIRECTS`.
 
 `MarinerPages.WriteAsync(…)` does the same to a stream of your own, `MarinerPages.RenderAsync(…)` gives the page's
-bytes (the answer read whole, never a failure), and `PageClient.PipeAsync(…)` makes the call alone.
+bytes (the answer read whole, never a failure), and `PageClient.PipeAsync(…)` makes the call alone. The first two have
+no status to give: with `MARINER_ISLAND_REDIRECTS` too they give the page.
 
 ### The JSON form
 
@@ -86,19 +90,20 @@ value of `MARINER_PAGE_FORM` is the pipe, with one warning.
 
 ## Configuration
 
-| Configuration (environment)    | `MarinerOptions` | Default                                                                      |
-| ------------------------------ | ---------------- | ---------------------------------------------------------------------------- |
-| `MARINER_RENDER_URL`           | `Url`            | none: nothing rendered, the islands mount in the browser                     |
-| `MARINER_RENDER_SOCKET`        | `Socket`         | none: TCP to the URL's host and port                                         |
-| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`   | `128k`: each socket connection's buffers raised to it; `off`: the OS's       |
-| `MARINER_RENDER_SECRET`        | `Secret`         | none (`Authorization: Bearer …` when set)                                    |
-| `MARINER_RENDER_TIMEOUT`       | `Timeout`        | `1.5` seconds, until the answer's first byte (the JSON form: the whole call) |
-| `MARINER_BASE`                 | `Base`           | none: the page base of the apps' routes                                      |
-| `MARINER_STREAM`               | `Stream`         | buffered; `in-order` or `any-order` (`true`): streamed                       |
-| `MARINER_PAGE_FORM`            | `Form`           | `pipe`; `json`: the JSON form, buffered only                                 |
-| `MARINER_PROXY`                | `Proxy`          | `false`: Mariner in front for every request                                  |
-|                                | `ForwardHeaders` | `cookie`, `mariner-release`, `accept-language`, `user-agent`                 |
-|                                | `ForwardCookies` | null: every cookie of the `Cookie` header                                    |
+| Configuration (environment)    | `MarinerOptions`  | Default                                                                      |
+| ------------------------------ | ----------------- | ---------------------------------------------------------------------------- |
+| `MARINER_RENDER_URL`           | `Url`             | none: nothing rendered, the islands mount in the browser                     |
+| `MARINER_RENDER_SOCKET`        | `Socket`          | none: TCP to the URL's host and port                                         |
+| `MARINER_RENDER_SOCKET_BUFFER` | `SocketBuffer`    | `128k`: each socket connection's buffers raised to it; `off`: the OS's       |
+| `MARINER_RENDER_SECRET`        | `Secret`          | none (`Authorization: Bearer …` when set)                                    |
+| `MARINER_RENDER_TIMEOUT`       | `Timeout`         | `1.5` seconds, until the answer's first byte (the JSON form: the whole call) |
+| `MARINER_BASE`                 | `Base`            | none: the page base of the apps' routes                                      |
+| `MARINER_STREAM`               | `Stream`          | buffered; `in-order` or `any-order` (`true`): streamed                       |
+| `MARINER_PAGE_FORM`            | `Form`            | `pipe`; `json`: the JSON form, buffered only                                 |
+| `MARINER_PROXY`                | `Proxy`           | `false`: Mariner in front for every request                                  |
+| `MARINER_ISLAND_REDIRECTS`     | `IslandRedirects` | `false`: an island's redirect left to its app in the browser                 |
+|                                | `ForwardHeaders`  | `cookie`, `mariner-release`, `accept-language`, `user-agent`                 |
+|                                | `ForwardCookies`  | null: every cookie of the `Cookie` header                                    |
 
 `AddMariner(options => …)` sets them in code, after the configuration. `MARINER_RENDER_URL` is the render endpoint
 (`http://localhost:3000/mariner/_mariner/render`); the page endpoint is its sibling, `…/_mariner/page`.

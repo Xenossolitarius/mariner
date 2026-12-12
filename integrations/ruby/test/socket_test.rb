@@ -120,6 +120,18 @@ class SocketTest < Minitest::Test
     assert_equal [connections.first] * 4, connections
   end
 
+  def test_an_islands_redirect_keeps_the_connection
+    # The answer, longer than one part, is read to its end though the page goes nowhere
+    page = Fixture::REDIRECT_PAGE.sub("</body>", "#{"<p>x</p>" * 50_000}</body>")
+    %w[pipe json].each do |form|
+      core = pages(form: form, island_redirects: true)
+      before = echo(core)["socket"]["connection"]
+      assert_equal 302, core.pipe(page, headers_for(page), url: URL, request_headers: {}).status
+      assert_equal before, echo(core)["socket"]["connection"], form
+    end
+    assert_empty @warnings.lines
+  end
+
   def test_a_socket_and_a_tcp_origin_never_share_a_connection
     # One URL (the TCP fake's) with and without the socket: each call goes where its config says, on its own connection
     url = Fixture.render_url

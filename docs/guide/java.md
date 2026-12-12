@@ -66,6 +66,7 @@ Spring Boot binds the environment's names to the properties (`MARINER_RENDER_URL
 | `MARINER_STREAM`               | `mariner.stream`               | buffered; `in-order` or `any-order` (`true`): [streamed](#streamed-pages)                  |
 | `MARINER_PAGE_FORM`            | `mariner.page.form`            | `pipe`; `json`: [the JSON form](#the-json-form), buffered only                             |
 | `MARINER_PROXY`                | `mariner.proxy`                | `false`: Mariner in front for every request                                                |
+| `MARINER_ISLAND_REDIRECTS`     | `mariner.island-redirects`     | `false`; `true`: [an island's redirect](#an-island-s-redirect) is the page's               |
 | `MARINER_RENDER_SOCKET`        | `mariner.render.socket`        | none: TCP to the URL's host and port; else [a Unix socket](#over-a-unix-socket)            |
 | `MARINER_RENDER_SOCKET_BUFFER` | `mariner.render.socket-buffer` | `128k`: a socket's buffers at least that ([why](#over-a-unix-socket)); `off`: the system's |
 |                                | `mariner.forward-headers`      | `cookie`, `mariner-release`, `accept-language`, `user-agent`                               |
@@ -138,6 +139,10 @@ What is not held goes out as the app writes it: another status or type, a static
 
 An app with routes (Helm's `defineRoutes`, vue-router or React Router on Helm's history; see [Helm on the server](./server-rendering#helm-on-the-server)) renders the route of the page's URL. Its routes match the URL's path under the page base, the prefix the page gives the browser in `window.__MARINER__.helm.base`. Send the same base with the calls: `MARINER_BASE` (`mariner.base`). A base that is not a path starting with `/` fails the call: the page's islands mount in the browser, with one warning.
 
+### An island's redirect
+
+An app may go elsewhere while it renders on the server: a loader's `redirect()`, a guard that sends a visitor without a session to `/login`. By default the page goes out with that island left to the browser, where its app navigates. With `MARINER_ISLAND_REDIRECTS=true` (`mariner.island-redirects`) the page itself is the redirect: a `302` to where the island went, with `Cache-Control: no-store`, the page's cookies and the answer's, and no body. The first island of the page that redirected decides; a redirect to the page's own URL is none. A [streamed page](#streamed-pages) has sent its status before its islands render, so it goes out as by default. With [Mariner in front](#proxy-mode) the filter passes the setting on as the response header `Mariner-Island-Redirects: 1`, which a controller can set for its own page (`1` or `0`). For code that calls `MarinerPages.pipe` itself, `PipedPage.redirect()` is where to send the visitor (the body is empty then; null: a page); `MarinerPages.render` gives the page.
+
 ## What is forwarded
 
 Each call sends the page's full URL (`getRequestURL()` and the query) and the request headers in `mariner.forward-headers`:
@@ -171,7 +176,7 @@ The page is never made more cacheable than it was. The answer's `Cache-Control` 
 
 ## Proxy mode
 
-With [Mariner in front of the site](./proxy) (`sail serve --proxy http://app.internal --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the package renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the filter makes no call, the page keeps its `ssr` islands as the template wrote them, and an HTML response gets `Mariner-Base` (from `MARINER_BASE`) unless it has one. `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner still renders through the endpoint.
+With [Mariner in front of the site](./proxy) (`sail serve --proxy http://app.internal --rootBase cdn`), Mariner renders the islands of the pages it passes on, and the package renders nothing. Every request Mariner sends carries `Mariner-Proxy: 1`; on such a request (or on every request with `MARINER_PROXY=true`) the filter makes no call, the page keeps its `ssr` islands as the template wrote them, and an HTML response gets `Mariner-Base` (from `MARINER_BASE`), and `Mariner-Island-Redirects: 1` with `MARINER_ISLAND_REDIRECTS`, unless it has them. `MARINER_RENDER_URL` may stay set: a request that did not come through Mariner still renders through the endpoint.
 
 ## In development
 
@@ -222,7 +227,7 @@ Content-Length: …
 <!doctype html>… (the islands rendered, the head part in) …
 ```
 
-The package copies the body as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `PageClient.pipe(PageCall)` makes the call alone and gives the answer (`HttpResponse<InputStream>`) with its body unread, for code that builds its pages another way.
+The package copies the body as it arrives, sets `Cache-Control`, merges `Vary`, appends each `Set-Cookie`, passes `X-Accel-Buffering`, and logs `Mariner-Island-Errors`. A buffered answer whose island redirected names where in `Mariner-Island-Redirect`, for the page's own [redirect](#an-island-s-redirect). A page with nothing to render here comes back as it was, without `Cache-Control` or `Vary`. `PageClient.pipe(PageCall)` makes the call alone and gives the answer (`HttpResponse<InputStream>`) with its body unread, for code that builds its pages another way.
 
 ### The JSON form
 
@@ -251,7 +256,7 @@ The JSON form is buffered only: with `MARINER_STREAM=in-order` or `any-order` th
 }
 ```
 
-The filter sends `html` in the page's charset (a character the charset lacks as `?`) with its `Content-Length`, sets `cache-control`, adds `vary`'s names to the page's `Vary`, appends `cookies`, and logs the `islands` with an `error` in one warning. `rendered: false`: nothing to render here, `html` is the page as sent. The timeout is the deadline for the whole answer. A failure (no URL, the network, the timeout, an error status, an answer that is not JSON of the right shape) leaves the islands to the browser as the pipe's do. `PageClient.post(payload)` makes the call alone and gives the checked answer (`PageAnswer`).
+The filter sends `html` in the page's charset (a character the charset lacks as `?`) with its `Content-Length`, sets `cache-control`, adds `vary`'s names to the page's `Vary`, appends `cookies`, and logs the `islands` with an `error` in one warning. `redirect`, when an island redirected, is where to. `rendered: false`: nothing to render here, `html` is the page as sent. The timeout is the deadline for the whole answer. A failure (no URL, the network, the timeout, an error status, an answer that is not JSON of the right shape) leaves the islands to the browser as the pipe's do. `PageClient.post(payload)` makes the call alone and gives the checked answer (`PageAnswer`).
 
 ## Testing your app
 
@@ -262,5 +267,5 @@ Leave `mariner.render.url` unset in tests: the filter then calls nothing and onl
 - The page waits for the app: an asynchronous or streamed response is not rendered, and the page goes to Mariner whole (what streams is the answer); [Mariner in front](./proxy) streams the site's page as it comes.
 - Spring MVC on servlets only: no WebFlux.
 - Islands do not nest: an island's content is its fallback or its HTML.
-- A redirect while an app renders does not redirect the page: the island is left to the browser.
+- A redirect while an app renders does not redirect the page unless you ask for it ([An island's redirect](#an-island-s-redirect)), and never a streamed one: the island is left to the browser.
 - The package is not on Maven Central yet ([Install](#install)).

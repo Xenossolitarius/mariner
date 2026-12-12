@@ -143,6 +143,7 @@ class MarinerFilterJsonTest {
     HttpResponse<String> response = send("GET", "/page", "Mariner-Proxy", "1");
     assertThat(response.body()).contains("<mariner-island ssr name=\"cart\"").doesNotContain("fixture-echo");
     assertThat(response.headers().firstValue("Mariner-Base")).hasValue("/shop");
+    assertThat(response.headers().firstValue("Mariner-Island-Redirects")).isEmpty();
   }
 
   @Test

@@ -20,6 +20,9 @@ module Fixture
   PAGE = "<!doctype html><html><head><title>Shop</title></head><body>" \
          "<mariner-island ssr name=\"cart\" props=\"{&quot;count&quot;:2}\">Loading…</mariner-island>" \
          "</body></html>"
+  # The page with an island that redirects to `/login?next=1` before its own
+  REDIRECT = '<mariner-island ssr name="redirect-login" props="{&quot;to&quot;:&quot;/login?next=1&quot;}"></mariner-island>'
+  REDIRECT_PAGE = PAGE.sub("<body>", "<body>#{REDIRECT}").freeze
 
   module_function
 

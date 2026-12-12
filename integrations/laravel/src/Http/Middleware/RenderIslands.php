@@ -33,6 +33,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * Mariner the mode (`Mariner-Stream`) and the base (`Mariner-Base`) it would have used. With the pipe form
  * (`mariner.form` `pipe`, `PagePipe`) the page goes to Mariner's page endpoint as proxy mode makes it, and Mariner's
  * answer goes to the client: read whole (buffered), or as it arrives (streamed, the same parameters choosing the mode).
+ * With `mariner.island_redirects`, a buffered page whose island's app redirected while it rendered is a 302 there
+ * (proxy mode: Mariner is told so, `Mariner-Island-Redirects`).
  */
 final class RenderIslands
 {
@@ -83,6 +85,12 @@ final class RenderIslands
             }
             $content = (string) $response->getContent();
             $html = $this->renderer->render($content, $request, $base);
+            if ($this->view->location() !== null) {
+                $this->redirect($response, $this->view->location());
+                $this->view->applyTo($response);
+
+                return $response;
+            }
             // The cargo the backend gave (`Mariner::cargo()`) whose script no answer brought: before `</head>`
             $html = $this->renderer->embedCargo($html ?? $content) ?? $html;
             if ($html !== null) {
@@ -103,7 +111,8 @@ final class RenderIslands
 
     /**
      * Proxy mode: Mariner in front renders the page, so its `ssr` islands stay as they are; it gets the cargo scripts
-     * (Mariner reads them as the page view's cargo) and the mode and base, unless the response set them itself
+     * (Mariner reads them as the page view's cargo) and the mode, the base and what an island's redirect does, unless
+     * the response set them itself
      */
     private function forProxy(Request $request, Response $response, ?string $stream, ?string $base): void
     {
@@ -123,13 +132,16 @@ final class RenderIslands
         if ($base !== '' && !$response->headers->has(RenderClient::BASE_HEADER)) {
             $response->headers->set(RenderClient::BASE_HEADER, $base);
         }
+        if ($this->client->islandRedirects() && !$response->headers->has(RenderClient::REDIRECTS_HEADER)) {
+            $response->headers->set(RenderClient::REDIRECTS_HEADER, '1');
+        }
     }
 
     /**
      * The page through the page endpoint's pipe: Mariner's answer read whole into the response (or the page without
      * `ssr` when the call failed), or a streamed response with the page's headers that writes the answer as it
-     * arrives; the answer's `Cache-Control`, `Vary`, cookies and `X-Accel-Buffering` on it. Buffered when PHP
-     * compresses its output
+     * arrives, or an island's redirect; the answer's `Cache-Control`, `Vary`, cookies and `X-Accel-Buffering` on it.
+     * Buffered when PHP compresses its output
      */
     private function piped(Response $response, Request $request, ?string $base, ?string $stream): Response
     {
@@ -148,7 +160,9 @@ final class RenderIslands
 
             return $streamed;
         }
-        if ($piped->html !== null) {
+        if ($piped->location !== null) {
+            $this->redirect($response, $piped->location);
+        } elseif ($piped->html !== null) {
             $this->replaceContent($response, $piped->html);
         }
         $piped->applyTo($response->headers);
@@ -205,6 +219,18 @@ final class RenderIslands
         $streamed->headers = $headers;
 
         return $streamed;
+    }
+
+    /** The page's response made a redirect: no body nor the headers about it, never stored, its cookies kept */
+    private function redirect(Response $response, string $location): void
+    {
+        $this->replaceContent($response, '');
+        foreach (['Content-Disposition', 'Content-Language', 'Content-Type', 'ETag', 'Last-Modified'] as $name) {
+            $response->headers->remove($name);
+        }
+        $response->setStatusCode(Response::HTTP_FOUND);
+        $response->headers->set('Location', $location);
+        $response->headers->set('Cache-Control', 'no-store');
     }
 
     private function renders(Request $request, Response $response): bool

@@ -8,7 +8,8 @@ namespace Mariner.AspNetCore;
 /// (<see cref="Url"/>), <c>MARINER_RENDER_SOCKET</c> (<see cref="Socket"/>), <c>MARINER_RENDER_SOCKET_BUFFER</c>
 /// (<see cref="SocketBuffer"/>), <c>MARINER_RENDER_SECRET</c> (<see cref="Secret"/>), <c>MARINER_RENDER_TIMEOUT</c> in
 /// seconds (<see cref="Timeout"/>), <c>MARINER_BASE</c> (<see cref="Base"/>), <c>MARINER_STREAM</c>
-/// (<see cref="Stream"/>), <c>MARINER_PAGE_FORM</c> (<see cref="Form"/>), <c>MARINER_PROXY</c> (<see cref="Proxy"/>).
+/// (<see cref="Stream"/>), <c>MARINER_PAGE_FORM</c> (<see cref="Form"/>), <c>MARINER_PROXY</c> (<see cref="Proxy"/>),
+/// <c>MARINER_ISLAND_REDIRECTS</c> (<see cref="IslandRedirects"/>).
 /// </summary>
 public sealed class MarinerOptions
 {
@@ -105,6 +106,12 @@ public sealed class MarinerOptions
   /// <summary>Mariner is in front of every request (<c>sail serve --proxy</c>): it renders the page itself</summary>
   public bool Proxy { get; set; }
 
+  /// <summary>
+  /// A page whose island redirected while it rendered is a 302 to where it went, in place of the page (the middleware's
+  /// buffered pages only). False, the default: the page goes out and that island's app navigates in the browser.
+  /// </summary>
+  public bool IslandRedirects { get; set; }
+
   /// <summary>The request headers that go with the page (names in any case)</summary>
   public IList<string> ForwardHeaders { get; set; } = [.. DefaultForwardHeaders];
 
@@ -145,6 +152,8 @@ public sealed class MarinerOptions
     if (form is not null) Form = form.Trim();
     var proxy = configuration["MARINER_PROXY"];
     if (proxy is not null) Proxy = True.Contains(proxy.Trim().ToLowerInvariant());
+    var islandRedirects = configuration["MARINER_ISLAND_REDIRECTS"];
+    if (islandRedirects is not null) IslandRedirects = True.Contains(islandRedirects.Trim().ToLowerInvariant());
     return this;
   }
 

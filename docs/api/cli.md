@@ -299,28 +299,29 @@ Start the development server.
 sail dev [options]
 ```
 
-| Option                    | Description                                | Env                  | Default       |
-| ------------------------- | ------------------------------------------ | -------------------- | ------------- |
-| `-p, --port <port>`       | Server port (a busy one: see below)        | `SAIL_PORT`          | `3000`        |
-| `-h, --hostname <host>`   | Server hostname                            | `SAIL_HOSTNAME`      | `localhost`   |
-| `--origin <url>`          | Where browsers reach it (see below)        | `SAIL_ORIGIN`        | —             |
-| `--https`                 | Serve over HTTPS with a self-signed cert   | —                    | `false`       |
-| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)            | `SAIL_MODE`          | `development` |
-| `-a, --all`               | Run every app                              | —                    | —             |
-| `-n, --navigator <names>` | Run these apps (`app1,app2`)               | —                    | —             |
-| `-f, --fleet [fleet]`     | Run a fleet's apps                         | `SAIL_FLEET`         | —             |
-| `-b, --rootBase <base>`   | Base path prefix for serving               | `SAIL_ROOT_BASE`     | `''`          |
-| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles)   | —                    | `false`       |
-| `-o, --open [url]`        | Open a page in the browser once ready      | `SAIL_OPEN`          | —             |
-| `--no-types`              | Do not regenerate types on file changes    | —                    | types on      |
-| `--no-ssr`                | Preview pages render in the browser only   | `SAIL_SSR=0`         | ssr on        |
-| `--proxy <origin>`        | Stand in front of the site (see below)     | `SAIL_PROXY`         | off           |
-| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default   | `SAIL_PROXY_MODE`    | `buffered`    |
-| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base       | `SAIL_PROXY_BASE`    | none          |
-| `--socket <path>`         | The endpoints on a Unix socket too         | `SAIL_SOCKET`        | none          |
-| `--socket-mode <mode>`    | With `--socket`: the file's mode, octal    | `SAIL_SOCKET_MODE`   | `660`         |
-| `--socket-buffer <size>`  | With `--socket`: its buffers at least this | `SAIL_SOCKET_BUFFER` | `128k`        |
-| `-y, --yes`               | Never prompt                               | —                    | —             |
+| Option                    | Description                                              | Env                  | Default       |
+| ------------------------- | -------------------------------------------------------- | -------------------- | ------------- |
+| `-p, --port <port>`       | Server port (a busy one: see below)                      | `SAIL_PORT`          | `3000`        |
+| `-h, --hostname <host>`   | Server hostname                                          | `SAIL_HOSTNAME`      | `localhost`   |
+| `--origin <url>`          | Where browsers reach it (see below)                      | `SAIL_ORIGIN`        | —             |
+| `--https`                 | Serve over HTTPS with a self-signed cert                 | —                    | `false`       |
+| `-m, --mode <mode>`       | Vite mode (loads `.env.{mode}`)                          | `SAIL_MODE`          | `development` |
+| `-a, --all`               | Run every app                                            | —                    | —             |
+| `-n, --navigator <names>` | Run these apps (`app1,app2`)                             | —                    | —             |
+| `-f, --fleet [fleet]`     | Run a fleet's apps                                       | `SAIL_FLEET`         | —             |
+| `-b, --rootBase <base>`   | Base path prefix for serving                             | `SAIL_ROOT_BASE`     | `''`          |
+| `-d, --debug`             | Log every request (<kbd>l</kbd> toggles)                 | —                    | `false`       |
+| `-o, --open [url]`        | Open a page in the browser once ready                    | `SAIL_OPEN`          | —             |
+| `--no-types`              | Do not regenerate types on file changes                  | —                    | types on      |
+| `--no-ssr`                | Preview pages render in the browser only                 | `SAIL_SSR=0`         | ssr on        |
+| `--proxy <origin>`        | Stand in front of the site (see below)                   | `SAIL_PROXY`         | off           |
+| `--proxy-mode <mode>`     | With `--proxy`: a page's mode by default                 | `SAIL_PROXY_MODE`    | `buffered`    |
+| `--proxy-base <path>`     | With `--proxy`: the pages' Helm base                     | `SAIL_PROXY_BASE`    | none          |
+| `--island-redirects`      | With `--proxy`: an island's redirect is the page's `302` |                      | off           |
+| `--socket <path>`         | The endpoints on a Unix socket too                       | `SAIL_SOCKET`        | none          |
+| `--socket-mode <mode>`    | With `--socket`: the file's mode, octal                  | `SAIL_SOCKET_MODE`   | `660`         |
+| `--socket-buffer <size>`  | With `--socket`: its buffers at least this               | `SAIL_SOCKET_BUFFER` | `128k`        |
+| `-y, --yes`               | Never prompt                                             | —                    | —             |
 
 A port in use is checked before the servers start: in a terminal, `sail dev` offers the next free one; with `--yes` it takes it; otherwise it fails and names a free port to pass.
 
@@ -596,6 +597,7 @@ sail serve [options]
 | `--proxy <origin>`       | Stand [in front of the site](#proxy) at `<origin>`, or `unix:<path>` for a site on a Unix socket (experimental): every path outside `/{rootBase}/` goes there, its pages' `ssr` islands rendered here; needs `--rootBase`                                                                 | `SAIL_PROXY`          | off                             |
 | `--proxy-mode <mode>`    | With `--proxy`: `buffered`, `in-order` or `any-order`, when a page's `Mariner-Stream` header says nothing                                                                                                                                                                                 | `SAIL_PROXY_MODE`     | `buffered`                      |
 | `--proxy-base <path>`    | With `--proxy`: the pages' Helm base (`/shop`), when their `Mariner-Base` header says nothing                                                                                                                                                                                             | `SAIL_PROXY_BASE`     | none                            |
+| `--island-redirects`     | With `--proxy`: a buffered page whose island redirects while it renders is a `302` there ([guide](../guide/server-rendering#an-island-s-redirect)), when its `Mariner-Island-Redirects` header says nothing                                                                               |                       | off                             |
 | `--proxy-cache <size>`   | With `--proxy`: the [whole pages kept](../guide/proxy#whole-pages-kept) in each process (the site's `public`/`s-maxage` pages whose apps keep their renders): `64m`, `512k`, `1g`, bytes, or `off`                                                                                        | `SAIL_PROXY_CACHE`    | `64m`                           |
 | `--workers <n>`          | [Processes answering the port](#workers) (`node:cluster`), each the whole server; `auto`: one per core                                                                                                                                                                                    | `SAIL_WORKERS`        | `1`                             |
 | `--warm <level>`         | What the server does before [`/_mariner/ready`](#health-and-readiness) says ready: `none`, `modules` (import the server modules and cargo) or `render` (and render each `ssr` app once)                                                                                                   | `SAIL_WARM`           | `modules`                       |
@@ -657,7 +659,7 @@ sail serve --rootBase mfe --proxy http://localhost:8000 --proxy-mode in-order --
 
 A site on a Unix domain socket: `--proxy unix:/run/site/site.sock` (a relative path is taken from the working directory; one too long for the platform, or Windows, exits with code 1). Mariner asks it over the socket with the visitor's `Host` and the same `X-Forwarded-*` headers, so the site sees what it would behind a proxy on TCP; the ready output names it as `unix:/run/site/site.sock`. See [A site on a Unix socket](../guide/proxy#a-site-on-a-unix-socket).
 
-Without `--rootBase` it exits with code 1: the root would be the whole site. It warns when `--proxy-mode`, `--proxy-base` or `--proxy-cache` is given without `--proxy`. A buffered page the site lets shared caches keep (`public` or `s-maxage`), whose apps all keep their renders (`ssr: { cache }`), is kept whole in each process for the shortest of their times and answered without asking the site ([whole pages kept](../guide/proxy#whole-pages-kept)): `--proxy-cache 256m` sizes that cache, `--proxy-cache off` turns it off. `--render` may be on too (one render service for both); `--render-origin` then sets the islands' `src` origin for both.
+Without `--rootBase` it exits with code 1: the root would be the whole site. It warns when `--proxy-mode`, `--proxy-base`, `--island-redirects` or `--proxy-cache` is given without `--proxy`. A buffered page the site lets shared caches keep (`public` or `s-maxage`), whose apps all keep their renders (`ssr: { cache }`), is kept whole in each process for the shortest of their times and answered without asking the site ([whole pages kept](../guide/proxy#whole-pages-kept)): `--proxy-cache 256m` sizes that cache, `--proxy-cache off` turns it off. `--render` may be on too (one render service for both); `--render-origin` then sets the islands' `src` origin for both.
 
 ### Workers
 

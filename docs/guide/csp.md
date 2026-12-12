@@ -95,7 +95,7 @@ Nothing else of Mariner's reaches a sink:
 | The [overlay](./dev-server#the-dev-overlay) and the [preview panel](./preview) | No sink: built with the DOM (no HTML strings); the overlay's module loads with `import()`            |
 | The apps' CSS (`<style>`)                                                      | Not a script sink                                                                                    |
 
-The apps are another matter: a framework that writes HTML strings needs a policy of its own. **Vue** creates one named `vue` (for the static parts of templates it inserts as HTML), so a page with a Vue app allows `trusted-types mariner vue`. React writes no HTML unless an app uses `dangerouslySetInnerHTML`.
+The apps are another matter: a framework that writes HTML strings needs a policy of its own. **Vue** creates one named `vue` (for the static parts of templates it inserts as HTML), so a page with a Vue app allows `trusted-types mariner vue`. React and Preact write no HTML unless an app uses `dangerouslySetInnerHTML`; their [`MarinerIsland`](./islands#islands-inside-an-app) writes its fallback as text in the browser. A plain JavaScript app that mounts with `innerHTML` ([`islandHtml`](./islands#plain-javascript-islandhtml)'s string too) needs a policy of its own.
 
 A page that changes the text of a props script ([`props-from`](./islands#from-a-script-elsewhere-props-from)) under Trusted Types changes its text node (`script.firstChild.data = json`) or uses a policy of its own: a script's `textContent` takes only a `TrustedScript`.
 

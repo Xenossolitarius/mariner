@@ -11,9 +11,11 @@ namespace Mariner.AspNetCore;
 /// is held (its writes and flushes) until the app is done, then piped through the endpoint, Mariner's answer going
 /// out as it arrives (<see cref="MarinerPages.WriteAsync"/>; one that breaks off mid-page aborts the response); in
 /// the JSON form (<see cref="MarinerOptions.FormJson"/>) posted, then sent rendered whole
-/// (<see cref="MarinerPages.RenderAsync"/>). A response that is not a page, a file (<c>SendFileAsync</c>), a stream
-/// (<c>DisableBuffering()</c>, except a Blazor page's <c>[StreamRendering]</c>, which is held whole) or a body past
-/// <see cref="MaxHeld"/> goes out as the app writes it. In proxy mode it renders nothing and adds <c>Mariner-Base</c>.
+/// (<see cref="MarinerPages.RenderAsync"/>). With <see cref="MarinerOptions.IslandRedirects"/> a page whose island
+/// redirected while it rendered is a 302 to where it went (buffered answers only). A response that is not a page, a file
+/// (<c>SendFileAsync</c>), a stream (<c>DisableBuffering()</c>, except a Blazor page's <c>[StreamRendering]</c>, which is
+/// held whole) or a body past <see cref="MaxHeld"/> goes out as the app writes it. In proxy mode it renders nothing and
+/// adds <c>Mariner-Base</c> and <c>Mariner-Island-Redirects</c>.
 /// </summary>
 public sealed class MarinerMiddleware(RequestDelegate next, MarinerPages pages)
 {
@@ -59,15 +61,18 @@ public sealed class MarinerMiddleware(RequestDelegate next, MarinerPages pages)
     else if (pages.Form == MarinerOptions.FormJson)
     {
       // The JSON form: the page rendered whole, then sent as the app's would have been
-      var page = await pages.RenderAsync(body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, context.RequestAborted);
+      var (page, redirected) = await pages.RenderJsonAsync(
+          body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, pages.Options.IslandRedirects, context.RequestAborted);
+      if (redirected) response.StatusCode = StatusCodes.Status302Found;
       await held.SendAsync(page, context.RequestAborted);
     }
     else
     {
       try
       {
-        await pages.WriteAsync(
-            body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, response.Body, context.RequestAborted);
+        var redirected = await pages.PipeAsync(
+            body, response.Headers, context.Request.GetEncodedUrl(), context.Request.Headers, response.Body, pages.Options.IslandRedirects, context.RequestAborted);
+        if (redirected) response.StatusCode = StatusCodes.Status302Found;
       }
       catch (PageEndpointException)
       {

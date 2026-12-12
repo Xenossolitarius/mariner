@@ -18,8 +18,11 @@ module Mariner
   # `socket_buffer` (`MARINER_RENDER_SOCKET_BUFFER`, read by `socket_buffer_size`) is the size in bytes each new
   # connection to that socket raises its receive and send buffers to where the system's are smaller (macOS gives a Unix
   # socket 8 KiB; Linux's larger ones are never lowered): 128 KiB by default, 0 (`off`) the system's as they are.
+  # `island_redirects` (`MARINER_ISLAND_REDIRECTS`): a page whose island redirected while it rendered is a `302` to
+  # where it went, in place of the page (buffered pages only); off, the default, the page goes out and that island's app
+  # navigates in the browser.
   class Config < Data.define(:url, :secret, :timeout, :base, :stream, :form, :proxy, :forward_headers, :forward_cookies,
-                             :socket, :socket_buffer)
+                             :socket, :socket_buffer, :island_redirects)
     # The request headers sent along with the page by default (Laravel's `forward_headers`)
     DEFAULT_FORWARD_HEADERS = %w[cookie mariner-release accept-language user-agent].freeze
     # Seconds the page endpoint has to send the answer's first byte (the JSON form: the whole answer)
@@ -49,7 +52,7 @@ module Mariner
 
     def initialize(url: "", secret: "", timeout: DEFAULT_TIMEOUT, base: "", stream: STREAM_BUFFERED, form: FORM_PIPE,
                    proxy: false, forward_headers: DEFAULT_FORWARD_HEADERS, forward_cookies: nil, socket: "",
-                   socket_buffer: "")
+                   socket_buffer: "", island_redirects: false)
       given = form.to_s.strip
       @unknown_form = given unless given.empty? || [FORM_PIPE, FORM_JSON].include?(given.downcase)
       buffer = self.class.socket_buffer_size(socket_buffer)
@@ -65,7 +68,8 @@ module Mariner
         forward_headers: forward_headers.map { |name| name.to_s.strip.downcase }.freeze,
         forward_cookies: forward_cookies&.map(&:to_s)&.freeze,
         socket: socket.to_s.strip,
-        socket_buffer: buffer || DEFAULT_SOCKET_BUFFER
+        socket_buffer: buffer || DEFAULT_SOCKET_BUFFER,
+        island_redirects: island_redirects ? true : false
       )
     end
 
@@ -81,6 +85,7 @@ module Mariner
         proxy: TRUE.include?(env.fetch("MARINER_PROXY", "").strip.downcase),
         socket: env.fetch("MARINER_RENDER_SOCKET", ""),
         socket_buffer: env.fetch("MARINER_RENDER_SOCKET_BUFFER", ""),
+        island_redirects: TRUE.include?(env.fetch("MARINER_ISLAND_REDIRECTS", "").strip.downcase),
         **overrides.compact
       )
     end

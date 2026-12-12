@@ -237,6 +237,42 @@ async fn proxy_mode() {
     let mut none = headers(&[("content-type", "text/html")]);
     Pages::new(Config::default()).for_proxy(&mut none);
     assert!(!none.contains_key("mariner-base"));
+    assert!(!page.contains_key("mariner-island-redirects"));
+    let redirecting = Pages::new(Config { island_redirects: true, ..Config::default() });
+    redirecting.for_proxy(&mut none);
+    assert_eq!(all(&none, "mariner-island-redirects"), ["1"]);
+    let mut off = headers(&[("content-type", "text/html"), ("mariner-island-redirects", "0")]);
+    redirecting.for_proxy(&mut off);
+    assert_eq!(all(&off, "mariner-island-redirects"), ["0"]);
+    redirecting.for_proxy(&mut data);
+    assert!(!data.contains_key("mariner-island-redirects"));
+}
+
+#[tokio::test]
+async fn an_islands_redirect() {
+    let url = fixture_url!();
+    let login = island("redirect-login", &json!({"to": "/login"}), &IslandOptions::default()).unwrap();
+    let page = common::PAGE.replace("<body>", &format!("<body>{login}"));
+    for form in FORMS {
+        let (pages, warnings) = common::pages(&url, Config { form, island_redirects: true, ..Config::default() });
+        // `pipe` gives its status
+        let mut response = response_headers(&page);
+        let redirect = pages.pipe(Bytes::from(page.clone()), &mut response, URL, &visitor()).await;
+        assert_eq!(redirect.status(), StatusCode::FOUND, "{form:?}");
+        assert!(redirect.is_end_stream(), "{form:?}");
+        assert_eq!(get(&response, "location"), "/login", "{form:?}");
+        assert_eq!(get(&response, "cache-control"), "no-store", "{form:?}");
+        assert_eq!(get(&response, "vary"), "Accept-Encoding", "{form:?}");
+        assert!(!response.contains_key("content-type") && !response.contains_key("content-length"), "{form:?}");
+        assert!(warnings.lines().is_empty(), "{form:?}: {:?}", warnings.lines());
+        // `render` has none to give: the page
+        let mut response = response_headers(&page);
+        let html = render(&pages, &page, &mut response, &visitor()).await;
+        assert!(html.contains(r#"<mariner-island name="redirect-login""#), "{form:?}: {html}");
+        assert!(html.contains(r#"<fixture-render app="cart">"#), "{form:?}: {html}");
+        assert!(!response.contains_key("location"), "{form:?}");
+        assert_eq!(warnings.lines().len(), 1, "{form:?}: {:?}", warnings.lines());
+    }
 }
 
 #[test]
@@ -463,6 +499,11 @@ fn the_page_url_and_the_environment() {
     assert_eq!(mariner::seconds("soon"), mariner::DEFAULT_TIMEOUT);
     assert_eq!(mariner::seconds("-1"), mariner::DEFAULT_TIMEOUT);
     assert!(!Config::from_vars(|name| (name == "MARINER_PROXY").then(|| "0".to_string())).proxy);
+    assert!(!config.island_redirects);
+    for (value, redirects) in [(" On ", true), ("1", true), ("0", false)] {
+        let config = Config::from_vars(|name| (name == "MARINER_ISLAND_REDIRECTS").then(|| value.to_string()));
+        assert_eq!(config.island_redirects, redirects, "{value}");
+    }
     // MARINER_STREAM, as the Laravel package reads it
     assert_eq!(config.stream, StreamMode::Buffered);
     let modes = [

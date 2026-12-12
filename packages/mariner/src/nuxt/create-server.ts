@@ -1,6 +1,6 @@
 import type http from 'node:http'
 import { headTags } from '../next/head'
-import { strictestCache, VARY_COOKIE, VARY_OVERRIDES, varyAdded } from '../server/proxy/buffered'
+import { redirectLocation, strictestCache, VARY_COOKIE, VARY_OVERRIDES, varyAdded } from '../server/proxy/buffered'
 import { escapeHtml } from '../navigator/escape'
 import type { DevServerFinder } from '../server/dev/registry'
 import { isPageBase } from '../server/proxy/options'
@@ -44,6 +44,8 @@ export type NuxtServerOptions = Omit<MarinerRendererOptions, 'files' | 'cargo' |
   Omit<HttpRenderOptions, 'fetch'> & {
     /** The pages' Helm base (`/shop`): an island's `base` wins */
     base?: string
+    /** An island's redirect is the page's: a `302`, through Nuxt's `navigateTo` (default `false`) */
+    islandRedirects?: boolean
     /**
      * `nuxt dev` (the module sets it): without `url` (`MARINER_RENDER_URL`), the islands render through a `sail dev`
      * running on this machine (found by itself), `dist` only while none runs; each page gets the island runtime's
@@ -86,7 +88,7 @@ const responseOf = (event: EventLike) => {
   }
 }
 
-/** The request's URL and headers */
+/** The request's URL as the visitor asked it, and its headers */
 const requestOf = (event: EventLike) => {
   if (event.req instanceof Request) {
     return { url: event.req.url, headers: plainHeaders(event.req.headers.entries()) }
@@ -96,7 +98,9 @@ const requestOf = (event: EventLike) => {
   const encrypted = (req.socket as { encrypted?: boolean } | undefined)?.encrypted
   const protocol = headers['x-forwarded-proto']?.split(',')[0]?.trim() || (encrypted ? 'https' : 'http')
   const host = headers['x-forwarded-host']?.split(',')[0]?.trim() || headers.host || 'localhost'
-  return { url: `${protocol}://${host}${event.path ?? req.url ?? '/'}`, headers }
+  // With an `app.baseURL`, h3 1 takes the base off the event's path and the request's `url`
+  const { originalUrl } = req as { originalUrl?: string }
+  return { url: `${protocol}://${host}${originalUrl ?? event.path ?? req.url ?? '/'}`, headers }
 }
 
 const checkBase = (base: string | undefined) => {
@@ -125,7 +129,18 @@ export const createNuxtServerWith = (
   socketFetch?: SocketFetch,
   findDevServer?: DevServerFinder,
 ) => {
-  const { base: defaultBase, url, secret, forwardHeaders, socket, socketBuffer, dev, runtime, ...rendering } = options
+  const {
+    base: defaultBase,
+    islandRedirects,
+    url,
+    secret,
+    forwardHeaders,
+    socket,
+    socketBuffer,
+    dev,
+    runtime,
+    ...rendering
+  } = options
   checkBase(defaultBase)
   const inProcess = rendering.dist !== undefined
   if (inProcess && url !== undefined) throw new TypeError(BOTH)
@@ -180,6 +195,8 @@ export const createNuxtServerWith = (
   const views = new WeakMap<object, PageView>()
   const events = new WeakMap<PageView, EventLike>()
   const cookies = new WeakSet<PageView>()
+  /** The page views one of whose islands redirected: the first to say so decides where to */
+  const redirected = new WeakSet<PageView>()
   const viewOf = (event: EventLike) => {
     let view = views.get(event)
     if (!view) {
@@ -222,10 +239,19 @@ export const createNuxtServerWith = (
     }
     const result = await calls.island(view, { app: name, id, ...(props !== undefined && { props }) }, cargo, base)
     const rendered = result.rendered
+    const redirect =
+      islandRedirects && rendered?.redirect !== undefined && !redirected.has(view)
+        ? redirectLocation(rendered.redirect, view.url)
+        : undefined
+    if (redirect !== undefined) {
+      redirected.add(view)
+      responseOf(event as EventLike).set('cache-control', 'no-store')
+    }
     return {
       attributes: rendered?.attributes ?? {},
       ...(rendered?.html !== undefined && { html: rendered.html }),
       head: headTags(result.head),
+      ...(redirect !== undefined && { redirect }),
     }
   }
 

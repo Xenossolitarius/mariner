@@ -35,6 +35,9 @@ import java.util.regex.Pattern;
  * @param form the page endpoint's form the call takes ({@code MARINER_PAGE_FORM}): {@link #FORM_PIPE} (the default)
  *     or {@link #FORM_JSON} (buffered only), read by {@link #pageForm}
  * @param proxy Mariner is in front of every request ({@code MARINER_PROXY}): it renders the page itself
+ * @param islandRedirects a page whose island redirected while it rendered is a {@code 302} to where it went, in place
+ *     of the page ({@code MARINER_ISLAND_REDIRECTS}; buffered pages only). False, the default: the page goes out and
+ *     that island's app navigates in the browser
  * @param forwardHeaders the request headers sent along, lower case
  * @param forwardCookies the cookies of the forwarded {@code Cookie} header; null: all of them
  */
@@ -48,6 +51,7 @@ public record MarinerConfig(
     String stream,
     String form,
     boolean proxy,
+    boolean islandRedirects,
     List<String> forwardHeaders,
     List<String> forwardCookies) {
 
@@ -104,6 +108,23 @@ public record MarinerConfig(
     forwardCookies = forwardCookies == null ? null : List.copyOf(forwardCookies);
   }
 
+  /** The settings without {@code islandRedirects} (an island's redirect left to the browser) */
+  public MarinerConfig(
+      String url,
+      String secret,
+      double timeout,
+      String socket,
+      String socketBuffer,
+      String base,
+      String stream,
+      String form,
+      boolean proxy,
+      List<String> forwardHeaders,
+      List<String> forwardCookies) {
+    this(
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, false, forwardHeaders, forwardCookies);
+  }
+
   /** The settings over the URL's host and port (no {@code socket}) */
   public MarinerConfig(
       String url,
@@ -153,6 +174,7 @@ public record MarinerConfig(
         env.get("MARINER_STREAM"),
         env.get("MARINER_PAGE_FORM"),
         truthy(env.get("MARINER_PROXY")),
+        truthy(env.get("MARINER_ISLAND_REDIRECTS")),
         null,
         null);
   }
@@ -256,57 +278,74 @@ public record MarinerConfig(
 
   public MarinerConfig withUrl(String value) {
     return new MarinerConfig(
-        value, secret, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+        value, secret, timeout, socket, socketBuffer, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withSecret(String value) {
     return new MarinerConfig(
-        url, value, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+        url, value, timeout, socket, socketBuffer, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withTimeout(double value) {
     return new MarinerConfig(
-        url, secret, value, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+        url, secret, value, socket, socketBuffer, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withSocket(String value) {
     return new MarinerConfig(
-        url, secret, timeout, value, socketBuffer, base, stream, form, proxy, forwardHeaders, forwardCookies);
+        url, secret, timeout, value, socketBuffer, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withSocketBuffer(String value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, value, base, stream, form, proxy, forwardHeaders, forwardCookies);
+        url, secret, timeout, socket, value, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withBase(String value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, value, stream, form, proxy, forwardHeaders, forwardCookies);
+        url, secret, timeout, socket, socketBuffer, value, stream, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withStream(String value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, base, value, form, proxy, forwardHeaders, forwardCookies);
+        url, secret, timeout, socket, socketBuffer, base, value, form, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withForm(String value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, base, stream, value, proxy, forwardHeaders, forwardCookies);
+        url, secret, timeout, socket, socketBuffer, base, stream, value, proxy, islandRedirects,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withProxy(boolean value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, base, stream, form, value, forwardHeaders, forwardCookies);
+        url, secret, timeout, socket, socketBuffer, base, stream, form, value, islandRedirects,
+        forwardHeaders, forwardCookies);
+  }
+
+  public MarinerConfig withIslandRedirects(boolean value) {
+    return new MarinerConfig(
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, value,
+        forwardHeaders, forwardCookies);
   }
 
   public MarinerConfig withForwardHeaders(List<String> value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, value, forwardCookies);
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, islandRedirects,
+        value, forwardCookies);
   }
 
   public MarinerConfig withForwardCookies(List<String> value) {
     return new MarinerConfig(
-        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, forwardHeaders, value);
+        url, secret, timeout, socket, socketBuffer, base, stream, form, proxy, islandRedirects,
+        forwardHeaders, value);
   }
 
   /** A warning about a setting, where the config is made: the {@code System.Logger} {@code mariner} */

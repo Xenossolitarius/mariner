@@ -104,6 +104,28 @@ describe('the Nuxt module', () => {
     expect(config.externals!.external).toHaveLength(1)
   })
 
+  it('has Nitro trace the render threads’ script with threads: no import names it', () => {
+    const script = path.join(marinerPackage().root, 'dist', 'server', 'render', 'thread.mjs')
+    const configOf = (options: MarinerNuxtOptions, config: NitroConfig) => {
+      const { nuxt, call } = fakeNuxt()
+      marinerNuxt(options, nuxt)
+      call('nitro:config', config)
+      return config
+    }
+    // Nitro 2 (Nuxt 4), beside what the app's own config names; Nitro 3 (Nuxt 5)
+    const nitro2 = configOf({ dist: 'dist', threads: 2 }, { externals: { traceInclude: ['/app/own.mjs'] } })
+    expect(nitro2.externals!.traceInclude).toEqual(['/app/own.mjs', script])
+    const nitro3 = configOf({ dist: 'dist', threads: 2 }, { noExternals: [], traceDeps: [] })
+    expect(nitro3.traceDeps).toEqual(['mariner-fe', script])
+    expect(nitro3.externals).toBeUndefined()
+    // None without threads, or over HTTP (no dir for a thread to render)
+    expect(configOf({ dist: 'dist' }, {}).externals!.traceInclude).toBeUndefined()
+    expect(configOf({ dist: 'dist', threads: 0 }, {}).externals!.traceInclude).toBeUndefined()
+    expect(configOf({ url: 'https://mariner.test/_mariner/render', threads: 2 }, {}).externals!.traceInclude).toBe(
+      undefined,
+    )
+  })
+
   it('serves the dist dir under /{rootBase}/ with serve, and no runtime script with runtime: false', () => {
     const { nuxt, call, template } = fakeNuxt()
     marinerNuxt({ dist: '/srv/dist', rootBase: 'mfe', serve: true, runtime: false, releaseTtl: 0 }, nuxt)

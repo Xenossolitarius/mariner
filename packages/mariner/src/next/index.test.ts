@@ -218,6 +218,63 @@ describe('MarinerIsland', () => {
     expect(renderer.calls[0]).toMatchObject({ cargo: { shop: { a: 1 } }, embedded: ['shop'] })
   })
 
+  it('follows an island’s redirect through Next’s with islandRedirects, as its basePath has it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const going = (target: string) => {
+      const renderer = fakeRenderer()
+      return {
+        renderIslands: async (input: RenderIslandsInput, options?: RenderCallOptions) => {
+          const result = await renderer.renderIslands(input, options)
+          const islands = result.islands.map(({ html: _html, ...island }) => ({
+            ...island,
+            attributes: { src: island.attributes!.src! },
+            error: `redirected to ${target}`,
+            redirect: target,
+          }))
+          return { ...result, islands }
+        },
+      }
+    }
+    const digest = (target: string, options: { islandRedirects?: boolean } = { islandRedirects: true }) =>
+      createMariner({ renderer: going(target), ...options })
+        .MarinerIsland({ name: 'shop', fallback: 'loading' })
+        .then(
+          (elements) => markup(elements),
+          (error: { digest?: string }) => error.digest,
+        )
+    const page = await digest('https://shop.test/login', {})
+    expect(page).toContain('>loading</mariner-island>')
+    // A redirect is no failure
+    expect(warn).not.toHaveBeenCalled()
+
+    expect(await digest('https://shop.test/login?to=7')).toBe('NEXT_REDIRECT;replace;/login?to=7;307;')
+    expect(await digest('https://id.test/in')).toBe('NEXT_REDIRECT;replace;https://id.test/in;307;')
+    // The page itself: nothing to follow
+    expect(await digest('https://shop.test/catalog/7?x=1#top')).toContain('>loading</mariner-island>')
+    // Next puts the app's basePath before a path
+    current.set('mariner-base-path', '/catalog')
+    expect(await digest('https://shop.test/catalog/8')).toBe('NEXT_REDIRECT;replace;/8;307;')
+    expect(await digest('https://shop.test/catalog?a=1')).toBe('NEXT_REDIRECT;replace;/?a=1;307;')
+    expect(await digest('https://shop.test/catalogue')).toBe('NEXT_REDIRECT;replace;http://shop.test/catalogue;307;')
+    current.delete('mariner-base-path')
+    expect(warn).not.toHaveBeenCalled()
+    // Without marinerProxy the page's URL is not known: said once
+    current.delete('mariner-url')
+    expect(await digest('http://shop.test/login')).toContain('>loading</mariner-island>')
+    expect(await digest('http://shop.test/login')).toContain('>loading</mariner-island>')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toContain('call marinerProxy')
+    current.set('mariner-url', 'https://shop.test/catalog/7?x=1')
+
+    // The Pages Router: for getServerSideProps to answer with
+    const context = { req: { headers: { host: 'shop.test' } }, res: {}, resolvedUrl: '/account' } as never
+    const pages = (target: string) =>
+      createMariner({ renderer: going(target) }).pageIslands(context, [{ name: 'shop', fallback: 'loading' }])
+    expect(await pages('http://shop.test/login')).toMatchObject({ redirect: '/login', islands: [{}] })
+    expect(await pages('http://shop.test/account')).not.toHaveProperty('redirect')
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses an island without an app and a base that is no path', async () => {
     const { MarinerIsland } = createMariner({ renderer: fakeRenderer() })
     await expect(MarinerIsland({ name: '' })).rejects.toThrow(TypeError)

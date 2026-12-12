@@ -14,12 +14,14 @@ import {
 } from './page-cache'
 import {
   addVary,
+  BODY_HEADERS,
   type BufferedPage,
   bufferedBody,
   bufferedInput,
   directives,
   dropRenders,
   pageCargo,
+  pageRedirect,
   placeAnswers,
   policyNonce,
   readBufferedPage,
@@ -38,7 +40,9 @@ import {
   PROXY_HEADER,
   type ProxyMode,
   type ProxySettings,
+  REDIRECTS_HEADER,
   STREAM_HEADER,
+  switchOf,
 } from './options'
 import {
   applyEdits,
@@ -149,7 +153,7 @@ const clientHeaders = (response: Response) => {
   const drop = connectionHeaders(response.headers)
   const headers = new Headers()
   for (const [name, value] of response.headers) {
-    if (drop.has(name) || name === STREAM_HEADER || name === BASE_HEADER) continue
+    if (drop.has(name) || name === STREAM_HEADER || name === BASE_HEADER || name === REDIRECTS_HEADER) continue
     headers.append(name, value)
   }
   const encoding = response.headers.get('content-encoding')
@@ -176,7 +180,7 @@ const isPage = (request: Request, response: Response) => {
 const nonceOf = (headers: Headers) =>
   policyNonce(headers.get('content-security-policy') ?? headers.get('content-security-policy-report-only'))
 
-/** The page's mode and Helm base: the origin's headers, else the options */
+/** The page's mode, its Helm base and whether an island's redirect is its own: the origin's headers, else the options */
 const pageSettings = (response: Response, settings: ProxySettings) => {
   let mode: ProxyMode = settings.mode
   const stream = response.headers.get(STREAM_HEADER)?.trim().toLowerCase()
@@ -193,7 +197,7 @@ const pageSettings = (response: Response, settings: ProxySettings) => {
     if (isPageBase(trimmed)) base = trimmed
     else warnOnce(`proxy: Mariner-Base: "${given}" is no page base (a path starting with /, or empty): ignored`)
   }
-  return { mode, base }
+  return { mode, base, redirects: switchOf(response.headers.get(REDIRECTS_HEADER)) ?? settings.islandRedirects }
 }
 
 /** A kept page's key: its URL and base, the request headers the site's `Vary` names, its apps' key */
@@ -292,8 +296,18 @@ export const createProxy = (context: ProxyContext) => {
     if (failed.length) console.warn(`[mariner] ${label} ${url}: islands left to the browser: ${failed.join('; ')}`)
   }
 
-  /** The page read whole, its `ssr` islands rendered in one call; the page as it came when nothing is to render */
-  const buffered = async (request: Request, url: URL, response: Response, headers: Headers, base?: string) => {
+  /**
+   * The page read whole, its `ssr` islands rendered in one call; the page as it came when nothing is to render. With
+   * `redirects`, an island's redirect is the page's: `302` to its target, with the site's other headers and cookies
+   */
+  const buffered = async (
+    request: Request,
+    url: URL,
+    response: Response,
+    headers: Headers,
+    base: string | undefined,
+    redirects: boolean,
+  ) => {
     const { chunks, size, rest } = await readUpTo(response.body!, settings.maxBody)
     const status = { status: response.status, statusText: response.statusText }
     if (rest) {
@@ -360,6 +374,15 @@ export const createProxy = (context: ProxyContext) => {
       report(url.pathname, [`every island (${describeError(error)})`])
       dropRenders(page)
       return changed()
+    }
+    const location = redirects ? pageRedirect(result.islands, request.url) : undefined
+    if (location !== undefined) {
+      land?.(undefined)
+      for (const name of BODY_HEADERS) headers.delete(name)
+      headers.set('location', location)
+      headers.set('cache-control', 'no-store')
+      for (const cookie of result.cookies) headers.append('set-cookie', cookie)
+      return new Response(null, { status: 302, headers })
     }
     // Nothing to hydrate: the app mounts over the fallback
     failed.push(...placeAnswers(page, result))
@@ -818,9 +841,9 @@ export const createProxy = (context: ProxyContext) => {
         headers,
       })
     }
-    const { mode, base } = pageSettings(response, settings)
+    const { mode, base, redirects } = pageSettings(response, settings)
     return mode === 'buffered'
-      ? buffered(request, url, response, headers, base)
+      ? buffered(request, url, response, headers, base, redirects)
       : streamed(request, url, response, headers, mode, base)
   }
 

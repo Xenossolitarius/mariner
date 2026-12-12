@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from conftest import PAGE, SECRET, echo_of
+from conftest import PAGE, REDIRECT_PAGE, SECRET, echo_of
 
 from mariner_fe import FORM_JSON, FORM_PIPE, MarinerConfig, MarinerPages, PageEndpointError, aio, cargo_html, island_html
 from mariner_fe.page import _recoder, is_page
@@ -168,6 +168,76 @@ def test_proxy_mode():
     assert core.for_proxy([("Content-Type", "application/json")]) == [("Content-Type", "application/json")]
     assert MarinerPages(MarinerConfig(proxy=True)).proxied({})
     assert MarinerPages(MarinerConfig()).for_proxy(PAGE_HEADERS) == PAGE_HEADERS
+    redirecting = MarinerPages(MarinerConfig(island_redirects=True))
+    assert redirecting.for_proxy(PAGE_HEADERS) == [*PAGE_HEADERS, ("Mariner-Island-Redirects", "1")]
+    own = [*PAGE_HEADERS, ("Mariner-Island-Redirects", "0")]
+    assert redirecting.for_proxy(own) == own
+    assert redirecting.for_proxy([("Content-Type", "application/json")]) == [("Content-Type", "application/json")]
+
+
+def piped(core, path, page):
+    """The page through `pipe` (`wsgi`) or `pipe_async`, its parts joined."""
+    headers = [*PAGE_HEADERS, ("ETag", '"page"'), ("X-Own", "kept")]
+    if path == "wsgi":
+        out = core.pipe(page.encode(), headers, url=URL, request_headers=REQUEST)
+        return out, b"".join(out)
+
+    async def read():
+        out = await core.pipe_async(page.encode(), headers, url=URL, request_headers=REQUEST)
+        return out, b"".join([part async for part, _ in out.parts_async()])
+
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize("path", ["wsgi", "asgi", "asgi-threads"])
+@FORMS
+def test_an_islands_redirect_is_the_pages(render_url, form, path, caplog):
+    http = "threads" if path == "asgi-threads" else "default"
+    on, off, streamed = (
+        pages(render_url, http, form=form, island_redirects=True),
+        pages(render_url, http, form=form),
+        pages(render_url, http, stream="in-order", island_redirects=True),
+    )
+    for core in (on, off, streamed):
+        core.async_client  # made now: without the extra, its one warning now
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mariner_fe"):
+        page, body = piped(on, path, REDIRECT_PAGE)
+        assert page.status == 302 and body == b"" and caplog.records == []
+        # The page's headers but those of its body, the answer's cookies after its own
+        assert sorted(page.headers) == [
+            ("Cache-Control", "no-store"),
+            ("Content-Length", "0"),
+            ("Location", "/login?next=1"),
+            ("Set-Cookie", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"),
+            ("Set-Cookie", "session=abc; Path=/"),
+            ("Vary", "Accept-Encoding"),
+            ("X-Own", "kept"),
+        ]
+        assert values(page.headers, "set-cookie")[0] == "session=abc; Path=/"
+        # No island redirected: the page
+        page, body = piped(on, path, PAGE)
+        assert page.status == 200 and b'<fixture-render app="cart">' in body and caplog.records == []
+        # Not asked for: the page, the island left to the browser
+        page, body = piped(off, path, REDIRECT_PAGE)
+        assert page.status == 200 and values(page.headers, "location") == []
+        assert b'<mariner-island name="redirect-login"' in body and b'<fixture-render app="cart">' in body
+        assert len(caplog.records) == 1 and "redirect-login" in caplog.records[0].getMessage()
+        # Streamed: the status has left
+        page, body = piped(streamed, path, REDIRECT_PAGE)
+        assert page.status == 200 and b'<mariner-island name="redirect-login"' in body
+
+
+@FORMS
+def test_a_page_read_whole_has_no_redirect(render_url, form):
+    # `render` gives no status: the page
+    core = pages(render_url, form=form, island_redirects=True)
+    for body, headers in (
+        core.render(REDIRECT_PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={}),
+        asyncio.run(core.render_async(REDIRECT_PAGE.encode(), PAGE_HEADERS, url=URL, request_headers={})),
+    ):
+        assert b'<fixture-render app="cart">' in body
+        assert values(headers, "location") == [] and values(headers, "content-length") == [str(len(body))]
 
 
 def test_which_responses_are_pages():
@@ -585,11 +655,21 @@ def test_the_environment():
             "MARINER_BASE": "/shop",
             "MARINER_STREAM": "in-order",
             "MARINER_PROXY": "true",
+            "MARINER_ISLAND_REDIRECTS": " Yes ",
         }
     )
     assert config == MarinerConfig(
-        url="http://m/_mariner/render", secret="s", timeout=2.5, base="/shop", stream="in-order", proxy=True
+        url="http://m/_mariner/render",
+        secret="s",
+        timeout=2.5,
+        base="/shop",
+        stream="in-order",
+        proxy=True,
+        island_redirects=True,
     )
+    for value in ("", "0", "false", "off"):
+        assert MarinerConfig.from_env({"MARINER_ISLAND_REDIRECTS": value}).island_redirects is False
+    assert MarinerConfig.from_env({}).island_redirects is False
     for value, mode in [("", "buffered"), ("false", "buffered"), ("ANY-ORDER", "any-order"), ("stream", "any-order"), ("1", "any-order"), ("in-order", "in-order")]:
         assert MarinerConfig.from_env({"MARINER_STREAM": value}).stream == mode
     assert MarinerConfig.from_env({"MARINER_RENDER_TIMEOUT": "soon"}).timeout == 1.5

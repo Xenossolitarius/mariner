@@ -18,8 +18,16 @@ export type NuxtIslandRequest = {
   ssr?: boolean
 }
 
-/** The island's render: its attributes (`src`, `ssr` with HTML), its HTML, the head part before it */
-export type NuxtIslandAnswer = { attributes: Record<string, string>; html?: string; head: HeadTag[] }
+/**
+ * The island's render: its attributes (`src`, `ssr` with HTML), its HTML, the head part before it; with
+ * `islandRedirects`, where the page redirects because the island did (the page view's first redirect)
+ */
+export type NuxtIslandAnswer = {
+  attributes: Record<string, string>
+  html?: string
+  head: HeadTag[]
+  redirect?: string
+}
 
 /** What the Nitro plugin puts on each request's `event.context` (under {@link NUXT_CONTEXT}) */
 export type NuxtIslandServer = {

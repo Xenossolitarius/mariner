@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { h } from 'preact'
+import { lazy, Suspense } from 'preact/compat'
 import { useState } from 'preact/hooks'
 import { act } from 'preact/test-utils'
 import { loader } from '../island/element'
 import { createPreactNavigator, MarinerIsland } from './preact'
 import { createPreactNavigator as createServerNavigator, MarinerIsland as ServerIsland } from './preact-server'
 import type { MountErrorDetail } from './types'
-import { inner, innerText, settle, stubIslands } from './inner-island.fixture'
+import { inner, innerText, refuseHtml, settle, stubIslands } from './inner-island.fixture'
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- merged, as the generated types do
@@ -154,5 +155,68 @@ describe('MarinerIsland (Preact)', () => {
     const element = host()
     createPreactNavigator(Shop, { name: 'shop' }).mount(element, { n: 3 })
     expect(element.querySelector('mariner-island')!.innerHTML).toBe('Loading &lt;inner&gt;')
+  })
+
+  it('writes no innerHTML in the browser: created with its fallback as text under Trusted Types', () => {
+    vi.mocked(loader.import).mockReturnValue(new Promise(() => {}))
+    const element = host()
+    const errors = errorsOn(element)
+    refuseHtml()
+    createPreactNavigator(Shop, { name: 'shop' }).mount(element, { n: 3 })
+    expect(errors).toEqual([])
+    const island = element.querySelector('mariner-island')!
+    expect(island.textContent).toBe('Loading <inner>')
+    expect(island.getAttributeNames()).not.toContain('textcontent')
+  })
+
+  it('hydrates and adds another island later under Trusted Types', async () => {
+    const Pair = ({ more = false }: { more?: boolean }) =>
+      h('div', null, [
+        h(MarinerIsland, { name: 'inner', id: 'one', props: { n: 1 } }),
+        more && h(MarinerIsland, { name: 'inner', id: 'two', props: { n: 2 }, fallback: 'more' }),
+      ])
+    const element = host()
+    element.innerHTML = (await createServerNavigator(Pair, { name: 'pair' }).render!({}, { id: 'shop' })).html
+    await settle()
+    const errors = errorsOn(element)
+    refuseHtml()
+    const pair = createPreactNavigator(Pair, { name: 'pair' }).hydrate!(element, {})
+    pair.update({ more: true })
+    await settle()
+    expect(errors).toEqual([])
+    expect([...element.querySelectorAll('mariner-island')].map((island) => island.textContent)).toEqual([
+      'inner 1',
+      'inner 2',
+    ])
+    expect([inner.mounts, inner.updates]).toEqual([2, []])
+  })
+
+  it('keeps the app in an island of a lazy part, hydrated once its code is there', async () => {
+    const Part = () => h('aside', null, h(MarinerIsland, { name: 'inner', id: 'late', props: { n: 5 } }))
+    let arrive!: () => void
+    const page = (part: typeof Part) => () =>
+      h(
+        'div',
+        null,
+        h(MarinerIsland, { name: 'inner', id: 'one', props: { n: 1 } }),
+        h(Suspense, { fallback: null }, h(part, null)),
+      )
+    const element = host()
+    element.innerHTML = (await createServerNavigator(page(Part), { name: 'page' }).render!({}, { id: 'shop' })).html
+    await settle()
+    const late = element.querySelector('#late > b')
+    expect(late?.textContent).toBe('inner 5')
+
+    const Lazy = lazy(
+      () => new Promise<{ default: typeof Part }>((resolve) => (arrive = () => resolve({ default: Part }))),
+    )
+    createPreactNavigator(page(Lazy as unknown as typeof Part), { name: 'page' }).hydrate!(element, {})
+    await act(async () => {
+      arrive()
+      await settle()
+    })
+    await settle()
+    expect(element.querySelector('#late > b')).toBe(late)
+    expect([inner.mounts, inner.unmounts]).toEqual([2, 0])
   })
 })

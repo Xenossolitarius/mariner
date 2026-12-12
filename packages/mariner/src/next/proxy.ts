@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server.js'
 import { marinerCookies, newSeed, pageSeedCookie, SEED_COOKIE } from '../server/releases/choice'
 import { SEED_PATTERN } from '../server/render/call'
-import { URL_HEADER } from './proxy-headers'
+import { BASE_PATH_HEADER, URL_HEADER } from './proxy-headers'
 
 // `mariner-fe/next/proxy` (server rendering, experimental): what a Next.js app's `proxy.ts` does for Mariner's islands
 // before a page renders. A Server Component cannot set a cookie, nor knows the page's path: the proxy gives a new
@@ -18,6 +18,10 @@ export type MarinerRequest = { headers: Headers; cookie?: string }
 export const marinerRequest = (request: Request): MarinerRequest => {
   const headers = new Headers(request.headers)
   headers.set(URL_HEADER, request.url)
+  // A `NextRequest`'s: the app's `basePath`, which the URL has
+  const basePath = (request as { nextUrl?: { basePath?: string } }).nextUrl?.basePath
+  if (basePath) headers.set(BASE_PATH_HEADER, basePath)
+  else headers.delete(BASE_PATH_HEADER)
   const seed = marinerCookies(headers.get('cookie') ?? undefined)[SEED_COOKIE]
   if (seed !== undefined && SEED_PATTERN.test(seed)) return { headers }
   const drawn = newSeed()

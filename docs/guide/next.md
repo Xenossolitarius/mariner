@@ -116,6 +116,17 @@ Both give the same page: one page view per request (each app's calls chained by 
 - Next.js 16 (React 19: it hoists the stylesheets and the runtime's script into `<head>`), on Node 22.19 or later. `next` is an optional peer of `mariner-fe`. The package imports Next's own `next/headers.js` and `next/server.js`.
 - Apps built with [`ssr: true`](./server-rendering#ssr-true-and-the-server-build), and the build served to the browser (`sail serve`, a CDN): `origin` names it.
 - In process: the build's dist dir where the Next server can read it, and `serverExternalPackages: ['mariner-fe']` in `next.config`: the renderer loads each app's server module and cargo with `import()` and can run render threads, which a bundler cannot follow, so Next leaves the package to Node. Over HTTP the renderer is never loaded, but leaving the package to Node does no harm.
+- With `threads` and `output: 'standalone'`: name the render threads' script for Next to copy, since no import does (without it Next's own thread renders, with one warning):
+
+  ```js
+  // next.config.mjs
+  export default {
+    output: 'standalone',
+    serverExternalPackages: ['mariner-fe'],
+    outputFileTracingIncludes: { '/**': ['./node_modules/mariner-fe/dist/server/render/thread.mjs'] },
+  }
+  ```
+
 - Over HTTP: a Mariner server with the render endpoint the Next server can reach (`sail serve --render`, with `SAIL_RENDER_SECRET`), its URL and secret.
 
 ## `createMariner(options)`
@@ -135,13 +146,14 @@ In a module of its own (`app/mariner.js`), so every page uses the same one. In p
 
 The options win over the variables, read when `createMariner` runs (a bad `MARINER_RENDER_TIMEOUT` is the default). In both ways:
 
-| Option         |                                                                                                                                                                                          |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `origin`       | Where the browser loads the build (the runtime's script; in process the islands' `src` too)                                                                                              |
-| `renderer`     | A renderer of your own (`createMarinerRenderer`'s, or anything with its `renderIslands`), in place of one made here                                                                      |
-| `base`         | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                    |
-| `dev`          | In development, without `url`, `MARINER_RENDER_URL` or `renderer`: render through the `sail dev` running on this machine ([below](#in-development)); `false`: as in production           |
-| `trustedTypes` | Pages under Trusted Types ([below](#trusted-types)): by default when the request's `Content-Security-Policy` requires them; `true` for a policy only the response carries, `false` never |
+| Option            |                                                                                                                                                                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `origin`          | Where the browser loads the build (the runtime's script; in process the islands' `src` too)                                                                                              |
+| `renderer`        | A renderer of your own (`createMarinerRenderer`'s, or anything with its `renderIslands`), in place of one made here                                                                      |
+| `base`            | The pages' Helm base (`/shop`) for [apps with routes](./server-rendering#helm-on-the-server); an island's `base` wins                                                                    |
+| `islandRedirects` | An island that redirects while it renders redirects the visitor, through Next's `redirect()` ([below](#an-island-s-redirect)). Off by default                                            |
+| `dev`             | In development, without `url`, `MARINER_RENDER_URL` or `renderer`: render through the `sail dev` running on this machine ([below](#in-development)); `false`: as in production           |
+| `trustedTypes`    | Pages under Trusted Types ([below](#trusted-types)): by default when the request's `Content-Security-Policy` requires them; `true` for a policy only the response carries, `false` never |
 
 It returns `MarinerIsland`, `MarinerRuntime`, `pageIslands`, `renderer` and `close()`. In process the renderer is imported on first use, and a process makes one per options: a module Next evaluates again (development, a route's chunk) uses the same one.
 
@@ -221,6 +233,16 @@ export function proxy(request) {
 }
 ```
 
+### An island's redirect
+
+An app may redirect while it renders on the server: a loader's `redirect()`, a guard. By default the page goes out with that island left to the browser, where its app navigates. With `islandRedirects: true`, `<MarinerIsland>` calls Next's own `redirect()` with where the island went:
+
+- before anything of the page was sent, the response is Next's `307` with a `Location`;
+- inside a `<Suspense>` boundary, or once the shell has left, the status is gone: Next navigates in the browser;
+- on a client navigation, Next's router goes there.
+
+It needs [`marinerProxy`](#the-proxy-seed-and-url): the apps redirect by the page's URL. Without it nothing redirects and a warning says so once. `marinerRequest` notes the app's `basePath` too, so the redirect has it once. A redirect to the page's own URL is none. The Pages Router has [its own way](#the-pages-router).
+
 ### Content Security Policy
 
 The islands take the nonce of the request's `Content-Security-Policy`, else `x-nonce`: [Next's recipe](https://nextjs.org/docs/app/guides/content-security-policy) sets both in the proxy. The runtime's script and the stylesheets carry it (`style-src` applies to stylesheet links); the JSON scripts need none.
@@ -266,11 +288,21 @@ export default function Shop({ mariner }) {
 }
 ```
 
+When an island redirected while it rendered, `pageIslands`'s answer has `redirect` (with or without `islandRedirects`), for `getServerSideProps` to answer with; left alone, the island's app navigates in the browser:
+
+```js
+export const getServerSideProps = async (context) => {
+  const mariner = await pageIslands(context, [{ name: 'orders' }], { base: '/shop' })
+  if (mariner.redirect) return { redirect: { destination: mariner.redirect, statusCode: 302 } }
+  return { props: { mariner } }
+}
+```
+
 Each island takes `<MarinerIsland>`'s props. The Pages Router renders the body apart from `<head>`: React writes the stylesheets and the runtime's script at the start of `<body>`.
 
 ## Failures
 
-The page never fails for an island. An island whose app throws, times out or is not built with `ssr` holds its fallback without `ssr` and mounts in the browser; a log line per call names those islands (`[mariner] next /shop/boots: islands left to the browser: catalog (…)`). A redirect while rendering does not redirect the page: the island renders in the browser.
+The page never fails for an island. An island whose app throws, times out or is not built with `ssr` holds its fallback without `ssr` and mounts in the browser; a log line per call names those islands (`[mariner] next /shop/boots: islands left to the browser: catalog (…)`). An app that redirected is no failure ([An island's redirect](#an-island-s-redirect)).
 
 A call that fails as a whole (in process the renderer; over HTTP the endpoint not reached, past the timeout, an answer that is not `200`, not JSON or no render result) leaves its islands their fallbacks too, with one warning per page view (`[mariner] next /shop/boots: catalog's islands left to the browser: …`, the endpoint's error with its status).
 

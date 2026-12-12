@@ -20,7 +20,10 @@
  * - `/http`: the home page's islands rendered over HTTP (`app/mariner-http.js`: `createMariner()` with no `dist`, the
  *   endpoint and its secret from `MARINER_RENDER_URL` and `MARINER_RENDER_SECRET`, which `next start` gets: the ssr
  *   project's `sail serve --render` on 4901), and `/edge` the same in Next's edge runtime (`mariner-fe/next`'s
- *   `edge-light` entry). `app/mariner.js` gives `dist` itself: it renders in process, the variables aside.
+ *   `edge-light` entry). `app/mariner.js` gives `dist` itself: it renders in process, the variables aside;
+ * - `/routed/gone`: react-routes under the base `/routed` with `islandRedirects`, whose loader redirects to
+ *   `/routed/orders`, the same page at that route (`/to-routed` links it, `#to-gone`); `/edge-routed/…` the same over
+ *   HTTP in the edge runtime, `/legacy-routed/…` in the Pages Router (`pageIslands`' `redirect`).
  *
  * `proxy.js` is `marinerProxy` (the seed cookie, the page's URL), composed with the CSP for `/csp`.
  *
@@ -57,6 +60,11 @@ const dist = path.join(workspace, 'dist')
 if (!fs.existsSync(path.join(dist, rootBase))) throw new Error(`no build in ${workspace}`)
 if (!fs.existsSync(path.join(packageDir, 'dist/next/index.mjs'))) {
   throw new Error('mariner-fe is not built: pnpm build in packages/mariner')
+}
+
+// An earlier run's apps, as nuxt-entry.ts: the runner may kill the process while `remove` is still deleting them
+for (const name of fs.readdirSync(os.tmpdir())) {
+  if (name.startsWith('mariner-e2e-next-')) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true })
 }
 
 const app = fs.mkdtempSync(path.join(os.tmpdir(), 'mariner-e2e-next-'))
@@ -195,6 +203,38 @@ export const { MarinerIsland } = createMariner()
 )
 write('app/http/page.jsx', HOME.replace("'./mariner'", "'../mariner-http'"))
 write('app/edge/page.jsx', `export const runtime = 'edge'\n${HOME.replace("'./mariner'", "'../mariner-http'")}`)
+// An island's redirect as the page's: react-routes at /{base}/gone, its loader redirecting to /{base}/orders
+const redirecting = `import { createMariner } from 'mariner-fe/next'
+export const { MarinerIsland } = createMariner(OPTIONS)
+`
+write(
+  'app/mariner-redirects.js',
+  redirecting.replace('OPTIONS', `{ ...${options}, islandRedirects: true, base: '/routed' }`),
+)
+write(
+  'app/mariner-redirects-http.js',
+  redirecting.replace('OPTIONS', `{ islandRedirects: true, base: '/edge-routed' }`),
+)
+const ROUTED = `import { MarinerIsland } from '../../mariner-redirects'
+
+export default function Routed() {
+  return <MarinerIsland name="react-routes" id="orders" fallback="loading the orders" />
+}
+`
+write(
+  'app/to-routed/page.jsx',
+  `import Link from 'next/link'
+
+export default function ToRouted() {
+  return <Link id="to-gone" href="/routed/gone" prefetch={false}>gone</Link>
+}
+`,
+)
+write('app/routed/[...path]/page.jsx', ROUTED)
+write(
+  'app/edge-routed/[...path]/page.jsx',
+  `export const runtime = 'edge'\n${ROUTED.replace('mariner-redirects', 'mariner-redirects-http')}`,
+)
 write(
   'app/streamed/page.jsx',
   `import { Suspense } from 'react'
@@ -248,6 +288,27 @@ export default function Legacy({ mariner }) {
       {mariner.islands.map((island) => (
         <MarinerIsland key={island.id} island={island} />
       ))}
+    </main>
+  )
+}
+`,
+)
+write(
+  'pages/legacy-routed/[...path].jsx',
+  `import { MarinerIsland, MarinerRuntime } from 'mariner-fe/next/pages'
+import { pageIslands } from '../../lib/mariner'
+
+export const getServerSideProps = async (context) => {
+  const mariner = await pageIslands(context, [{ name: 'react-routes', id: 'orders' }], { base: '/legacy-routed' })
+  if (mariner.redirect) return { redirect: { destination: mariner.redirect, statusCode: 302 } }
+  return { props: { mariner } }
+}
+
+export default function Routed({ mariner }) {
+  return (
+    <main>
+      <MarinerRuntime data={mariner} />
+      <MarinerIsland island={mariner.islands[0]} />
     </main>
   )
 }

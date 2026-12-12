@@ -27,7 +27,9 @@ final class PageRenderer
     }
 
     /**
-     * The page with its islands rendered; null when it has no `ssr` island to render (left as it is)
+     * The page with its islands rendered; null when it has no `ssr` island to render (left as it is). With
+     * `mariner.island_redirects`, an island whose app redirected makes the page view's `location()`: the response is
+     * that redirect, not this page
      *
      * @param string|null $base the page base (null: `mariner.base`)
      */
@@ -79,6 +81,7 @@ final class PageRenderer
         $results = [];
         $failed = [];
         $redirected = [];
+        $targets = [];
         foreach ($groups as $call => $indexes) {
             $result = $outcomes[$call];
             if ($result instanceof RenderFailed) {
@@ -113,6 +116,7 @@ final class PageRenderer
                 if ($answer->redirect !== null) {
                     // The app's router redirected: no failure, the browser renders the island and follows it
                     $redirected[] = "{$answer->app} to {$answer->redirect}";
+                    $targets[$i] = $answer->redirect;
                 } elseif ($answer->error !== null) {
                     $failed[] = "{$answer->app}: {$answer->error}";
                 }
@@ -126,7 +130,14 @@ final class PageRenderer
             Log::warning('Mariner: islands the render service could not render, left to the browser: '
                 . implode('; ', $failed));
         }
-        if ($redirected !== []) {
+        if ($this->client->islandRedirects()) {
+            // The first island in page order with somewhere to go: the page's redirect
+            ksort($targets);
+            foreach ($targets as $target) {
+                $this->view->redirect($target, $request);
+            }
+        }
+        if ($redirected !== [] && $this->view->location() === null) {
             Log::info('Mariner: islands whose app redirected while rendering, left to the browser: '
                 . implode('; ', $redirected));
         }

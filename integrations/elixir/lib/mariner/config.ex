@@ -15,7 +15,9 @@ defmodule Mariner.Config do
   (`MARINER_STREAM`) how the page comes back (`:buffered`, `:in_order`, `:any_order`: `stream_mode/1`), `form`
   (`MARINER_PAGE_FORM`) the page endpoint's form the call takes (`:pipe`, the default, or `:json`, buffered only:
   `page_form/1`), `proxy` (`MARINER_PROXY`) says Mariner is in front of every request (it renders the page itself).
-  `forward_cookies`: the cookies of the forwarded `Cookie` header (nil: all of them).
+  `island_redirects` (`MARINER_ISLAND_REDIRECTS`): a page whose island redirected while it rendered is a `302` to where
+  it went, in place of the page (buffered pages only; false, the default: the page goes out and that island's app
+  navigates in the browser). `forward_cookies`: the cookies of the forwarded `Cookie` header (nil: all of them).
   """
 
   require Logger
@@ -32,6 +34,7 @@ defmodule Mariner.Config do
     :stream,
     :form,
     :proxy,
+    :island_redirects,
     :forward_headers,
     :forward_cookies
   ]
@@ -59,6 +62,7 @@ defmodule Mariner.Config do
             stream: :buffered,
             form: :pipe,
             proxy: false,
+            island_redirects: false,
             forward_headers: @default_forward_headers,
             forward_cookies: nil
 
@@ -72,6 +76,7 @@ defmodule Mariner.Config do
           stream: stream_mode(),
           form: form(),
           proxy: boolean(),
+          island_redirects: boolean(),
           forward_headers: [String.t()],
           forward_cookies: [String.t()] | nil
         }
@@ -138,7 +143,8 @@ defmodule Mariner.Config do
       base: trimmed(env["MARINER_BASE"]),
       stream: stream_mode(env["MARINER_STREAM"]),
       form: page_form(env["MARINER_PAGE_FORM"]),
-      proxy: String.downcase(trimmed(env["MARINER_PROXY"])) in ~w(1 true on yes)
+      proxy: truthy?(env["MARINER_PROXY"]),
+      island_redirects: truthy?(env["MARINER_ISLAND_REDIRECTS"])
     }
   end
 
@@ -156,7 +162,9 @@ defmodule Mariner.Config do
   defp normalized(:timeout, value), do: seconds(to_string(value))
   defp normalized(:stream, value), do: stream_mode(value)
   defp normalized(:form, value), do: page_form(value)
-  defp normalized(:proxy, value), do: value in [true, "1", "true", "on", "yes"]
+
+  defp normalized(key, value) when key in [:proxy, :island_redirects],
+    do: value in [true, "1", "true", "on", "yes"]
 
   defp normalized(:forward_headers, names),
     do: Enum.map(names, &(&1 |> to_string() |> String.trim() |> String.downcase()))
@@ -165,6 +173,8 @@ defmodule Mariner.Config do
 
   defp trimmed(nil), do: ""
   defp trimmed(value), do: value |> to_string() |> String.trim()
+
+  defp truthy?(value), do: String.downcase(trimmed(value)) in ~w(1 true on yes)
 
   @doc "`MARINER_RENDER_TIMEOUT`'s seconds; empty, not a number or not positive: the default"
   def seconds(value) do

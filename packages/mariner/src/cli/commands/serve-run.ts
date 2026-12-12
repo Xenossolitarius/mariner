@@ -79,6 +79,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const proxyOnly = [
     ...(options.proxyMode !== undefined ? ['--proxy-mode'] : []),
     ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
+    ...(options.islandRedirects ? ['--island-redirects'] : []),
     ...(options.proxyCache !== undefined ? ['--proxy-cache'] : []),
   ]
   if (!options.proxy && proxyOnly.length > 0) ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
@@ -132,6 +133,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
         origin: proxyOrigin || options.proxy,
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
+        ...(options.islandRedirects && { islandRedirects: true }),
         ...(options.proxyCache !== undefined && {
           cache: options.proxyCache === false ? false : { maxSize: options.proxyCache },
         }),

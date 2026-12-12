@@ -107,6 +107,10 @@ public class SocketTests
     options.Stream = MarinerOptions.StreamBuffered;
     options.Form = MarinerOptions.FormJson;
     Assert.Equal(first, Connection((await Render(pages)).Html));
+    // An island's redirect in place of the page: its answer read to its end, so the connection serves the next call
+    var redirecting = Encoding.UTF8.GetBytes(Page.Replace("<body>", "<body>" + TestApp.RedirectingIsland, StringComparison.Ordinal));
+    Assert.True(await pages.PipeAsync(redirecting, Response(), Url, new HeaderDictionary(), Stream.Null, redirects: true, default));
+    Assert.Equal(first, Connection((await Render(pages)).Html));
     // The same client over TCP reaches the TCP fake (no socket in its echo), then the socket's kept connection again
     options.Form = MarinerOptions.FormPipe;
     options.Url = RenderUrl;

@@ -18,6 +18,7 @@ import java.nio.charset.Charset;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
@@ -30,14 +31,19 @@ import org.springframework.core.Ordered;
  * page (not to {@code HEAD}, not compressed, not a file) holding {@code <mariner-island} through the endpoint and
  * copies the answer to the browser as it arrives, flushed part by part when Mariner streams it; with {@code form}
  * {@link MarinerConfig#FORM_JSON} ({@link MarinerPages#pipe} picks the call) it posts the page in the JSON form and
- * sends the answer's page whole, with its {@code Content-Length}. A response that went asynchronous
- * ({@code StreamingResponseBody}, SSE, …), or whose body passed {@link #MAX_HELD} bytes, streams on from there as it
- * comes. In proxy mode it only adds {@code Mariner-Base}.
+ * sends the answer's page whole, with its {@code Content-Length}. With {@link MarinerConfig#islandRedirects} a page
+ * whose island redirected while it rendered is a {@code 302} to where it went (buffered answers only). A response that
+ * went asynchronous ({@code StreamingResponseBody}, SSE, …), or whose body passed {@link #MAX_HELD} bytes, streams on
+ * from there as it comes. In proxy mode it only adds {@code Mariner-Base} and {@code Mariner-Island-Redirects}.
  */
 public class MarinerFilter implements Filter, Ordered {
 
   /** The most it holds: the page endpoint's own limit ({@code PAGE_MAX_BODY}, 8 MiB) */
   public static final int MAX_HELD = 8 * 1024 * 1024;
+
+  /** The page's headers a redirect in its place does not carry: they say what the body is (its length set apart) */
+  private static final List<String> BODY_HEADERS =
+      List.of("Content-Disposition", "Content-Encoding", "Content-Language", "Content-Type", "ETag", "Last-Modified");
 
   private final MarinerPages pages;
   private int order = Ordered.HIGHEST_PRECEDENCE + 10;
@@ -66,7 +72,7 @@ public class MarinerFilter implements Filter, Ordered {
     if (pages.proxied(requestHeaders)) {
       ProxyResponse proxied = new ProxyResponse(response, pages);
       chain.doFilter(request, proxied);
-      proxied.addBase();
+      proxied.addHeaders();
       return;
     }
     HeldResponse held = new HeldResponse(response);
@@ -88,6 +94,16 @@ public class MarinerFilter implements Filter, Ordered {
       return;
     }
     try (PipedPage page = pages.pipe(body, header, requestUrl(request), requestHeaders)) {
+      if (page.redirect() != null) {
+        for (String name : BODY_HEADERS) {
+          response.setHeader(name, null);
+        }
+        // Tomcat keeps the Content-Language of a response's locale apart from its headers
+        response.setLocale(null);
+        response.setStatus(HttpServletResponse.SC_FOUND);
+        // Not sendRedirect: it may make the location absolute and write a body
+        response.setHeader("Location", page.redirect());
+      }
       if (page.cacheControl() != null) {
         response.setHeader("Cache-Control", page.cacheControl());
       }
@@ -128,7 +144,7 @@ public class MarinerFilter implements Filter, Ordered {
     return values == null || values.isEmpty() ? null : String.join(", ", values);
   }
 
-  /** Proxy mode: {@code Mariner-Base} added before the response is committed */
+  /** Proxy mode: {@code Mariner-Base} and {@code Mariner-Island-Redirects} added before the response is committed */
   static final class ProxyResponse extends HttpServletResponseWrapper {
 
     private final HttpServletResponse response;
@@ -141,32 +157,36 @@ public class MarinerFilter implements Filter, Ordered {
       this.pages = pages;
     }
 
-    void addBase() {
+    void addHeaders() {
       if (added || response.isCommitted()) {
         return;
       }
       added = true;
-      String base = pages.proxyBase(name -> joined(response.getHeaders(name)));
+      Function<String, String> header = name -> joined(response.getHeaders(name));
+      String base = pages.proxyBase(header);
       if (base != null) {
         response.setHeader(MarinerPages.BASE_HEADER, base);
+      }
+      if (pages.proxyRedirects(header)) {
+        response.setHeader(MarinerPages.REDIRECTS_HEADER, "1");
       }
     }
 
     @Override
     public ServletOutputStream getOutputStream() throws IOException {
-      addBase();
+      addHeaders();
       return super.getOutputStream();
     }
 
     @Override
     public PrintWriter getWriter() throws IOException {
-      addBase();
+      addHeaders();
       return super.getWriter();
     }
 
     @Override
     public void flushBuffer() throws IOException {
-      addBase();
+      addHeaders();
       super.flushBuffer();
     }
   }

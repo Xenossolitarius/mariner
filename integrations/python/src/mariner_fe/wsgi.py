@@ -18,7 +18,8 @@ class MarinerWSGIMiddleware:
     It holds a ``200`` HTML response that is complete when the app returns it (a list or tuple, a Django
     response that is not streaming, or one with a ``Content-Length``; a file wrapper or a generator without a
     length passes through as it comes), pipes the page through the endpoint and gives the server the answer as it
-    arrives (the JSON form: whole, one part); in proxy mode it only adds ``Mariner-Base``.
+    arrives (the JSON form: whole, one part; with ``island_redirects``, an island's redirect as a ``302``); in proxy
+    mode it only adds ``Mariner-Base`` and ``Mariner-Island-Redirects``.
 
     Flask: ``app.wsgi_app = MarinerWSGIMiddleware(app.wsgi_app)``; Django: ``application =
     MarinerWSGIMiddleware(get_wsgi_application())``.
@@ -79,7 +80,7 @@ class MarinerWSGIMiddleware:
         page = self.pages.pipe(
             b"".join(parts), held["headers"], url=request_uri(environ, include_query=True), request_headers=request_headers
         )
-        start_response(held["status"], page.headers)
+        start_response("302 Found" if page.status == 302 else held["status"], page.headers)
         # Its parts as they arrive (the server closes it); an answer that breaks off raises: the server aborts the response
         return page
 

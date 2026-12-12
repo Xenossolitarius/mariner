@@ -1,18 +1,19 @@
 defmodule Mariner.PipedPage do
   @moduledoc """
-  A page as it goes to the visitor: its `headers` (`{name, value}`, names lower case), then its parts as the page
-  endpoint's answer arrives (`read/1`: the first part, read before the page was given, then each part of the answer,
-  back in the page's charset). A page that went to no call (no island, a failure) is one part. An answer that breaks
-  off after its first part: one warning, then `{:error, reason, page}` from `read/1` (the response is to be aborted).
+  A page as it goes to the visitor: its `status` (`200`; `302`, the body empty, for an island's redirect with
+  `island_redirects`) and `headers` (`{name, value}`, names lower case), then its parts as the page endpoint's answer
+  arrives (`read/1`: the first part, read before the page was given, then each part of the answer, back in the page's
+  charset). A page that went to no call (no island, a failure) is one part. An answer that breaks off after its first
+  part: one warning, then `{:error, reason, page}` from `read/1` (the response is to be aborted).
   """
 
   require Logger
 
   alias Mariner.PipedAnswer
 
-  defstruct headers: [], first: "", answer: nil, recoder: nil
+  defstruct status: 200, headers: [], first: "", answer: nil, recoder: nil
 
-  @type t :: %__MODULE__{headers: [{String.t(), String.t()}]}
+  @type t :: %__MODULE__{status: 200 | 302, headers: [{String.t(), String.t()}]}
 
   @doc "The page endpoint streams the answer (it has no length): each part is to go out as it comes"
   def streamed?(%__MODULE__{answer: %PipedAnswer{length: nil}}), do: true
@@ -71,14 +72,20 @@ defmodule Mariner.Pages do
 
   require Logger
 
-  alias Mariner.{Config, PageCall, PageClient, PipedAnswer, PipedPage}
+  alias Mariner.{Config, PageAnswer, PageCall, PageClient, PipedAnswer, PipedPage}
 
   # The response header telling Mariner in front the page base
   @base_header "mariner-base"
+  # The response header telling Mariner in front to answer an island's redirect as the page's
+  @redirects_header "mariner-island-redirects"
   # The page headers the answer depends on
   @page_headers ~w(cache-control content-security-policy vary)
   # The answer's islands left to the browser (JSON, `[{ app, id?, error }]`)
   @island_errors_header "mariner-island-errors"
+  # Where an island redirected while it rendered (a buffered answer's)
+  @island_redirect_header "mariner-island-redirect"
+  # The page's headers a redirect in its place does not carry: they say what the body is
+  @body_headers ~w(content-disposition content-encoding content-language content-length content-type etag last-modified)
   # The island helper's exact form, which the failure path turns into a client-only island
   @ssr_form "<mariner-island ssr "
   @client_form "<mariner-island "
@@ -125,11 +132,17 @@ defmodule Mariner.Pages do
     config.proxy or String.trim(header(request_headers, "mariner-proxy") || "") != ""
   end
 
-  @doc "Proxy mode: `Mariner-Base` on an HTML response, when configured, unless it has one"
+  @doc """
+  Proxy mode: `Mariner-Base` on an HTML response, when configured, and `Mariner-Island-Redirects` with
+  `island_redirects`, unless it has them
+  """
   def for_proxy(%Config{} = config, headers) do
-    if config.base != "" and html?(headers) and header(headers, @base_header) == nil,
-      do: headers ++ [{@base_header, config.base}],
-      else: headers
+    if html?(headers) do
+      added = [{@base_header, config.base}, {@redirects_header, if(config.island_redirects, do: "1", else: "")}]
+      headers ++ for({name, value} <- added, value != "", header(headers, name) == nil, do: {name, value})
+    else
+      headers
+    end
   end
 
   @doc """
@@ -138,19 +151,21 @@ defmodule Mariner.Pages do
   after the page's own, its `x-accel-buffering`, its `content-length` when it has one and the page is UTF-8 (else
   none); the islands it left to the browser one warning. On any failure before the answer's first part, the page as it
   was with every `<mariner-island ssr ` a client-only island, and one warning. A page without `<mariner-island` goes as
-  it is, no call made. `url` is the visitor's URL, `request_headers` their headers.
+  it is, no call made. `url` is the visitor's URL, `request_headers` their headers. The JSON form: the page whole, one
+  part.
+
+  With `island_redirects`, a page whose island redirected while it rendered is a `302` to where it went instead (the
+  page's `status`): no body, `cache-control: no-store`, the page's other headers and cookies and the answer's cookies
+  (buffered answers only).
   """
-  def pipe(config, body, headers, url, request_headers)
-
-  # The JSON form: the page rendered whole, one part
-  def pipe(%Config{form: :json} = config, body, headers, url, request_headers) do
-    {page, headers} = render(config, body, headers, url, request_headers)
-    %PipedPage{headers: headers, first: page}
-  end
-
   def pipe(%Config{} = config, body, headers, url, request_headers) do
     if islands?(body) do
-      case opened(config, body, headers, url, request_headers) do
+      answered =
+        if config.form == :json,
+          do: posted(config, body, headers, url, request_headers),
+          else: opened(config, body, headers, url, request_headers)
+
+      case answered do
         {:ok, page} -> page
         {:error, reason} -> failed(body, headers, reason)
       end
@@ -167,35 +182,11 @@ defmodule Mariner.Pages do
   through a call; an answer that broke off gives the page as far as it came. The JSON form: the page with its `ssr`
   islands rendered, the headers with the answer's `cache-control`, its `vary` names, its cookies (after the page's own)
   and a `content-length` updated when there was one; on any failure the page as it was with every
-  `<mariner-island ssr ` a client-only island, and one warning. It never raises.
+  `<mariner-island ssr ` a client-only island, and one warning. It never raises. `island_redirects` does not apply
+  (there is no status to give): it gives the page.
   """
-  def render(config, body, headers, url, request_headers)
-
-  def render(%Config{form: :json} = config, body, headers, url, request_headers) do
-    if islands?(body) do
-      case posted(config, body, headers, url, request_headers) do
-        {:ok, page, headers} ->
-          {page, headers}
-
-        {:error, reason} ->
-          Logger.warning("Mariner: the page endpoint failed, the page's islands render in the browser: " <> reason)
-          without_ssr(body, headers)
-      end
-    else
-      {body, headers}
-    end
-  rescue
-    # never take the page down
-    error ->
-      Logger.warning(
-        "Mariner: the page endpoint failed, the page's islands render in the browser: " <> Exception.message(error)
-      )
-
-      without_ssr(body, headers)
-  end
-
   def render(%Config{} = config, body, headers, url, request_headers) do
-    page = pipe(config, body, headers, url, request_headers)
+    page = pipe(%{config | island_redirects: false}, body, headers, url, request_headers)
 
     whole =
       try do
@@ -232,6 +223,7 @@ defmodule Mariner.Pages do
            stream: config.stream
          },
          {:ok, answer} <- PageClient.pipe(config, call),
+         nil <- redirected(config, answer, headers),
          {:ok, first, answer} <- first_part(answer) do
       recoder = if limit, do: {limit, ""}
       {first, recoder} = recode(recoder, first, false)
@@ -243,7 +235,8 @@ defmodule Mariner.Pages do
   defp posted(config, body, headers, url, request_headers) do
     with {:ok, html, limit} <- utf8_page(body, charset(headers)),
          {:ok, payload} <- payload(config, html, headers, url, request_headers),
-         {:ok, answer} <- PageClient.post(config, payload) do
+         {:ok, answer} <- PageClient.post(config, payload),
+         nil <- redirected(config, answer, headers) do
       {page, _recoder} = recode(if(limit, do: {limit, ""}), answer.html, true)
       headers = if answer.cache_control, do: put(headers, "cache-control", answer.cache_control), else: headers
 
@@ -264,7 +257,39 @@ defmodule Mariner.Pages do
         left -> Logger.warning("Mariner: islands left to the browser: " <> Enum.join(left, "; "))
       end
 
-      {:ok, page, headers}
+      {:ok, %PipedPage{headers: headers, first: page}}
+    end
+  end
+
+  # With `island_redirects`, an island's redirect in place of the page: `{:ok, page}`, nil when there is none
+  defp redirected(%Config{island_redirects: false}, _answer, _headers), do: nil
+
+  defp redirected(_config, %PipedAnswer{} = answer, headers) do
+    case header(answer.headers, @island_redirect_header) do
+      location when location in [nil, ""] ->
+        nil
+
+      location ->
+        # The page read to its end and left: the connection is kept for the next call
+        drained(answer)
+        redirect_to(headers, location, for({"set-cookie", cookie} <- answer.headers, do: cookie))
+    end
+  end
+
+  defp redirected(_config, %PageAnswer{redirect: location}, _headers) when location in [nil, ""], do: nil
+  defp redirected(_config, %PageAnswer{} = answer, headers), do: redirect_to(headers, answer.redirect, answer.cookies)
+
+  # The redirect in the page's place: where to, never stored, the page's headers without what says what the body is
+  defp redirect_to(headers, location, cookies) do
+    headers = @body_headers |> Enum.reduce(headers, &delete(&2, &1)) |> put("location", location)
+    headers = put(headers, "cache-control", "no-store") ++ Enum.map(cookies, &{"set-cookie", &1})
+    {:ok, %PipedPage{status: 302, headers: headers}}
+  end
+
+  defp drained(answer) do
+    case PipedAnswer.read(answer) do
+      {:ok, _part, answer} -> drained(answer)
+      _ended -> :ok
     end
   end
 

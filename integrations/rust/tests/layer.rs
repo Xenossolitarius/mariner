@@ -34,9 +34,18 @@ async fn template_page() -> Response {
     ([(header::SET_COOKIE, "session=1; Path=/")], Html(html)).into_response()
 }
 
+// An island the fake redirects to its `to` prop, beside the cart
+async fn redirecting_page() -> Response {
+    let login = island("redirect-login", &json!({"to": "/login?next=1"}), &IslandOptions::default()).unwrap();
+    let headers =
+        [(header::SET_COOKIE, "session=1; Path=/"), (header::ETAG, "\"page\""), (header::CONTENT_LANGUAGE, "hr")];
+    (headers, [("x-page", "kept")], Html(page().replace("<body>", &format!("<body>{login}")))).into_response()
+}
+
 fn site(dir: &std::path::Path) -> Router {
     Router::new()
         .route("/page", get(template_page))
+        .route("/redirecting", get(redirecting_page))
         .route(
             "/streamed",
             get(|| async {
@@ -218,7 +227,56 @@ async fn proxy_mode_adds_the_base_and_calls_nothing() {
         all(&request(&app, "GET", "/streamed", &[("mariner-proxy", "1")]).await.headers, "mariner-base"),
         ["/shop"]
     );
+    assert!(!page.headers.contains_key("mariner-island-redirects"));
     assert!(warnings.lines().is_empty());
+    let (app, _, _dir) = self::app(&url, Config { island_redirects: true, ..Config::default() });
+    let page = request(&app, "GET", "/page", &[("mariner-proxy", "1")]).await;
+    assert_eq!(all(&page.headers, "mariner-island-redirects"), ["1"]);
+}
+
+#[tokio::test]
+async fn an_islands_redirect_is_the_pages() {
+    let url = fixture_url!();
+    for form in [PageForm::Pipe, PageForm::Json] {
+        let (app, warnings, _dir) = app(&url, Config { form, island_redirects: true, ..Config::default() });
+        // On a real server: its own length for the empty body
+        let server = serve(app).await;
+        let response = visit(&format!("{}/redirecting", server.url)).await;
+        assert_eq!(response.status(), StatusCode::FOUND, "{form:?}");
+        assert_eq!(all(response.headers(), "location"), ["/login?next=1"], "{form:?}");
+        assert_eq!(all(response.headers(), "cache-control"), ["no-store"], "{form:?}");
+        assert_eq!(all(response.headers(), "x-page"), ["kept"], "{form:?}");
+        assert_eq!(
+            all(response.headers(), "set-cookie"),
+            ["session=1; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"],
+            "{form:?}"
+        );
+        for name in ["content-type", "content-language", "etag"] {
+            assert!(!response.headers().contains_key(name), "{form:?}: {name}");
+        }
+        assert_eq!(all(response.headers(), "content-length"), ["0"], "{form:?}");
+        assert!(response.into_body().collect().await.unwrap().to_bytes().is_empty(), "{form:?}");
+        assert!(warnings.lines().is_empty(), "{form:?}: {:?}", warnings.lines());
+    }
+    // Not asked for, and a streamed page, whose status has left: the page, the island left to the browser
+    for (form, stream, island_redirects) in [
+        (PageForm::Pipe, StreamMode::Buffered, false),
+        (PageForm::Json, StreamMode::Buffered, false),
+        (PageForm::Pipe, StreamMode::InOrder, true),
+    ] {
+        let (app, warnings, _dir) = app(&url, Config { form, stream, island_redirects, ..Config::default() });
+        let page = request(&app, "GET", "/redirecting", &[]).await;
+        assert_eq!(page.status, StatusCode::OK, "{form:?} {stream:?}");
+        assert!(!page.headers.contains_key("location"), "{form:?} {stream:?}");
+        assert_eq!(all(&page.headers, "etag"), ["\"page\""], "{form:?} {stream:?}");
+        assert!(page.body.contains(r#"<mariner-island name="redirect-login""#), "{form:?} {stream:?}: {}", page.body);
+        assert!(page.body.contains(r#"<fixture-render app="cart">"#), "{form:?} {stream:?}: {}", page.body);
+        if stream == StreamMode::Buffered {
+            let lines = warnings.lines();
+            assert_eq!(lines.len(), 1, "{form:?}: {lines:?}");
+            assert!(lines[0].starts_with("Mariner: islands left to the browser: redirect-login: "), "{}", lines[0]);
+        }
+    }
 }
 
 #[tokio::test]

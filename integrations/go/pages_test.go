@@ -176,6 +176,59 @@ func TestProxyMode(t *testing.T) {
 	none := http.Header{"Content-Type": {"text/html"}}
 	NewPages(Config{}).ForProxy(none)
 	equal(t, none.Get("Mariner-Base"), "")
+	equal(t, header.Values("Mariner-Island-Redirects"), []string(nil))
+	redirecting := NewPages(Config{IslandRedirects: true})
+	redirecting.ForProxy(none)
+	equal(t, none.Get("Mariner-Island-Redirects"), "1")
+	off := http.Header{"Mariner-Island-Redirects": {"0"}}
+	redirecting.ForProxy(off)
+	equal(t, off.Values("Mariner-Island-Redirects"), []string{"0"})
+	data = http.Header{"Content-Type": {"application/json"}}
+	redirecting.ForProxy(data)
+	equal(t, data.Get("Mariner-Island-Redirects"), "")
+}
+
+func TestAnIslandsRedirectIsThePages(t *testing.T) {
+	page := strings.Replace(fixturePage, "<body>", `<body><mariner-island ssr name="redirect-login" props="{&quot;to&quot;:&quot;/login?next=1&quot;}"></mariner-island>`, 1)
+	write := func(config Config) (*httptest.ResponseRecorder, *warnings) {
+		pages, kept := pagesFor(t, config)
+		recorder := httptest.NewRecorder()
+		for name, values := range responseHeader(page) {
+			recorder.Header()[name] = values
+		}
+		recorder.Header().Set("ETag", `"page"`)
+		if err := pages.Write(context.Background(), recorder, []byte(page), "http://shop.example/cart", visitor()); err != nil {
+			t.Fatal(err)
+		}
+		return recorder, kept
+	}
+	for _, form := range []string{FormPipe, FormJSON} {
+		recorder, kept := write(Config{Form: form, IslandRedirects: true})
+		equal(t, recorder.Code, http.StatusFound)
+		equal(t, recorder.Header().Get("Location"), "/login?next=1")
+		equal(t, recorder.Header().Get("Cache-Control"), "no-store")
+		equal(t, recorder.Header().Values("Set-Cookie"), []string{"session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"})
+		for _, name := range []string{"Content-Type", "Content-Length", "ETag"} {
+			equal(t, recorder.Header().Get(name), "")
+		}
+		equal(t, recorder.Body.Len(), 0)
+		equal(t, kept.all(), []string(nil))
+		// Not asked for: the page, the island left to the browser
+		recorder, kept = write(Config{Form: form})
+		equal(t, recorder.Code, http.StatusOK)
+		equal(t, recorder.Header().Get("Location"), "")
+		contains(t, recorder.Body.String(), `<mariner-island name="redirect-login"`)
+		contains(t, strings.Join(kept.all(), "\n"), "redirect-login")
+	}
+	// Streamed: the status has left
+	recorder, _ := write(Config{Stream: StreamInOrder, IslandRedirects: true})
+	equal(t, recorder.Code, http.StatusOK)
+	contains(t, recorder.Body.String(), `<mariner-island name="redirect-login"`)
+	// Into memory there is no status: the page
+	pages, _ := pagesFor(t, Config{IslandRedirects: true})
+	header := responseHeader(page)
+	contains(t, render(pages, page, header, visitor()), `<fixture-render app="cart">`)
+	equal(t, header.Get("Location"), "")
 }
 
 func TestWhichResponsesArePages(t *testing.T) {
@@ -316,6 +369,9 @@ func TestThePageURLAndTheEnvironment(t *testing.T) {
 	equal(t, Seconds("-1"), DefaultTimeout)
 	t.Setenv("MARINER_PROXY", "0")
 	equal(t, ConfigFromEnv().Proxy, false)
+	equal(t, config.IslandRedirects, false)
+	t.Setenv("MARINER_ISLAND_REDIRECTS", "1")
+	equal(t, ConfigFromEnv().IslandRedirects, true)
 	// MARINER_STREAM, as the Laravel package reads it
 	equal(t, config.Stream, StreamBuffered)
 	for value, mode := range map[string]string{

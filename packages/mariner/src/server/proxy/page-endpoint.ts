@@ -15,6 +15,7 @@ import {
   directives,
   dropRenders,
   islandApp,
+  pageRedirect,
   placeAnswers,
   policyNonce,
   readBufferedPage,
@@ -37,9 +38,10 @@ import type { createProxy, ProxyRenderer } from './proxy'
 //   visitor's forwarded headers as they are, the page's own `Cache-Control`, `Content-Security-Policy` and `Vary` as
 //   `Mariner-Page-*`, `Mariner-Base`, `Mariner-Stream`); the page answered as `text/html` with its metadata as the
 //   answer's own headers. Buffered (the default): the same render as the JSON form, the page sent once complete, the
-//   islands' errors in `Mariner-Island-Errors`. In order and in any order: the proxy's streamed page with the page in
-//   hand (`createProxy(…).page(request, response)`, as `mariner-fe/express`'s streamed path), `no-store, private`, the
-//   seed decided before the first byte, the islands' errors in Mariner's log.
+//   islands' errors in `Mariner-Island-Errors`, an island's redirect in `Mariner-Island-Redirect`. In order and in any
+//   order: the proxy's streamed page with the page in hand (`createProxy(…).page(request, response)`, as
+//   `mariner-fe/express`'s streamed path), `no-store, private`, the seed decided before the first byte, the islands'
+//   errors in Mariner's log.
 //
 // Its checks are the render endpoint's (`render/endpoint.ts` `endpointGate`), its body limit its own. The packages in
 // `integrations/` are built against its contract (`docs/api/server.md`, "The page endpoint"; the fixture
@@ -88,6 +90,11 @@ export type PageAnswer = {
   islands: PageIslandReport[]
   /** False: no island renders here, `html` is the page as posted */
   rendered: boolean
+  /**
+   * An island redirected while it rendered: where to (a path on the page's own origin, else a URL), for a backend that
+   * answers `302` in place of the page. `html` is the page all the same: that island's app navigates in the browser
+   */
+  redirect?: string
 }
 
 /** How a page's islands are rendered: the render service's `renderIslands`, or `sail dev`'s */
@@ -207,12 +214,14 @@ const renderPageBytes = async (
       ...(answer.cached && { cached: true as const }),
     }
   })
+  const redirect = pageRedirect(result.islands, input.request.url)
   return {
     body: bufferedBody(page, result.head),
     headers: { 'cache-control': cacheControl, ...(vary.length > 0 && { vary: vary.join(', ') }) },
     cookies: result.cookies,
     islands,
     rendered: true,
+    ...(redirect !== undefined && { redirect }),
   }
 }
 
@@ -239,6 +248,8 @@ export const URL_HEADER = 'mariner-url'
 export const PAGE_HEADER_PREFIX = 'mariner-page-'
 /** A buffered piped page's answer: the islands that did not render, `[{ app, id?, error }]` as JSON (ASCII) */
 export const ISLAND_ERRORS_HEADER = 'mariner-island-errors'
+/** A buffered piped page's answer: an island's redirect ({@link PageAnswer}'s `redirect`), for a backend's `302` */
+export const ISLAND_REDIRECT_HEADER = 'mariner-island-redirect'
 
 /** The longest error `Mariner-Island-Errors` carries for an island, in characters (a header line stays small) */
 const ISLAND_ERROR_LENGTH = 500
@@ -417,6 +428,7 @@ export const createPageEndpoint = (options: PageEndpointOptions) => {
     for (const cookie of rendered.cookies) headers.append('Set-Cookie', cookie)
     const errors = islandErrors(rendered.islands)
     if (errors !== undefined) headers.set(ISLAND_ERRORS_HEADER, errors)
+    if (rendered.redirect !== undefined) headers.set(ISLAND_REDIRECT_HEADER, rendered.redirect)
     return bytesResponse(rendered.body ?? bytes, { status: 200, headers })
   }
 

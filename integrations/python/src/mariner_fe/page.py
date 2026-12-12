@@ -12,7 +12,16 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .aio import AsyncPageClient, AsyncPipedAnswer, ThreadPageClient, default_client
-from .client import ISLAND_ERRORS_HEADER, PageAnswer, PageCall, PageClient, PageEndpointError, PipedAnswer, first_part
+from .client import (
+    ISLAND_ERRORS_HEADER,
+    ISLAND_REDIRECT_HEADER,
+    PageAnswer,
+    PageCall,
+    PageClient,
+    PageEndpointError,
+    PipedAnswer,
+    first_part,
+)
 from .config import FORM_JSON, FORM_PIPE, STREAM_BUFFERED, MarinerConfig, forwarded
 
 Headers = List[Tuple[str, str]]
@@ -21,8 +30,20 @@ Headers = List[Tuple[str, str]]
 PROXY_HEADER = "mariner-proxy"
 #: The response header telling Mariner in front the page base
 BASE_HEADER = "Mariner-Base"
+#: The response header telling Mariner in front to answer an island's redirect as the page's
+REDIRECTS_HEADER = "Mariner-Island-Redirects"
 #: The page headers the answer depends on
 PAGE_HEADERS = ("cache-control", "content-security-policy", "vary")
+#: The page's headers a redirect in its place does not carry: they say what the body is
+BODY_HEADERS = (
+    "content-disposition",
+    "content-encoding",
+    "content-language",
+    "content-length",
+    "content-type",
+    "etag",
+    "last-modified",
+)
 
 _ISLAND = re.compile(rb"<mariner-island", re.IGNORECASE)
 #: The island helper's exact form, which the failure path turns into a client-only island
@@ -62,11 +83,12 @@ def charset_of(headers: Sequence[Tuple[str, str]]) -> str:
 
 
 class PipedPage:
-    """A page as it goes to the visitor: its ``headers``, then its parts as the page endpoint's answer arrives
-    (iterated in a WSGI server, ``parts_async`` in an ASGI one); ``close`` (``aclose``) ends the call. A page that
-    went to no call (no island, a failure) is one part. An answer that breaks off after its first part: one warning,
-    then a ``PageEndpointError`` from the iteration (the server aborts the response: the visitor sees no whole page).
-    A page ``pipe_async`` gave is read with ``parts_async``."""
+    """A page as it goes to the visitor: its ``status`` (200; 302: an island's redirect in place of the page, its body
+    empty), its ``headers``, then its parts as the page endpoint's answer arrives (iterated in a WSGI server,
+    ``parts_async`` in an ASGI one); ``close`` (``aclose``) ends the call. A page that went to no call (no island, a
+    failure) is one part. An answer that breaks off after its first part: one warning, then a ``PageEndpointError``
+    from the iteration (the server aborts the response: the visitor sees no whole page). A page ``pipe_async`` gave is
+    read with ``parts_async``."""
 
     def __init__(
         self,
@@ -75,7 +97,9 @@ class PipedPage:
         answer: Optional[Union[PipedAnswer, AsyncPipedAnswer]] = None,
         recode: Optional[Callable[[bytes, bool], bytes]] = None,
         logger: Optional[logging.Logger] = None,
+        status: int = 200,
     ) -> None:
+        self.status = status
         self.headers = headers
         self._first: Optional[bytes] = first
         self._answer = answer
@@ -166,6 +190,16 @@ class PipedPage:
             self.close()
         return b"".join(parts)
 
+    async def read_all_async(self) -> bytes:
+        """``read_all``, each wait for the answer awaited."""
+        parts = []
+        try:
+            async for part, _ in self.parts_async():
+                parts.append(part)
+        except PageEndpointError:
+            pass
+        return b"".join(parts)
+
     def close(self) -> None:
         if self._answer is not None:
             self._answer.close()
@@ -182,7 +216,10 @@ class MarinerPages:
     headers and gives the page as it goes to the visitor, its ``ssr`` islands rendered (streamed as it arrives when
     ``stream`` says so), or as it was with those islands left to the browser; ``render`` (``render_async``) the same
     read whole. None of them raises before the page's first part. With ``form`` ``json`` the page goes in the
-    endpoint's JSON form (``PageClient.post``) and comes back whole, one part: buffered only.
+    endpoint's JSON form (``PageClient.post``) and comes back whole, one part: buffered only. With
+    ``island_redirects``, a page whose island redirected while it rendered comes back from ``pipe`` (``pipe_async``) as
+    a ``302`` to where it went (``PipedPage.status``; buffered answers only); ``render`` has no status to give, so it
+    gives the page.
 
     ``client`` is the WSGI path's (``PageClient``), ``async_client`` the ASGI path's (``async_client``: the ``asgi``
     extra's, else ``client`` in worker threads)."""
@@ -226,22 +263,32 @@ class MarinerPages:
         return self.config.proxy or bool((request_headers.get(PROXY_HEADER) or "").strip())
 
     def for_proxy(self, headers: Headers) -> Headers:
-        """Proxy mode: the page goes as it is, with ``Mariner-Base`` when configured, unless it has one."""
+        """Proxy mode: the page goes as it is, with ``Mariner-Base`` when configured, and ``Mariner-Island-Redirects``
+        with ``island_redirects``, unless it has them."""
+        if not is_html(headers):
+            return headers
         base = self.config.base.strip()
-        if base and is_html(headers) and header(headers, BASE_HEADER) is None:
-            return [*headers, (BASE_HEADER, base)]
+        if base and header(headers, BASE_HEADER) is None:
+            headers = [*headers, (BASE_HEADER, base)]
+        if self.config.island_redirects and header(headers, REDIRECTS_HEADER) is None:
+            headers = [*headers, (REDIRECTS_HEADER, "1")]
         return headers
 
     def pipe(self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]) -> PipedPage:
         """The page through the page endpoint, its first part read (the call's timeout until then); the JSON form's
-        answer whole, one part."""
+        answer whole, one part. With ``island_redirects`` an island's redirect is the page's (``status`` 302)."""
+        return self._pipe(body, headers, url, request_headers, self.config.island_redirects)
+
+    def _pipe(
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str], redirects: bool
+    ) -> PipedPage:
         if self._json:
-            return self._posted(body, headers, url, request_headers)
+            return self._posted(body, headers, url, request_headers, redirects)
         try:
             call = self._prepare(body, headers, url, request_headers)
             if call is None:
                 return PipedPage(headers, body)
-            return self._opened(call, headers)
+            return self._opened(call, headers, redirects)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
 
@@ -250,33 +297,38 @@ class MarinerPages:
     ) -> PipedPage:
         """``pipe`` on the ASGI path's client (``async_client``), the timeout bounding the call until the answer's
         first part (the JSON form: the whole call); the page read with ``parts_async``."""
+        return await self._pipe_async(body, headers, url, request_headers, self.config.island_redirects)
+
+    async def _pipe_async(
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str], redirects: bool
+    ) -> PipedPage:
         if self._json:
-            return await self._posted_async(body, headers, url, request_headers)
+            return await self._posted_async(body, headers, url, request_headers, redirects)
         try:
             call = self._prepare(body, headers, url, request_headers)
             if call is None:
                 return PipedPage(headers, body)
             answer, first = await self.async_client.pipe(call.call)
+            location = header(answer.headers, ISLAND_REDIRECT_HEADER) if redirects else None
+            if location:
+                # The page read to its end and left: the connection is kept for the next call
+                await PipedPage([], first, answer).read_all_async()
+                return _redirected(headers, location, _cookies(answer))
             return self._piped(call, headers, answer, first)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
 
     def render(self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]) -> Tuple[bytes, Headers]:
-        """``pipe`` read whole: the page's bytes and headers, its ``Content-Length`` set; never raises."""
-        page = self.pipe(body, headers, url=url, request_headers=request_headers)
+        """``pipe`` read whole: the page's bytes and headers, its ``Content-Length`` set; never raises.
+        ``island_redirects`` does not apply: it gives the page."""
+        page = self._pipe(body, headers, url, request_headers, False)
         return _whole(page, page.read_all())
 
     async def render_async(
         self, body: bytes, headers: Headers, *, url: str, request_headers: Mapping[str, str]
     ) -> Tuple[bytes, Headers]:
-        page = await self.pipe_async(body, headers, url=url, request_headers=request_headers)
-        parts = []
-        try:
-            async for part, _ in page.parts_async():
-                parts.append(part)
-        except PageEndpointError:
-            pass
-        return _whole(page, b"".join(parts))
+        page = await self._pipe_async(body, headers, url, request_headers, False)
+        return _whole(page, await page.read_all_async())
 
     def _prepare(self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]) -> Optional[_Call]:
         if not _ISLAND.search(body):
@@ -300,10 +352,17 @@ class MarinerPages:
         )
         return _Call(call, None if utf8 else charset)
 
-    def _opened(self, call: _Call, headers: Headers) -> PipedPage:
-        """The call, its answer's first part read (an answer ending before it is a failure) and its headers applied."""
+    def _opened(self, call: _Call, headers: Headers, redirects: bool) -> PipedPage:
+        """The call, its answer's first part read (an answer ending before it is a failure) and its headers applied;
+        with ``redirects``, an island's redirect in place of the page."""
         answer = self.client.pipe(call.call)
-        return self._piped(call, headers, answer, first_part(answer))
+        first = first_part(answer)
+        location = header(answer.headers, ISLAND_REDIRECT_HEADER) if redirects else None
+        if location:
+            # The page read to its end and left: the connection is kept for the next call
+            PipedPage([], first, answer).read_all()
+            return _redirected(headers, location, _cookies(answer))
+        return self._piped(call, headers, answer, first)
 
     def _piped(
         self, call: _Call, headers: Headers, answer: Union[PipedAnswer, AsyncPipedAnswer], first: bytes
@@ -325,7 +384,7 @@ class MarinerPages:
         vary = header(answer.headers, "vary")
         if vary:
             out = merged_vary(out, vary)
-        out.extend(("Set-Cookie", value) for name, value in answer.headers if name.lower() == "set-cookie")
+        out.extend(("Set-Cookie", value) for value in _cookies(answer))
         buffering = header(answer.headers, "x-accel-buffering")
         if buffering:
             out = [(name, value) for name, value in out if name.lower() != "x-accel-buffering"]
@@ -344,25 +403,31 @@ class MarinerPages:
 
     # The JSON form: the page posted in ``html``, the answer's ``html`` the page, whole
 
-    def _posted(self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]) -> PipedPage:
+    def _posted(
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str], redirects: bool
+    ) -> PipedPage:
         try:
             page = self._prepare_json(body, headers, url, request_headers)
             if page is None:
                 return PipedPage(headers, body)
             answer = self.client.post(page.payload)
+            if redirects and answer.redirect:
+                return _redirected(headers, answer.redirect, answer.cookies)
             html, out = self._applied_json(page, answer, headers)
             return PipedPage(out, html)
         except Exception as error:  # never take the page down
             return self._failed(body, headers, error)
 
     async def _posted_async(
-        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str]
+        self, body: bytes, headers: Headers, url: str, request_headers: Mapping[str, str], redirects: bool
     ) -> PipedPage:
         try:
             page = self._prepare_json(body, headers, url, request_headers)
             if page is None:
                 return PipedPage(headers, body)
             answer = await self.async_client.post(page.payload)
+            if redirects and answer.redirect:
+                return _redirected(headers, answer.redirect, answer.cookies)
             html, out = self._applied_json(page, answer, headers)
             return PipedPage(out, html)
         except Exception as error:  # never take the page down
@@ -438,6 +503,20 @@ def _recoder(charset: str) -> Callable[[bytes, bool], bytes]:
         return decoder.decode(part, final).encode(charset, errors="xmlcharrefreplace")
 
     return recode
+
+
+def _cookies(answer: Union[PipedAnswer, AsyncPipedAnswer]) -> List[str]:
+    return [value for name, value in answer.headers if name.lower() == "set-cookie"]
+
+
+def _redirected(headers: Headers, location: str, cookies: Sequence[str]) -> PipedPage:
+    """An island's redirect in place of the page: a ``302`` to ``location``, never stored, with no body; the page's
+    headers without those that say what the body is, the answer's cookies after its own."""
+    replaced = {*BODY_HEADERS, "cache-control", "location"}
+    out = [(name, value) for name, value in headers if name.lower() not in replaced]
+    out += [("Location", location), ("Cache-Control", "no-store"), ("Content-Length", "0")]
+    out.extend(("Set-Cookie", cookie) for cookie in cookies)
+    return PipedPage(out, b"", status=302)
 
 
 def _whole(page: PipedPage, body: bytes) -> Tuple[bytes, Headers]:

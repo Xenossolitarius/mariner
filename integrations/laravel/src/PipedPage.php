@@ -11,8 +11,8 @@ use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 
 /**
  * What the pipe made of a page (`PagePipe::send()`): its new content (Mariner's answer read whole, or the page
- * without `ssr` when the call failed), or what sends Mariner's answer as it arrives; and the answer's headers the
- * response takes.
+ * without `ssr` when the call failed), or what sends Mariner's answer as it arrives, or where an island redirected the
+ * page; and the answer's headers the response takes.
  *
  * @internal
  */
@@ -24,6 +24,7 @@ final class PipedPage
      * @param array<string, string> $headers set as they are (`Cache-Control`, `X-Accel-Buffering`)
      * @param string $vary the answer's `Vary` names, added to the page's
      * @param list<string> $cookies the answer's `Set-Cookie` values
+     * @param string|null $location the page is a redirect there (`mariner.island_redirects`)
      */
     public function __construct(
         public readonly ?string $html = null,
@@ -31,6 +32,7 @@ final class PipedPage
         public readonly array $headers = [],
         public readonly string $vary = '',
         public readonly array $cookies = [],
+        public readonly ?string $location = null,
     ) {
     }
 

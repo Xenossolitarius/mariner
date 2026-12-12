@@ -126,6 +126,59 @@ class PagesTest < Minitest::Test
     assert_equal "/own", proxying.for_proxy({ "content-type" => "text/html", "Mariner-Base" => "/own" })["Mariner-Base"]
     refute proxying.for_proxy({ "content-type" => "application/json" }).key?("mariner-base")
     refute pages.for_proxy({ "content-type" => "text/html" }).key?("mariner-base")
+    refute proxying.for_proxy(response_headers).key?("mariner-island-redirects")
+    redirecting = pages(island_redirects: true)
+    assert_equal "1", redirecting.for_proxy(response_headers)["mariner-island-redirects"]
+    own = { "content-type" => "text/html", "Mariner-Island-Redirects" => "0" }
+    assert_equal own.dup, redirecting.for_proxy(own)
+    refute redirecting.for_proxy({ "content-type" => "application/json" }).key?("mariner-island-redirects")
+  end
+
+  # The page with an island that redirects, through `pipe`: the piped page, its body, its headers
+  def piped(pages, page = Fixture::REDIRECT_PAGE)
+    headers = response_headers(page).merge("ETag" => '"page"', "x-own" => "kept")
+    piped = pages.pipe(page, headers, url: URL, request_headers: REQUEST)
+    body = piped.streamed? ? piped.read_all : piped.buffered.join
+    [piped, body.force_encoding(Encoding::UTF_8), headers]
+  end
+
+  %w[pipe json].each do |form|
+    define_method("test_an_islands_redirect_is_the_pages: #{form}") do
+      page, body, headers = piped(pages(form: form, island_redirects: true))
+      assert_equal 302, page.status
+      assert_empty body
+      # The page's headers but those of its body, the answer's cookies after its own
+      assert_equal({ "vary" => "Accept-Encoding", "x-own" => "kept", "location" => "/login?next=1", "cache-control" => "no-store",
+                     "set-cookie" => ["session=abc; Path=/", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"] }, headers)
+      assert_empty @warnings.lines
+      # No island redirected: the page
+      page, body, = piped(pages(form: form, island_redirects: true), Fixture::PAGE)
+      assert_equal 200, page.status
+      assert_includes body, '<fixture-render app="cart">'
+      # Read whole (`render`) there is no status: the page
+      body, headers = render(pages(form: form, island_redirects: true), Fixture::REDIRECT_PAGE)
+      assert_includes body, '<fixture-render app="cart">'
+      refute headers.key?("location")
+    end
+
+    define_method("test_an_islands_redirect_not_asked_for_is_the_browsers: #{form}") do
+      page, body, headers = piped(pages(form: form))
+      assert_equal 200, page.status
+      refute headers.key?("location")
+      assert_includes body, '<mariner-island name="redirect-login"'
+      assert_includes body, '<fixture-render app="cart">'
+      assert_equal 1, @warnings.lines.size
+      assert_includes @warnings.lines.first, "islands left to the browser: redirect-login: "
+    end
+  end
+
+  def test_a_streamed_page_has_no_redirect
+    # Its status has left
+    page, body, headers = piped(pages(stream: "in-order", island_redirects: true))
+    assert page.streamed?
+    assert_equal 200, page.status
+    refute headers.key?("location")
+    assert_includes body, '<mariner-island name="redirect-login"'
   end
 
   def test_which_responses_are_pages
@@ -302,6 +355,11 @@ class PagesTest < Minitest::Test
     end
     assert_equal "in-order", Mariner::Config.from_env({ "MARINER_STREAM" => "any-order" }, stream: "in-order").stream
     assert_equal "any-order", Mariner::Config.new(stream: true).stream
+    { "" => false, "0" => false, "off" => false, "1" => true, " Yes " => true, "true" => true, "ON" => true }.each do |value, on|
+      assert_equal on, Mariner::Config.from_env({ "MARINER_ISLAND_REDIRECTS" => value }).island_redirects, value
+    end
+    assert_equal false, Mariner::Config.from_env({}).island_redirects
+    assert_equal false, Mariner::Config.from_env({ "MARINER_ISLAND_REDIRECTS" => "1" }, island_redirects: false).island_redirects
   end
 
   # The JSON form (`form: "json"`): 78c191d's tests, a copy per form of those that make a call

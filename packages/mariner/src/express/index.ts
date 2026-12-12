@@ -1,5 +1,5 @@
 import type http from 'node:http'
-import { policyNonce } from '../server/proxy/buffered'
+import { BODY_HEADERS, policyNonce } from '../server/proxy/buffered'
 import { escapeHtml } from '../navigator/escape'
 import {
   BASE_HEADER,
@@ -8,7 +8,9 @@ import {
   type ProxyMode,
   PROXY_MODES,
   proxySettings,
+  REDIRECTS_HEADER,
   STREAM_HEADER,
+  switchOf,
 } from '../server/proxy/options'
 import { type PageAnswer, type PageHeaders, renderPage } from '../server/proxy/page-endpoint'
 import { createMarinerRenderer, type MarinerRenderer, type MarinerRendererOptions } from '../server/render/renderer'
@@ -42,6 +44,12 @@ export type MarinerExpressOptions = MarinerRendererOptions & {
   mode?: ProxyMode
   /** The pages' Helm base (`/shop`): the apps' routes match the page's path under it. A `Mariner-Base` header wins */
   base?: string
+  /**
+   * An island that redirects while it renders (a route guard, a loader's `redirect()`) redirects the visitor: the page
+   * is answered `302` with the island's target (default `false`: the page goes out, the island's app navigates in the
+   * browser). Buffered pages only. A response's `Mariner-Island-Redirects` header (`1` or `0`) chooses for its page
+   */
+  islandRedirects?: boolean
   /**
    * Serve the build too: every request under `/{rootBase}/` answered by `createMarinerHandler` over `dist` (the
    * navigators, the CSS, per-request cargo, the island runtime, releases and canaries), so the islands' `src` can be
@@ -186,6 +194,9 @@ const checkOptions = (options: MarinerExpressOptions) => {
   if (options.base !== undefined && (typeof options.base !== 'string' || !isPageBase(options.base))) {
     throw new TypeError("[mariner] express: base is a path starting with / (no query or hash), or ''")
   }
+  if (options.islandRedirects !== undefined && typeof options.islandRedirects !== 'boolean') {
+    throw new TypeError('[mariner] express: islandRedirects is a boolean')
+  }
   if (options.serve && !options.rootBase) {
     throw new TypeError("[mariner] express: serve needs a rootBase (the build's files under /{rootBase}/)")
   }
@@ -198,7 +209,14 @@ const checkOptions = (options: MarinerExpressOptions) => {
  */
 export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware => {
   checkOptions(options)
-  const { renderer: given, mode: defaultMode = 'buffered', base: defaultBase, serve, ...rendering } = options
+  const {
+    renderer: given,
+    mode: defaultMode = 'buffered',
+    base: defaultBase,
+    islandRedirects = false,
+    serve,
+    ...rendering
+  } = options
   const made = given ? undefined : createMarinerRenderer(rendering)
   const renderer: ExpressRenderer = given ?? made!
   const root = urlBase(options.rootBase?.replace(/^\/+|\/+$/g, ''))
@@ -265,8 +283,8 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
     const mode = modeOf(headerText(res.getHeader(STREAM_HEADER))) ?? defaultMode
     const given = headerText(res.getHeader(BASE_HEADER))?.trim()
     const base = given !== undefined && isPageBase(given) ? given : defaultBase
-    res.removeHeader(STREAM_HEADER)
-    res.removeHeader(BASE_HEADER)
+    const redirects = switchOf(headerText(res.getHeader(REDIRECTS_HEADER))) ?? islandRedirects
+    for (const name of [STREAM_HEADER, BASE_HEADER, REDIRECTS_HEADER]) res.removeHeader(name)
     const path = req.path ?? req.url ?? '/'
     const controller = new AbortController()
     const gone = () => {
@@ -299,17 +317,25 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
           overrides: options.overrides === true,
         },
       )
+      if (answer.cookies.length > 0) {
+        const set = res.getHeader('set-cookie')
+        const cookies = set === undefined ? [] : Array.isArray(set) ? set : [String(set)]
+        res.setHeader('Set-Cookie', [...cookies, ...answer.cookies])
+      }
+      if (redirects && answer.redirect !== undefined) {
+        for (const name of BODY_HEADERS) res.removeHeader(name)
+        res.statusCode = 302
+        res.setHeader('Location', answer.redirect)
+        res.setHeader('Cache-Control', 'no-store')
+        res.end()
+        return
+      }
       report(path, answer.islands)
       const cacheControl = answer.headers['cache-control']
       if (cacheControl !== undefined) res.setHeader('Cache-Control', cacheControl)
       if (answer.headers.vary) {
         const vary = headerText(res.getHeader('vary'))
         res.setHeader('Vary', vary ? `${vary}, ${answer.headers.vary}` : answer.headers.vary)
-      }
-      if (answer.cookies.length > 0) {
-        const set = res.getHeader('set-cookie')
-        const cookies = set === undefined ? [] : Array.isArray(set) ? set : [String(set)]
-        res.setHeader('Set-Cookie', [...cookies, ...answer.cookies])
       }
       send.call(res, answer.html)
     } catch (error) {
@@ -359,6 +385,9 @@ export const mariner = (options: MarinerExpressOptions = {}): MarinerMiddleware 
         }
         if (options.mode !== undefined && this.getHeader(STREAM_HEADER) === undefined) {
           this.setHeader(STREAM_HEADER, options.mode)
+        }
+        if (options.islandRedirects !== undefined && this.getHeader(REDIRECTS_HEADER) === undefined) {
+          this.setHeader(REDIRECTS_HEADER, islandRedirects ? '1' : '0')
         }
         return send.call(this, body)
       }

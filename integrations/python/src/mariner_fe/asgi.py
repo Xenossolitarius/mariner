@@ -20,9 +20,10 @@ class MarinerASGIMiddleware:
 
     It holds a ``200`` HTML response whose body comes in one message (a streamed response, one whose first body
     message says ``more_body``, or a file sent with ``http.response.pathsend``, passes through), pipes the page
-    through the endpoint and sends the answer to the browser as it arrives (the JSON form: whole, in one message); in
-    proxy mode it only adds ``Mariner-Base``. The call and each part of the answer are awaited on the event loop
-    (the ``asgi`` extra's async client; without it, in worker threads, warned once).
+    through the endpoint and sends the answer to the browser as it arrives (the JSON form: whole, in one message; with
+    ``island_redirects``, an island's redirect as a ``302``); in proxy mode it only adds ``Mariner-Base`` and
+    ``Mariner-Island-Redirects``. The call and each part of the answer are awaited on the event loop (the ``asgi``
+    extra's async client; without it, in worker threads, warned once).
 
     ``app = MarinerASGIMiddleware(app)``, or with FastAPI and Starlette ``app.add_middleware(MarinerASGIMiddleware)``.
     """
@@ -83,7 +84,7 @@ class MarinerASGIMiddleware:
                     request_headers=request_headers,
                 )
                 try:
-                    await send({**start, "headers": _encoded(page.headers)})
+                    await send({**start, "status": page.status, "headers": _encoded(page.headers)})
                     # Each part as it arrives; an answer that breaks off raises: the server aborts the response
                     async for part, last in page.parts_async():
                         await send({"type": "http.response.body", "body": part, "more_body": not last})

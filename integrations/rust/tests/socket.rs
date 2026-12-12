@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, header};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 use http_body::Body;
 use http_body_util::BodyExt;
-use mariner::{Config, DEFAULT_SOCKET_BUFFER, PageForm, Pages, SocketBuffer, StreamMode};
+use mariner::{Config, DEFAULT_SOCKET_BUFFER, IslandOptions, PageForm, Pages, SocketBuffer, StreamMode, island};
+use serde_json::json;
 use socket2::{SockAddr, SockRef};
 
 const URL: &str = "https://shop.example/product/1?color=red";
@@ -103,13 +104,21 @@ async fn a_streamed_page_over_the_socket() {
 #[tokio::test]
 async fn calls_reuse_a_kept_connection() {
     let (url, socket) = socket_fixture!();
+    // A page of many reads: one left half read would close the connection
+    let login = island("redirect-login", &json!({"to": "/login"}), &IslandOptions::default()).unwrap()
+        + &"<p>filler</p>\n".repeat(50_000);
     for form in FORMS {
-        let (pages, warnings) = over(&url, &socket, Config { form, ..Config::default() });
+        let (pages, warnings) = over(&url, &socket, Config { form, island_redirects: true, ..Config::default() });
         let mut connections = Vec::new();
         for _ in 0..3 {
             let html = render(&pages, common::PAGE, &mut response_headers(common::PAGE)).await;
             connections.push(common::echo_of(&html)["socket"]["connection"].as_u64().unwrap());
             // The connection goes back to the pool once its answer was read (a task of hyper's): a moment for it
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            // An island's redirect, its answer's page read and left: the connection goes back too
+            let page = Bytes::from(login.clone());
+            let redirect = pages.pipe(page, &mut response_headers(&login), URL, &HeaderMap::new()).await;
+            assert_eq!(redirect.status(), StatusCode::FOUND, "{form:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(connections, [connections[0]; 3], "{form:?}");

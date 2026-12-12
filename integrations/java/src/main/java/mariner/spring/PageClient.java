@@ -2,6 +2,7 @@ package mariner.spring;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -49,6 +50,9 @@ public class PageClient {
 
   /** The answer's islands left to the browser, JSON: {@code [{ "app", "id"?, "error" }]} */
   public static final String ISLAND_ERRORS_HEADER = "Mariner-Island-Errors";
+
+  /** Where an island redirected while it rendered (a buffered answer's): {@link MarinerConfig#islandRedirects} */
+  public static final String ISLAND_REDIRECT_HEADER = "Mariner-Island-Redirect";
 
   /**
    * The call's own headers: a forwarded header of these names is not sent (Mariner would take it for the call's);
@@ -403,6 +407,15 @@ public class PageClient {
             close(answer.body());
           }
         });
+  }
+
+  /** The answer read to its end and left: the connection is kept for the next call */
+  static void drain(InputStream body) {
+    try (body) {
+      body.transferTo(OutputStream.nullOutputStream());
+    } catch (IOException ignored) {
+      // Broke off: what it said in its headers stands
+    }
   }
 
   static void close(InputStream body) {

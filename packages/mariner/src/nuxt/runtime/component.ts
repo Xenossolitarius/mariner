@@ -9,7 +9,8 @@ import { NUXT_CONTEXT, type NuxtIslandServer } from '../context'
 //
 // On the server, `useAsyncData` asks the request's page view (the Nitro plugin's, on `event.context`) for the island's
 // render: its attributes go into Nuxt's payload, its HTML only into the server's markup (`innerHTML`), its head part
-// into `useHead`. In the browser the element and its attributes are Vue's, its children the island runtime's:
+// into `useHead`; an island's redirect (the module's `islandRedirects`) is the page's, through `navigateTo`. In the
+// browser the element and its attributes are Vue's, its children the island runtime's:
 // - hydrating, the element has no children in Vue's tree, so Vue leaves the server's HTML alone (the island runtime
 //   hydrates it, before or after Vue: Vue never writes it again). Not `innerHTML`: Vue hydrates every prop of a custom
 //   element, `innerHTML` too, which would put new nodes in place of an app already running
@@ -20,10 +21,17 @@ import { NUXT_CONTEXT, type NuxtIslandServer } from '../context'
 
 /** The composables the component uses, as Nuxt's `#imports` gives them */
 export type NuxtComposables = {
-  useAsyncData: (key: string, handler: () => Promise<IslandData | null>) => { data: { value: unknown } }
+  navigateTo: (to: string, options: { external: true; redirectCode: 302 }) => unknown
+  useAsyncData: (
+    key: string,
+    handler: (nuxtApp: NuxtAppLike) => Promise<IslandData | null>,
+  ) => { data: { value: unknown } }
   useHead: (input: () => HeadInput) => unknown
   useRequestEvent: () => { context?: Record<PropertyKey, unknown> } | undefined
 }
+
+/** What `useAsyncData` gives its handler: the app, whose context a composable needs after an `await` */
+type NuxtAppLike = { runWithContext: (run: () => unknown) => unknown }
 
 /** What goes into Nuxt's payload for an island: its attributes, never its HTML */
 export type IslandData = { attributes: Record<string, string> }
@@ -78,7 +86,7 @@ const elementProps = (attributes: Record<string, string>) => {
 }
 
 /** `<MarinerIsland>` over Nuxt's composables */
-export const createIslandComponent = ({ useAsyncData, useHead, useRequestEvent }: NuxtComposables) => {
+export const createIslandComponent = ({ navigateTo, useAsyncData, useHead, useRequestEvent }: NuxtComposables) => {
   // In the browser: each app's `src` from the server's renders (never on the server: a process serves every visitor)
   const sources = new Map<string, string>()
   return defineComponent({
@@ -106,7 +114,7 @@ export const createIslandComponent = ({ useAsyncData, useHead, useRequestEvent }
       const server = event?.context?.[NUXT_CONTEXT] as NuxtIslandServer | undefined
       let html: string | undefined
       const head = shallowRef<HeadInput>({})
-      const { data } = useAsyncData(`mariner:${options.name}:${id}`, async () => {
+      const { data } = useAsyncData(`mariner:${options.name}:${id}`, async (nuxtApp) => {
         // In the browser (a client-side navigation): no render, the island mounts there
         if (!server) return null
         const answer = await server.island(event, {
@@ -117,6 +125,11 @@ export const createIslandComponent = ({ useAsyncData, useHead, useRequestEvent }
           ...(options.base !== undefined && { base: options.base }),
           ...(!options.ssr && { ssr: false }),
         })
+        const { redirect } = answer
+        if (redirect !== undefined) {
+          // As it is (a path on the page's origin, with the app's base URL already, or another site's URL)
+          await nuxtApp.runWithContext(() => navigateTo(redirect, { external: true, redirectCode: 302 }))
+        }
         html = answer.html
         head.value = headInput(answer.head)
         return { attributes: answer.attributes }

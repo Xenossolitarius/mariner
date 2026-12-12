@@ -45,7 +45,9 @@ const (
 // until the answer's first byte (the JSON form: the whole answer), Base (MARINER_BASE) is the page base of the apps'
 // routes, Stream (MARINER_STREAM) how the page comes back (StreamBuffered, StreamInOrder, StreamAnyOrder; "" buffered),
 // Form (MARINER_PAGE_FORM) how it goes (FormPipe, FormJSON; any other value the pipe), Proxy (MARINER_PROXY) says
-// Mariner is in front of every request (it renders the page itself). ForwardCookies: the cookies of the forwarded
+// Mariner is in front of every request (it renders the page itself). IslandRedirects (MARINER_ISLAND_REDIRECTS): a page
+// whose island redirected while it rendered is a 302 to where it went, in place of the page (buffered pages only;
+// false, the default: the page goes out and that island's app navigates in the browser). ForwardCookies: the cookies of the forwarded
 // Cookie header (nil: all). Socket (MARINER_RENDER_SOCKET) is a Unix domain socket the calls connect to in place of
 // URL's host and port (sail serve --render --socket <path>: Mariner on the same host); URL still names the path and
 // the Host header, and the socket carries plain HTTP (an https URL is called as http). Empty: TCP, at URL.
@@ -54,17 +56,18 @@ const (
 // (SocketBufferOff) leaves the system's, a positive one is the size (at least 1024; a smaller one: one warning, then
 // the default). macOS gives a Unix socket 8 KiB buffers; Linux's larger defaults are never lowered. TCP is untouched.
 type Config struct {
-	URL            string
-	Socket         string
-	SocketBuffer   int
-	Secret         string
-	Timeout        time.Duration
-	Base           string
-	Stream         string
-	Form           string
-	Proxy          bool
-	ForwardHeaders []string
-	ForwardCookies []string
+	URL             string
+	Socket          string
+	SocketBuffer    int
+	Secret          string
+	Timeout         time.Duration
+	Base            string
+	Stream          string
+	Form            string
+	Proxy           bool
+	IslandRedirects bool
+	ForwardHeaders  []string
+	ForwardCookies  []string
 }
 
 // DefaultSocketBuffer is the size a socket connection's buffers are raised to by default (Config.SocketBuffer 0):
@@ -99,16 +102,17 @@ func ConfigFromEnv() Config {
 		})
 	}
 	return Config{
-		URL:            strings.TrimSpace(os.Getenv("MARINER_RENDER_URL")),
-		Socket:         strings.TrimSpace(os.Getenv("MARINER_RENDER_SOCKET")),
-		SocketBuffer:   buffer,
-		Secret:         strings.TrimSpace(os.Getenv("MARINER_RENDER_SECRET")),
-		Timeout:        Seconds(os.Getenv("MARINER_RENDER_TIMEOUT")),
-		Base:           strings.TrimSpace(os.Getenv("MARINER_BASE")),
-		Stream:         StreamMode(os.Getenv("MARINER_STREAM")),
-		Form:           PageForm(form),
-		Proxy:          truthy(os.Getenv("MARINER_PROXY")),
-		ForwardHeaders: append([]string(nil), DefaultForwardHeaders...),
+		URL:             strings.TrimSpace(os.Getenv("MARINER_RENDER_URL")),
+		Socket:          strings.TrimSpace(os.Getenv("MARINER_RENDER_SOCKET")),
+		SocketBuffer:    buffer,
+		Secret:          strings.TrimSpace(os.Getenv("MARINER_RENDER_SECRET")),
+		Timeout:         Seconds(os.Getenv("MARINER_RENDER_TIMEOUT")),
+		Base:            strings.TrimSpace(os.Getenv("MARINER_BASE")),
+		Stream:          StreamMode(os.Getenv("MARINER_STREAM")),
+		Form:            PageForm(form),
+		Proxy:           truthy(os.Getenv("MARINER_PROXY")),
+		IslandRedirects: truthy(os.Getenv("MARINER_ISLAND_REDIRECTS")),
+		ForwardHeaders:  append([]string(nil), DefaultForwardHeaders...),
 	}
 }
 

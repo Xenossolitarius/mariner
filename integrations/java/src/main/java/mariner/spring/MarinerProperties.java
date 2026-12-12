@@ -7,9 +7,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * {@code mariner.*}: the environment's {@code MARINER_RENDER_URL}, {@code MARINER_RENDER_SECRET},
  * {@code MARINER_RENDER_TIMEOUT}, {@code MARINER_RENDER_SOCKET}, {@code MARINER_RENDER_SOCKET_BUFFER},
- * {@code MARINER_BASE}, {@code MARINER_STREAM}, {@code MARINER_PAGE_FORM} and {@code MARINER_PROXY} bind here as
- * Spring Boot maps them ({@code mariner.render.url}, {@code mariner.render.socket},
- * {@code mariner.render.socket-buffer}, {@code mariner.page.form}, …), as do {@code application.properties}' keys
+ * {@code MARINER_BASE}, {@code MARINER_STREAM}, {@code MARINER_PAGE_FORM}, {@code MARINER_PROXY} and
+ * {@code MARINER_ISLAND_REDIRECTS} bind here as Spring Boot maps them ({@code mariner.render.url},
+ * {@code mariner.render.socket}, {@code mariner.render.socket-buffer}, {@code mariner.page.form},
+ * {@code mariner.island-redirects}, …), as do {@code application.properties}' keys
  */
 @ConfigurationProperties("mariner")
 public class MarinerProperties {
@@ -19,6 +20,7 @@ public class MarinerProperties {
   private String base = "";
   private String stream = MarinerConfig.STREAM_BUFFERED;
   private boolean proxy;
+  private boolean islandRedirects;
   private List<String> forwardHeaders = new ArrayList<>(MarinerConfig.DEFAULT_FORWARD_HEADERS);
   private List<String> forwardCookies;
 
@@ -55,6 +57,15 @@ public class MarinerProperties {
     this.proxy = proxy;
   }
 
+  /** A page whose island redirected while it rendered is a {@code 302} to where it went (buffered pages only) */
+  public boolean isIslandRedirects() {
+    return islandRedirects;
+  }
+
+  public void setIslandRedirects(boolean islandRedirects) {
+    this.islandRedirects = islandRedirects;
+  }
+
   public List<String> getForwardHeaders() {
     return forwardHeaders;
   }
@@ -83,6 +94,7 @@ public class MarinerProperties {
         stream,
         page.form,
         proxy,
+        islandRedirects,
         forwardHeaders,
         forwardCookies);
   }

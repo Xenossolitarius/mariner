@@ -1,3 +1,4 @@
+import { NextRequest } from 'next/server.js'
 import { describe, expect, it } from 'vitest'
 import { marinerProxy, marinerRequest, URL_HEADER } from './proxy'
 
@@ -11,6 +12,18 @@ describe('marinerRequest', () => {
     expect(cookie).toBe(`mariner_seed=${seed}; Max-Age=2592000; Path=/; SameSite=Lax; HttpOnly; Secure`)
     // The page's URL, never the visitor's own value
     expect(headers.get(URL_HEADER)).toBe('https://shop.test/catalog?x=1')
+  })
+
+  it('notes the app’s basePath, never a visitor’s own', () => {
+    const request = new NextRequest('https://shop.test/app/a', {
+      headers: { 'mariner-base-path': '/forged' },
+      nextConfig: { basePath: '/app' },
+    })
+    const { headers } = marinerRequest(request)
+    expect(headers.get('mariner-base-path')).toBe('/app')
+    expect(headers.get(URL_HEADER)).toBe('https://shop.test/app/a')
+    const plain = new NextRequest('https://shop.test/a', { headers: { 'mariner-base-path': '/forged' } })
+    expect(marinerRequest(plain).headers.get('mariner-base-path')).toBeNull()
   })
 
   it('keeps a visitor’s seed', () => {

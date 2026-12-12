@@ -10,7 +10,8 @@ import java.util.function.Consumer;
 /**
  * A page as it goes to the visitor ({@link MarinerPages#pipe}): the response headers to change, then its body as the
  * page endpoint's answer arrives ({@link #writeTo}, once). A page that went to no call (no island, a failure), or
- * through the JSON form, is one part, its length known. Close it when it is not written (the call's connection).
+ * through the JSON form, is one part, its length known. With {@link MarinerConfig#islandRedirects} it may be a
+ * redirect in place of the page ({@link #redirect}). Close it when it is not written (the call's connection).
  */
 public final class PipedPage implements AutoCloseable {
 
@@ -29,6 +30,7 @@ public final class PipedPage implements AutoCloseable {
   private final boolean streamed;
   private final boolean changed;
   private final Consumer<String> warn;
+  private final String redirect;
 
   PipedPage(
       byte[] first,
@@ -42,7 +44,8 @@ public final class PipedPage implements AutoCloseable {
       long contentLength,
       boolean streamed,
       boolean changed,
-      Consumer<String> warn) {
+      Consumer<String> warn,
+      String redirect) {
     this.first = first;
     this.firstLength = firstLength;
     this.rest = rest;
@@ -55,30 +58,34 @@ public final class PipedPage implements AutoCloseable {
     this.streamed = streamed;
     this.changed = changed;
     this.warn = warn;
+    this.redirect = redirect;
   }
 
   /** The page as it is (no call made, or a failure), its length known */
   static PipedPage whole(byte[] body, boolean changed) {
     return new PipedPage(
-        body, body.length, null, null, null, null, List.of(), null, body.length, false, changed, null);
+        body, body.length, null, null, null, null, List.of(), null, body.length, false, changed, null, null);
   }
 
-  /** A page read whole (the JSON form's answer, or its failure path), its headers to change, its length known */
-  static PipedPage whole(PageResult page) {
-    byte[] body = page.body();
+  /** The JSON form's page, its headers to change, its length known */
+  static PipedPage whole(byte[] body, String cacheControl, String vary, List<String> cookies) {
     return new PipedPage(
-        body,
-        body.length,
-        null,
-        null,
-        page.cacheControl(),
-        page.vary(),
-        page.cookies(),
-        page.accelBuffering(),
-        body.length,
-        false,
-        page.changed(),
-        null);
+        body, body.length, null, null, cacheControl, vary, cookies, null, body.length, false, true, null, null);
+  }
+
+  /** An island's redirect in place of the page: never stored, the answer's cookies, no body */
+  static PipedPage redirected(String location, List<String> cookies) {
+    return new PipedPage(
+        new byte[0], 0, null, null, "no-store", null, cookies, null, 0, false, true, null, location);
+  }
+
+  /**
+   * Where an island redirected, the page's own redirect with {@link MarinerConfig#islandRedirects}: send a {@code 302}
+   * with this {@code Location} as it is, without the headers that say what the page's body is; the body is empty.
+   * Null: a page
+   */
+  public String redirect() {
+    return redirect;
   }
 
   /** The {@code Cache-Control} to set; null: unchanged */
@@ -179,6 +186,9 @@ public final class PipedPage implements AutoCloseable {
 
   /** The body read whole: the page as far as it came when the answer broke off (one warning); never throws */
   public byte[] readAll() {
+    if (rest == null) {
+      return first;
+    }
     ByteArrayOutputStream out =
         new ByteArrayOutputStream((int) Math.min(Math.max(firstLength, contentLength), 8 * 1024 * 1024));
     try {

@@ -38,10 +38,14 @@ export type DevCommandOptions = SelectionOptions & {
   /** `--no-ssr`: false */
   ssr?: boolean
   open?: string | boolean
-  /** `--proxy <origin>` (experimental): Mariner in front of the site, with `--proxy-mode` and `--proxy-base` */
+  /**
+   * `--proxy <origin>` (experimental): Mariner in front of the site, with `--proxy-mode`, `--proxy-base` and
+   * `--island-redirects`
+   */
   proxy?: string
   proxyMode?: ProxyMode
   proxyBase?: string
+  islandRedirects?: boolean
   /**
    * `--socket <path>`: the render and page endpoints on a Unix domain socket too, with `--socket-mode` and
    * `--socket-buffer` (checked when the command runs)
@@ -64,12 +68,15 @@ const typeScriptApps = (apps: AppSelection) =>
 
 export const dev = async (options: DevCommandOptions, command: Command) => {
   // The proxy hands the site every path outside the root: the root cannot be the whole site
-  if (options.proxy ? !options.rootBase : options.proxyMode || options.proxyBase !== undefined) {
+  if (
+    options.proxy ? !options.rootBase : options.proxyMode || options.proxyBase !== undefined || options.islandRedirects
+  ) {
     const { OPTIONS_UNUSED, PROXY_NEEDS_ROOT_BASE } = await import('../messages/serve')
     if (options.proxy) throw new CliError(PROXY_NEEDS_ROOT_BASE)
     const unused = [
       ...(options.proxyMode ? ['--proxy-mode'] : []),
       ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
+      ...(options.islandRedirects ? ['--island-redirects'] : []),
     ]
     ui.warn(OPTIONS_UNUSED(unused, 'the proxy', '--proxy <origin>'))
   }
@@ -110,6 +117,7 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
         origin: proxyOrigin,
         ...(options.proxyMode && { mode: options.proxyMode }),
         ...(options.proxyBase !== undefined && { base: options.proxyBase }),
+        ...(options.islandRedirects && { islandRedirects: true }),
       },
     }),
     ...(socket && { socket }),

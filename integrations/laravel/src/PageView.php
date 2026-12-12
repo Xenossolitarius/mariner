@@ -15,7 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
  * call of the view renders with the same releases and cargo, and gives each app's head part once; one per call made in
  * parallel), the canary seed drawn for a visitor without one, the cargo the backend gives the apps
  * (`Mariner::cargo()`) and the apps whose cargo script the page has, and what the page's response still needs: the
- * cookies the service set and whether it must not be stored.
+ * cookies the service set, whether it must not be stored and where an island redirected it.
  */
 final class PageView
 {
@@ -44,6 +44,8 @@ final class PageView
     private array $cookies = [];
 
     private ?string $seed = null;
+
+    private ?string $location = null;
 
     /** @var array<string, mixed> each app's cargo (`Mariner::cargo()`), as JSON reads it back */
     private array $cargo = [];
@@ -139,6 +141,47 @@ final class PageView
         if ($contexts !== []) {
             $this->contexts = $contexts;
         }
+    }
+
+    /**
+     * An island redirected while it rendered (`mariner.island_redirects`): the first one with somewhere to go makes
+     * the page's redirect. A URL of the page's own origin is its path, another http(s) one stays; the page's own URL is
+     * nowhere to go
+     */
+    public function redirect(string $target, Request $request): void
+    {
+        $this->location ??= self::locationOf($target, $request);
+    }
+
+    /** Where the page redirects (`redirect()`); null when no island redirected it */
+    public function location(): ?string
+    {
+        return $this->location;
+    }
+
+    private static function locationOf(string $target, Request $request): ?string
+    {
+        $to = parse_url($target);
+        $page = parse_url($request->fullUrl());
+        if (!is_array($to) || !is_array($page)) {
+            return null;
+        }
+        $scheme = strtolower($to['scheme'] ?? $page['scheme'] ?? '');
+        if (($scheme !== 'http' && $scheme !== 'https') || (isset($to['scheme']) && !isset($to['host']))) {
+            return null;
+        }
+        $origin = static fn (array $url): string => strtolower($url['host'] ?? '') . ':' . ($url['port'] ?? '');
+        if (isset($to['host']) && ($scheme !== ($page['scheme'] ?? '') || $origin($to) !== $origin($page))) {
+            return $target;
+        }
+        // One slash: `//host/…` in a Location is another host's
+        $path = static fn (array $url): string => '/' . ltrim($url['path'] ?? '', '/\\')
+            . (isset($url['query']) ? "?{$url['query']}" : '');
+        if ($path($to) === $path($page)) {
+            return null;
+        }
+
+        return $path($to) . (isset($to['fragment']) ? "#{$to['fragment']}" : '');
     }
 
     /**

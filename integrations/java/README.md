@@ -33,14 +33,17 @@ converted), the request's URL (`Mariner-Url`), the forwarded headers as they are
 `Content-Security-Policy` and `Vary` (`Mariner-Page-*`), the page base (`Mariner-Base`) and the stream mode
 (`Mariner-Stream`) as headers. It copies the answer, the page itself, to the browser as it arrives: its `Cache-Control`,
 its `Vary` names added to the page's, its cookies after the page's own, `X-Accel-Buffering`, its `Content-Length` when
-buffered; streamed (`MARINER_STREAM`: `in-order`, `any-order`) each part flushed as it comes. A buffered answer is
-copied as it arrives too, never read whole first; `MarinerPages.render` reads it whole for code that needs the bytes.
-Any failure before the answer's first byte (no URL, the network, the timeout, a status other than `200`, an answer
-that is not a page) sends the page as it was, every `<mariner-island ssr ` made `<mariner-island `, so those islands
-mount in the browser, and logs one warning (`System.Logger` `mariner`). After it the answer is the page: one that
-breaks off leaves it cut short, one warning logged, and the filter throws, so the servlet container aborts the
-response (Tomcat closes the connection). With Mariner in front (`sail serve --proxy`: the request's `Mariner-Proxy`
-header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured.
+buffered; streamed (`MARINER_STREAM`: `in-order`, `any-order`) each part flushed as it comes. With
+`MARINER_ISLAND_REDIRECTS` a buffered page whose island redirected while it rendered is sent as a `302` to where the
+island went instead: `Cache-Control: no-store`, the page's cookies then the answer's, no body. A buffered answer is
+copied as it arrives too, never read whole first; `MarinerPages.render` reads it whole for code that needs the bytes
+(always the page, never a redirect). Any failure before the answer's first byte (no URL, the network, the timeout, a
+status other than `200`, an answer that is not a page) sends the page as it was, every `<mariner-island ssr ` made
+`<mariner-island `, so those islands mount in the browser, and logs one warning (`System.Logger` `mariner`). After it
+the answer is the page: one that breaks off leaves it cut short, one warning logged, and the filter throws, so the
+servlet container aborts the response (Tomcat closes the connection). With Mariner in front (`sail serve --proxy`: the
+request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds `Mariner-Base` when one is configured,
+and `Mariner-Island-Redirects: 1` with `MARINER_ISLAND_REDIRECTS`.
 
 ### The JSON form
 
@@ -68,6 +71,7 @@ is buffered only: a streamed `MARINER_STREAM` is logged once at start-up and ign
 | `MARINER_STREAM`               | `mariner.stream`               | buffered; `in-order`, or `any-order` (`true`): streamed                   |
 | `MARINER_PAGE_FORM`            | `mariner.page.form`            | `pipe`; `json`: the JSON form, buffered only                              |
 | `MARINER_PROXY`                | `mariner.proxy`                | `false`: Mariner in front for every request                               |
+| `MARINER_ISLAND_REDIRECTS`     | `mariner.island-redirects`     | `false`: an island's redirect left to its app in the browser              |
 |                                | `mariner.forward-headers`      | `cookie`, `mariner-release`, `accept-language`, `user-agent`              |
 |                                | `mariner.forward-cookies`      | none: every cookie of the `Cookie` header                                 |
 

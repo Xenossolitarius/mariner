@@ -160,7 +160,44 @@ defmodule Mariner.PagesTest do
     assert Pages.for_proxy(proxying, own) == own
     data = [{"content-type", "application/json"}]
     assert Pages.for_proxy(proxying, data) == data
-    assert Pages.for_proxy(%Config{}, [{"content-type", "text/html"}]) == [{"content-type", "text/html"}]
+    html = [{"content-type", "text/html"}]
+    assert Pages.for_proxy(%Config{}, html) == html
+    redirecting = %Config{island_redirects: true}
+    assert Pages.for_proxy(redirecting, html) == html ++ [{"mariner-island-redirects", "1"}]
+    off = [{"content-type", "text/html"}, {"mariner-island-redirects", "0"}]
+    assert Pages.for_proxy(redirecting, off) == off
+    assert Pages.for_proxy(redirecting, data) == data
+  end
+
+  for form <- [:pipe, :json] do
+    test "an island's redirect: pipe/5 gives its status, render/5 the page, #{form}" do
+      login = Html.island("redirect-login", %{to: "/login"})
+      page = String.replace(Fixture.page(), "<body>", "<body>" <> login)
+      config = config(form: unquote(form), island_redirects: true)
+
+      {piped, warnings} =
+        Fixture.warnings(fn -> Pages.pipe(config, page, response_headers(page), @url, @request) end)
+
+      assert piped.status == 302
+      assert {:ok, ""} = Mariner.PipedPage.read_all(piped)
+
+      assert piped.headers == [
+               {"vary", "Accept-Encoding"},
+               {"set-cookie", "session=abc; Path=/"},
+               {"location", "/login"},
+               {"cache-control", "no-store"},
+               {"set-cookie", "mariner_seed=fixture-seed; Path=/; SameSite=Lax; HttpOnly"}
+             ]
+
+      assert warnings == []
+      assert Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+      # Read whole there is no status to give: the page
+      {{html, headers}, warnings} = render(config, page)
+      assert html =~ ~s(<fixture-render app="cart">)
+      assert html =~ ~s(<mariner-island name="redirect-login")
+      refute Pages.header(headers, "location")
+      assert length(warnings) == 1
+    end
   end
 
   test "which responses are pages" do
@@ -336,6 +373,11 @@ defmodule Mariner.PagesTest do
     assert Config.seconds("soon") == 1.5
     assert Config.seconds("-1") == 1.5
     refute Config.from_env(%{"MARINER_PROXY" => "0"}).proxy
+    refute config.island_redirects
+    assert Config.from_env(%{"MARINER_ISLAND_REDIRECTS" => " On "}).island_redirects
+    refute Config.from_env(%{"MARINER_ISLAND_REDIRECTS" => "0"}).island_redirects
+    assert Config.merge(%Config{}, island_redirects: true).island_redirects
+    refute Config.merge(%Config{island_redirects: true}, island_redirects: false).island_redirects
     # MARINER_STREAM, as the Laravel package reads it
     assert config.stream == :buffered
 

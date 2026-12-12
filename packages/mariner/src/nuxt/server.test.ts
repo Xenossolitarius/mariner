@@ -165,6 +165,45 @@ describe('createNuxtServer', () => {
     expect(other.out.get('vary')).toBe('Cookie, Mariner-Release')
   })
 
+  it('gives an island’s redirect with islandRedirects, the first of the page view’s, the response never stored', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const going = () =>
+      fakeRenderer((input) => ({
+        islands: input.islands.map(({ app, props }) => ({
+          app,
+          attributes: { src: `${SRC}/${app}/navigator-a.js` },
+          error: 'redirected',
+          redirect: String(props?.to),
+          ms: 1,
+        })),
+      }))
+    const ask = (islandRedirects: boolean, ...targets: string[]) => {
+      const server = createNuxtServer({ islandRedirects }, going())
+      const { event, out } = nodeEvent({}, '/shop/7?x=1', { 'cache-control': 'public, max-age=60' })
+      return Promise.all(
+        targets.map((to, n) => server.island(event, { name: 'shop', id: `i${n}`, props: { to } })),
+      ).then((answers) => ({ redirects: answers.map((answer) => answer.redirect), out }))
+    }
+    const { redirects, out } = await ask(true, 'http://shop.test/shop/7?x=1#top', 'http://shop.test/login', '/later')
+    // The page itself is nowhere to go
+    expect(redirects).toEqual([undefined, '/login', undefined])
+    expect(out.get('cache-control')).toBe('no-store')
+    expect((await ask(true, 'https://id.test/in')).redirects).toEqual(['https://id.test/in'])
+    const off = await ask(false, 'http://shop.test/login')
+    expect(off.redirects).toEqual([undefined])
+    expect(off.out.get('cache-control')).toBe('no-cache')
+    // A redirect is no failure
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('renders at the URL the visitor asked under an app.baseURL, which h3 1 takes off the event’s path', async () => {
+    const renderer = fakeRenderer()
+    const { event } = nodeEvent({}, '/shop/7?x=1')
+    Object.assign(event.node.req, { originalUrl: '/app/shop/7?x=1' })
+    await createNuxtServer({ base: '/app/shop' }, renderer).island(event, { name: 'shop', id: 'a' })
+    expect(renderer.calls[0]).toMatchObject({ request: { url: 'http://shop.test/app/shop/7?x=1' }, base: '/app/shop' })
+  })
+
   it('works with a fetch request and response (an h3 event of another runtime)', async () => {
     const renderer = fakeRenderer((input) => ({ cookies: [`mariner_seed=${input.seed}`] }))
     const server = createNuxtServer({}, renderer)

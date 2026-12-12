@@ -16,6 +16,8 @@ import tools.jackson.databind.json.JsonMapper;
  * @param cookies {@code Set-Cookie} values to append after the page's own
  * @param islands what happened to each island: {@code app}, {@code id}, {@code error}, {@code cached}
  * @param rendered false when no island rendered here ({@code html} is the page as sent)
+ * @param redirect where an island redirected while it rendered, a path on the page's own origin or a URL (null: none
+ *     did); {@code html} is the page all the same, that island left to the browser
  */
 public record PageAnswer(
     String html,
@@ -23,7 +25,8 @@ public record PageAnswer(
     String vary,
     List<String> cookies,
     List<Map<String, Object>> islands,
-    boolean rendered) {
+    boolean rendered,
+    String redirect) {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -73,7 +76,8 @@ public record PageAnswer(
       }
     }
     boolean rendered = !(data.path("rendered").isBoolean() && !data.path("rendered").booleanValue());
-    return new PageAnswer(data.path("html").stringValue(), cacheControl, vary, cookies, islands, rendered);
+    String redirect = data.path("redirect").stringValue(null);
+    return new PageAnswer(data.path("html").stringValue(), cacheControl, vary, cookies, islands, rendered, redirect);
   }
 
   private static String text(JsonNode headers, String name) throws PageEndpointException {

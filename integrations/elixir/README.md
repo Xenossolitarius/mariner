@@ -54,9 +54,11 @@ the page as the body, the request's URL, forwarded headers, the page's `Cache-Co
 The timeout is the deadline for the answer's first byte. Any failure before it (no URL, the network, the timeout, a
 status other than `200`, an answer that is not a page) sends the page as it was, every `<mariner-island ssr ` made
 `<mariner-island `, so those islands mount in the browser, and logs one warning (`Logger`); an answer that breaks off
-after it ends the response incomplete (`Mariner.PageEndpointError`, one warning). With Mariner in front
-(`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds
-`Mariner-Base` when one is configured.
+after it ends the response incomplete (`Mariner.PageEndpointError`, one warning). With `MARINER_ISLAND_REDIRECTS=1`
+(`island_redirects: true`) a buffered page whose island's app redirected while it rendered is a `302` to where it went
+instead: no body, `Cache-Control: no-store`, the page's other headers and cookies and the answer's cookies. With Mariner
+in front (`sail serve --proxy`: the request's `Mariner-Proxy` header, or `MARINER_PROXY`) it calls nothing and adds
+`Mariner-Base` when one is configured (and `Mariner-Island-Redirects: 1` with `island_redirects`).
 
 A `before_send` callback cannot stream (it must give the page back whole before it is sent): that is why the plug wraps
 `call/2`. The first form, `plug Mariner.Plug` (after `Plug.Static`, before `Plug.Head`), still works, the answer read
@@ -83,6 +85,7 @@ streamed `MARINER_STREAM` it is buffered anyway, with one warning.
 | `MARINER_STREAM`               | `stream:`             | `:buffered`; `in-order`, `any-order` (`true`): streamed                  |
 | `MARINER_PAGE_FORM`            | `form:`               | `:pipe`; `json`: the JSON form, buffered only                            |
 | `MARINER_PROXY`                | `proxy:`              | off: Mariner in front for every request                                  |
+| `MARINER_ISLAND_REDIRECTS`     | `island_redirects:`   | off: an island's redirect left to its app in the browser                 |
 |                                | `forward_headers:`    | `cookie`, `mariner-release`, `accept-language`, `user-agent`             |
 |                                | `forward_cookies:`    | nil: every cookie of the `Cookie` header                                 |
 

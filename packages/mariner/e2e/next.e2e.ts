@@ -287,6 +287,35 @@ test('renders a Pages Router page in getServerSideProps: hydrated, the cargo giv
   await expect(page.locator('#shop button')).toHaveText('clicked 1')
 })
 
+test('answers an island’s redirect as the page’s, through Next’s redirect(): the first load, a client navigation, the edge runtime, the Pages Router', async ({
+  page,
+  request,
+}) => {
+  const answer = await request.get(`${APP}/routed/gone`, { maxRedirects: 0 })
+  expect(answer.status()).toBe(307)
+  expect(answer.headers().location).toBe('/routed/orders')
+
+  const response = (await page.goto(`${APP}/routed/gone`))!
+  expect(response.url()).toBe(`${APP}/routed/orders`)
+  const recorded = await mounted(page, ['orders'])
+  expect(recorded).toEqual([expect.objectContaining({ type: 'mariner-island:mount', hydrated: true })])
+  await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+
+  // A client navigation to the page that redirects: Next's router follows it, no new document
+  await page.goto(`${APP}/to-routed`)
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }))
+  await page.locator('#to-gone').click()
+  await expect(page).toHaveURL(`${APP}/routed/orders`)
+  await expect(page.locator('#orders .orders-count')).toHaveText('3 orders')
+  expect(await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument)).toBe(true)
+
+  // Over HTTP in the edge runtime, and the Pages Router, whose getServerSideProps answers it
+  const edge = await request.get(`${APP}/edge-routed/gone`, { maxRedirects: 0 })
+  expect([edge.status(), edge.headers().location]).toEqual([307, '/edge-routed/orders'])
+  const legacy = await request.get(`${APP}/legacy-routed/gone`, { maxRedirects: 0 })
+  expect([legacy.status(), legacy.headers().location]).toEqual([302, '/legacy-routed/orders'])
+})
+
 test('renders over HTTP through a Mariner server’s render endpoint, in Node’s runtime and the edge runtime: hydrated with no error', async ({
   page,
 }) => {
