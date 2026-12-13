@@ -1,8 +1,12 @@
 # React App Example
 
-A React 19 microfrontend with `createReactNavigator`.
+`app3` is a small React 19 app: a title from the page, and a counter. These are all its files.
+
+The [React guide](../guide/react) explains each part. The app is in the repository, a little longer than here: [`playground/app3`](https://github.com/Xenossolitarius/mariner/tree/main/playground/app3).
 
 ## Config
+
+The app's name, its Vite plugin, and the packages it shares:
 
 ```ts
 // mariner.config.ts
@@ -16,39 +20,15 @@ export default defineMarinerConfig({
 })
 ```
 
-`react`, `react/jsx-runtime` and `react-dom/client` are loaded from `/_shared/`, so every React app on the page uses one React. See [Shared Dependencies](../guide/shared-dependencies).
+`shared` is optional. With it, `react`, `react/jsx-runtime` and `react-dom/client` load from `/_shared/`, so every React app that shares them uses one React. Without it, the app brings its own. See [Shared Dependencies](../guide/shared-dependencies).
 
-## Navigator
-
-```ts
-// navigator.ts
-import { createReactNavigator } from 'mariner-fe/navigator/react'
-import { NavigatorApp } from './src/main-navigator'
-
-// The props are NavigatorApp's (AppProps): one React root per mount
-export const navigator = createReactNavigator(NavigatorApp)
-```
-
-```tsx
-// src/main-navigator.tsx
-import { StrictMode } from 'react'
-import App, { type AppProps } from './App.tsx'
-import './index.css'
-
-export const NavigatorApp = (props: AppProps) => (
-  <StrictMode>
-    <App {...props} />
-  </StrictMode>
-)
-```
-
-## React Component
+## Component
 
 ```tsx
 // src/App.tsx
 import { useState } from 'react'
 
-/** What a host page (or an island's props) gives app3: a title in place of "Vite + React" */
+/** What the page gives app3: a title in place of "Vite + React" */
 export type AppProps = { title?: string }
 
 function App({ title }: AppProps) {
@@ -65,18 +45,49 @@ function App({ title }: AppProps) {
 export default App
 ```
 
-## Mounting in HTML
+## Navigator
 
-React apps need the refresh runtime preamble for HMR in development:
+The app runs in `<StrictMode>`, so a small component wraps it:
+
+```tsx
+// src/main-navigator.tsx
+import { StrictMode } from 'react'
+import App, { type AppProps } from './App.tsx'
+import './index.css'
+
+export const NavigatorApp = (props: AppProps) => (
+  <StrictMode>
+    <App {...props} />
+  </StrictMode>
+)
+```
+
+```ts
+// navigator.ts
+import { createReactNavigator } from 'mariner-fe/navigator/react'
+import { NavigatorApp } from './src/main-navigator'
+
+// The props are NavigatorApp's (AppProps): one React root per mount
+export const navigator = createReactNavigator(NavigatorApp)
+```
+
+## On a Page
+
+As an [island](../guide/islands), here one that loads when the page is idle:
 
 ```html
-<script type="module">
-  import RefreshRuntime from 'http://localhost:3000/app3/@react-refresh'
-  RefreshRuntime.injectIntoGlobalHook(window)
-  window.$RefreshReg$ = () => {}
-  window.$RefreshSig$ = () => (type) => type
-  window.__vite_plugin_react_preamble_installed__ = true
-</script>
+<!-- In development only, and first: React's hot updates need it -->
+<script src="http://localhost:3000/importmap.js"></script>
+<script type="module" src="http://localhost:3000/mariner-island.js"></script>
+
+<mariner-island name="app3" props='{"title":"React island"}' loading="idle">Loading app3…</mariner-island>
+```
+
+Or from a script of your own, after the same `importmap.js`:
+
+```html
+<script src="http://localhost:3000/importmap.js"></script>
+
 <div id="app3"></div>
 <script type="module">
   const { navigator } = await import('http://localhost:3000/app3/navigator.js')
@@ -86,14 +97,8 @@ React apps need the refresh runtime preamble for HMR in development:
 </script>
 ```
 
-Or, after the same preamble, as an [island](../guide/islands) that loads when the page is idle:
-
-```html
-<script type="module" src="http://localhost:3000/mariner-island.js"></script>
-
-<mariner-island name="app3" props='{"title":"React island"}' loading="idle">Loading app3…</mariner-island>
-```
+`mount` takes a CSS selector (`'#app3'`) or an element, as every navigator does.
 
 ::: tip
-`mount()` takes a CSS selector (`'#app3'`) or an element, for React apps as for every other navigator.
+A build does not need `importmap.js`. Why development does: [Hot Updates](../guide/react#hmr).
 :::

@@ -1,8 +1,131 @@
 # Checking Imports Across Apps
 
-Apps import from each other by URL: `import { useCounter } from 'navigator:shared'` loads `/shared/navigator.js` in the browser, whichever build of `shared` is deployed there. When a deploy of `shared` drops `useCounter`, every app importing it fails to load (`The requested module '/shared/navigator.js' does not provide an export named 'useCounter'`), although nothing about those apps changed. [Type generation](./type-generation) catches it in an editor that has every app; separate builds and deploys need a check of what is built. That is `sail check`, and with `--types` it checks that each name kept its type too.
+Each app is built and deployed on its own, so a new version of one can break another that nobody touched. `sail check` finds that before your visitors do.
 
-## What a Build Records
+<Diagram label="The orders app that is live imports useCart from the catalog. Your new build of the catalog no longer has it. sail check says so before the deploy.">
+  <Flow>
+    <Box kind="orders" title="orders" note="live, imports useCart" />
+    <Arrow label="useCart?" />
+    <Box kind="catalog" title="catalog" note="your new build, without it" />
+    <Arrow label="sail check" />
+    <Box kind="mariner" title="Error" note="before the deploy" />
+  </Flow>
+</Diagram>
+
+Build your app, then compare it with what is live:
+
+```bash
+sail build -n catalog
+sail check --against https://mfe.example.com
+```
+
+```text
+Error: orders (deployed) imports useCart from navigator:catalog, which catalog does not export
+```
+
+Without the check, the orders would stop loading the moment you deploy: the browser refuses a module that imports a name the other one does not have.
+
+## What It Finds
+
+Apps depend on each other in four ways, and a new version can break each of them:
+
+| What broke                                              | For example                                                                             |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| An [import from another app](./virtual-modules)         | `useCart` is gone from the catalog, and the orders import it                            |
+| The type of that import, with [`--types`](#types)       | `formatPrice(cents)` now takes an object                                                |
+| [State](./lighthouse) the apps share through Lighthouse | The orders call `clear()` on a cart that has no such action ([rules](#lighthouse))      |
+| [Links](./helm) between apps, and who owns which URL    | The catalog links to `orders:order`, and the orders renamed that route ([rules](#helm)) |
+
+Each of these is an error, and the exit code is `1`. What only might be wrong is a warning, and the exit code stays `0`.
+
+## Against What Is Deployed
+
+`--against` takes the URL the apps are served from, or a dist dir:
+
+```bash
+sail check --against https://mfe.example.com
+sail check --against ../production/dist
+```
+
+The check runs on the apps as they will be once your build is deployed: the apps you built, and the deployed ones you did not. It goes both ways:
+
+- **Your apps need what the deployed ones have.** A new orders app that uses a new name of the catalog must not go out before the catalog has it.
+- **The deployed apps need what yours have.** A new catalog must not drop a name the live orders import.
+
+Two deployed apps are not compared with each other: that is how things are, not what your deploy changes.
+
+From a URL, `sail check` sees the live version of each app. To have it see the canaries and the other releases too, start the server with `sail serve --release-index` ([details](#which-versions-are-compared)).
+
+## Running It
+
+Without `--against` it compares the apps of your dist dir with each other:
+
+```bash
+sail check                    # dist/
+sail check --rootBase mfe     # dist/mfe/
+sail check --json             # the report on stdout, for CI
+sail check --types            # the types too
+sail check --all-releases     # every release the dir keeps
+```
+
+```text
+Checking dist
+Error: app1 imports useCounter from navigator:shared, which shared does not export
+Warning: app2 imports navigator:lazy, which is not here (--against <url> checks a deployed one)
+1 import not exported (3 pairs checked). Export the names again, or build and deploy the importing apps without them first; then run sail check again
+```
+
+In a terminal the same lines come in the CLI's frame. Two things are warnings, not errors:
+
+- **An app imports an app the dist dir does not have**, because you built only some of them. `--against` brings the deployed one.
+- **A manifest records no imports**: it is from a build before Mariner recorded them. Build the app again.
+
+To fix an error, export the name again. Or build and deploy the importing app first, without it.
+
+## In CI
+
+Build, check against production, then deploy:
+
+```bash
+sail build -n shared --json > build-report.json
+sail check --against "$PRODUCTION_URL" --json > check-report.json
+# deploy dist/ only when sail check exited with 0
+```
+
+`--json` prints a [report](#the-json-report) for annotations or a dashboard. Leave it out to read the lines in the job's log.
+
+## Types
+
+A name can stay exported and still break its importers: `formatPrice(cents: number)` becoming `formatPrice(price: { cents, currency })` loads fine and fails at run time. Build and check with `--types`, and the check catches it:
+
+```bash
+sail build -n shared --types
+sail check --types --against https://mfe.example.com
+```
+
+```text
+Error: app1 imports formatPrice from navigator:shared, whose type in shared is not the one it was built against:
+  Type '(price: { cents: number; currency: string; }) => string' is not assignable to type '(cents: number) => string'.
+  Types of parameters 'price' and 'cents' are incompatible.
+```
+
+It compares each name with the type its importer was built against, with your workspace's own TypeScript. It also compares the props an app gives another one's navigator, and the types of the [state](#lighthouse-types) they share.
+
+Every app has to be built with `--types`, so that its declarations are there to compare. It is opt-in because it costs a type generation, about half a second for a workspace of seven apps ([measured](./building#declarations-types)). An app in plain JavaScript has no types, and is left out with a warning.
+
+## In `sail build` and `sail doctor`
+
+You do not have to remember the command while you work: `sail build` compares the apps of its dist dir too, and warns under the app's row:
+
+```text
+▲ no longer exports gone, which app1 imports (sail check)
+```
+
+It is a warning, so the build succeeds: the other app may be rebuilt next. [`breaking-export`](./building#breaking-export) lists these warnings. `sail doctor`'s `exports` check (in its Build group) looks at the dist dir in the same way.
+
+## Advanced
+
+### What a Build Records
 
 Every build writes the names each app imports from the other apps into its `mariner-manifest.json`, next to the names it exports:
 
@@ -25,66 +148,31 @@ Every build writes the names each app imports from the other apps into its `mari
 | `export { pinia } from 'navigator:shared'`                                                  | `pinia`                              |
 | `import * as shared from 'navigator:shared'`, `export * from …`, `import('navigator:lazy')` | `*`: every name, so none is checked  |
 
-Type-only imports are left out: they are gone from the built code. The names are read from the built code (a shared fleet's chunks included), so what is recorded is what the browser will ask for.
+The names are read from the built code (a shared fleet's chunks included), so what is recorded is what the browser will ask for. Type-only imports are left out: they are gone from the built code.
 
-## Running It
+When a name is gone, the importing app does not load at all. The browser says `The requested module '/shared/navigator.js' does not provide an export named 'useCounter'`. [Type generation](./type-generation) catches it in an editor that has every app. Separate builds and deploys need this check of what is built.
 
-```bash
-sail check                    # dist/
-sail check --rootBase mfe     # dist/mfe/
-sail check --json             # the report on stdout, for CI
-sail check --types            # the types too (apps built with sail build --types)
-sail check --all-releases     # every release the dir keeps, not only the live ones and canaries
-```
+### Which Versions Are Compared
 
-```text
-Checking dist
-Error: app1 imports useCounter from navigator:shared, which shared does not export
-Warning: app2 imports navigator:lazy, which is not here (--against <url> checks a deployed one)
-1 import not exported (3 pairs checked). Export the names again, or build and deploy the importing apps without them first; then run sail check again
-```
+`sail check` compares each app's `imports` with the `exports` of every app it imports from, for every version a page may run:
 
-(In a terminal, the same lines in the CLI's frame.)
+- **The live one**
+- **Its [canary](./releases#canary)**, while one runs (from the release's record)
+- **With `--all-releases`, every release the dir keeps** (`_releases/`), which an [override](./releases#overrides) may run. Two of those are not compared with each other: a page runs them together only when it overrides both.
 
-It compares each app's `imports` with the `exports` of every app it imports from, for every version a page may run: the live one and, while one runs, its [canary](./releases#canary) (from the release's record). `--all-releases` adds every release the dir keeps (`_releases/`), which an [override](./releases#overrides) may run; two of those are not compared with each other (a page runs them together only when it overrides both). The exit code is `1` when an import is not exported. These are warnings, not failures:
+With `--against`, where the deployed versions come from depends on what you give it:
 
-- An app imports an app the dist dir does not have (a build of some apps): `--against` brings the deployed one
-- A manifest records no imports: a build from before Mariner recorded them. Build the app again
-
-## Against What Is Deployed
-
-A build of some apps checks them against the apps already deployed with `--against`, a dist dir or the URL the apps are served from:
-
-```bash
-sail build -n shared
-sail check --against https://mfe.example.com
-sail check --against ../production/dist
-```
-
-From a URL it first asks `{url}/_mariner/releases`, the release index a server answers when it is started with it (`sail serve --release-index`, `createMarinerHandler({ releaseIndex: true })`, the [Nitro module](./nitro)'s `releaseIndex`): every app's live release, canary and the releases it keeps, with their manifests' names and declarations, no cargo and no code. A static host has none (`_releases/` is never served): then it reads `{url}/{app}/mariner-manifest.json` for the apps the dist dir has, the apps they import, and the apps the deployed import map lists (`importmap.json`, else `importmap.js`); an app without a manifest there is not deployed, and only the live versions are seen. A dist dir gives its live apps and their canaries (and with `--all-releases` its releases).
-
-The check then runs on the apps as they will be once the dist dir is deployed over them: the dist dir's apps, and the deployed apps it does not have. It goes both ways:
-
-- the dist dir's apps import only what the deployed apps export (a new app1 that needs a new name of `shared`, deployed before `shared` has it)
-- the deployed apps import only what the dist dir's apps export (a new `shared` that dropped a name the deployed app1 imports)
+- **A server with a release index.** From a URL it first asks `{url}/_mariner/releases`. A server answers it when it is started with it: `sail serve --release-index`, `createMarinerHandler({ releaseIndex: true })`, the [Nitro module](./nitro)'s `releaseIndex`. It has every app's live release, canary and the releases it keeps, with their manifests' names and declarations, no cargo and no code.
+- **Any other URL.** A static host has no index (`_releases/` is never served). Then it reads `{url}/{app}/mariner-manifest.json` for the apps the dist dir has, the apps they import, and the apps the deployed import map lists (`importmap.json`, else `importmap.js`). An app without a manifest there is not deployed, and only the live versions are seen.
+- **A dist dir** gives its live apps and their canaries, and with `--all-releases` its releases.
 
 ```text
 Error: app1 (deployed) imports useCounter from navigator:shared, which shared does not export
 ```
 
-Two deployed apps are not compared with each other: that is how things are, not what the deploy changes.
+### The JSON Report
 
-## In CI
-
-Build, check against production, then deploy:
-
-```bash
-sail build -n shared --json > build-report.json
-sail check --against "$PRODUCTION_URL" --json > check-report.json
-# deploy dist/ only when sail check exited with 0
-```
-
-The JSON report (`CheckReport`, a type `mariner-fe` exports):
+`--json` prints a `CheckReport`, a type `mariner-fe` exports:
 
 | Field        | Meaning                                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -96,21 +184,16 @@ The JSON report (`CheckReport`, a type `mariner-fe` exports):
 | `unrecorded` | Versions whose manifest records no imports                                                                                                                   |
 | `types`      | `--types` only: `{ typescript, checked, names, problems, skipped }`, see [Types](#types)                                                                     |
 
-## In `sail build` and `sail doctor`
+[Lighthouse](#lighthouse) and [Helm](#helm) add a field each, when a manifest records any use of them.
 
-`sail build` runs the same comparison on its dist dir after the link step. An app it built that no longer exports a name another app of the dir imports gets a `breaking-export` warning, and so does an app it built that imports a name another app does not export:
+### Lighthouse
 
-```text
-▲ no longer exports gone, which app1 imports (sail check)
-```
+[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. A shared value is called a **beacon**, and an app may own it. Every build records in the manifest what each app does with beacons and events, from its code:
 
-(under `shared`'s row; in `--json`, `{ "code": "breaking-export", "message": "…" }` in its `warnings`)
-
-It is a warning: the build still succeeds, since the importing app may be rebuilt next. `sail doctor`'s `exports` check (in its Build group) does the same for the dist dir it looks at.
-
-## Lighthouse
-
-[Lighthouse](./lighthouse) state is shared by key, not by import, so a deploy can break it without breaking any import. Every build records what each app does with it in its manifest, from its code: `defineBeacon` defines (the owners, the actions' names, the [tasks](./lighthouse#tasks-actions-that-wait)' as `tasks` when it has any, and the `initial` when it is a JSON literal), `lighthouse(key)`/`useLighthouse(key)` read, a method called on a beacon is an action (or a task) call, `emit` emits, `on`/`useLighthouseEvent` listen:
+- **Defines**: `defineBeacon`, with the owners, the actions' names, the [tasks](./lighthouse#tasks-actions-that-wait)' as `tasks` when it has any, and the `initial` when it is a JSON literal
+- **Reads**: `lighthouse(key)` and `useLighthouse(key)`
+- **Calls**: a method called on a beacon is an action (or a task) call
+- **Emits and listens**: `emit`, and `on` or `useLighthouseEvent`
 
 ```json
 {
@@ -125,7 +208,7 @@ It is a warning: the build still succeeds, since the importing app may be rebuil
 }
 ```
 
-`sail check` compares the versions a page may run together (the same pairs as the imports). These fail the check (exit 1):
+`sail check` compares the versions a page may run together (the [same pairs](#which-versions-are-compared) as the imports). These fail the check (exit 1):
 
 - **Owner lists that differ**: two apps define one beacon with other owners (`owners-differ`), or both without owners (`unowned`): on a page with both, the second definition is refused. Apps define a beacon together only as its listed owners, with one list
 - **A definer its owners leave out**: an app defines a beacon whose owner list does not name it (`outside-owners`, its definition refused), or whose listed owners never define it (`owners-absent`: no page ever has it defined)
@@ -157,11 +240,21 @@ Warning: app3 reads the Lighthouse beacon "user", which no app defines (fine if 
 | `warnings` | `{ kind: 'not-defined', app, version, origin, key, actions }` (`actions`: the ones it calls), `{ kind: 'not-emitted', app, version, origin, key }`, `{ kind: 'actions-differ', key, definers }`                                                                     |
 | `dynamic`  | Versions with keys the build could not read                                                                                                                                                                                                                         |
 
-`sail build` warns `lighthouse-owner` on an app it built whose definition a page with another app of the dir would refuse (`▲ defines the Lighthouse beacon "cart" with other owners than app1: …`), `lighthouse-action` on an app it built that calls an action a definer lacks, or defines a beacon without an action another app calls (`▲ calls empty() of the Lighthouse beacon "cart", which app1 defines without it: …`), and `lighthouse-initial` on a definition whose `initial` is no JSON literal (the maps cannot carry it). With `--types` (below), the declarations of each beacon and event two apps both declare are compared too.
+`sail build` warns about the same things on the apps it built:
 
-## Helm
+- `lighthouse-owner`: its definition is one a page with another app of the dir would refuse (`▲ defines the Lighthouse beacon "cart" with other owners than app1: …`)
+- `lighthouse-action`: it calls an action a definer lacks, or defines a beacon without an action another app calls (`▲ calls empty() of the Lighthouse beacon "cart", which app1 defines without it: …`)
+- `lighthouse-initial`: its `initial` is no JSON literal, so the import maps cannot carry it
 
-The apps on [Helm](./helm), the page router, link to each other by name (`helm('orders:order').href({ id })`), and each claims URLs with its routes: a deploy can drop a route another app links to, or claim another app's URLs, without breaking any import. Every build records, in the manifest's `helm`, the routes each app declares (`tables`, as the build read them from its router or `defineRoutes`, under the router's base, with the [types of their params](./helm#typed-params)), the [query keys](./helm#query-keys) it owns (`query`) and the links it makes by name (`links`: each target with the params it gives, and what they held when the link was built; `null` for a route it follows or names without params, `useHelm('orders:order')`, whose name is checked but not its params):
+With `--types`, the [declarations of each beacon and event](#lighthouse-types) two apps both declare are compared too.
+
+### Helm
+
+The apps on [Helm](./helm), the page router, link to each other by name (`helm('orders:order').href({ id })`), and each claims URLs with its routes. So a deploy can drop a route another app links to, or claim another app's URLs, without breaking any import. Every build records three things in the manifest's `helm`:
+
+- **`tables`**: the routes the app declares, as the build read them from its router or `defineRoutes`, under the router's base, with the [types of their params](./helm#typed-params)
+- **`query`**: the [query keys](./helm#query-keys) it owns
+- **`links`**: the links it makes by name. Each target has the params the app gives, and what they held when the link was built. It is `null` for a route the app follows or names without params (`useHelm('orders:order')`): the name is checked, the params are not
 
 ```json
 {
@@ -180,7 +273,7 @@ The apps on [Helm](./helm), the page router, link to each other by name (`helm('
 }
 ```
 
-`sail check` compares the versions a page may run together (the same pairs as the imports). A link is checked against each version of its target it may share a page with: a kept release without the route is a rollback that breaks the link.
+`sail check` compares the versions a page may run together (the [same pairs](#which-versions-are-compared) as the imports). A link is checked against each version of its target it may share a page with: a kept release without the route is a rollback that breaks the link.
 
 | Exit 1                                                                                                 | Warnings                                                                                                     |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
@@ -204,15 +297,27 @@ Error: catalog and deals both own the query key sort: on a page with both, each 
 
 A change of a param's type breaks a link only where a value the old type allowed no longer fits: text to a number does, a list that gains a value does not. An app that reads the route's match (`useHelm('orders:order')`) also breaks when the value turns from text into a number, or back: its code gets another type. Build and deploy the linking app again, and the check passes.
 
-A link whose target the build could not read (a computed name) is counted in `dynamic`, not checked. `--json` adds `helm` (when a manifest records any): `apps`, `routes`, `queryKeys` and `links` (counts), `problems` (`kind`: `conflict`, `query-keys`, `no-app`, `no-route`, `missing-params`, `param-type`), `warnings` (`overlap`, `query-keys`, `unread-route`, `extra-params`) and `dynamic`. Routes are compared by their patterns and the types in the manifest, without `--types`; the generated [`MarinerRoutes`](./helm#typed-names-marinerroutes) types each link in the editor.
+A link whose target the build could not read (a computed name) is counted in `dynamic`, not checked. Routes are compared by their patterns and the types in the manifest, without `--types`. The generated [`MarinerRoutes`](./helm#typed-names-marinerroutes) types each link in the editor.
 
-`sail build` warns `helm-conflict` on an app it built that claims another app's URLs, `helm-query` on one that owns another app's query key, and `helm-link` on an app it built whose link breaks, or that no longer has (or requires a param more for, or holds something else in a param of) a route another app links to (`▲ links to vr-app:item without id, which vr-app's /vr/item/:id requires (sail check)`).
+`--json` adds `helm` (when a manifest records any):
 
-## Types
+| Field                          | Meaning                                                                                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `apps`                         | `{ app, version, origin }` of each version that declares routes or query keys, or links to routes by name |
+| `routes`, `queryKeys`, `links` | How many of each                                                                                          |
+| `problems`                     | `kind`: `conflict`, `query-keys`, `no-app`, `no-route`, `missing-params`, `param-type`                    |
+| `warnings`                     | `kind`: `overlap`, `query-keys`, `unread-route`, `extra-params`                                           |
+| `dynamic`                      | Versions with links the build could not read                                                              |
 
-A name can stay exported and still break its importers: `formatPrice(cents: number)` becoming `formatPrice(price: { cents, currency })` loads fine and fails at run time. `--types` compares each name imported with the type its importer was built against.
+`sail build` warns about the same things on the apps it built:
 
-### What a build records
+- `helm-conflict`: it claims another app's URLs
+- `helm-query`: it owns another app's query key
+- `helm-link`: its link breaks. Or another app links to a route that it no longer has, that requires a param more, or whose param holds something else now (`▲ links to vr-app:item without id, which vr-app's /vr/item/:id requires (sail check)`)
+
+### How Types Are Compared
+
+#### What a build records
 
 `sail build --types` writes each TypeScript app's declarations next to its code, and the declarations of the apps it imports, and of the ones their types come from, as its build saw them:
 
@@ -234,11 +339,17 @@ dist/app1/
 }
 ```
 
-"Built against" is the provider's source in the workspace at the moment the importer was built: the declarations [type generation](./type-generation) writes, generated during the build for the apps built and the TypeScript apps they import or take types from (built now or not). The files are named by their content and listed in the manifest's `files`, so every release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. They are never imported by a page. The cost is a type generation of those apps: about 0.1 s for one app and 0.5 s for the playground's six TypeScript apps, which is why it is opt-in. See [Building](./building#declarations-types).
+"Built against" is the provider's source in the workspace at the moment the importer was built: the declarations [type generation](./type-generation) writes. The build generates them for the apps it builds and for the TypeScript apps they import or take types from, built now or not.
 
-### The comparison
+The files are named by their content and listed in the manifest's `files`. So every release keeps its own, `sail link --prune` keeps them while a release lists them, and `sail serve` sends them as immutable. A page never imports them. See [Building](./building#declarations-types) for what the step costs.
 
-For each importer version and provider version a page may run together (the pairs above), and each name the importer imports, `sail check --types` asks TypeScript whether the provider's type now is assignable to the type the importer was built against: a parameter more with a default, or a field more, passes; a parameter whose type changed, or a field removed, fails. For `navigator`, it also checks the props the other way (the importer's props must be assignable to the ones the provider's navigator takes now), so a new required prop fails:
+#### The comparison
+
+For each importer version and provider version a page may run together (the [pairs above](#which-versions-are-compared)), and each name the importer imports, `sail check --types` asks TypeScript one question: is the provider's type now assignable to the type the importer was built against?
+
+- A parameter more with a default passes, and so does a field more.
+- A parameter whose type changed fails, and so does a field removed.
+- For `navigator`, it also checks the props the other way: the importer's props must be assignable to the ones the provider's navigator takes now. So a new required prop fails.
 
 ```text
 Error: app1 imports formatPrice from navigator:shared, whose type in shared is not the one it was built against:
@@ -250,16 +361,18 @@ Error: app1 mounts navigator:card's navigator with props card does not take:
 2 types changed (2 pairs checked). Export the names again (with their types), or build and deploy the importing apps without them first; then run sail check again
 ```
 
-A type may come from a third app: `shared` exports `getTheme(): Theme`, and `Theme` is `navigator:theme`'s. Each side is compared with the `Theme` its own build saw, which its `imports-[hash].d.ts` keeps. So when `theme` changes `Theme` and `shared` is built again with it, `app1`, built against the old one, fails the check although `shared`'s own source did not change:
+**Types from a third app.** `shared` exports `getTheme(): Theme`, and `Theme` is `navigator:theme`'s. Each side is compared with the `Theme` its own build saw, which its `imports-[hash].d.ts` keeps. So when `theme` changes `Theme` and `shared` is built again with it, `app1`, built against the old one, fails the check although `shared`'s own source did not change:
 
 ```text
 Error: app1 imports getTheme from navigator:shared, whose type in shared is not the one it was built against:
   …
 ```
 
-Classes and symbols are compared by their shape. TypeScript takes two declarations of a class with a private or protected member, or of a `unique symbol`, for two types even when nothing changed, and here there are always two declarations: a private member is left out (no other app can use it), a protected one counts as public, a `unique symbol` as a `symbol`.
+**Classes and symbols** are compared by their shape. TypeScript takes two declarations of a class with a private or protected member, or of a `unique symbol`, for two types even when nothing changed, and here there are always two declarations. So a private member is left out (no other app can use it), a protected one counts as public, and a `unique symbol` as a `symbol`.
 
-Methods are compared strictly too. TypeScript checks a method's parameters both ways (`strictFunctionTypes` covers function properties, not methods), so the plain assignment lets a method whose parameter narrowed through: `cart.add(item: { id: string })` built against, `add(item: { id: string; size: number })` now, and the importer's calls without `size` break. So each name is assigned a second time with its methods turned into function properties (its members' methods and theirs too, three levels deep; a class's instance methods through its `prototype`), whose parameters TypeScript compares one way: a narrower parameter fails, a wider one (`item: { id: string } | string`) passes. Such a problem says so (`methods: true` in `--json`):
+**Methods** are compared strictly. TypeScript checks a method's parameters both ways (`strictFunctionTypes` covers function properties, not methods), so the plain assignment lets a narrower parameter through. Built against `cart.add(item: { id: string })`, with `add(item: { id: string; size: number })` now, the importer's calls without `size` would break.
+
+So each name is assigned a second time with its methods turned into function properties, whose parameters TypeScript compares one way. That covers its members' methods and theirs too, three levels deep, and a class's instance methods through its `prototype`. A narrower parameter fails, a wider one (`item: { id: string } | string`) passes. Such a problem says so (`methods: true` in `--json`):
 
 ```text
 Error: app1 imports cart from navigator:shared, whose methods in shared take other parameters than it was built against (methods compared strictly):
@@ -267,9 +380,11 @@ Error: app1 imports cart from navigator:shared, whose methods in shared take oth
   …
 ```
 
-A name whose plain assignment already failed gets one problem, not two; `navigator` is compared through its props (below), not again.
+A name whose plain assignment already failed gets one problem, not two. `navigator` is compared through its props, not again.
 
-It writes the declarations into a temp dir, with a file per provider that assigns each name (`declare const now: (typeof Now)['formatPrice']` then `const c: (typeof Against)['formatPrice'] = now`), runs the workspace's own TypeScript on it once (`tsc -p … --pretty false`, no output: tsgo for TypeScript 7, about 0.1 s), and maps each error back to its pair and name. Packages the declarations import (`vue`, `pinia`) resolve from the provider's folder in the workspace (its nearest `node_modules`). A workspace without TypeScript fails with a message; an error TypeScript reports outside the statements asked (a declaration file that does not parse) fails the check, naming `sail build --types` again.
+**How it runs.** It writes the declarations into a temp dir, with a file per provider that assigns each name (`declare const now: (typeof Now)['formatPrice']` then `const c: (typeof Against)['formatPrice'] = now`). It runs the workspace's own TypeScript on it once (`tsc -p … --pretty false`, no output: tsgo for TypeScript 7, about 0.1 s), and maps each error back to its pair and name. Packages the declarations import (`vue`, `pinia`) resolve from the provider's folder in the workspace (its nearest `node_modules`).
+
+A workspace without TypeScript fails with a message. An error TypeScript reports outside the statements asked (a declaration file that does not parse) fails the check, naming `sail build --types` again.
 
 What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 
@@ -290,9 +405,11 @@ What it cannot compare is a warning (`skipped` in `--json`), never a failure:
 
 With `--against` a URL, the declarations are fetched from `{url}/{app}/{file}` as the manifest names them (the release index gives each release's).
 
-### Lighthouse Types
+#### Lighthouse Types
 
-Apps type [Lighthouse](./lighthouse#types) beacons and events with `declare global { interface MarinerState { … } interface MarinerEvents { … } }`, which the declarations carry. For each beacon or event two apps' versions both declare (the pairs above), `--types` checks that each declaration is assignable to the other (a beacon declared as `typeof cart`: its value and its actions): app1's `cart: { items: string[] }` and app2's `cart: { items: number[] }` fail, naming both apps and the key:
+Apps type [Lighthouse](./lighthouse#types) beacons and events with `declare global { interface MarinerState { … } interface MarinerEvents { … } }`, which the declarations carry. `--types` looks at each beacon or event that two apps' versions both declare, and checks that each declaration is assignable to the other. For a beacon declared as `typeof cart` that is its value and its actions.
+
+So app1's `cart: { items: string[] }` and app2's `cart: { items: number[] }` fail, naming both apps and the key:
 
 ```text
 Error: app2 and app1 declare the Lighthouse beacon "cart" (MarinerState) with types not assignable to each other:
@@ -302,24 +419,34 @@ Error: app2 and app1 declare the Lighthouse beacon "cart" (MarinerState) with ty
         Type 'number' is not assignable to type 'string'.
 ```
 
-`--json`'s `types` has `lighthouse: { checked, keys }`, and such a problem has `lighthouse: 'MarinerState' | 'MarinerEvents'` with the key as `name`; `sail build --types` warns `breaking-type`.
+`--json`'s `types` has `lighthouse: { checked, keys }`. Such a problem has `lighthouse: 'MarinerState' | 'MarinerEvents'` with the key as `name`, and `sail build --types` warns `breaking-type`.
 
-### In `sail build --types`
+#### In `sail build --types`
 
-After the `breaking-export` check, `sail build --types` runs the same comparison on its dist dir: an app it built that changed the type of a name another app imports gets a `breaking-type` warning (else the importer it built, `imports … whose type in … is another`):
+After the `breaking-export` check, `sail build --types` runs the same comparison on its dist dir. An app it built that changed the type of a name another app imports gets a `breaking-type` warning. Else the importer it built gets it (`imports … whose type in … is another`):
 
 ```text
 ▲ changed the type of formatPrice, which app1 imports (sail check --types): Type '(price: { cents: number; currency: string; }) => string' is not assignable to type '(cents: number) => string'.
 ```
 
-A warning, as `breaking-export`: the build succeeds.
+It is a warning, as `breaking-export` is: the build succeeds.
 
-## Limits
+### Limits
 
-- Names only without `--types`: a name that is still exported with another type or meaning is caught only by `--types` (and only its type: not what it does)
-- `*` imports (a namespace, `export *`, `import()`) check no name; with `--types`, a namespace import compares every name the provider exports that its declarations had when the importer was built
-- With `--types`, a type that comes from a JavaScript app (`navigator:*` inside a provider's declarations) is `any`: it has no declarations. Two apps are compared when one's code imports from the other: an app that imports only types (`import type`) from another one is not checked against it. Props are compared as declared, not as the importer passes them
-- What the strict comparison of methods cannot see, by how TypeScript infers a signature: an overloaded method's other signatures than its last (the plain assignment still compares them all, both ways); a generic method's type parameters (its parameters are compared as their constraints, `unknown` without one); a constructor's parameters (`new (…)`, compared both ways as a method's); methods deeper than three levels down (a framework's types, say, a component's); and `any` anywhere, which passes either way
-- "Built against" is the workspace at build time: an importer built in a checkout with another version of the provider's source records that version
-- Two releases only an override runs are never compared with each other, even with `--all-releases`; two deployed versions neither
-- With a URL, `--against` sees the deployed live apps only, unless the server answers its release index (`sail serve --release-index`); against a dist dir it sees the live versions, the canaries and (`--all-releases`) the releases
+- **Names only, without `--types`.** A name that is still exported with another type or meaning is caught only by `--types`, and only its type: not what it does.
+- **`*` imports** (a namespace, `export *`, `import()`) check no name. With `--types`, a namespace import compares every name the provider exports that its declarations had when the importer was built.
+- **Two releases only an override runs** are never compared with each other, even with `--all-releases`. Two deployed versions are not either.
+- **With a URL, `--against` sees the deployed live apps only**, unless the server answers its release index (`sail serve --release-index`). Against a dist dir it sees the live versions, the canaries and (`--all-releases`) the releases.
+
+With `--types`:
+
+- "Built against" is the workspace at build time: an importer built in a checkout with another version of the provider's source records that version.
+- A type that comes from a JavaScript app (`navigator:*` inside a provider's declarations) is `any`: it has no declarations.
+- Two apps are compared when one's code imports from the other. An app that imports only types (`import type`) from another one is not checked against it.
+- Props are compared as declared, not as the importer passes them.
+- The strict comparison of methods cannot see everything, by how TypeScript infers a signature:
+  - An overloaded method's other signatures than its last (the plain assignment still compares them all, both ways)
+  - A generic method's type parameters (its parameters are compared as their constraints, `unknown` without one)
+  - A constructor's parameters (`new (…)`, compared both ways as a method's)
+  - Methods deeper than three levels down (a framework's types, say, a component's)
+  - `any` anywhere, which passes either way

@@ -1,8 +1,38 @@
 # Project Structure
 
-This page explains the key files and directories in a Mariner project and how they relate to each other.
+A Mariner workspace is a set of folders, one per app. Two small files make a folder an app, and everything else is optional.
 
-## Key Files
+<Diagram label="A workspace with a fleet.config.ts for all apps and three app folders. Each folder has a mariner.config.ts with its name, a navigator.ts that starts it, its components, and the catalog also has a cargo.ts for its data.">
+  <div class="m-group">
+    <p class="title">my-workspace/</p>
+    <div class="m-row">
+      <Box kind="header" title="header/">
+        <Box kind="file" title="mariner.config.ts" />
+        <Box kind="file" title="navigator.ts" />
+      </Box>
+      <Box kind="catalog" title="catalog/">
+        <Box kind="file" title="mariner.config.ts" />
+        <Box kind="file" title="navigator.ts" />
+        <Box kind="file" title="cargo.ts" />
+      </Box>
+      <Box kind="orders" title="orders/">
+        <Box kind="file" title="mariner.config.ts" />
+        <Box kind="file" title="navigator.ts" />
+      </Box>
+    </div>
+    <Box kind="file" title="fleet.config.ts" note="what all apps have in common" />
+  </div>
+</Diagram>
+
+| File                                           | What it is                                                |           |
+| ---------------------------------------------- | --------------------------------------------------------- | --------- |
+| [`mariner.config.ts`](#mariner-config-ts)      | The app's name and how to build it                        | Required  |
+| [`navigator.ts`](#navigator-ts)                | How a page starts the app, and what other apps may import | Required  |
+| [`cargo.ts`](#cargo-ts-optional)               | Data for the app, fetched on the server                   | If needed |
+| [`fleet.config.ts`](#fleet-config-ts-optional) | Groups of apps, and settings for the whole workspace      | If needed |
+| [`.mariner/`](#mariner)                        | Types Mariner generates                                   | Generated |
+
+## The Files of an App
 
 ### `mariner.config.ts`
 
@@ -58,6 +88,8 @@ const cargo = useCargo<{ greeting: string }>()
 
 In dev the cargo runs on every page load. A build puts its result in the navigator (cargo mode `build`, the default), or has `sail serve` run it per request (`runtime`, `inline`: `cargo: { mode }` in `mariner.config`, or `sail build --cargo`). Other apps reach the data only if the navigator exports it. See [Cargo](../guide/cargo).
 
+## The Workspace
+
 ### `fleet.config.ts` (Optional)
 
 Configures the whole workspace: which apps run together (**fleets**), what all apps have in common, and the options of the `sail` commands. The file sits at the workspace root, where you run `sail`.
@@ -76,8 +108,6 @@ export default defineFleetConfig({
 
 `sail dev --fleet storefront` or `sail build --fleet storefront` starts or builds those apps together; with `dev: { fleet }`, plain `sail dev` does too. A `fleet.config.json` works as well. See [Fleets](../guide/fleets).
 
-## Generated Directories
-
 ### `.mariner/`
 
 `sail generate` (or <kbd>t</kbd> in the `sail dev` console) writes `.mariner/mariner.d.ts` in the directory it runs from, normally the workspace root. It is one file for the whole workspace: a `declare module 'navigator:<app>'` block for every TypeScript navigator, so imports like `navigator:shared` are typed. Apps include it from their `tsconfig.json`. See [Type Generation](../guide/type-generation).
@@ -86,9 +116,9 @@ export default defineFleetConfig({
 Do not edit files inside `.mariner/` manually. The next `sail generate` overwrites them.
 :::
 
-## Monorepo Scanning
+### How Apps Are Found
 
-In a monorepo setup, Mariner automatically discovers all apps by scanning for `mariner.config.ts` (or `.js`) files across the workspace. You do not need to register apps manually -- placing a config file in a directory is enough for Mariner to recognize it as an app.
+Mariner looks for `mariner.config.ts` (or `.js`) files in the whole workspace. There is no list to keep: a folder with a config file is an app.
 
 A typical monorepo layout looks like this:
 
@@ -111,14 +141,6 @@ project-root/
       navigator.ts
 ```
 
-## How Files Relate
+## What `sail dev` Does With Them
 
-The relationship between these files follows a clear pattern:
-
-1. **`mariner.config.ts`** declares the app and its build configuration (name, Vite plugins, options).
-2. **`navigator.ts`** provides the runtime entry point that other apps and host pages consume.
-3. **`cargo.ts`** optionally provides server-side data, read in the app with `useCargo()`.
-4. **`fleet.config.ts`** optionally ties multiple apps together, so they can be developed and built as a group, and holds what the whole workspace has in common.
-5. **`.mariner/`** is generated from the TypeScript navigators, providing TypeScript definitions for all cross-app imports.
-
-When `sail dev` starts, it scans for config files, applies your selection (apps or a fleet), and starts one Vite dev server per isolated app and one per shared fleet. Types are not generated on start: run `sail generate`, or press <kbd>t</kbd> in the dev console.
+It scans for config files, takes the apps you selected (some, all or a fleet), and starts a Vite dev server for each app, or one for a whole [shared fleet](../guide/fleets#shared-mode). It does not generate the types when it starts: run `sail generate` once, or press <kbd>t</kbd> in its console. After that it keeps them up to date as the navigators change.

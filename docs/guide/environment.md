@@ -1,85 +1,124 @@
 # Environment Variables
 
-Mariner follows Vite's conventions for environment variables, with an additional framework-level prefix.
+An address that differs between your machine, staging and production belongs in a variable. Put it in a `.env` file in the app's folder, under a name that starts with `MARINER_`, and the app's code can read it:
 
-## Variable Prefixes
-
-### `VITE_` -- Client-Exposed Variables
-
-Variables prefixed with `VITE_` are exposed to your client-side code via `import.meta.env`. This is standard Vite behavior.
-
-```
-VITE_API_URL=https://api.example.com
+```bash
+# catalog/.env
+MARINER_API_URL=https://api.example.com
 ```
 
 ```ts
-// Available in your app code
-console.log(import.meta.env.VITE_API_URL)
+// anywhere in the app
+const api = import.meta.env.MARINER_API_URL
+const response = await fetch(`${api}/products`)
 ```
 
-### `MARINER_` -- Framework-Level Variables
+`sail dev` and `sail build` put the value into the code. That makes it public, so a secret goes another way:
 
-Variables prefixed with `MARINER_` are used by the Mariner framework itself. These control framework behavior and are not automatically exposed to client code.
+<Diagram label="Two ways for a variable. MARINER_API_URL in a .env file goes through sail build into the app’s code, which every visitor can read. API_TOKEN in the server’s environment is read by cargo.ts on the server, and only the data it fetches reaches the browser.">
+  <div class="m-column" style="gap: 18px">
+    <Flow>
+      <Box kind="file" title="MARINER_API_URL" note="in .env" />
+      <Arrow label="sail build" />
+      <Box kind="catalog" title="The app’s code" note="holds the value, anyone can read it" />
+    </Flow>
+    <Flow>
+      <Box kind="file" title="API_TOKEN" note="on the server" />
+      <Arrow label="cargo.ts" />
+      <Box kind="catalog" title="The app’s data" note="holds the answer, never the token" />
+    </Flow>
+  </div>
+</Diagram>
+
+## Which Variable Goes Where
+
+| Name                          | Who reads it                                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `MARINER_…`                   | The app's code, as `import.meta.env.MARINER_…`                                                 |
+| `VITE_…`, or any other prefix | Nobody in the app's code: `import.meta.env.VITE_API_URL` is `undefined`                        |
+| Any name                      | The app's [cargo](./cargo), as `process.env.…`, from the environment of the process it runs in |
+| `SAIL_…`                      | The `sail` command, as a [default for its options](#defaults-for-sail)                         |
+
+Vite alone exposes `VITE_` variables. In Mariner the prefix is `MARINER_`, for every app, and an app's config cannot change it.
 
 ::: warning
-Do not use `MARINER_`-prefixed variables for application logic. They are reserved for the framework.
-:::
-
-### `SAIL_` -- CLI Option Defaults
-
-Variables prefixed with `SAIL_` set the defaults of `sail` options, such as `SAIL_PORT=4000` for `--port 4000` (a flag on the command line wins). What the whole team uses belongs in the [fleet config](./fleets#configure-the-whole-workspace) instead, which a variable overrides on one machine. They are read by the CLI only and never reach your apps: unlike `MARINER_` variables, Vite does not expose them. See [Environment Variables](../api/cli#environment-variables) in the CLI reference for the list.
-
-### In Cargo
-
-A [cargo](./cargo#environment-variables) function reads `process.env` where it runs: a `runtime` or `inline` cargo the server's environment on each request (`sail serve`, the Nitro module's server), a `build` cargo the build's, once. Its `import.meta.env` is the build's, as in the app's code.
-
-## `.env` File Loading
-
-Mariner loads environment files in the following order, where later files override earlier ones:
-
-| File                | Purpose                              | Committed to git? |
-| ------------------- | ------------------------------------ | ----------------- |
-| `.env`              | Base defaults, loaded in all modes   | Yes               |
-| `.env.local`        | Local overrides, loaded in all modes | No                |
-| `.env.{mode}`       | Mode-specific variables              | Yes               |
-| `.env.{mode}.local` | Mode-specific local overrides        | No                |
-
-::: info
-Files ending in `.local` are intended for machine-specific overrides and should be added to `.gitignore`.
+Never put a password, a token or a private address in a `MARINER_` variable. It ends up in a file that every visitor can open.
 :::
 
 ## Modes
 
-The mode determines which `.env.{mode}` file is loaded. Common modes:
-
-- `development` -- used during `sail dev`
-- `production` -- used during `sail build`
-- `test` -- used when running tests
-
-### Setting a Custom Mode
-
-Use the `--mode` flag to set the mode explicitly:
-
-```bash
-sail dev --mode staging
-```
-
-This will load `.env.staging` and `.env.staging.local` in addition to the base `.env` files.
-
-### Mode-Specific Overrides
-
-Variables in mode-specific files override those in the base `.env`:
+A **mode** is a name for the environment you build for. It picks one more file, `.env.{mode}`, whose values win over those in `.env`:
 
 ```bash
 # .env
-VITE_API_URL=https://api.example.com
+MARINER_API_URL=https://api.example.com
 
-# .env.test
-VITE_API_URL=http://localhost:3001
+# .env.staging
+MARINER_API_URL=https://api.staging.example.com
 ```
 
-When running in test mode, `VITE_API_URL` resolves to `http://localhost:3001`.
+`sail dev` runs in the mode `development` and `sail build` in `production`. Choose another one with `--mode`:
 
-::: tip
-Use `.env.test` to configure test-specific endpoints or feature flags without affecting development or production.
-:::
+```bash
+sail dev --mode staging
+sail build --mode staging
+```
+
+Any name works. `test`, with a `.env.test`, is a common one for pointing an app at a test server without touching the other files.
+
+For values of one machine only, use `.env.local`, or `.env.staging.local` for one mode, and add `*.local` to `.gitignore`.
+
+When you change a `.env` file while `sail dev` runs, press <kbd>r</kbd> in its console.
+
+## Secrets, and Values Set at Deploy Time
+
+A `MARINER_` value is fixed when you build. When it must be secret, or must come from the server you deploy to, read it in the app's [cargo](./cargo), the function that fetches data on the server:
+
+```ts
+// cargo.ts (cargo mode runtime or inline)
+export const cargo = async () => {
+  const response = await fetch(`${process.env.API_URL}/flags`, {
+    headers: { Authorization: `Bearer ${process.env.API_TOKEN}` },
+  })
+  return response.json()
+}
+```
+
+With the cargo mode `runtime` or `inline`, `process.env` is the server's on each request (`sail serve`, or the [Nitro module](./nitro)'s server), so one build works in staging and in production. With `build`, the default, it is the build's, read once. See [Environment Variables in cargo](./cargo#environment-variables).
+
+## Defaults for `sail`
+
+A variable that starts with `SAIL_` sets the default of a `sail` option: `SAIL_PORT=4000` does what `--port 4000` does, and a flag on the command line wins over it.
+
+```bash
+SAIL_PORT=4000 SAIL_FLEET=storefront sail dev
+```
+
+Set one in your shell or your CI for one machine. What the whole team uses belongs in the [fleet config](./fleets#configure-the-whole-workspace). The command line reads them and your apps never see them. See [the list](../api/cli/#environment-variables) in the CLI reference.
+
+## Advanced
+
+### Which File Wins
+
+Mariner reads these files, each one over the one before:
+
+| File                | Read in    | In git? |
+| ------------------- | ---------- | ------- |
+| `.env`              | Every mode | Yes     |
+| `.env.local`        | Every mode | No      |
+| `.env.{mode}`       | This mode  | Yes     |
+| `.env.{mode}.local` | This mode  | No      |
+
+A variable that is set in the shell wins over all of them.
+
+### Which Folder
+
+The files are the app's own: Mariner reads them in the folder of its `mariner.config.ts`, not at the root of the workspace.
+
+The apps of a [shared fleet](./fleets#shared-mode) run in one Vite, so they have one set of files. It is read in the folder that holds all of the fleet's apps, such as `apps/` for `apps/catalog` and `apps/orders`. An `.env` file in one app's folder has no effect there.
+
+### `.env` Files and Cargo
+
+A [cargo](./cargo) reads `process.env`, and a `.env` file does not fill that. Set what it needs in the environment of the process that runs it: the shell you start `sail dev` in, or the server.
+
+In a `runtime` or `inline` cargo, `import.meta.env` holds the `MARINER_` values of the build, as in the app's code.

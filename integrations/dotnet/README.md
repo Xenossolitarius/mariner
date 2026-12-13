@@ -79,7 +79,7 @@ no status to give: with `MARINER_ISLAND_REDIRECTS` too they give the page.
 The pipe is the default. With `MARINER_PAGE_FORM=json` (`options.Form = MarinerOptions.FormJson`) the middleware,
 `WriteAsync` and `RenderAsync` post the page in the endpoint's JSON form instead (`Content-Type: application/json`:
 `html`, `request` with the URL and the forwarded headers, the page's `headers`, `base`;
-[docs/api/server.md](../../docs/api/server.md#the-page-endpoint)) and send the answer's `html` once complete, with its
+[docs/api/server/endpoints.md](../../docs/api/server/endpoints.md#the-page-endpoint)) and send the answer's `html` once complete, with its
 `Content-Length`, its `cache-control`, its `vary` names, its `cookies`, and one warning for the `islands` with an
 `error`; the same fallback when the call fails, the timeout the deadline for the whole call. It fits an app that wants
 each island's result as data (`PageClient.PostAsync(payload)` gives a `PageAnswer`: `Islands` with their `error` and

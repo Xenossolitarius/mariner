@@ -56,7 +56,7 @@ island's result as data (`islands`, `rendered`) or calls passing an intermediary
 is buffered only: a streamed `MARINER_STREAM` is logged once at start-up and ignored. Any other value than `pipe` or
 `json` is the pipe, with one warning. `MarinerPages.pipe` and `render` take the form from the config;
 `PageClient.post(payload)` makes the JSON call alone (`PageAnswer`). The contract:
-[the page endpoint](../../docs/api/server.md#the-page-endpoint).
+[the page endpoint](../../docs/api/server/endpoints.md#the-page-endpoint).
 
 ## Configuration
 

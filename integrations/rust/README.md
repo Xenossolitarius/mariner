@@ -69,7 +69,7 @@ for a server of your own (its `status()` is the response's), `Pages::render` rea
 `Mariner-Base` when one is configured (and `Mariner-Island-Redirects: 1` with `island_redirects`).
 
 The page endpoint has two forms; the pipe is the default. `MARINER_PAGE_FORM=json` (`config.form =
-mariner::PageForm::Json`) takes the JSON form (`docs/api/server.md`, "The page endpoint"): the page in a JSON object
+mariner::PageForm::Json`) takes the JSON form (`docs/api/server/endpoints.md`, "The page endpoint"): the page in a JSON object
 (`html`, `request`, `headers`, `base`), the answer one, read whole within the timeout (`html`, `headers`, `cookies`,
 `islands`, `rendered`), its page sent whole with its `Content-Length`, the islands with an `error` one warning;
 `PageClient::post` makes the call alone. It suits a backend that wants each island's outcome as data, or calls that

@@ -113,6 +113,17 @@ export default defineConfig({
 
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/mariner/logo.svg' }]],
 
+  markdown: {
+    // Template languages Shiki knows by another name, or only as the HTML around their tags
+    languageAlias: { cshtml: 'razor', heex: 'html', ejs: 'html' },
+    // Inline code may break at its spaces, never inside an option: `--no-release`, not `--no-` and `release`
+    config(md) {
+      const code = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (...args) =>
+        (code(...args) as string).replace(/(?<=[\s>])--?[a-zA-Z][\w-]*/g, '<span class="option">$&</span>')
+    },
+  },
+
   themeConfig: {
     logo: '/logo.svg',
 
@@ -143,14 +154,43 @@ export default defineConfig({
             { text: 'Overview', link: '/api/' },
             { text: 'Config', link: '/api/config' },
             { text: 'Fleet Config', link: '/api/fleet-config' },
+          ],
+        },
+        {
+          text: 'In the Browser',
+          items: [
             { text: 'Navigator', link: '/api/navigator' },
             { text: 'Lighthouse', link: '/api/lighthouse' },
             { text: 'Helm', link: '/api/helm' },
-            { text: 'Plugins', link: '/api/plugins' },
-            { text: 'Server', link: '/api/server' },
+          ],
+        },
+        {
+          text: 'On the Server',
+          items: [
+            { text: 'The Handler', link: '/api/server/' },
+            { text: 'Rendering', link: '/api/server/rendering' },
+            { text: 'Endpoints', link: '/api/server/endpoints' },
+            { text: 'The Proxy', link: '/api/server/proxy' },
             { text: 'Nitro', link: '/api/nitro' },
+          ],
+        },
+        {
+          text: 'CLI',
+          items: [
+            { text: 'Overview', link: '/api/cli/' },
+            { text: 'sail create', link: '/api/cli/create' },
+            { text: 'sail dev', link: '/api/cli/dev' },
+            { text: 'sail build', link: '/api/cli/build' },
+            { text: 'sail serve', link: '/api/cli/serve' },
+            { text: 'Releases', link: '/api/cli/releases' },
+            { text: 'Checks', link: '/api/cli/check' },
+          ],
+        },
+        {
+          text: 'Build Tools',
+          items: [
+            { text: 'Plugins', link: '/api/plugins' },
             { text: 'Constants', link: '/api/constants' },
-            { text: 'CLI', link: '/api/cli' },
           ],
         },
       ],
@@ -169,6 +209,9 @@ export default defineConfig({
     },
 
     socialLinks: [{ icon: 'github', link: 'https://github.com/Xenossolitarius/mariner' }],
+
+    // The common tasks and the parts of "Advanced"
+    outline: [2, 3],
 
     search: { provider: 'local' },
 

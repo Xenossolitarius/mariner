@@ -44,7 +44,7 @@ import type { createProxy, ProxyRenderer } from './proxy'
 //   errors in Mariner's log.
 //
 // Its checks are the render endpoint's (`render/endpoint.ts` `endpointGate`), its body limit its own. The packages in
-// `integrations/` are built against its contract (`docs/api/server.md`, "The page endpoint"; the fixture
+// `integrations/` are built against its contract (`docs/api/server/endpoints.md`, "The page endpoint"; the fixture
 // `integrations/fixtures/page-endpoint.mjs` answers as it does): a change needs them changed too. No imports of Node
 
 /** The page's own response headers the answer depends on */

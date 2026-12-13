@@ -1,12 +1,18 @@
 # Constraints & Rules
 
-This page documents all the rules, restrictions, and validation that Mariner enforces. Understanding these constraints will help you avoid common pitfalls.
+Mariner has a few rules about names, files and imports. Most people read about them when something does not work, so this page starts with what you see and then says what to do. What people run into most comes first.
 
-## File Naming
+Try this first. It checks the whole workspace and says how to fix what it finds:
 
-### Config File
+```bash
+npx sail doctor
+```
 
-The config file **must** be named exactly `mariner.config.ts` or `mariner.config.js`. No other names are recognized:
+## An App Is Not There
+
+### `sail` Does Not List the App
+
+Mariner finds an app by its config file, and the name must be exact:
 
 ```
 mariner.config.ts   ✅
@@ -15,59 +21,33 @@ vite.config.ts      ❌  (not discovered by Mariner)
 mariner.config.mts  ❌  (not supported)
 ```
 
-Mariner scans the workspace by globbing for `mariner.config.{ts,js}` files (excluding `node_modules` and `dist` directories). If your file uses a different name, the app will not be discovered.
+Rename the file. Run `sail` at the root of the workspace too: it looks in the folder you are in and below, except in `node_modules` and `dist`.
 
-### Navigator File
+### The App Is Listed as "Missing Navigator"
 
-Every app **must** have a `navigator.ts` or `navigator.js` file in the same directory as `mariner.config.ts`. This is the entry point for the microfrontend.
+The app has a config file but no `navigator.ts` (or `navigator.js`) next to it. In the list it is `my-app (missing navigator)`, and you cannot select it. Every command skips it: `Skipping my-app: Missing navigator`. Add the file, in the same folder as the config:
 
 ```
 my-app/
   mariner.config.ts
-  navigator.ts       ✅  required — app is valid
+  navigator.ts       ✅  required
 ```
 
-If the navigator file is missing, the app is still discovered but marked as **invalid** (`isValid: false`). Invalid apps appear in the CLI's app picker but are disabled and cannot be selected (`app (missing navigator)`), and the CLI notes which folder needs a `navigator.ts` or `navigator.js`.
+See [Navigators](./navigators).
 
-### Cargo File
+### The App's URL Is Not What You Wrote
 
-The cargo file must be named `cargo.ts` or `cargo.js` and placed alongside `navigator.ts`. It is optional — apps without a cargo file simply have `useCargo()` return `null`.
+Mariner turns the name in `mariner.config.ts` into one that fits a URL: lowercase, without special characters, with hyphens for spaces. `My App` is `my-app`, in its URL (`/my-app/navigator.js`), in imports (`navigator:my-app`) and in the build (`dist/my-app/`). Use that form everywhere.
 
-## App Naming
+### Two Apps Answer Under One Name
 
-### Slugification
+Names must be unique in the workspace. Mariner does not stop you, but the two apps then share one URL. `sail doctor` finds them.
 
-The app name (from the `mariner` field in `mariner.config.ts`) is **slugified** before use:
+It also happens when the `mariner` field is missing. The app is then named after its `package.json`, and without a name there, `mariner-fe`. Set the field in every app.
 
-- Converted to lowercase
-- Special characters removed
-- Spaces replaced with hyphens
+### The App's Name Is One of Mariner's
 
-This slugified name is used for:
-
-- URL routing: `/{slugified-name}/navigator.js`
-- Virtual module imports: `navigator:{slugified-name}`
-- Build output: `dist/{slugified-name}/`
-
-### Name Fallback Chain
-
-If the `mariner` field is not set, the framework falls back:
-
-1. `mariner` field in `mariner.config.ts` (preferred)
-2. `name` field in `package.json`
-3. `mariner-fe` (last resort default)
-
-::: warning
-Using the default fallback name `mariner-fe` will cause conflicts if multiple apps omit the `mariner` field. Always set an explicit name.
-:::
-
-### Name Uniqueness
-
-App names must be unique across the workspace. If two apps share the same slugified name, URL routing and virtual module resolution will be ambiguous. Mariner does not enforce uniqueness at discovery time — it's your responsibility to ensure names don't collide (`sail doctor` fails a workspace where they do).
-
-### Reserved Names
-
-Mariner keeps these segments under `/{rootBase}/` for itself, so no app may be named after them (`sail doctor` fails one that is):
+These names are taken, and `sail doctor` fails an app that has one:
 
 | Name        | What it is                                                                          |
 | ----------- | ----------------------------------------------------------------------------------- |
@@ -77,11 +57,25 @@ Mariner keeps these segments under `/{rootBase}/` for itself, so no app may be n
 | `_releases` | The [release records](./releases) of a build (never served by `sail serve`)         |
 | `_mariner`  | `sail serve`'s own endpoints, such as the [override endpoint](./releases#overrides) |
 
-## Navigator Exports
+## The App Does Not Show on the Page
 
-### Required Export
+### A React App Does Not Start in Development
 
-An app that a page mounts exports a named `navigator` binding conforming to the `Navigator` type (contract v2, from `mariner-fe/navigator`):
+The page does not load the dev server's `importmap.js`, which brings what React needs for hot updates. Add it as the first script in `<head>`:
+
+```html
+<script src="http://localhost:3000/importmap.js"></script>
+```
+
+See [The Dev Import Map](./dev-server#the-dev-import-map).
+
+### `no element matches the mount target`
+
+The whole message is `mariner: no element matches the mount target "app1"`. `navigator.mount()` takes a CSS selector or an element, and a name alone is a selector for a tag: `mount('app1')` looks for an `<app1>` element. Write `mount('#app1')`, and call it when the element is on the page.
+
+### The App Does Not Update or Go Away
+
+A navigator you wrote by hand must return `{ update, unmount }` from `mount`:
 
 ```ts
 type Navigator<Props extends object = AnyProps> = {
@@ -94,32 +88,48 @@ type MountedNavigator<Props extends object = AnyProps> = {
 }
 ```
 
-- `target` is a CSS selector (`'#app1'`) or an element. A string is never a bare element id: `mount('app1')` looks for an `<app1>` element. A selector that matches nothing throws `mariner: no element matches the mount target "…"`
-- Each `mount` is a new instance of the app; `unmount` is on the handle it returns, not on the navigator
-- A hand-written navigator's `mount` must return `{ update, unmount }`. One that returns nothing (contract v1) still mounts in an [island](./islands#navigators-of-contract-v1), which then cannot update or unmount it
+Each `mount` starts a new instance of the app, and `unmount` is on what it returns, not on the navigator. One that returns nothing, as in Mariner 1 and 2, still mounts in an [island](./islands#navigators-of-contract-v1), which then cannot update or remove it.
 
-An app that only shares code with the others (a store, utilities) may leave `navigator` out: nothing can mount it then. See [Navigators](./navigators).
+### `navigator.ts exports nothing`
 
-### Additional Exports
-
-Any other named exports from `navigator.ts` become available to other apps via `navigator:appname` imports. These are the only values other apps can consume — nothing from `src/` or other files is directly importable cross-app.
+The build fails with this when a navigator has no exports, because pages and other apps load the app for what it exports. Export a `navigator`:
 
 ```ts
-// shared/navigator.ts
-export const pinia = createPinia()       // ✅ importable via navigator:shared
-export const useCounter = defineStore()  // ✅ importable via navigator:shared
-export const navigator = ...             // ✅ what a page mounts
+export const navigator = createVueNavigator(App)
 ```
 
-### Star Re-exports
+An app that only shares code with the others may leave `navigator` out, and export its stores or helpers. Nothing can mount it then.
 
-While `export * from './src'` works, be aware that it exposes your entire module surface. Prefer explicit named exports for a cleaner API contract.
+## A Setting Has No Effect
 
-## Virtual Module Imports
+### `import.meta.env.VITE_…` Is `undefined`
 
-### Naming Rules
+Only variables that start with `MARINER_` reach an app's code. Rename the variable, and read `import.meta.env.MARINER_…`. The `.env` file belongs in the app's folder. See [Environment Variables](./environment).
 
-Virtual module imports follow the pattern `navigator:{appname}` where `appname` matches the slugified Mariner name:
+### A Config or `.env` Change Does Nothing in `sail dev`
+
+Press <kbd>r</kbd> in the console. It loads every config and `.env` file again.
+
+### A Vite Option Is Ignored
+
+Some options are Mariner's, whatever an app's config says:
+
+| Setting                                         | Value            | Why                                                 |
+| ----------------------------------------------- | ---------------- | --------------------------------------------------- |
+| `build.manifest`                                | `true`           | Required for the asset manifest                     |
+| `build.modulePreload.polyfill`                  | `false`          | Navigators are loaded dynamically, not via `<link>` |
+| `build.rolldownOptions.input`                   | `'navigator'`    | The navigator is always the entry                   |
+| `build.rolldownOptions.preserveEntrySignatures` | `'exports-only'` | Keeps what the navigator exports                    |
+
+Where an app is and how it is served are Mariner's too: [What Mariner Sets](./configuration#what-mariner-sets). Anything else you set is kept, and your plugins are added to Mariner's: [How Your Config Is Merged](./configuration#how-your-config-is-merged).
+
+In a **shared fleet**, one Vite runs all the apps, so most options in an app's own config have no effect. `sail doctor` names them. Put them in the fleet's `defaults`: [Which Config Options Apply](./fleets#which-config-options-apply).
+
+## An Import From Another App Fails
+
+### `navigator:…` Cannot Be Resolved
+
+The name after `navigator:` must be the app's, exactly:
 
 ```ts
 import { pinia } from 'navigator:shared' // ✅
@@ -128,42 +138,71 @@ import { pinia } from 'navigator:my app' // ❌ use slugified name
 import { pinia } from 'navigator:my-app' // ✅ slugified
 ```
 
-### No Self-Imports
+### The Other App Does Not Export It
 
-An app cannot import from its own navigator. The import `navigator:self` has no special meaning — it would try to resolve an app literally named `"self"`.
+Another app can import only what `navigator.ts` exports. Nothing in `src/` or in another file can be reached directly. Export it from the navigator:
 
-### No Circular Dependencies
+```ts
+// shared/navigator.ts
+export const pinia = createPinia()       // ✅ importable via navigator:shared
+export const useCounter = defineStore()  // ✅ importable via navigator:shared
+export const navigator = ...             // ✅ what a page mounts
+```
 
-While Mariner doesn't explicitly detect circular dependencies between navigators, they will cause runtime errors. If `app1` imports from `navigator:app2` and `app2` imports from `navigator:app1`, the browser will encounter a circular module dependency.
+`export * from './src'` works, but it makes everything in there part of what others may use. Prefer names you choose. [`sail check`](./check) tells you before a deploy when an app imports a name that is gone.
 
-## Config Constraints
+### TypeScript Does Not Know the Import
 
-### Immutable Defaults
+Run `sail generate`, and include the file it writes in the app's `tsconfig.json`:
 
-The following build settings are applied by Mariner and **cannot be overridden**, even if you set them in your config (`sail build` applies them whether or not the config uses `defineMarinerConfig()`):
+```json
+{
+  "include": ["src/**/*.ts", "src/**/*.vue", "../.mariner/mariner.d.ts"]
+}
+```
 
-| Setting                                         | Value            | Why                                                 |
-| ----------------------------------------------- | ---------------- | --------------------------------------------------- |
-| `build.manifest`                                | `true`           | Required for asset manifest generation              |
-| `build.modulePreload.polyfill`                  | `false`          | Navigators are loaded dynamically, not via `<link>` |
-| `build.rolldownOptions.input`                   | `'navigator'`    | Entry point is always the navigator file            |
-| `build.rolldownOptions.preserveEntrySignatures` | `'exports-only'` | Preserves the export shape of navigator files       |
+Adjust the path: it points at `.mariner/mariner.d.ts` in the root of the workspace. Run `sail generate` again after you add an app or change what a navigator exports, or let `sail dev` do it. Never edit the file by hand.
 
-A navigator must export something: an entry without exports fails the app's build, naming the app.
+Only a `navigator.ts` gets types. An app with a `navigator.js` can be imported without them. See [Type Generation](./type-generation).
 
-### Deep Merge Behavior
+### Two Apps That Import Each Other
 
-User config is merged with Mariner defaults using `defu`:
+When `app1` imports from `navigator:app2` and `app2` from `navigator:app1`, the browser gets a circle of modules, and one of them reads an export that is not there yet. Mariner does not detect it, and it fails when the page runs. Move what both need into a third app, such as `shared`.
 
-- **Objects** are recursively merged (your values take precedence)
-- **Arrays** are concatenated (your plugins are added alongside Mariner's internal plugins)
-- **Primitives** from your config override defaults (except the immutable defaults above)
+An app cannot import from its own navigator either. `navigator:self` has no special meaning: it is an app named `self`.
 
-## Cargo Constraints
+## The Cargo Is Empty or Out of Date
 
-### Return Value
+[Cargo](./cargo) is an app's data from the server: a function in `cargo.ts`, read with `useCargo()`.
 
-The cargo function must return **JSON-serializable data**. Functions, symbols, circular references, `Map`, `Set`, and other non-serializable values will cause errors or be silently dropped.
+### `useCargo()` Returns `null`
+
+Look for one of these:
+
+- **There is no cargo file**, or it has another name. It must be `cargo.ts` or `cargo.js`, next to `navigator.ts`.
+- **The function is not exported** as `cargo` or as the default:
+
+  ```ts
+  // Named export
+  export const cargo = async () => ({ ... })
+
+  // Default export
+  export default async () => ({ ... })
+  ```
+
+- **The function threw.** The console of `sail dev` or `sail build` has a warning with the error. `sail serve` goes on as well: `cargo-data.js` answers `export default null` (cargo mode `runtime`), or `navigator.js` starts `const __MARINER_CARGO__=null;` (`inline`).
+- **The build is on a static host** and the cargo mode is `inline`. That needs [a server](./cargo#static-hosting), and so does `runtime`, whose app does not load without one.
+
+The app loads all the same, so write it to work without the data:
+
+```ts
+const cargo = useCargo<MyData>()
+const greeting = cargo?.greeting ?? 'Default greeting'
+```
+
+### Part of the Data Is Missing
+
+The data travels as JSON. What JSON has no form for is dropped or changed. A `BigInt`, or an object that contains itself, is an error: it fails the build, and `sail serve` answers `null`.
 
 ```ts
 // cargo.ts
@@ -173,114 +212,46 @@ export const cargo = async () => {
     count: 42, // ✅ number
     features: { a: true }, // ✅ nested object
     items: [1, 2, 3], // ✅ array
-    handler: () => {}, // ❌ functions are not serializable
-    users: new Map(), // ❌ Map is not serializable
+    handler: () => {}, // ❌ a function is dropped
+    users: new Map(), // ❌ a Map arrives as {}
   }
 }
 ```
 
-### Export Format
+### The Data Never Changes
 
-The cargo file must export the function as either a named `cargo` export or a default export:
+By default the function runs once, in the build. For data on each request, choose the cargo mode `runtime` or `inline`:
 
-```ts
-// Named export
-export const cargo = async () => ({ ... })
+| Where                        | When it runs                                                           |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `sail dev`                   | On every page load                                                     |
+| Build, `build` cargo         | Once, in the build                                                     |
+| Build, `runtime` or `inline` | Not in the build                                                       |
+| Serve, `runtime` or `inline` | Per HTTP request (`cargo-data.js`, or the inline app's `navigator.js`) |
 
-// Default export
-export default async () => ({ ... })
-```
+It runs on the server each time, with Node.js's APIs, and takes no arguments: it never sees the visitor's request. See [Cargo Modes](./cargo#cargo-modes).
 
-### Execution Timing
+## A Build Does Not Work on the Page
 
-| Mode                         | When it runs                                                           | Node.js APIs available? |
-| ---------------------------- | ---------------------------------------------------------------------- | ----------------------- |
-| Dev                          | Per page load                                                          | Yes                     |
-| Build, `build` cargo         | Once at build time                                                     | Yes                     |
-| Build, `runtime` or `inline` | Not at build time                                                      | N/A                     |
-| Serve, `runtime` or `inline` | Per HTTP request (`cargo-data.js`, or the inline app's `navigator.js`) | Yes                     |
+### The Page Shows an Old Version, or a File Is Gone
 
-In dev and `build` cargo, the cargo function runs in the Vite process, through Vite's module runner. With `runtime` and `inline` cargo, it runs in the serve server's Node.js process. It takes no arguments: it never sees the request. See [Cargo Modes](./cargo#cargo-modes).
+The page loads a file with a hash in its name, such as `navigator-[hash].js`. That is the code of one build, and the next build has another. Always load `/app1/navigator.js`, which every build has, or use [islands](./islands) with `/mariner-island.js`. The hashed file is there for a [rollback](./releases), and with [`--import-map`](./import-maps) it is what `navigator.js` points to.
 
-### Failure Behavior
+### `/_shared/…` Is Not Found
 
-If the cargo function throws an error:
+Apps load [shared dependencies](./shared-dependencies) by a path on their own origin. Deploy `_shared/` with the apps, on the same origin and under the same `--rootBase`.
 
-- **Dev/Build**: The build plugin catches the error and `useCargo()` returns `null`
-- **Serve**: `cargo-data.js` answers `export default null` (`runtime`), or `navigator.js` starts `const __MARINER_CARGO__=null;` (`inline`); the navigator still loads, and `useCargo()` returns `null` in the browser.
+### Images From CSS Are Missing on Another Origin
 
-Design your app to handle missing cargo gracefully:
+An asset's URL in JavaScript is relative to the app's module, so it works everywhere. In CSS it is `/{rootBase}/{app}/…`, a path on the page's own origin. Build with [`--public-url`](./building#public-url) when the page is on another one. See [Assets](./building#assets).
 
-```ts
-const cargo = useCargo<MyData>()
-const greeting = cargo?.greeting ?? 'Default greeting'
-```
+### There Is No CSS File
 
-## Project Validity
+That is how it is meant to be. The app's JavaScript adds its CSS to the page, so there is one module per app to load. Only an app with [`ssr: true`](./ssr-apps#the-css-file) (experimental) also has a CSS file, for pages rendered on a server.
 
-Mariner uses a validity check to determine which discovered apps can be used:
+### What a Build Looks Like
 
-| Condition                   | Valid? | Behavior                                  |
-| --------------------------- | ------ | ----------------------------------------- |
-| Has `navigator.ts` or `.js` | Yes    | Available for dev, build, type generation |
-| Missing navigator file      | No     | Appears in CLI but disabled for selection |
-| Missing `mariner.config`    | —      | Not discovered at all                     |
-
-## Fleet Constraints
-
-### One File
-
-A workspace has one fleet config: `fleet.config.ts`, `.js` or `.json`. Two at once stop every command, and so does a key or value Mariner does not know (the message names it). Only a `fleet.config.json` that holds nothing but fleets is ignored when it has a mistake, with a warning. See [Fleet Config](../api/fleet-config).
-
-### Plugins Are a Function
-
-`defaults.plugins` is a function that makes the plugins, called once for each app (`plugins: () => [vue()]`), since a Vite plugin belongs to one Vite. It cannot be in a JSON file.
-
-### Shared Mode Compatibility
-
-In shared mode, all apps in the fleet share a single Vite dev server. This means:
-
-- All apps must be compatible with a single Vite configuration
-- Conflicting plugins will cause errors
-- Different plugin versions for the same purpose will conflict
-- Use isolated mode when apps have incompatible configurations
-
-### App Membership
-
-- An app can appear in **multiple fleets** (useful for testing different groupings)
-- App names in the fleet must match the slugified Mariner names from each app's config
-- Apps not assigned to any fleet get their own isolated group when using `--all`
-
-## TypeScript Constraints
-
-### Type Generation
-
-- Only TypeScript navigators (`navigator.ts`) get type definitions generated
-- JavaScript navigators (`navigator.js`) are skipped — they appear in the workspace but produce no `declare module` block
-- The `.mariner/` directory is auto-generated and must not be edited manually
-- Re-run `sail generate` after adding apps or changing navigator exports
-
-### tsconfig.json
-
-Your `tsconfig.json` must include the generated type file for virtual module imports to have type safety:
-
-```json
-{
-  "include": ["src/**/*.ts", "src/**/*.vue", "../.mariner/mariner.d.ts"]
-}
-```
-
-The relative path depends on your project structure — adjust it to point to the `.mariner/mariner.d.ts` file at the workspace root.
-
-## Build Constraints
-
-### Entry Point
-
-The build entry is always `navigator.ts` or `navigator.js`. You cannot change the entry point — it is hardcoded by Mariner's immutable defaults.
-
-### Output Structure
-
-Builds always output to `dist/{rootBase}/{appname}/`:
+The entry is always `navigator.ts` or `navigator.js`, and each app is in `dist/{rootBase}/{appname}/`. You cannot change either:
 
 ```
 dist/
@@ -300,47 +271,54 @@ dist/
     ...
 ```
 
-Import navigators by `/app1/navigator.js`, which every build keeps, or mount them with [islands](./islands) (`/mariner-island.js`, a stable URL too). With [`--import-map`](./import-maps), `navigator.js` is a pointer to a hashed `navigator-[hash].js`, and `importmap.json`/`importmap.js` are written next to the apps: still import `navigator.js`, never the hashed name, which changes with every build. A linked build's `navigator-[hash].js` is its [release's](./releases) copy, there for a rollback: pages import `navigator.js`.
+Assets under 4 KiB are put into the code instead of a file. With [`--import-map`](./import-maps) there is an `importmap.json` too, and `importmap.js` maps the hashed files.
 
-### CSS Handling
+## Sharing a Dependency
 
-In production builds, CSS is injected into the DOM by `vite-plugin-css-injected-by-js`. There are no separate CSS files — styles are embedded in the navigator bundle. This ensures a single-file deployment model.
+### A Package Is Still Loaded Twice
 
-### Assets
+- **Not every app lists it.** Only packages in an app's [`shared`](./shared-dependencies) are shared, and only for that app. All others are bundled.
+- **The apps have different major versions.** The URL names the line of the installed version (`vue@3`, or `lib@0.4` below 1.0), not the range in `shared` or `package.json`. Two lines are two copies.
+- **The app imports its CSS, JSON or an asset.** Only a package's JavaScript is shared.
 
-Vite emits static assets (images, fonts, etc.) as `[name]-[hash].[ext]` and inlines files under 4 KiB. `public/` files are copied unhashed. Asset URLs in JavaScript are relative to the module. Asset URLs in CSS are `/{rootBase}/{app}/…`, prefixed with the `--public-url` origin when one is given. See [Assets](./building#assets).
+### The Build Warns About a Shared Package
 
-## Shared Dependency Constraints
+- **A range that does not accept the shared version** is a warning, not an error. Update the app's range or the package.
+- **A package that is both shared and `external`** is a mistake. The external setting wins.
+- **A package that no app has installed** cannot be built. Install it in at least one app of the workspace.
 
-- Only packages listed in an app's `shared` are shared, and only for that app; everything else stays bundled
-- Only JavaScript entry points are shared: CSS, JSON and asset subpaths of a shared package stay bundled
-- The URL is chosen by the installed version's compatibility line (`vue@3`, `lib@0.4`), not by the range in `shared` or `package.json`; a range that does not accept the shared version is a warning, not an error
-- A package can be shared and external at once only by mistake: the build warns, and the external setting wins
-- `_shared/` must be served from the same origin and `--rootBase` as the apps, since apps import it by root-relative URL
-- A build needs each shared package installed for at least one app in the workspace
+## Fleets
 
-See [Shared Dependencies](./shared-dependencies).
+A [fleet](./fleets) is a group of apps you run and build together.
 
-## Dev Server Constraints
+### Every Command Stops at the Fleet Config
 
-### Port Allocation
+A key or value Mariner does not know stops the command, and the message names it. So do two files: a workspace has one of `fleet.config.ts`, `.js` or `.json`. Only a `fleet.config.json` that holds nothing but fleets is ignored when it has a mistake, with a warning. See [Fleet Config](../api/fleet-config).
 
-Each app in isolated mode gets its own Vite dev server with a unique HMR WebSocket port. The port is calculated as:
+### `defaults.plugins` Must Be a Function
 
-```
-hmrPort = basePort + (serverPort - 3000) * 100 + appIndex
-```
+A Vite plugin belongs to one Vite, and each app has its own. So `plugins` is a function that makes them, called once for each app: `plugins: () => [vue()]`. It cannot be in a JSON file.
 
-This prevents HMR port collisions when running multiple apps. In shared mode, all apps share a single HMR port.
+### A Fleet Does Not Find an App
 
-### URL Routing
+The names in a fleet are the apps' own, in the form their URLs have (`my-app`, not `My App`). An app may be in several fleets. One that is in none runs on its own with `--all`.
 
-All navigator requests follow the pattern `/{appname}/navigator.js`. You cannot customize the URL structure — it is derived from the slugified app name.
+### The Apps of a Shared Fleet Break Each Other
 
-### CORS
+They have one Vite server and one build, so they must agree on it. Plugins that conflict, or two versions of a plugin, cause errors. Put an app that needs its own in an isolated fleet. See [Fleets](./fleets).
 
-The dev server sets CORS headers to allow all origins (`*`), all methods, and all headers. OPTIONS requests return `204 No Content`. This cannot be customized — it ensures microfrontends can be loaded from any host page during development.
+## The Dev Server
 
-## Node.js Version
+### Hot Updates Do Not Arrive
 
-Mariner requires **Node.js 22.19+, 24.11+ or 26+** (`^22.19.0 || ^24.11.0 || >=26.0.0`). This is enforced in `package.json` via the `engines` field; the repository itself develops on the version in `.nvmrc`. Older Node.js versions are not supported.
+Each app's Vite server has a port of its own for them, from 10001 on when the dev server is on port 3000. A firewall, proxy or tunnel must let those ports through. See [Port Allocation](./dev-server#port-allocation).
+
+### You Cannot Change the URLs or CORS
+
+An app is always at `/{appname}/navigator.js`, with the name from its config (and under `--rootBase`). The dev server lets every origin load it (`*`) with every method and header, and answers `OPTIONS` with `204 No Content`, so that any page can use the apps while you develop.
+
+## Node.js
+
+### Mariner Does Not Run on Your Node.js
+
+Mariner needs **Node.js 22.19+, 24.11+ or 26+** (`^22.19.0 || ^24.11.0 || >=26.0.0`, the `engines` field of its `package.json`). Older versions are not supported. It also runs on [Bun and Deno](./runtimes).

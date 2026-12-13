@@ -1,19 +1,12 @@
 # Ways to Use Mariner
 
-Mariner builds each microfrontend into a JavaScript module, its [navigator](../guide/navigators). This page is about what comes next: how the app gets onto your page. There are six ways:
+An app is built once and can get onto your page in six ways. The app stays the same in all of them: what changes is where its first HTML is made, in the browser, in the build or on a server.
 
-|                                                                       | Your page                                                            | Who makes the app's first HTML              | What you run                      |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------- | --------------------------------- |
-| [1. An island tag](#_1-an-island-tag)                                 | Any HTML: a static file, a CMS, a backend's template                 | The browser                                 | A static host                     |
-| [2. Mounted from JavaScript](#_2-mounted-from-javascript)             | Your own script decides what shows, and when                         | The browser                                 | A static host                     |
-| [3. HTML from the build](#_3-html-from-the-build)                     | Any HTML, a template or a static site                                | `sail build`, once                          | A static host                     |
-| [4. Your Node server renders](#_4-your-node-server-renders)           | Express, Next.js, Nuxt, or a server of your own                      | Your server, in its own process             | Your server                       |
-| [5. Your backend calls Mariner](#_5-your-backend-calls-mariner)       | Laravel, Rails, Django, Spring Boot, ASP.NET Core, Go, Phoenix, Axum | A Mariner server, when your backend asks it | Your backend and a Mariner server |
-| [6. Mariner in front of your site](#_6-mariner-in-front-of-your-site) | Any site that sends HTML                                             | A Mariner server, as the page passes by     | A Mariner server, then your site  |
+<Ways />
 
-The first two run the app in the browser only. The other four put its HTML on the page first: that is [server rendering](../guide/server-rendering), which is **experimental**, so its APIs may change in a minor release.
+Start with the simplest way that works for you. Moving to another one later changes the page, not the app.
 
-The apps are written and built the same way for all six, so start with the simplest one that works for you. [Moving to server rendering](#from-the-browser-to-the-server) later does not mean starting again.
+Ways 3 to 6 put the app's HTML on the page before its code has loaded. That is [server rendering](../guide/server-rendering), which is **experimental**: its APIs may change in a minor release.
 
 ## Which One?
 
@@ -195,7 +188,9 @@ sail serve --rootBase mfe --proxy http://localhost:8000   # your site
 - **Keep in mind** that every request to your site passes through Mariner, so while it is down, so is the site. In the fifth way it is not.
 - **Read next:** [Mariner in Front of the Site](../guide/proxy).
 
-## From the Browser to the Server
+## Advanced
+
+### From the Browser to the Server
 
 To render an app that runs in the browser today, in the build or on a server:
 
@@ -210,7 +205,7 @@ Go one app at a time: islands with and without server rendering [work on the sam
 Add `ssr` to a tag in your HTML only when Mariner is in front of the page. With nothing to render it, the browser takes the "Loading…" inside for the app's own HTML.
 :::
 
-## More Than One App
+### More Than One App
 
 These work in the browser in any of the six ways:
 
@@ -221,7 +216,7 @@ These work in the browser in any of the six ways:
 
 Rendering on the server adds a few rules, such as an app inside another starting in the browser. Each guide has them.
 
-## Where the Files Come From
+### Where the Files Come From
 
 In every way, the browser loads the apps' code from somewhere. A static host or a CDN is enough when the apps' data is [built in](../guide/cargo#cargo-modes) and everyone gets the same release. You need a server for data that is fresh on each request, or to give a new release to some visitors first ([a canary](../guide/releases#canary)):
 
@@ -231,7 +226,7 @@ In every way, the browser loads the apps' code from somewhere. A static host or 
 | [The Nitro module](../guide/nitro) (experimental)                            | You deploy to Cloudflare Workers or another host Nitro supports                                  |
 | [`createMarinerHandler`](../guide/serve-mode#the-handler-in-your-own-server) | Your own Node, Bun or Deno server should answer these URLs too                                   |
 
-## While You Develop
+### While You Develop
 
 [`sail dev`](../guide/dev-server) takes the place of the build and of the Mariner server:
 

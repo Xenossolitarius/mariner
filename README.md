@@ -13,7 +13,7 @@ It provides a number of ways it can be used while maintaining performance, scale
 
 Not sure which one is yours? [Ways to Use Mariner](https://xenossolitarius.github.io/mariner/getting-started/ways-to-use) compares them.
 
-📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Live demo](https://xenossolitarius.github.io/mariner/showcase/) · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli) · [Examples](https://xenossolitarius.github.io/mariner/examples/showcase)
+📖 **Documentation: [xenossolitarius.github.io/mariner](https://xenossolitarius.github.io/mariner/)** · [Live demo](https://xenossolitarius.github.io/mariner/showcase/) · [Quick Start](https://xenossolitarius.github.io/mariner/getting-started/quick-start) · [Guide](https://xenossolitarius.github.io/mariner/getting-started/) · [API Reference](https://xenossolitarius.github.io/mariner/api/) · [CLI](https://xenossolitarius.github.io/mariner/api/cli/) · [Examples](https://xenossolitarius.github.io/mariner/examples/showcase)
 
 ### Table of Contents
 

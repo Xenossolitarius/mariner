@@ -77,7 +77,7 @@ too), the timeout the deadline for the whole answer. It fits a backend that want
 (`islands` with `error` and `cached`, `rendered`; `PageClient.post` gives a `PageAnswer`) or whose calls pass an
 intermediary (a WAF, a proxy) refusing HTML request bodies. It is buffered only: a streamed `MARINER_STREAM` is logged
 once (`Mariner: the JSON form is buffered only; MARINER_STREAM=in-order is ignored`) and ignored. Any other value of
-`MARINER_PAGE_FORM` is the pipe, with a warning. The contract: `docs/api/server.md`, "The page endpoint".
+`MARINER_PAGE_FORM` is the pipe, with a warning. The contract: `docs/api/server/endpoints.md`, "The page endpoint".
 
 ## Configuration
 

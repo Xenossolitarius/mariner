@@ -1,13 +1,197 @@
 :root {
-  --vp-c-brand-1: #646cff;
+  --vp-c-brand-1: #5158e8;
   --vp-c-brand-2: #535bf2;
-  --vp-c-brand-3: #747bff;
+  --vp-c-brand-3: #646cff;
   --vp-c-brand-soft: rgba(100, 108, 255, 0.14);
+
+  /* The diagrams: Mariner's own parts are indigo, yours are grey, and each app keeps its color on every page */
+  --m-mariner: #4b52dc;
+  --m-mariner-line: #a9aeff;
+  --m-mariner-bg: #eef0ff;
+  --m-yours: #51545f;
+  --m-yours-line: #c9cbd3;
+  --m-yours-bg: #ffffff;
+  --m-header: #8f5200;
+  --m-header-line: #e2b566;
+  --m-header-bg: #fdf3df;
+  --m-catalog: #0c6e57;
+  --m-catalog-line: #7ccbb3;
+  --m-catalog-bg: #e4f6f0;
+  --m-orders: #1c63a5;
+  --m-orders-line: #93c1ea;
+  --m-orders-bg: #e6f1fc;
+  --m-help: #a03a5f;
+  --m-help-line: #e5a4bb;
+  --m-help-bg: #fcebf1;
+  --m-surface: #f7f7fa;
+  --m-shadow: 0 1px 2px rgba(20, 22, 48, 0.06), 0 8px 24px -12px rgba(20, 22, 48, 0.18);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(110deg, #4b52dc 20%, #1c8f8a 90%);
 }
 
 .dark {
-  --vp-c-brand-1: #747bff;
-  --vp-c-brand-2: #646cff;
-  --vp-c-brand-3: #535bf2;
-  --vp-c-brand-soft: rgba(100, 108, 255, 0.16);
+  --vp-c-brand-1: #9ba0ff;
+  --vp-c-brand-2: #747bff;
+  --vp-c-brand-3: #5a61ea;
+  --vp-c-brand-soft: rgba(100, 108, 255, 0.18);
+
+  --m-mariner: #b4b8ff;
+  --m-mariner-line: #565ccb;
+  --m-mariner-bg: #24264a;
+  --m-yours: #c3c5ce;
+  --m-yours-line: #4a4c56;
+  --m-yours-bg: #202127;
+  --m-header: #f0bf6c;
+  --m-header-line: #7d5c22;
+  --m-header-bg: #33291a;
+  --m-catalog: #74d8bb;
+  --m-catalog-line: #2c6f5d;
+  --m-catalog-bg: #16302a;
+  --m-orders: #8cc4f5;
+  --m-orders-line: #2f5f8a;
+  --m-orders-bg: #17293a;
+  --m-help: #f2a0bb;
+  --m-help-line: #7d3c54;
+  --m-help-bg: #351f28;
+  --m-surface: #17181c;
+  --m-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --vp-home-hero-name-background: linear-gradient(110deg, #a9aeff 20%, #74d8cf 90%);
+}
+
+/* The last part of a guide, "Advanced": a band, so a reader sees where the everyday part ends */
+.vp-doc h2#advanced {
+  margin: 72px 0 24px;
+  border: 0;
+  border-radius: 10px;
+  padding: 18px 20px 46px;
+  background: var(--m-mariner-bg);
+  color: var(--m-mariner);
+}
+
+.vp-doc h2#advanced::after {
+  content: 'You can stop here until you need one of these.';
+  position: absolute;
+  bottom: 16px;
+  left: 20px;
+  line-height: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc h2#advanced + h3 {
+  margin-top: 0;
+}
+
+/* A page of the guide reads at a measure of about 75 characters; code, tables and diagrams take the whole column */
+.vp-doc table {
+  font-size: 14px;
+}
+
+/* The home page */
+.VPHome .VPHero .main {
+  width: auto;
+}
+
+.VPHome .VPHero .image-container {
+  width: min(100%, 520px);
+  height: auto;
+  transform: none;
+}
+
+.VPHome .VPHero .image-bg {
+  display: none;
+}
+
+.VPHome .VPHero .image {
+  order: 2;
+  margin: 40px 0 0;
+}
+
+.VPHome .VPHero .main {
+  order: 1;
+}
+
+@media (min-width: 960px) {
+  .VPHome .VPHero .container {
+    align-items: center;
+    gap: 56px;
+  }
+
+  .VPHome .VPHero.has-image .main {
+    flex: 0 1 500px;
+  }
+
+  .VPHome .VPHero .image {
+    flex: 1 1 520px;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+  }
+
+  .VPHome .VPHero .tagline {
+    line-height: 32px;
+    font-size: 21px;
+  }
+}
+
+.VPHome .vp-doc.container {
+  max-width: 1280px;
+}
+
+.VPHome .vp-doc h2 {
+  margin: 88px 0 12px;
+  border: 0;
+  padding: 0;
+  line-height: 40px;
+  font-size: 30px;
+}
+
+.VPHome .vp-doc h2 + p {
+  max-width: 62ch;
+  margin: 0 0 24px;
+  font-size: 18px;
+  line-height: 30px;
+  color: var(--vp-c-text-2);
+}
+
+.VPHome .m-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  gap: 0 40px;
+  align-items: start;
+}
+
+.VPHome .m-steps h3,
+.VPHome .m-parts h3 {
+  margin: 20px 0 0;
+}
+
+.VPHome .m-parts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 8px 48px;
+}
+
+.VPHome .m-parts dl {
+  margin: 8px 0 0;
+}
+
+.VPHome .m-parts dt {
+  margin-top: 16px;
+  font-weight: 600;
+}
+
+.VPHome .m-parts dd {
+  margin: 2px 0 0;
+  line-height: 24px;
+  color: var(--vp-c-text-2);
+}
+
+/* A command's option in inline code stays in one piece (config.ts wraps it) */
+.vp-doc code > .option {
+  white-space: nowrap;
 }
