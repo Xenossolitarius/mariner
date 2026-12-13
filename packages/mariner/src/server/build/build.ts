@@ -279,7 +279,10 @@ const buildIsolated = async (
       },
     )
     // Runtime and inline cargo: the serve server runs it per request (`replaceBuiltCargo`)
-    await replaceBuiltCargo(project, appDir, cargoLogger(app, log))
+    await replaceBuiltCargo(project, appDir, cargoLogger(app, log), {
+      mode: context.options.env.mode,
+      envDir: project.root,
+    })
     warnings.push(...builtRouteWarnings(appDir))
     const report: AppBuildReport = {
       name: app,
@@ -318,14 +321,20 @@ const builtRouteWarnings = (appDir: string) => {
 /**
  * The app's built cargo after its build: `cargo.mjs` for runtime and inline cargo, none for `build` cargo. The dir's
  * built cargo goes first (either name: a `cargo.js` an earlier mariner-fe wrote too), so it has one at most, the
- * build's (the release that was live keeps its own copy)
+ * build's (the release that was live keeps its own copy). `env`: the build's mode and the folder whose `.env` files
+ * the app's code read, so the cargo's `import.meta.env` is the code's
  */
-const replaceBuiltCargo = async (project: MarinerProject, appDir: string, customLogger: Logger | undefined) => {
+const replaceBuiltCargo = async (
+  project: MarinerProject,
+  appDir: string,
+  customLogger: Logger | undefined,
+  env: { mode: string; envDir: string },
+) => {
   await removeBuiltCargo(appDir)
   if (!builtServingCargo(appDir)) return
   // Loaded for these apps alone (a static import would put its plugin, the server build's too, in every build worker)
   const { buildCargo } = await import('./build-cargo')
-  await buildCargo(project, appDir, customLogger)
+  await buildCargo(project, appDir, { customLogger, ...env })
 }
 
 /** The Vite logger of a cargo build (runtime, inline): its lines are its app's */
@@ -349,9 +358,11 @@ const buildSharedFleet = async (
     else fleetWarnings.push({ source: group.name, ...warning })
   }
   const log = taskLogger(context, group.name, warn)
+  // The fleet's one Vite: its root, where it reads the `.env` files
+  const fleetRoot = findCommonRoot(group.projects.map((project) => project.root))
   const source = fleetSource(
     group.name,
-    findCommonRoot(group.projects.map((project) => project.root)),
+    fleetRoot,
     group.projects.map((project) => ({ name: project.mariner!, root: project.root })),
   )
   const customLogger = createDevLogger(source, (event) => log(event.level, event.message, event.source))
@@ -373,7 +384,7 @@ const buildSharedFleet = async (
     })
     for (const project of group.projects) {
       const appDir = path.join(context.distRoot, project.mariner!)
-      await replaceBuiltCargo(project, appDir, customLogger)
+      await replaceBuiltCargo(project, appDir, customLogger, { mode: context.options.env.mode, envDir: fleetRoot })
       appWarnings.get(project.mariner!)!.push(...builtRouteWarnings(appDir))
     }
     const ms = since(started)

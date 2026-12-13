@@ -212,8 +212,9 @@ describe('package build — bundle sizes', () => {
     // ~12.2 KB (12,520 bytes), most of it resolveCargo: with server rendering's branches and cargo mode page's (~1.3 KB
     // with sail dev's preview renders; which cargo module, its code and the top-level check are chunks loaded only by
     // the builds of an `ssr` or `page` app). 12 KiB until an `ssr` or `page` app's browser useCargo() became a call
-    // (the newest page view's cargo after a client navigation: 12,285 bytes before)
-    expect(pluginsSize, 'plugins').toBeLessThan(12.25 * 1024)
+    // (the newest page view's cargo after a client navigation: 12,285 bytes before), 12.25 KiB until a cargo's run
+    // took the app's `.env` values from its Vite config (~0.2 KB: 12,749 bytes now)
+    expect(pluginsSize, 'plugins').toBeLessThan(12.5 * 1024)
   })
 
   it('CLI bundle is self-contained but reasonable', () => {
@@ -290,8 +291,9 @@ describe('package build — bundle sizes', () => {
     // the CSS file plugin, the render code and the shared fleet build are chunks loaded only when an app needs them),
     // and the check for Solid's plugin (~0.4 KB: 53 KiB until then, ~54,240 bytes then; its wrapper is a chunk),
     // and the adapters' per-app modules (the app's name from the build: ~1.6 KB, 54 KiB until then; every build with a
-    // framework needs them)
-    expect(buildWorker).toBeLessThan(56 * 1024)
+    // framework needs them), and a cargo's `.env` values, the app's code's (~0.3 KB: 56 KiB until then, 57,256 bytes
+    // then; 57,555 now)
+    expect(buildWorker).toBeLessThan(56.5 * 1024)
     expect(typesWorker).toBeLessThan(10 * 1024)
     // Lighthouse's usage reader (the walk over a module's syntax tree) is a chunk of its own, loaded only for a
     // module whose code names mariner-fe/lighthouse; so are Helm's reader (the app's routes and links:

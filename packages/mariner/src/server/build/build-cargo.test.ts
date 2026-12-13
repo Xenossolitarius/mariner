@@ -83,11 +83,23 @@ describe('buildCargo', () => {
     vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
     const customLogger = { info: vi.fn() } as never
 
-    await buildCargo(makeProject('app1'), '/dist/app1', customLogger)
+    await buildCargo(makeProject('app1'), '/dist/app1', { customLogger })
 
     const callArgs = vi.mocked(build).mock.calls[0][0] as Record<string, unknown>
     expect(callArgs.customLogger).toBe(customLogger)
     expect(callArgs.logLevel).toBe('warn')
+  })
+
+  it("reads the .env files the app's code read: the build's mode, the folder given (else the app's)", async () => {
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('cargo.ts'))
+
+    await buildCargo(makeProject('app1'), '/dist/app1')
+    await buildCargo(makeProject('app1'), '/dist/app1', { mode: 'staging', envDir: '/projects' })
+
+    const [first, second] = vi.mocked(build).mock.calls.map(([config]) => config!)
+    expect(first).toMatchObject({ mode: 'production', envPrefix: 'MARINER_', root: '/projects/app1' })
+    expect(first).not.toHaveProperty('envDir')
+    expect(second).toMatchObject({ mode: 'staging', envDir: '/projects', root: '/projects/app1' })
   })
 
   it("leaves process.env to the server that runs it, NODE_ENV replaced as the build's", async () => {

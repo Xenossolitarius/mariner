@@ -119,6 +119,6 @@ The apps of a [shared fleet](./fleets#shared-mode) run in one Vite, so they have
 
 ### `.env` Files and Cargo
 
-A [cargo](./cargo) reads `process.env`, and a `.env` file does not fill that. Set what it needs in the environment of the process that runs it: the shell you start `sail dev` in, or the server.
+A [cargo](./cargo) gets the same `import.meta.env` as the app's code: the `MARINER_` values of the same files, in the same folder, and of the shell. In `sail dev` and in a `build` cargo they are read when it runs; in a `runtime` or `inline` cargo they are the build's.
 
-In a `runtime` or `inline` cargo, `import.meta.env` holds the `MARINER_` values of the build, as in the app's code.
+`process.env` is another thing: a `.env` file does not fill it. Set what a cargo reads there in the environment of the process that runs it: the shell you start `sail dev` in, or the server.

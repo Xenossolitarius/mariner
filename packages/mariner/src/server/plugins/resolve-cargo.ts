@@ -137,6 +137,8 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
   const rendered = new Set(options.rendered)
   const appsWithCargo = new Set([...cargoByRoot.keys()].map((root) => appByRoot.get(root)))
   let mode = 'production'
+  // This Vite's `env`: the app's code's `MARINER_` variables (its `.env` files and the process's), for the cargo's runs
+  let env: Record<string, unknown> | undefined
   // Dev: the server's watcher (a run outside a hook watches its files through it)
   let serving = false
   let watch: ((files: string[]) => void) | undefined
@@ -147,7 +149,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
   /** Runs an app's cargo: its last run, its files watched (dev: a change reloads the page) */
   const runCargo = async (root: string, cargoPath: string, app: string, warn?: (message: string) => void) => {
     const started = performance.now()
-    const { data, files, error } = await loadCargo(cargoPath, root, mode)
+    const { data, files, error } = await loadCargo(cargoPath, root, mode, env)
     const ms = Math.round(performance.now() - started)
     filesByRoot.set(root, new Set(files.map(realFile)))
     // Not fatal: the app loads without its data, and in dev the next page load tries again
@@ -178,6 +180,7 @@ export function resolveCargo(options: ResolveCargoOptions): Plugin<ResolveCargoA
     configResolved(config) {
       mode = config.mode
       serving = config.command === 'serve'
+      env = config.env
     },
 
     // A server build reads where its modules call useCargo(): the parser first

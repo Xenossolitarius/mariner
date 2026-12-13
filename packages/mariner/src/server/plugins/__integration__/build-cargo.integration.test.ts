@@ -4,9 +4,11 @@ import net from 'node:net'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { createLogger } from 'vite'
+import { build, createLogger } from 'vite'
+import { MARINER_ENV_PREFIX } from '../../../constants'
 import { buildCargo } from '../../build/build-cargo'
 import { loadCargo } from '../../cargo'
+import { resolveCargo } from '../resolve-cargo'
 import type { MarinerProject } from '../../../setup'
 
 // A real Vite build of a runtime/inline cargo into cargo.mjs: process.env is the server's, read when the cargo runs
@@ -33,7 +35,7 @@ beforeAll(async () => {
 `,
   )
   delete process.env[PROBE]
-  await buildCargo(project, outDir, createLogger('silent'))
+  await buildCargo(project, outDir, { customLogger: createLogger('silent') })
 }, 30_000)
 
 afterAll(() => {
@@ -127,7 +129,7 @@ export const cargo = async () => {
     )
     const logger = createLogger('silent')
     logger.warn = logger.warnOnce = (message) => void warnings.push(message)
-    await buildCargo({ ...project, root: app }, path.dirname(built), logger)
+    await buildCargo({ ...project, root: app }, path.dirname(built), { customLogger: logger })
   }, 30_000)
 
   it('runs with files, a Redis client and a CommonJS driver', async () => {
@@ -180,4 +182,83 @@ describe('loadCargo (sail dev, build-mode cargo)', () => {
     expect(ran.error).toBeUndefined()
     expect(ran.data).toMatchObject({ probe: 'dev-time', global: 'dev-time' })
   })
+
+  it("gives the cargo's import.meta.env the app's variables, which the runner reads no .env file for", async () => {
+    const given = { MARINER_TEST_GIVEN: 'from the app' }
+    fs.writeFileSync(
+      path.join(root, 'given.js'),
+      'export const cargo = () => import.meta.env.MARINER_TEST_GIVEN ?? null',
+    )
+    expect((await loadCargo(path.join(root, 'given.js'), root, 'production', given)).data).toBe('from the app')
+    expect((await loadCargo(path.join(root, 'given.js'), root, 'production')).data).toBeNull()
+  })
+})
+
+// The `.env` files a cargo's import.meta.env comes from are the ones the app's code read: here a shared fleet's, whose
+// one Vite reads them at the fleet's root (`fleet/`), in the build's mode. The app's own `.env` has no effect there
+describe("the .env files: the app's code's, in a build cargo and in cargo.mjs", () => {
+  const fleet = path.join(root, 'fleet')
+  const app = path.join(fleet, 'shop')
+  const shop = { ...project, root: app, mariner: 'shop' } as MarinerProject
+  const SHELL = 'MARINER_TEST_FROM_SHELL'
+  const write = (file: string, content: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, content)
+  }
+  // What both read: a file's variable, the mode's file, one the shell sets over the file's, the mode
+  const reads = `{
+  file: import.meta.env.MARINER_TEST_FROM_FILE ?? null,
+  staged: import.meta.env.MARINER_TEST_STAGED ?? null,
+  shell: import.meta.env.${SHELL} ?? null,
+  unprefixed: import.meta.env.NOT_MARINER ?? null,
+  mode: import.meta.env.MODE,
+}`
+  const expected = { file: 'fleet', staged: 'staging', shell: 'shell', unprefixed: null, mode: 'staging' }
+
+  beforeAll(() => {
+    write(path.join(fleet, '.env'), `MARINER_TEST_FROM_FILE=fleet\n${SHELL}=file\nNOT_MARINER=secret\n`)
+    write(path.join(fleet, '.env.staging'), 'MARINER_TEST_STAGED=staging\n')
+    write(path.join(app, '.env'), 'MARINER_TEST_FROM_FILE=own\n')
+    write(path.join(app, 'cargo.js'), `export const cargo = () => (${reads})\n`)
+    write(path.join(app, 'navigator.js'), `export const data = useCargo()\nexport const own = ${reads}\n`)
+    process.env[SHELL] = 'shell'
+  })
+
+  afterAll(() => {
+    delete process.env[SHELL]
+  })
+
+  it("puts the same values in a build cargo's data as in the app's code", async () => {
+    const outDir = path.join(fleet, 'dist')
+    await build({
+      root: fleet,
+      mode: 'staging',
+      envPrefix: MARINER_ENV_PREFIX,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [resolveCargo({ projects: [shop] })],
+      build: {
+        outDir,
+        minify: false,
+        rolldownOptions: {
+          input: path.join(app, 'navigator.js'),
+          output: { entryFileNames: 'navigator.js' },
+          preserveEntrySignatures: 'exports-only',
+        },
+      },
+    })
+    const built = (await import(pathToFileURL(path.join(outDir, 'navigator.js')).href)) as {
+      data: unknown
+      own: unknown
+    }
+    expect(built.own).toEqual(expected)
+    expect(built.data).toEqual(expected)
+  }, 30_000)
+
+  it('builds cargo.mjs with them, in the mode and folder given', async () => {
+    const outDir = path.join(fleet, 'cargo-dist')
+    await buildCargo(shop, outDir, { customLogger: createLogger('silent'), mode: 'staging', envDir: fleet })
+    const built = (await import(pathToFileURL(path.join(outDir, 'cargo.mjs')).href)) as { cargo: () => unknown }
+    expect(built.cargo()).toEqual(expected)
+  }, 30_000)
 })

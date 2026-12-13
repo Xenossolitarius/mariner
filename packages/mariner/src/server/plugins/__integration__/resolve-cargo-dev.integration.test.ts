@@ -38,13 +38,15 @@ const runs = () => (fs.existsSync(runLog) ? fs.readFileSync(runLog, 'utf8').trim
 
 beforeAll(async () => {
   fs.writeFileSync(path.join(root, 'navigator.ts'), 'export const data = useCargo()\n')
+  // A variable of the app's .env file, which its code gets and so does its cargo's run
+  fs.writeFileSync(path.join(root, '.env'), 'MARINER_TEST_DEV_FILE=file\n')
   fs.writeFileSync(
     path.join(root, 'cargo.ts'),
     [
       "import fs from 'node:fs'",
       'export const cargo = () => {',
       `  fs.appendFileSync(${JSON.stringify(runLog)}, 'run\\n')`,
-      '  return { id: crypto.randomUUID() }',
+      '  return { id: crypto.randomUUID(), file: import.meta.env.MARINER_TEST_DEV_FILE ?? null }',
       '}',
     ].join('\n'),
   )
@@ -52,6 +54,7 @@ beforeAll(async () => {
   vite = await createServer({
     root,
     configFile: false,
+    envPrefix: 'MARINER_',
     logLevel: 'silent',
     appType: 'custom',
     server: { middlewareMode: true, ws: false },
@@ -81,7 +84,9 @@ describe('resolveCargo in a Vite dev server', () => {
       if (load > 1) await get('/navigator.ts', navigator.etag)
       const cargo = await get(cargoUrl!, etag)
       expect(cargo.status).toBe(200)
-      ids.push(JSON.parse(cargo.code.match(/export default (\{.*\})/)![1]).id)
+      const data = JSON.parse(cargo.code.match(/export default (\{.*\})/)![1]) as { id: string; file: string | null }
+      expect(data.file).toBe('file')
+      ids.push(data.id)
       etag = cargo.etag
     }
 

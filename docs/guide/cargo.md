@@ -327,7 +327,7 @@ So the build needs none of a `runtime` or `inline` cargo's secrets and URLs, and
 
 - "The server" is `sail serve`, [`mariner-fe/server`](../api/server/)'s handler and renderer, or the [Nitro module](./nitro)'s server (on Cloudflare Workers, `process.env` comes with `nodejs_compat`).
 - `cargo.mjs` keeps `process.env` (and `globalThis.process.env`) as you wrote it, inside the function or at the top of the file. Only `process.env.NODE_ENV` is replaced, with the build's (`production` under `sail build`), as in the app's code.
-- `import.meta.env` is different: in `cargo.mjs` it is always the build's (the mode, and the `MARINER_` variables of the [`.env` files](./environment)), replaced as the code is built. A `build` cargo, and every cargo in `sail dev`, runs without the `.env` files: set what it needs in the shell, and read it from `process.env`.
+- `import.meta.env` is different: it holds what the app's code gets, the mode and the `MARINER_` variables of the app's [`.env` files](./environment) and of the shell, in every mode and in `sail dev`. In `cargo.mjs` it is the build's, replaced as the code is built, so a server's `.env` file changes nothing there. For a value the server gives at run time, read `process.env`.
 
 ### Using npm Packages
 

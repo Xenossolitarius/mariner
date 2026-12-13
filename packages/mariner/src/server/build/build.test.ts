@@ -963,10 +963,29 @@ describe('createBuildServer', () => {
     const projects = [makeProject('app1')]
     vi.mocked(readJsonSync).mockReturnValueOnce({ cargo: 'inline' })
 
-    const { report } = await run({ ...makeOpts(projects), cargo: 'runtime' })
+    const options = makeOpts(projects)
+    const { report } = await run({ ...options, env: { ...options.env, mode: 'staging' }, cargo: 'runtime' })
 
-    expect(buildCargo).toHaveBeenCalledWith(projects[0], expect.stringMatching(/dist[\\/]app1$/), expect.anything())
+    // The build's mode and the app's own folder: the .env files its code read
+    expect(buildCargo).toHaveBeenCalledWith(projects[0], expect.stringMatching(/dist[\\/]app1$/), {
+      customLogger: expect.anything(),
+      mode: 'staging',
+      envDir: '/projects/app1',
+    })
     expect(report.cargo).toBe('runtime')
+  })
+
+  it("builds a shared fleet app's cargo with the .env files of the fleet's root, where its one Vite reads them", async () => {
+    const projects = [makeProject('app1'), makeProject('app2')]
+    vi.mocked(readJsonSync).mockReturnValueOnce({ cargo: 'runtime' })
+
+    await run(sharedFleet('shop', projects))
+
+    expect(buildCargo).toHaveBeenCalledWith(projects[0], expect.stringMatching(/dist[\\/]app1$/), {
+      customLogger: expect.anything(),
+      mode: 'production',
+      envDir: '/projects',
+    })
   })
 
   it('builds no cargo for an app built with build cargo; the report says build by default', async () => {

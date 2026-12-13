@@ -22,25 +22,39 @@ export const cargoEnvOptions = (nodeEnv = process.env.NODE_ENV || 'production') 
   } satisfies InlineConfig
 }
 
+/** How `cargo.mjs` is built, as the app's own build was */
+export type CargoBuildOptions = {
+  /** Vite's logger for it (`sail build` reports the lines as its app's) */
+  customLogger?: Logger
+  /** The build's mode (`--mode`): `import.meta.env.MODE` and the `.env.{mode}` files read; `production` by default */
+  mode?: string
+  /**
+   * The folder whose `.env` files the app's code read: its own (the default), or its shared fleet's common root, where
+   * the fleet's one Vite reads them
+   */
+  envDir?: string
+}
+
 /**
  * Runtime and inline cargo: bundles the app's cargo into `cargo.mjs` for `sail serve` to run per request: one file
  * (its dynamic imports inlined), an ES module whatever the nearest `package.json` says. Vite's server build for Node:
  * every dependency bundled in its Node build (a deployed dist dir has no `node_modules`), Node's built-ins left as
  * imports, so a cargo reads files and asks databases as it does in `sail dev`. `process.env` is read when it runs
- * (`cargoEnvOptions`); `import.meta.env` (the `MARINER_` variables, the mode) is the build's.
- * `customLogger`: Vite's logger for it (`sail build` reports the lines as its app's)
+ * (`cargoEnvOptions`); `import.meta.env` (the `MARINER_` variables, the mode) is the build's, the app's code's
  */
-export const buildCargo = async (project: MarinerProject, outDir: string, customLogger?: Logger) => {
+export const buildCargo = async (project: MarinerProject, outDir: string, options: CargoBuildOptions = {}) => {
   const entry = findCargoFile(project.root)
   if (!entry) return
+  const { customLogger, mode = 'production', envDir } = options
 
   await build({
     ...cargoEnvOptions(),
     appType: 'custom',
     // With a logger of its own, Rolldown's reporter must not print past it (see QUIET_REPORTER in build.ts)
     ...(customLogger && { customLogger, logLevel: 'warn' as const }),
-    mode: 'production',
+    mode,
     envPrefix: MARINER_ENV_PREFIX,
+    ...(envDir && { envDir }),
     configFile: false,
     root: project.root,
     plugins: [nodeBuiltins()],
