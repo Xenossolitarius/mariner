@@ -794,12 +794,12 @@ Both files end with `//# sourceMappingURL=mariner-island-[hash].js.map`: the bro
 
 #### Versions
 
-The runtime's first line names the mariner-fe that built it (`/*! mariner-island.js · mariner-fe 3.0.0 */`), as does the record (`mariner`), and each app's `mariner-manifest.json` names the mariner-fe that built the app (`mariner`). In a dir merged from builds of different versions, each brings its own `mariner-island-[hash].js`: `sail link` and `sail map` make the newest one (by semver, the running `sail`'s own among them) the dir's `mariner-island.js` and record, whatever order the builds were copied in.
+The runtime's first line names the mariner-fe that built it (`/*! mariner-island.js · mariner-fe 4.0.0 */`), as does the record (`mariner`), and each app's `mariner-manifest.json` names the mariner-fe that built the app (`mariner`). In a dir merged from builds of different versions, each brings its own `mariner-island-[hash].js`: `sail link` and `sail map` make the newest one (by semver, the running `sail`'s own among them) the dir's `mariner-island.js` and record, whatever order the builds were copied in.
 
 An app built by a newer mariner-fe than the dir's runtime may rely on what that runtime does not have yet. `sail build`, `sail link` and [`sail doctor`](../api/cli/check#sail-doctor) warn then, naming the apps (here `sail link`):
 
 ```text
-dist/mariner-island.js is mariner-fe 3.0.0, older than what built cart (3.1.0): run sail link with mariner-fe 3.1.0 or later
+dist/mariner-island.js is mariner-fe 3.0.1, older than what built cart (4.0.0): run sail link with mariner-fe 4.0.0 or later
 ```
 
 ### Performance

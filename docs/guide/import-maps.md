@@ -134,7 +134,7 @@ A page with the map gets:
 - **One request less per module**: no pointer is fetched, imports go straight to the hashed files
 - **Pinned versions**: the map, not the pointers, decides which build the page runs. [`sail serve`](./releases#how-a-choice-is-applied) answers the map per request: a [canary or an override](./releases) is a different map for some browsers, and `sail rollback` changes the map everyone gets
 - **Integrity**: the browser refuses a module whose content does not match the map
-- **Names**: `navigator:app1` instead of a URL, and `mariner-fe/lighthouse`, [Lighthouse](./lighthouse#on-the-host-page)'s core (`"mariner-fe/lighthouse": "/_shared/mariner-fe@3/lighthouse-[hash].js"`, with its integrity), when an app of the dir uses it
+- **Names**: `navigator:app1` instead of a URL, and `mariner-fe/lighthouse`, [Lighthouse](./lighthouse#on-the-host-page)'s core (`"mariner-fe/lighthouse": "/_shared/mariner-fe@4/lighthouse-[hash].js"`, with its integrity), when an app of the dir uses it
 
 Your server can read `importmap.json` and inline it, which saves a request:
 
@@ -149,7 +149,7 @@ Your server can read `importmap.json` and inline it, which saves a request:
 A linked build (the default) writes `importmap.js` as a **names-only** map, and no `importmap.json`. It has:
 
 - `navigator:<app>` for each app, pointing at its `navigator.js`
-- `mariner-fe/lighthouse`, pointing at the pinned `_shared/mariner-fe@3/lighthouse-[hash].js` when an app uses [Lighthouse](./lighthouse#on-the-host-page)
+- `mariner-fe/lighthouse`, pointing at the pinned `_shared/mariner-fe@4/lighthouse-[hash].js` when an app uses [Lighthouse](./lighthouse#on-the-host-page)
 - No pointers and no integrity, since the linked code names its hashed modules itself
 
 Its URLs are built from the script's own `src`, so it works on a page of any origin. `sail dev`'s map is of the same kind: names only, as dev URLs have no hashes to map and no integrity.
@@ -161,7 +161,7 @@ Both kinds of `importmap.js` have these in common:
 - They insert the map with the page's [CSP nonce](./csp), through the [Trusted Types](./csp#trusted-types) policy `mariner`.
 - They note the beacons the apps define (their literal `initial` values and action names, as `window.__MARINER__.lighthouse`), so a beacon read [before its app has loaded](./lighthouse#before-the-definition) has its value. A build reads them from the manifests, `sail dev` from the running apps' sources.
 
-`sail dev`'s also maps `mariner-fe/lighthouse` to the dev server's development build of the core (`/_shared/mariner-fe@3/lighthouse.js`), so a host page module imports the page's store by name. When a React app runs, it adds React Fast Refresh's preamble.
+`sail dev`'s also maps `mariner-fe/lighthouse` to the dev server's development build of the core (`/_shared/mariner-fe@4/lighthouse.js`), so a host page module imports the page's store by name. When a React app runs, it adds React Fast Refresh's preamble.
 
 The kinds are told apart by the first line, `// mariner-import-map: names-only`. `sail link` and `sail build` replace a full map left in a linked dir with the names-only one (the build warns). `sail map` refuses a linked dir. `sail doctor` flags a full map in a linked dir, and a names-only map that no longer names every app.
 

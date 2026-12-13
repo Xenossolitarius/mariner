@@ -216,7 +216,7 @@ The same holds for apps you mount from a script:
 
 ### How the Cart Works
 
-1. Both apps import `mariner-fe/lighthouse`. The build binds each app's import to the app's name, and loads one core for the page, from `/_shared/mariner-fe@3/lighthouse-[hash].js`. The host page gets the same file through `importmap.js`.
+1. Both apps import `mariner-fe/lighthouse`. The build binds each app's import to the app's name, and loads one core for the page, from `/_shared/mariner-fe@4/lighthouse-[hash].js`. The host page gets the same file through `importmap.js`.
 2. The first copy to run installs the page's store, and every other use joins it. So `app1`, `app3` and the page read one `cart`.
 3. `app1` defines and owns `cart`, so its writes go through. `app3` changes it through the actions `app1` defined. The code is `app1`'s and the write is `app3`'s: the [overlay](../guide/dev-server#the-dev-overlay) shows `set by app3 via clear()`.
 4. The import maps note `app1`'s `initial` (`[]`) and the names of the actions, so `app3` renders `0` and has `clear` before `app1` has loaded.

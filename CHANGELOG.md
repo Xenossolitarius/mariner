@@ -5,7 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.0.0] - 2026-12-13
+
+### Breaking
+
+- Requires Node.js `^22.19.0 || ^24.11.0 || >=26.0.0` (was `^22.18.0 || …`): the proxy's client is undici 8's
+- Lighthouse: `pending` is a member of every beacon now (whether a task runs), so an action named `pending` is no longer a method of the beacon (development warns). Rename such an action
+- Apps built with 4.0 load the shared Lighthouse and Helm core from the `mariner-fe@4` line (`/{rootBase}/_shared/mariner-fe@4/`); apps built with 3.x keep `mariner-fe@3`. The first core a page loads serves every app on it, and a 3.x core has no tasks, `pending` or server state: build every app of a page with 4.0
+- An app's built cargo is `{app}/cargo.mjs` (was `cargo.js`). Mariner's servers still run the `cargo.js` of a dir 3.0.x built; a deploy step that copies or serves the file by name should take `cargo.mjs`
+- The declarations Mariner generates for a beacon (`.mariner/mariner.d.ts`, `sail build --types`) have a third type argument, its tasks: they compile against 4.0's `mariner-fe/lighthouse` types only. Run `sail generate` again after upgrading
 
 ### Added
 

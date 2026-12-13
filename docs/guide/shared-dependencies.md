@@ -216,9 +216,9 @@ Shared packages are kept out of Vite's dependency pre-bundling for the apps that
 
 ### Lighthouse
 
-One package is shared without being listed: the core of [Lighthouse](./lighthouse), `mariner-fe/lighthouse`. There must be one store per page, so every app that imports it loads it from `/{rootBase}/_shared/mariner-fe@{major}/lighthouse.js` (`mariner-fe@3/lighthouse-[hash].js` once linked). It is built once for the directory from the workspace's installed `mariner-fe`, as any shared package:
+One package is shared without being listed: the core of [Lighthouse](./lighthouse), `mariner-fe/lighthouse`. There must be one store per page, so every app that imports it loads it from `/{rootBase}/_shared/mariner-fe@{major}/lighthouse.js` (`mariner-fe@4/lighthouse-[hash].js` once linked). It is built once for the directory from the workspace's installed `mariner-fe`, as any shared package:
 
-- It is in the manifest's `shared` (`mariner-fe@3`), pinned by the link step, recorded in releases and kept by `sail link --prune`. With `--import-map` it has a pointer and a map entry.
+- It is in the manifest's `shared` (`mariner-fe@4`), pinned by the link step, recorded in releases and kept by `sail link --prune`. With `--import-map` it has a pointer and a map entry.
 - Only that entry is shared. The bindings for your framework and the rest of `mariner-fe` stay in each app's bundle. An app that does not import the core loads nothing.
 - Listing `mariner-fe` in `shared` changes nothing (the build warns).
 - Every `importmap.js` also maps the name `mariner-fe/lighthouse` to it, for [host pages](./lighthouse#on-the-host-page).
