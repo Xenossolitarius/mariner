@@ -201,6 +201,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `useCargo()` in an app without a cargo file returns `null`, as the docs say, in `sail dev`, builds and server builds. It threw "useCargo() was not transformed by the Mariner cargo plugin": only apps with a `cargo.ts` or `cargo.js` had their calls replaced. With one app's folder inside another's, a call reads the cargo of the inner app, no longer whichever came first
 - A cargo's `import.meta.env` holds the `MARINER_` values of the app's `.env` files, as the app's code does. A `build` cargo, and every cargo in `sail dev`, runs through Vite's module runner, which reads no `.env` file: only the shell's values reached it, so a value from `.env` was in the app's code and `undefined` in its cargo. A `runtime` or `inline` cargo's `cargo.mjs` is built in the build's mode (`--mode`; it was always `production`, so `.env.{mode}` was not read and `import.meta.env.MODE` was `production`), and for an app of a shared fleet with the fleet's files, at the folder that holds its apps, where the fleet's code reads them (it read the app's own folder)
 - `sail create --help` names Lit among the frameworks
+- `sail serve --socket` on Linux: a process that exits without closing its socket no longer removes a socket another server made at the same path since. It recognized its own by device and inode, and Linux gives a new file the inode number of the one just removed: the file's birth time is compared too
 
 ### Docs
 

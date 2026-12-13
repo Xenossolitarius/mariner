@@ -548,30 +548,34 @@ class MarinerPagesSocketTest {
     }
     PageAnswer posted = client.post(Map.of("html", PAGE, "request", Map.of("url", URL, "headers", Map.of())));
     assertThat(posted.html()).contains("<fixture-render app=\"cart\">");
-    // One new connection for the three calls, still open (kept)
-    assertThat(channels).hasSize(1);
-    assertThat(beforeConnecting).hasSize(1);
-    SocketChannel channel = channels.get(0);
-    assertThat(channel.isOpen()).isTrue();
-    Map<String, Integer> kept = buffersOf(channel);
+    // Kept connections for the three calls, still open: usually one, a second when a call starts before Jetty has put
+    // the connection back in its pool (it does so just after the answer's end), never one per call
+    assertThat(channels).isNotEmpty().hasSizeLessThan(3);
+    assertThat(beforeConnecting).hasSameSizeAs(channels);
     boolean mac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
-    for (String option : system.keySet()) {
-      int was = system.get(option);
-      if (size == 0 || was >= size) {
-        assertThat(kept.get(option)).as(option).isEqualTo(was);
-        assertThat(beforeConnecting.get(0).get(option)).as(option).isEqualTo(was);
-      } else if (mac) {
-        // macOS's own (net.local.stream.recvspace and sendspace: 8 KiB) raised to the size
-        assertThat(kept.get(option)).as(option).isEqualTo(size);
-        assertThat(beforeConnecting.get(0).get(option)).as(option).isEqualTo(size);
-      } else {
-        // Linux reads back twice what was set
-        assertThat(kept.get(option)).as(option).isGreaterThanOrEqualTo(size);
-        assertThat(beforeConnecting.get(0).get(option)).as(option).isGreaterThanOrEqualTo(size);
+    for (int i = 0; i < channels.size(); i++) {
+      SocketChannel channel = channels.get(i);
+      assertThat(channel.isOpen()).isTrue();
+      Map<String, Integer> kept = buffersOf(channel);
+      Map<String, Integer> before = beforeConnecting.get(i);
+      for (String option : system.keySet()) {
+        int was = system.get(option);
+        if (size == 0 || was >= size) {
+          assertThat(kept.get(option)).as(option).isEqualTo(was);
+          assertThat(before.get(option)).as(option).isEqualTo(was);
+        } else if (mac) {
+          // macOS's own (net.local.stream.recvspace and sendspace: 8 KiB) raised to the size
+          assertThat(kept.get(option)).as(option).isEqualTo(size);
+          assertThat(before.get(option)).as(option).isEqualTo(size);
+        } else {
+          // Linux reads back twice what was set
+          assertThat(kept.get(option)).as(option).isGreaterThanOrEqualTo(size);
+          assertThat(before.get(option)).as(option).isGreaterThanOrEqualTo(size);
+        }
       }
-    }
-    if (mac && setting.isEmpty()) {
-      assertThat(kept.values()).allSatisfy(bytes -> assertThat(bytes).isGreaterThanOrEqualTo(128 * 1024));
+      if (mac && setting.isEmpty()) {
+        assertThat(kept.values()).allSatisfy(bytes -> assertThat(bytes).isGreaterThanOrEqualTo(128 * 1024));
+      }
     }
   }
 

@@ -166,7 +166,7 @@ unixOnly('the socket file', () => {
     const socketPath = path.join(dir, 'exit.sock')
     await staleSocket(socketPath)
     const identity = socketIdentity(socketPath)!
-    expect(identity).toEqual({ dev: expect.any(Number), ino: expect.any(Number) })
+    expect(identity).toEqual({ dev: expect.any(Number), ino: expect.any(Number), born: expect.any(Number) })
     const exits = () => process.listeners('exit')
     const count = exits().length
     const stop = removeOnExit(socketPath, identity)

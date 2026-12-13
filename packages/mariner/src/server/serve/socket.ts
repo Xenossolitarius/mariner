@@ -159,11 +159,14 @@ export const listenOnSocket = (server: net.Server, socket: ServeSocket) => {
   }
 }
 
-/** The file now at the path, as its device and inode (null when there is none) */
+/**
+ * The file now at the path, as its device, inode and birth time (null when there is none). The birth time tells a file
+ * made there since apart: Linux gives a new file the inode number one just removed had
+ */
 export const socketIdentity = (socketPath: string) => {
   try {
     const stat = fs.lstatSync(socketPath)
-    return stat.isSocket() ? { dev: stat.dev, ino: stat.ino } : null
+    return stat.isSocket() ? { dev: stat.dev, ino: stat.ino, born: stat.birthtimeMs } : null
   } catch {
     return null
   }
@@ -174,10 +177,10 @@ export const socketIdentity = (socketPath: string) => {
  * exit while stopping): only while the path is still that file (another server may have made its own there since).
  * Synchronous: it runs on `exit`. Returns the function that stops watching
  */
-export const removeOnExit = (socketPath: string, identity: { dev: number; ino: number }) => {
+export const removeOnExit = (socketPath: string, identity: { dev: number; ino: number; born: number }) => {
   const remove = () => {
     const now = socketIdentity(socketPath)
-    if (!now || now.dev !== identity.dev || now.ino !== identity.ino) return
+    if (!now || now.dev !== identity.dev || now.ino !== identity.ino || now.born !== identity.born) return
     try {
       fs.unlinkSync(socketPath)
     } catch {

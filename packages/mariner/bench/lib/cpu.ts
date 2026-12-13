@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -27,7 +28,30 @@ export const processTable = async (): Promise<Row[]> => {
     if (!pid || !time) continue
     rows.push({ pid: Number(pid), ppid: Number(ppid), cpuMs: cpuTimeMs(time), rssKb: Number(rss) || 0 })
   }
+  if (process.platform === 'linux') {
+    await Promise.all(
+      rows.map(async (row) => {
+        row.cpuMs = (await procCpuMs(row.pid)) ?? row.cpuMs
+      }),
+    )
+  }
   return rows
+}
+
+/**
+ * Linux: a process's user + system time from `/proc/{pid}/stat` (its 14th and 15th fields, in clock ticks of 10 ms),
+ * as `ps` gives it in whole seconds only there. Undefined once the process is gone
+ */
+export const procCpuMs = async (pid: number) => {
+  try {
+    const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8')
+    // The fields after the command's name, which is in parentheses and may hold spaces: the 3rd field first
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    const ticks = Number(fields[11]) + Number(fields[12])
+    return Number.isFinite(ticks) ? ticks * 10 : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** These processes and all their descendants, from a table */
@@ -50,7 +74,8 @@ export const treeOf = (rows: Row[], rootPids: number[]) => {
 
 /**
  * The CPU (user + system, ms) and resident memory (KiB) of these processes and all their descendants, now. A process
- * that exited no longer counts: read it before and after a window of the same processes (10 ms resolution on macOS)
+ * that exited no longer counts: read it before and after a window of the same processes (10 ms resolution on macOS and,
+ * through `/proc`, on Linux)
  */
 export const processTreeCpu = async (rootPids: number[]): Promise<{ cpuMs: number; rssKb: number }> =>
   (await processTreesCpu([rootPids]))[0]!
