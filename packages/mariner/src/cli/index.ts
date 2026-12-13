@@ -6,6 +6,7 @@ import { reportError } from './errors'
 import { asksItself, fromGuidedFlow } from './flow/handoff'
 import { NEXT_TIME, WORKING_IN } from './messages'
 import { commandLine, typedValues } from './prompt/command-line'
+import { applySettings } from './settings'
 import { exit } from './steps/exit'
 import { start } from './steps/start'
 import { reserveStdout, ui } from './ui'
@@ -53,7 +54,11 @@ export const beforeCommand = (command: Command) => {
   ui.intro(`sail ${commandPath(command)}`, WORKING_IN(process.cwd()))
 }
 
-program.hook('preAction', (_program, command) => beforeCommand(command))
+program.hook('preAction', async (_program, command) => {
+  beforeCommand(command)
+  // Its options from the workspace's config (not for a shell's completion)
+  if (!QUIET_COMMANDS.has(command.name())) await applySettings(command)
+})
 
 // Ctrl+C: stop every server and worker this process started (a worker of `sail serve --workers` leaves it to its
 // primary)

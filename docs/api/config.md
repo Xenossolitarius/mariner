@@ -32,6 +32,8 @@ These are applied automatically and cannot be overridden. `sail build` applies t
 
 User options are deep-merged using `defu` (user values take precedence for non-default fields).
 
+Options that several apps have in common can stand once, in the [fleet config's `defaults`](./fleet-config#defaults). An app's own config wins over them.
+
 ## MarinerUserConfig
 
 Extends Vite's `UserConfig` with Mariner-specific fields.
@@ -50,7 +52,7 @@ type MarinerUserConfig = {
   ssr?: SsrConfig
 } & Omit<UserConfig, 'ssr'>
 
-type SharedConfig = string[] | Record<string, string>
+type SharedConfig = string[] | Record<string, string | boolean>
 type CargoConfig = { mode?: CargoMode }
 type CargoMode = 'build' | 'runtime' | 'inline' | 'page'
 type SsrConfig = boolean | { cache?: true | SsrCacheConfig }
@@ -72,6 +74,9 @@ shared: ['vue', 'pinia'] // ranges from the app's package.json
 shared: {
   vue: '^3.5.0'
 } // ranges given here
+shared: {
+  vue: false
+} // not this one, though the fleet config's defaults share it
 ```
 
 Every listed package is loaded from `/{rootBase}/_shared/{name}@{line}/…`, built once for all apps that share it. Packages not listed stay bundled. `build.rolldownOptions.external` still works for dependencies the host page provides. `SharedConfig` is exported from `mariner-fe` as a type. See [Shared Dependencies](../guide/shared-dependencies).
@@ -159,7 +164,14 @@ function getMarinerSetup(config: ConfigEnv): Promise<MarinerOptions>
 type MarinerOptions = {
   projects: MarinerProject[]
   global: {
+    /** The fleets by name, or null without any */
     fleet: FleetConfig | null | false
+    /** The fleet config's file (`fleet.config.ts`), when there is one */
+    fleetFile?: string
   }
 }
 ```
+
+## defineFleetConfig
+
+Types `fleet.config.ts`, the workspace's config. See [Fleet Config](./fleet-config).

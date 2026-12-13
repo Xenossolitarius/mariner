@@ -44,9 +44,9 @@ export type CreateAnswers = {
 export type CreateWorkspace = {
   cwd: string
   apps: ScannedApp[]
-  /** The fleets of fleet.config.json; null without one, or when it is invalid */
+  /** The fleets of the fleet config; null without one, or when it is invalid */
   fleets: FleetConfig | null
-  /** Why fleet.config.json cannot be used (not valid JSON, not a valid fleet config) */
+  /** Why the fleet config cannot be used (not valid JSON, not a valid fleet config) */
   fleetProblem?: string
   /** Where a new app goes by default: next to most of the others */
   parent: string

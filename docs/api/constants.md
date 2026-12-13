@@ -10,7 +10,7 @@ File naming conventions used by Mariner for project discovery and output.
 const FILES = {
   config: 'mariner.config', // Config file name (without extension)
   navigator: 'navigator', // Navigator entry file name
-  fleet: 'fleet.config.json', // Fleet configuration file
+  fleet: 'fleet.config.json', // The fleet config, as JSON (see FLEET_FILES)
   typeDir: '.mariner', // Generated types directory
   typeFile: 'mariner.d.ts', // Generated type definitions file
   cargo: 'cargo', // Cargo data file name (without extension)
@@ -23,6 +23,14 @@ const FILES = {
   island: 'mariner-island.js', // The <mariner-island> runtime, at /{rootBase}/mariner-island.js
   overlay: 'mariner-overlay.js', // The dev overlay, at /{rootBase}/mariner-overlay.js of sail dev (never in a build)
 }
+```
+
+## FLEET_FILES
+
+The names the [fleet config](./fleet-config) may have. A workspace has one of them.
+
+```ts
+const FLEET_FILES = ['fleet.config.ts', 'fleet.config.js', 'fleet.config.json']
 ```
 
 ## NAVIGATOR_MODULE_PREFIX

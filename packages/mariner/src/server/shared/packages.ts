@@ -100,7 +100,11 @@ export const findInstalledPackage = (name: string, fromDir: string): InstalledPa
 export const normalizeShared = (shared: SharedConfig | undefined): Map<string, string | null> => {
   if (!shared) return new Map()
   if (Array.isArray(shared)) return new Map(shared.map((name) => [name, null]))
-  return new Map(Object.entries(shared))
+  return new Map(
+    Object.entries(shared).flatMap(([name, range]) =>
+      range === false ? [] : [[name, range === true ? null : range] as const],
+    ),
+  )
 }
 
 /** Merges the `shared` options of several apps (a shared fleet builds them as one) */

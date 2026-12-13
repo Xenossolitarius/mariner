@@ -1,7 +1,4 @@
 import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
-import fsp from 'node:fs/promises'
-import path from 'node:path'
-import { FILES } from '../constants'
 import type { MarinerProject } from './setup'
 import type { ResolvedFleetGroup } from './types'
 
@@ -15,10 +12,10 @@ export type FleetEntry = {
 export type FleetConfig = Record<string, FleetEntry>
 
 /**
- * Accepts both legacy format (string[]) and new format ({ apps, mode }).
- * Legacy entries are normalized to { apps: [...], mode: 'isolated' }.
+ * A `fleet.config.json` that holds the fleets alone (`workspace.ts` reads the file, and the other shape, with the
+ * workspace's settings): a list of apps is a fleet whose apps run isolated, else `{ apps, mode }`
  */
-type RawFleetConfig = Record<string, string[] | FleetEntry>
+export type RawFleetConfig = Record<string, string[] | FleetEntry>
 
 const schema = {
   type: 'object',
@@ -44,7 +41,7 @@ const schema = {
 
 let validator: ValidateFunction | undefined
 
-const fleetValidator = () => (validator ??= new Ajv({ allErrors: true }).compile(schema))
+export const fleetValidator = () => (validator ??= new Ajv({ allErrors: true }).compile(schema))
 
 export const validateFleetSchema = (fleet: RawFleetConfig) => fleetValidator()(fleet)
 
@@ -91,47 +88,6 @@ export const describeFleetErrors = (raw: unknown, errors: ErrorObject[]): string
     else if (error.schemaPath.includes(branch)) problems.add(describeError(error))
   }
   return [...problems].join('; ') || 'it does not match the fleet config schema'
-}
-
-export type FleetConfigResult = {
-  /** The normalized fleets; null without a config, or with an invalid one */
-  fleet: FleetConfig | null
-  /** Why the config is ignored, naming the file and the failing keys */
-  problem?: string
-}
-
-/** `fleet.config.json` from the working directory (or `cwd`), read and validated */
-export const readFleetConfig = async (cwd?: string): Promise<FleetConfigResult> => {
-  let text: string
-  try {
-    text = await fsp.readFile(cwd === undefined ? FILES.fleet : path.join(cwd, FILES.fleet), 'utf8')
-  } catch {
-    return { fleet: null }
-  }
-  return parseFleetConfig(text)
-}
-
-/** A fleet config's text, validated and normalized; a problem (naming the failing keys) when it is invalid */
-export const parseFleetConfig = (text: string): FleetConfigResult => {
-  let raw: unknown
-  try {
-    raw = JSON.parse(text)
-  } catch (error) {
-    return { fleet: null, problem: `Ignoring ${FILES.fleet}: it is not valid JSON (${(error as Error).message})` }
-  }
-
-  const validate = fleetValidator()
-  if (!validate(raw)) {
-    return { fleet: null, problem: `Ignoring ${FILES.fleet}: ${describeFleetErrors(raw, validate.errors ?? [])}` }
-  }
-  return { fleet: normalizeFleetConfig(raw as RawFleetConfig) }
-}
-
-/** `fleet.config.json` from the working directory; null when there is none, or (with a warning) when it is invalid */
-export const getFleetConfig = async (): Promise<FleetConfig | null> => {
-  const { fleet, problem } = await readFleetConfig()
-  if (problem) console.warn(problem)
-  return fleet
 }
 
 /**

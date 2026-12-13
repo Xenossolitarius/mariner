@@ -160,7 +160,7 @@ describe('select', () => {
 
     it('is ignored with a warning when there is no fleet config', async () => {
       const result = await select(makeSetup(apps(), null), { fleet: 'test', navigator: ['app1'] }, noTerminal())
-      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('no fleet.config.json'))
+      expect(ui.warn).toHaveBeenCalledWith(expect.stringContaining('no fleet.config.ts, .js or .json'))
       expect(result).toEqual({ projects: [apps()[0]], fleet: undefined })
     })
   })

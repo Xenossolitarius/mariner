@@ -17,14 +17,14 @@ vi.mock('../utils/json', () => ({
   getJSON: vi.fn(),
 }))
 
-vi.mock('./fleet', () => ({
+vi.mock('./workspace', () => ({
   readFleetConfig: vi.fn(),
 }))
 
 import { glob } from 'glob'
 import { loadMarinerConfigFile } from './utils'
 import { getJSON } from '../utils/json'
-import { readFleetConfig } from './fleet'
+import { readFleetConfig } from './workspace'
 
 function mockPath(name: string, parentFiles: Array<{ name: string }> = []) {
   return {

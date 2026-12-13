@@ -182,14 +182,14 @@ describe('answersFromFlags', () => {
     expect(unknown.message).toContain('web')
     expect(unknown.hint).toMatch(/--fleet <name> \(web\), or start one with --new-fleet <name>/)
     expect(cliError(() => answersFromFlags('x', { newFleet: 'web' }, context())).message).toMatch(
-      /has a fleet named web already/,
+      /There is a fleet named web already/,
     )
     expect(cliError(() => answersFromFlags('x', { shared: ['Vue!'] }, context())).message).toBe(
       '"Vue!" is no package name',
     )
     write('fleet.config.json', '[]')
     expect(cliError(() => answersFromFlags('x', { fleet: 'web' }, context())).hint).toMatch(
-      /^Fix fleet.config.json first/,
+      /^Fix the fleet config first/,
     )
   })
 

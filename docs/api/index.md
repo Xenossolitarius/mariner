@@ -40,6 +40,7 @@ Mariner exposes these package entry points:
 ## Pages
 
 - [Config](/api/config) — `defineMarinerConfig`, `MarinerUserConfig`, project types
+- [Fleet Config](/api/fleet-config) — `fleet.config.ts`, the whole workspace: fleets, the apps' defaults, the options of `sail dev`, `sail build` and `sail serve` (`defineFleetConfig`)
 - [Navigator](/api/navigator) — the navigator contract (`Navigator`, `MountedNavigator`, `NavigatorProps`), `createVueNavigator`, `createReactNavigator`, `createPreactNavigator`, `createSvelteNavigator`, `createSolidNavigator`, `createLitNavigator`, server rendering (`render`, `hydrate`, the `/server` entries; experimental), `defineNavigator`, `resolveTarget`, `useCargo`, and `mariner-fe/island`
 - [Lighthouse](/api/lighthouse) — `mariner-fe/lighthouse` (`defineBeacon` and `lighthouse`: beacons with their actions and tasks, owners, persistence and sync; `computed`, `effect`, events, `inspect`, `forApp`), the Vue, React, Preact, Svelte, Solid and Lit bindings, `MarinerState`/`MarinerEvents`, its `mariner:error`, the import maps' notes
 - [Helm](/api/helm) — `mariner-fe/helm` (`defineRoutes`, `helm`, `navigate`, `href`, guards, `inspect`, `forApp`), the Vue, React, Preact, Svelte, Solid and Lit bindings, the vue-router and React Router histories, `MarinerRoutes`, `mariner-helm:navigate`, its `mariner:error`

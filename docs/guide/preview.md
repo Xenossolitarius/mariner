@@ -54,7 +54,7 @@ In `sail dev` the cargo runs on every page load, so the panel shows the run of t
 
 ## The Host Template
 
-A preview on a blank page shows an app alone. To see it on the real site (its header, its fonts, its global CSS), and to see CSS leak between the site and the apps, put a `mariner.host.html` in the directory `sail` runs from (next to `fleet.config.json`):
+A preview on a blank page shows an app alone. To see it on the real site (its header, its fonts, its global CSS), and to see CSS leak between the site and the apps, put a `mariner.host.html` in the directory `sail` runs from (next to the fleet config):
 
 ```html
 <!doctype html>

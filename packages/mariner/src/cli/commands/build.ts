@@ -5,12 +5,14 @@ import { normalizePublicUrl } from '../../server/import-map/public-url'
 import { CliError } from '../errors'
 import { INVALID_PUBLIC_URL_HINT, SSR_RENAMED, SSR_RENAMED_HINT } from '../messages'
 import { createSession, wrapUp } from '../prompt/session'
+import { addOpposites, fromConfig } from '../settings'
 import { configure } from '../steps/configure'
 import { onExit } from '../steps/exit'
 import { isInteractive, writeStdout } from '../ui'
 import { addExamples } from './help'
 import {
   commandEnv,
+  distOption,
   ENV,
   jsonOption,
   prerenderBaseOption,
@@ -23,6 +25,8 @@ import {
 } from './options'
 
 export type BuildCommandOptions = SelectionOptions & {
+  /** `--dist <dir>` (`SAIL_DIST`): the directory the build writes, `{dist}/{rootBase}` */
+  dist: string
   /** `--cargo <mode>` (`SAIL_CARGO`): the mode of the apps whose config names none */
   cargo?: CargoMode
   importMap?: true
@@ -68,7 +72,7 @@ export const buildExitCode = (report: BuildReport) => (report.ok ? 0 : 1)
 
 export const build = async (options: BuildCommandOptions, command: Command) => {
   checkPublicUrl(options.publicUrl)
-  if (options.prerenderBase !== undefined && !options.prerender) {
+  if (options.prerenderBase !== undefined && !options.prerender && !fromConfig(command, 'prerenderBase')) {
     throw new CliError('--prerender-base is for --prerender.', 'Pass --prerender too, or leave --prerender-base out.')
   }
 
@@ -95,6 +99,7 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
       ...apps,
       env,
       rootBase: options.rootBase,
+      dist: options.dist,
       cargo: options.cargo,
       importMap: options.importMap,
       publicUrl: options.publicUrl,
@@ -120,6 +125,7 @@ export const build = async (options: BuildCommandOptions, command: Command) => {
 
 const command = program.command('build').description('Build Micro Frontends')
 selectionOptions(command)
+distOption(command, 'Directory to write to: {dist}/{rootBase}')
 threadsOption(command)
 command.addOption(
   new Option(
@@ -178,9 +184,11 @@ prerenderBaseOption(
 )
 jsonOption(command, 'Print the build report as JSON on stdout (the progress goes to stderr), for CI')
 yesOption(command)
+addOpposites(command)
 addExamples(command, [
   ['sail build', 'pick the fleet and apps (in a terminal)'],
   ['sail build --all', 'every app, into dist/: navigator.js is the code, linked to _shared'],
+  ['sail build --all --dist ../site/assets', 'into another directory'],
   ['sail build -n app1 --cargo runtime', 'one app, its cargo-data.js per request on sail serve'],
   ['sail build --all --cargo inline', 'cargo in each navigator.js, per request on sail serve'],
   ['sail build --all --import-map', 'pointers and an import map instead of linked code'],

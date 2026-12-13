@@ -2,14 +2,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { ConfigEnv } from 'vite'
-import type { MarinerUserConfig } from '../../config'
-import { FILES, MARINER_PROJ_DEFAULT_NAME } from '../../constants'
-import { type FleetConfig, parseFleetConfig } from '../../setup/fleet'
+import type { FleetUserConfig, MarinerUserConfig } from '../../config'
+import { FILES } from '../../constants'
+import type { FleetConfig } from '../../setup/fleet'
 import { scanApps } from '../../setup/names'
 import type { PackageJson } from '../../setup/setup'
-import { loadMarinerConfigFile } from '../../setup/utils'
+import { loadMarinerConfigFile, loadOwnConfig } from '../../setup/utils'
+import { readWorkspace } from '../../setup/workspace'
 import { readJsonSync } from '../../utils/json'
-import { slugify } from '../../utils/slugify'
+import { appName } from '../../utils/app-name'
 
 /** An app as the doctor sees it: found like discovery finds it, its config loaded on its own (a failure is the app's) */
 export type DoctorApp = {
@@ -22,8 +23,10 @@ export type DoctorApp = {
   configFile: string
   /** `navigator.ts` or `navigator.js` (TypeScript wins, as in discovery); none: commands skip the app */
   navigator?: string
-  /** The loaded config; missing when it failed to load */
+  /** The loaded config, over the fleet config's defaults; missing when it failed to load */
   config?: MarinerUserConfig
+  /** What the app's own file says, when there are defaults */
+  own?: MarinerUserConfig
   /** Why the config did not load */
   configError?: string
 }
@@ -31,20 +34,14 @@ export type DoctorApp = {
 export type DoctorWorkspace = {
   cwd: string
   apps: DoctorApp[]
-  /** fleet.config.json's text; null without one */
-  fleetText: string | null
+  /** The fleet config there is (`fleet.config.ts`, `.js`, `.json`) */
+  fleetFile?: string
   /** Its fleets; null without one, or when it is invalid */
   fleets: FleetConfig | null
   /** Why it is invalid */
   fleetProblem?: string
-}
-
-const readText = (file: string) => {
-  try {
-    return fs.readFileSync(file, 'utf8')
-  } catch {
-    return null
-  }
+  /** What it holds beside the fleets */
+  fleetConfig?: FleetUserConfig
 }
 
 const firstLine = (error: unknown) =>
@@ -59,6 +56,9 @@ const firstLine = (error: unknown) =>
  * reported instead of stopping the rest. No Vite server starts and nothing is built.
  */
 export const readDoctorWorkspace = async (cwd: string, env: ConfigEnv): Promise<DoctorWorkspace> => {
+  const { file, fleet, problem, config, stops } = await readWorkspace(cwd)
+  // A fleet config no command runs with is one problem, not each app's
+  const load = stops ? loadOwnConfig : loadMarinerConfigFile
   const apps = await Promise.all(
     scanApps(cwd).map(async (scanned): Promise<DoctorApp> => {
       const navigator = ['ts', 'js']
@@ -72,18 +72,17 @@ export const readDoctorWorkspace = async (cwd: string, env: ConfigEnv): Promise<
         navigator,
       }
       try {
-        const loaded = await loadMarinerConfigFile(env, scanned.root, 'silent')
+        const loaded = await load(env, scanned.root, 'silent')
         if (!loaded) throw new Error(`${app.configFile} exports no config`)
         app.config = loaded.config
+        if (loaded.own) app.own = loaded.own
         const packageName = readJsonSync<PackageJson>(path.join(scanned.root, 'package.json'))?.name
-        app.name = slugify(loaded.config.mariner || packageName) || MARINER_PROJ_DEFAULT_NAME
+        app.name = appName(loaded.config.mariner, packageName)
       } catch (error) {
         app.configError = firstLine(error)
       }
       return app
     }),
   )
-  const fleetText = readText(path.join(cwd, FILES.fleet))
-  const { fleet, problem } = fleetText === null ? { fleet: null, problem: undefined } : parseFleetConfig(fleetText)
-  return { cwd, apps, fleetText, fleets: fleet, fleetProblem: problem }
+  return { cwd, apps, fleetFile: file, fleets: fleet, fleetProblem: problem, fleetConfig: config }
 }

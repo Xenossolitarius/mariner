@@ -38,6 +38,7 @@ import { handleCors, listen } from '../utils/http'
 import { urlBase } from '../utils/paths'
 import { marinerPackage } from '../../utils/package-root'
 import { DEV_SERVER_DEFAULTS, getHmrPortBase } from './defaults'
+import { appDefine } from './define'
 import {
   createDevClientScript,
   devClientPath,
@@ -185,6 +186,8 @@ export const createNavServer = async (
       scopedPrefresh(project.mariner!),
       // Lit's apps: an edit loads the page again (Lit has no hot update)
       litReloads(),
+      // The app's `define` in its code, as in a build: no globals of the page
+      appDefine(),
     ],
     optimizeDeps: { entries: [path.join(project.root, project.navigator!)] },
     server: {

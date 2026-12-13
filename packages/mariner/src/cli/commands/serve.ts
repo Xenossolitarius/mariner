@@ -1,5 +1,6 @@
 import { type Command, Option, program } from 'commander'
 import type { ProxyMode } from '../../server/proxy/options'
+import { addOpposites } from '../settings'
 import { addExamples } from './help'
 import {
   distOption,
@@ -104,6 +105,7 @@ socketOptions(
   'Listen on a Unix domain socket at <path>, for a backend on this host; there alone unless --port is given',
 )
 yesOption(command)
+addOpposites(command)
 addExamples(command, [
   ['sail serve', 'dist/ on http://localhost:3000'],
   ['sail serve --preview', 'with a preview page per app, in mariner.host.html when there is one'],

@@ -27,7 +27,7 @@ Do not use `MARINER_`-prefixed variables for application logic. They are reserve
 
 ### `SAIL_` -- CLI Option Defaults
 
-Variables prefixed with `SAIL_` set the defaults of `sail` options, such as `SAIL_PORT=4000` for `--port 4000` (a flag on the command line wins). They are read by the CLI only and never reach your apps: unlike `MARINER_` variables, Vite does not expose them. See [Environment Variables](../api/cli#environment-variables) in the CLI reference for the list.
+Variables prefixed with `SAIL_` set the defaults of `sail` options, such as `SAIL_PORT=4000` for `--port 4000` (a flag on the command line wins). What the whole team uses belongs in the [fleet config](./fleets#configure-the-whole-workspace) instead, which a variable overrides on one machine. They are read by the CLI only and never reach your apps: unlike `MARINER_` variables, Vite does not expose them. See [Environment Variables](../api/cli#environment-variables) in the CLI reference for the list.
 
 ### In Cargo
 

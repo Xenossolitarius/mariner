@@ -118,7 +118,7 @@ afterAll(() => {
 describe('sail create, built', () => {
   it('discovery finds every app created, and the fleet they joined', () => {
     const fleets = JSON.parse(fs.readFileSync(path.join(workspace, 'fleet.config.json'), 'utf-8'))
-    expect(fleets).toEqual({ made: { apps: APPS.map((app) => app.name), mode: 'isolated' } })
+    expect(fleets.fleets).toEqual({ made: { apps: APPS.map((app) => app.name), mode: 'isolated' } })
     expect(report.apps.map((app) => app.name).sort()).toEqual(APPS.map((app) => app.name).sort())
   })
 

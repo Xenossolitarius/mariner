@@ -25,7 +25,7 @@ import {
   type SelectionFlags,
 } from '../prompt/selection'
 import type { Session } from '../prompt/session'
-import { didYouMean, suggest } from '../prompt/suggest'
+import { didYouMean, suggest } from '../../utils/suggest'
 import { ui } from '../ui'
 
 export type Selection = {
@@ -64,7 +64,7 @@ const resolveFleet = async ({ global }: MarinerOptions, fleet: string | true | u
 
   if (typeof fleet === 'string') {
     if (global.fleet[fleet]) return fleet
-    const message = UNKNOWN_FLEET(fleet, fleets, didYouMean(fleet, fleets))
+    const message = UNKNOWN_FLEET(fleet, fleets, didYouMean(fleet, fleets), global.fleetFile)
     if (!session.canPrompt) throw new CliError(message, FLEET_HINT(session.command, fleets))
     ui.warn(message)
     return pickFleet(session, global.fleet, suggest(fleet, fleets)[0])

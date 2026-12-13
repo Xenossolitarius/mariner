@@ -32,4 +32,4 @@ program
   .description('Completions for the words typed (what the completion scripts call)')
   .argument('[words...]')
   .allowUnknownOption()
-  .action(async (words: string[]) => (await loadCompletion()).complete(program, words))
+  .action(async (words: string[]) => (await loadCompletion()).completeHere(program, words))

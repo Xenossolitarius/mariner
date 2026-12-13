@@ -228,34 +228,13 @@ Mariner uses a validity check to determine which discovered apps can be used:
 
 ## Fleet Constraints
 
-### Schema Validation
+### One File
 
-Fleet config (`fleet.config.json`) is validated using an AJV JSON schema. The config must match:
+A workspace has one fleet config: `fleet.config.ts`, `.js` or `.json`. Two at once stop every command, and so does a key or value Mariner does not know (the message names it). Only a `fleet.config.json` that holds nothing but fleets is ignored when it has a mistake, with a warning. See [Fleet Config](../api/fleet-config).
 
-```json
-{
-  "fleet-name": {
-    "apps": ["app1", "app2"],
-    "mode": "isolated" | "shared"
-  }
-}
-```
+### Plugins Are a Function
 
-- `apps` must be an array of strings
-- `mode` must be either `"isolated"` or `"shared"`
-- Validation errors are logged as warnings but are non-fatal (the fleet is ignored)
-
-### Legacy Format
-
-A legacy shorthand format is auto-normalized:
-
-```json
-{
-  "fleet-name": ["app1", "app2"]
-}
-```
-
-This is equivalent to `{ "apps": ["app1", "app2"], "mode": "isolated" }`.
+`defaults.plugins` is a function that makes the plugins, called once for each app (`plugins: () => [vue()]`), since a Vite plugin belongs to one Vite. It cannot be in a JSON file.
 
 ### Shared Mode Compatibility
 

@@ -26,6 +26,7 @@ import {
   WORKERS_STOPPING,
 } from '../messages/serve'
 import { createSession, handOver } from '../prompt/session'
+import { fromConfig } from '../settings'
 import { onInterrupt } from '../steps/exit'
 import { resolvePort } from '../steps/port'
 import { socketSettings } from '../steps/socket'
@@ -47,11 +48,11 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   const workers = options.workers === 'auto' ? os.availableParallelism() : (options.workers ?? 1)
   if (options.socket !== undefined && workers > 1 && onBun()) throw new CliError(SOCKET_WORKERS_ON_BUN)
   // A site on a Unix socket (`unix:<path>`): its path absolute, checked for this platform. A Unix socket (--socket),
-  // claimed with its mode and buffer size: only there, unless a port is given too (the flag or SAIL_PORT, not the
-  // default)
+  // claimed with its mode and buffer size: only there, unless a port is given too (the flag, SAIL_PORT or the
+  // workspace's config, not the default)
   const { proxy: proxyOrigin, socket } = await socketSettings(options)
   const tcp = !socket || command.getOptionValueSource('port') !== 'default'
-  if (!tcp && command.getOptionValueSource('hostname') !== 'default') {
+  if (!tcp && !['default', 'config'].includes(command.getOptionValueSource('hostname')!)) {
     ui.warn(OPTIONS_UNUSED(['--hostname'], 'the TCP port', '--port as well as --socket'))
   }
 
@@ -66,26 +67,28 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
   if (options.render && !renderSecret) ui.warn(RENDER_NO_SECRET)
   if (renderSecret && !options.render) ui.warn(RENDER_SECRET_UNUSED)
   // The proxy renders with the render service: the timeout is its too
+  // (an option the workspace's config sets waits there for a run that uses it: no warning)
+  const given = (key: keyof ServeCommandOptions) => options[key] !== undefined && !fromConfig(command, key)
   const renderOnly = [
-    ...(options.renderOrigin !== undefined ? ['--render-origin'] : []),
-    ...(options.renderTimeout !== undefined && !options.proxy ? ['--render-timeout'] : []),
+    ...(given('renderOrigin') ? ['--render-origin'] : []),
+    ...(given('renderTimeout') && !options.proxy ? ['--render-timeout'] : []),
   ]
   if (!options.render && renderOnly.length > 0) ui.warn(OPTIONS_UNUSED(renderOnly, 'the render endpoint', '--render'))
   // The render service's: the endpoint's, the proxy's and the preview pages'
   const serviceOnly = [
-    ...(options.renderCache !== undefined ? ['--render-cache'] : []),
-    ...(options.renderThreads !== undefined ? ['--render-threads'] : []),
-    ...(options.cacheStore !== undefined ? ['--cache-store'] : []),
+    ...(given('renderCache') ? ['--render-cache'] : []),
+    ...(given('renderThreads') ? ['--render-threads'] : []),
+    ...(given('cacheStore') ? ['--cache-store'] : []),
   ]
   if (serviceOnly.length > 0 && !options.render && !options.proxy && !options.preview) {
     ui.warn(OPTIONS_UNUSED(serviceOnly, 'the render service', '--render, --proxy <origin> or --preview'))
   }
   const proxyOnly = [
-    ...(options.proxyMode !== undefined ? ['--proxy-mode'] : []),
-    ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
-    ...(options.islandRedirects ? ['--island-redirects'] : []),
-    ...(options.islandActions ? ['--island-actions'] : []),
-    ...(options.proxyCache !== undefined ? ['--proxy-cache'] : []),
+    ...(given('proxyMode') ? ['--proxy-mode'] : []),
+    ...(given('proxyBase') ? ['--proxy-base'] : []),
+    ...(options.islandRedirects && given('islandRedirects') ? ['--island-redirects'] : []),
+    ...(options.islandActions && given('islandActions') ? ['--island-actions'] : []),
+    ...(given('proxyCache') ? ['--proxy-cache'] : []),
   ]
   if (!options.proxy && proxyOnly.length > 0) ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
 
@@ -101,7 +104,7 @@ export const serve = async (options: ServeCommandOptions, command: Command) => {
     }
     const pageCache = Boolean(options.proxy) && options.proxyCache !== false
     if (options.renderCache === false && !pageCache) {
-      ui.warn(OPTIONS_UNUSED(['--cache-store'], 'the render cache', '--render-cache <size>'))
+      if (given('cacheStore')) ui.warn(OPTIONS_UNUSED(['--cache-store'], 'the render cache', '--render-cache <size>'))
       storeSpec = undefined
     }
   }

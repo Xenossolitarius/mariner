@@ -204,7 +204,10 @@ describe('package build — bundle sizes', () => {
     console.log(`    📄 navigator/index.mjs: ${formatKB(navSize)}`)
     console.log(`    📄 plugins/index.mjs: ${formatKB(pluginsSize)}`)
 
-    expect(indexSize, 'index.mjs').toBeLessThan(10 * 1024)
+    // 22.8 KB (23,330 bytes): discovery, the config helpers, and the fleet config's reading and checks with its schema,
+    // without the descriptions (9.4 KB before `fleet.config.ts`). What merges its defaults and Vite's loading of a
+    // script are chunks of their own
+    expect(indexSize, 'index.mjs').toBeLessThan(23.5 * 1024)
     expect(navSize, 'navigator should be tiny').toBeLessThan(2 * 1024)
     // ~12.2 KB (12,520 bytes), most of it resolveCargo: with server rendering's branches and cargo mode page's (~1.3 KB
     // with sail dev's preview renders; which cargo module, its code and the top-level check are chunks loaded only by
@@ -1488,7 +1491,7 @@ describe('package build — sail create and sail doctor', () => {
         'src',
       ])
       expect(JSON.parse(fs.readFileSync(path.join(workspace, 'fleet.config.json'), 'utf-8'))).toEqual({
-        widgets: { apps: ['widget'], mode: 'isolated' },
+        fleets: { widgets: { apps: ['widget'], mode: 'isolated' } },
       })
       // Outside the monorepo, mariner-fe is the running version
       const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'))
@@ -2131,7 +2134,8 @@ describe('package build — package.json consistency', () => {
 
     for (const [key, value] of Object.entries(exports)) {
       if (key === './package.json') continue
-      const entry = value as Record<string, string>
+      // A file (`./fleet.schema.json`), or one per condition
+      const entry = typeof value === 'string' ? { default: value } : (value as Record<string, string>)
       for (const [condition, filePath] of Object.entries(entry)) {
         // A pattern (`./navigator/svelte/*.svelte`, Svelte's components): its dir holds files it matches
         if (filePath.includes('*')) {

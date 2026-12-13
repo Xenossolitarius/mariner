@@ -31,8 +31,8 @@ const sources: CompletionSources = {
   ]),
   fleets: vi.fn(() => [{ name: 'shared-vue', mode: 'shared', apps: ['app1', 'shared'] }]),
   modes: vi.fn(() => ['development', 'production', 'staging']),
-  releases: vi.fn((dist: string, rootBase: string): Record<string, string[]> =>
-    dist === 'dist' && rootBase === ''
+  releases: vi.fn((dist: string | undefined, rootBase: string | undefined): Record<string, string[]> =>
+    dist === undefined && rootBase === undefined
       ? { app1: ['v2', 'v1'], envs: ['pr-1'] }
       : dist === 'build' && rootBase === 'mfe'
         ? { app2: ['r9'] }

@@ -1,12 +1,16 @@
+import { program } from 'commander'
 import path from 'node:path'
 import { commandEnv } from '../commands/options'
 import { readChoices } from '../prompt/choices'
 import type { SelectionFlags } from '../prompt/selection'
+import type { Workspace } from '../../setup/workspace'
+import { workspaceConfig } from '../settings'
 import { onExit } from '../steps/exit'
 import { isInteractive, writeStdout } from '../ui'
 import { cliPackage } from '../version'
 import { DOCTOR_GROUPS, type DoctorContext, type DoctorSettings } from './checks'
 import { createDoctorPrinter } from './printer'
+import { settingsInUse } from './settings'
 import type { DoctorCheck, DoctorGroup, DoctorReport, DoctorStatus } from './types'
 import { readDoctorWorkspace } from './workspace'
 
@@ -79,6 +83,7 @@ export const doctor = async (options: DoctorOptions) => {
     stdout: options.json ? process.stderr : process.stdout,
   })
   const stopOnExit = onExit(() => printer.stop())
+  const workspace: Pick<Workspace, 'config'> = (await workspaceConfig()) ?? {}
   let report: DoctorReport
   try {
     report = await runDoctor(
@@ -92,7 +97,8 @@ export const doctor = async (options: DoctorOptions) => {
         rootBase: options.rootBase,
         now: Date.now(),
         devSelection: rememberedDevSelection(cwd),
-        cacheStore: process.env.SAIL_CACHE_STORE,
+        cacheStore: process.env.SAIL_CACHE_STORE ?? workspace.config?.serve?.cacheStore,
+        settings: settingsInUse(program.commands, workspace),
         marinerRoot: cliPackage().root,
       },
       printer,

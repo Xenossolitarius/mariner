@@ -55,11 +55,11 @@ describe('nameProblem', () => {
 })
 
 describe('fleetNameProblem', () => {
-  it('takes the same names as apps, unless fleet.config.json has the fleet', () => {
+  it('takes the same names as apps, unless the fleet config has the fleet', () => {
     expect(fleetNameProblem('web', null)).toBeUndefined()
     expect(fleetNameProblem('Web', null)).toMatch(/^A fleet name is/)
     expect(fleetNameProblem('web', { web: { apps: [], mode: 'shared' } })).toBe(
-      'fleet.config.json has a fleet named web already: join it with --fleet web',
+      'There is a fleet named web already: join it with --fleet web',
     )
   })
 })

@@ -122,7 +122,7 @@ export const SHORTCUTS_HELP = (openUrl: string, requestLog: boolean) =>
       [
         ['o', `open ${openUrl} in the browser`],
         ['u', 'show the apps and URLs again'],
-        ['r', 'restart: find the apps again (new, removed, fleet.config.json) and reload their configs'],
+        ['r', 'restart: find the apps again (new, removed, the fleet config) and reload their configs'],
         ['t', 'generate types (.mariner/mariner.d.ts)'],
         ['l', `turn the request log ${requestLog ? 'off' : 'on'}`],
         ['c', 'clear the screen'],

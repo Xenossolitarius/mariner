@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { getMarinerSetup, getMarinerConfigPaths, getMarinerProjects } from '../setup/setup'
-import { getFleetConfig, validateFleetSchema } from '../setup/fleet'
+import { validateFleetSchema } from '../setup/fleet'
+import { getFleetConfig } from '../setup/workspace'
 import type { MarinerProject } from '../setup'
 import path from 'node:path'
 

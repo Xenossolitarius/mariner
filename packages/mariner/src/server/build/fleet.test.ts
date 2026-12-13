@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { buildFleet } from './fleet'
 import type { BuildServerOptions } from '../options'
@@ -14,6 +15,7 @@ vi.mock('../../setup/utils', () => ({
   }),
 }))
 
+vi.mock('../../setup/workspace', () => ({ readWorkspace: vi.fn(async () => ({ fleet: null })) }))
 vi.mock('../plugins/fleet-css', { spy: true })
 vi.mock('../plugins/resolve-virtual-navigators', () => ({
   resolveVirtualNavigatorsFleet: vi.fn(() => ({ name: 'fleet-nav' })),
@@ -27,6 +29,7 @@ import { build } from 'vite'
 import { buildAssetUrls } from '../plugins/build-asset-urls'
 import { fleetCss } from '../plugins/fleet-css'
 import { loadMarinerConfigFile } from '../../setup/utils'
+import { readWorkspace } from '../../setup/workspace'
 import { buildServerModule } from './server-module'
 
 beforeEach(() => vi.clearAllMocks())
@@ -117,7 +120,7 @@ describe('buildFleet', () => {
       project: makeProject('app1'),
       cargo: 'runtime',
       fleetCargo: { app1: 'runtime', app2: 'build' },
-      fleet: [makeProject('app1'), makeProject('app2')],
+      fleet: makeGroup([makeProject('app1'), makeProject('app2')]),
       onWarning,
     })
     expect(fleetCss).toHaveBeenCalledWith(['app1'])
@@ -349,6 +352,38 @@ describe('buildFleet', () => {
     expect(config.resolve).toEqual({ alias: [{ find: '@ui', replacement: '/ui' }], tsconfigPaths: true })
     const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
     expect(names.slice(0, 2)).toEqual(['mariner-fleet-aliases', 'user-plugin'])
+  })
+
+  it("takes its Vite options from the fleet config's defaults, under what Mariner sets", async () => {
+    vi.mocked(readWorkspace).mockResolvedValueOnce({
+      fleet: {},
+      config: {
+        fleets: {
+          'shared-vue': {
+            apps: ['app1'],
+            defaults: {
+              define: { A: '1' },
+              build: {
+                sourcemap: true,
+                outDir: 'elsewhere',
+                rolldownOptions: { treeshake: false, output: { entryFileNames: 'x.js' } },
+              },
+            },
+          },
+        },
+      },
+    })
+
+    await buildFleet(makeOpts(), makeGroup([makeProject('app1')], 'shared-vue'))
+
+    const config = vi.mocked(build).mock.calls[0][0]!
+    expect(config.define).toEqual({ A: '1' })
+    expect(config.build).toMatchObject({
+      sourcemap: true,
+      manifest: true,
+      outDir: path.join(process.cwd(), 'dist'),
+      rolldownOptions: { treeshake: false, output: { entryFileNames: '[name].js' } },
+    })
   })
 
   it('skips falsy and boolean plugins', async () => {

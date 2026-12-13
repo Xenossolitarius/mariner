@@ -22,6 +22,11 @@ program
         'and the options, then runs it and prints the command line for next time. Without a terminal,',
         'plain sail runs the dev server, and no command ever prompts (pass --yes to take the last choices).',
       ]),
+      helpSection('Workspace config', [
+        "fleet.config.ts (or .js, .json) sets the fleets, the apps' defaults and these options, for everyone who",
+        'runs sail here (a flag wins, then a variable). sail doctor lists them. What it turns on, a flag turns off',
+        'for one run: --no-import-map, --no-proxy.',
+      ]),
       helpSection('Environment', [
         `${Object.values(ENV)
           .filter((name) => !SECRET_ENV.includes(name))

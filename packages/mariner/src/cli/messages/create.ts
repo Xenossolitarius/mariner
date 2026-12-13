@@ -1,3 +1,4 @@
+import { FILES } from '../../constants'
 import { isInteractive, renderBox, style } from '../ui'
 
 /*
@@ -36,7 +37,7 @@ export const FLEET_QUESTION = 'Fleet?'
 
 export const NO_FLEET_OPTION = { label: 'No fleet', hint: 'it runs on its own' }
 
-export const NEW_FLEET_OPTION = { label: 'A new fleet', hint: 'added to fleet.config.json' }
+export const NEW_FLEET_OPTION = { label: 'A new fleet', hint: 'added to the fleet config' }
 
 export const NEW_FLEET_NAME_QUESTION = 'Fleet name?'
 
@@ -63,8 +64,7 @@ export const APP_EXISTS = (name: string, folder: string) => `There is an app nam
 
 export const INVALID_FLEET_NAME = 'A fleet name is lowercase letters, digits, - and _, starting with a letter or digit'
 
-export const FLEET_EXISTS = (name: string) =>
-  `fleet.config.json has a fleet named ${name} already: join it with --fleet ${name}`
+export const FLEET_EXISTS = (name: string) => `There is a fleet named ${name} already: join it with --fleet ${name}`
 
 export const INVALID_PACKAGE = (name: string) => `"${name}" is no package name`
 
@@ -97,7 +97,7 @@ export const FLEET_MODE_HINT = 'Pass it with the new fleet: --new-fleet <name> -
 export const FLEET_JOIN_HINT = (fleets: string[]) =>
   `Join one with --fleet <name> (${fleets.join(', ') || 'none yet'}), or start one with --new-fleet <name>`
 
-export const FLEET_CONFIG_HINT = 'Fix fleet.config.json first (sail doctor shows what is wrong), or leave --fleet out'
+export const FLEET_CONFIG_HINT = 'Fix the fleet config first (sail doctor shows what is wrong), or leave --fleet out'
 
 export const SHARED_HINT = 'Name packages: --shared vue,pinia'
 
@@ -133,11 +133,15 @@ export const CREATED = (
 export const SSR_CREATED =
   "ssr: true (experimental): sail dev's preview page renders it on the server; sail build writes its server module"
 
-/** What happened to fleet.config.json */
-export const FLEET_JOINED = (app: string, fleet: string) => `fleet.config.json: ${app} joins ${fleet}`
+/** What happened to the fleet config (`file`: the one there is) */
+export const FLEET_JOINED = (app: string, fleet: string, file: string = FILES.fleet) => `${file}: ${app} joins ${fleet}`
 
-export const FLEET_CREATED = (app: string, fleet: string, mode: string) =>
-  `fleet.config.json: new ${mode} fleet ${fleet} with ${app}`
+export const FLEET_CREATED = (app: string, fleet: string, mode: string, file: string = FILES.fleet) =>
+  `${file}: new ${mode} fleet ${fleet} with ${app}`
+
+/** The file's code makes its fleets some other way than written out: sail changes nothing in it */
+export const FLEET_BY_HAND = (app: string, fleet: string, file: string) =>
+  `${file}: add ${app} to ${fleet} yourself (the file does not write its apps out as a list)`
 
 export const NOT_DISCOVERED = (folder: string) =>
   `sail does not find an app in ${folder}: run sail from the folder that holds it`

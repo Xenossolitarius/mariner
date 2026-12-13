@@ -46,6 +46,7 @@ import { fleetAppProblems } from '../steps/setup'
 import { isPortFree } from '../steps/port'
 import { addCommand, packageManager } from '../utils/package-manager'
 import type { CliPackage } from '../version'
+import type { SettingsInUse } from './settings'
 import type { DoctorCheck, DoctorGroup, DoctorStatus } from './types'
 import type { DoctorApp, DoctorWorkspace } from './workspace'
 
@@ -68,8 +69,10 @@ export type DoctorContext = DoctorWorkspace & {
   portFree?: (port: number, hostname: string) => Promise<boolean>
   /** The apps `sail dev` ran last (its remembered choices), for the HMR ports; none: every app */
   devSelection?: SelectionFlags
-  /** `SAIL_CACHE_STORE`: the cache store `sail serve` would share the renders in (undefined: none) */
+  /** `SAIL_CACHE_STORE`, or the fleet config's `serve.cacheStore`: the cache store `sail serve` would share the renders in (undefined: none) */
   cacheStore?: string
+  /** The options the fleet config and the environment set, for the list of them */
+  settings?: SettingsInUse
   /** Where mariner-fe is installed (its folder): unstorage, an optional peer, is looked up from it */
   marinerRoot?: string
   /** Whether something answers at a host and port (tests pass their own) */
@@ -214,11 +217,61 @@ export const namesCheck = (context: DoctorContext): DoctorCheck => {
 }
 
 export const fleetConfigCheck = (context: DoctorContext): DoctorCheck => {
-  if (context.fleetText === null) return check('fleet-config', 'workspace', 'skip', M.FLEET_NONE)
-  if (context.fleetProblem) {
-    return check('fleet-config', 'workspace', 'fail', context.fleetProblem.replace(/^Ignoring /, ''), [], M.FLEET_FIX)
+  const { fleetFile, fleetProblem } = context
+  if (fleetFile === undefined) return check('fleet-config', 'workspace', 'skip', M.FLEET_NONE)
+  if (fleetProblem) {
+    const ignored = fleetProblem.startsWith('Ignoring ')
+    return check(
+      'fleet-config',
+      'workspace',
+      'fail',
+      fleetProblem.replace(/^Ignoring /, ''),
+      [],
+      ignored ? M.FLEET_FIX : M.FLEET_STOPS_FIX,
+    )
   }
-  return check('fleet-config', 'workspace', 'ok', M.FLEET_OK(Object.keys(context.fleets ?? {})))
+  return check('fleet-config', 'workspace', 'ok', M.FLEET_OK(Object.keys(context.fleets ?? {}), fleetFile))
+}
+
+/** The commands' options the workspace's config and the environment set, and the apps' defaults */
+export const settingsCheck = ({ settings, fleetFile }: DoctorContext): DoctorCheck =>
+  !settings || settings.lines.length === 0
+    ? check('settings', 'workspace', 'skip', M.SETTINGS_NONE)
+    : check(
+        'settings',
+        'workspace',
+        'ok',
+        M.SETTINGS_OK(settings.fromFile, fleetFile, settings.fromEnv),
+        settings.lines,
+      )
+
+/**
+ * What a fleet config's defaults and an app's own config leave without effect: an option of the app's in a shared
+ * fleet, whose one Vite takes it from the fleet's defaults, and the defaults of an app's second fleet
+ */
+export const fleetOptionsCheck = async (context: DoctorContext): Promise<DoctorCheck> => {
+  const fleets = Object.entries(context.fleets ?? {})
+  const { ignoredInFleet } = await import('../../setup/defaults')
+  const problems = fleets
+    .filter(([, fleet]) => fleet.mode === 'shared')
+    .flatMap(([name, fleet]) =>
+      context.apps.flatMap((app) => {
+        const config = app.own ?? app.config
+        const ignored = config && fleet.apps.includes(app.name) ? ignoredInFleet(config) : []
+        return ignored.length > 0 ? [M.FLEET_IGNORES(app.name, name, ignored)] : []
+      }),
+    )
+  const withDefaults = Object.entries(context.fleetConfig?.fleets ?? {}).flatMap(([name, fleet]) =>
+    !Array.isArray(fleet) && fleet.defaults ? [{ name, apps: fleet.apps }] : [],
+  )
+  for (const app of context.apps) {
+    const [first, ...others] = withDefaults.filter((fleet) => fleet.apps.includes(app.name)).map(({ name }) => name)
+    if (others.length > 0) problems.push(M.FLEET_SECOND_DEFAULTS(app.name, first!, others))
+  }
+  if (problems.length > 0) {
+    return check('fleet-options', 'workspace', 'warn', M.FLEET_OPTIONS_WARN, problems, M.FLEET_OPTIONS_FIX)
+  }
+  return check('fleet-options', 'workspace', fleets.length > 0 ? 'ok' : 'skip', M.FLEET_OPTIONS_OK)
 }
 
 export const fleetAppsCheck = (context: DoctorContext): DoctorCheck => {
@@ -226,6 +279,7 @@ export const fleetAppsCheck = (context: DoctorContext): DoctorCheck => {
   const problems = fleetAppProblems(
     context.fleets,
     context.apps.map((app) => app.name),
+    context.fleetFile,
   )
   return problems.length === 0
     ? check('fleet-apps', 'workspace', 'ok', M.FLEET_APPS_OK)
@@ -1048,13 +1102,15 @@ export const DOCTOR_GROUPS: [DoctorGroup, GroupChecks][] = [
   ['environment', (context) => [nodeCheck(context), typescriptCheck(context)]],
   [
     'workspace',
-    (context) => [
+    async (context) => [
       appsCheck(context),
       configsCheck(context),
       navigatorsCheck(context),
       namesCheck(context),
       fleetConfigCheck(context),
       fleetAppsCheck(context),
+      await fleetOptionsCheck(context),
+      settingsCheck(context),
       viteCheck(context),
     ],
   ],

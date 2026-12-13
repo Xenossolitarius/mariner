@@ -142,6 +142,7 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/api/' },
             { text: 'Config', link: '/api/config' },
+            { text: 'Fleet Config', link: '/api/fleet-config' },
             { text: 'Navigator', link: '/api/navigator' },
             { text: 'Lighthouse', link: '/api/lighthouse' },
             { text: 'Helm', link: '/api/helm' },

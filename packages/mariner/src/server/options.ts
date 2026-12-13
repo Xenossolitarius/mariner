@@ -86,6 +86,8 @@ export type DevServerOptions = ServerOptions & {
 }
 
 export type BuildServerOptions = ServerOptions & {
+  /** `--dist`: the directory the build writes, `{dist}/{rootBase}` (default `dist`, from the working directory) */
+  dist?: string
   /**
    * `--cargo`: how the apps whose `mariner.config` sets no `cargo.mode` deliver their cargo (default `build`:
    * once, at build time). An app's own `cargo.mode` wins

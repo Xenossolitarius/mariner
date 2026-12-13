@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { FILES } from '../../constants'
 import type { SharedPackageReport, TypesReport } from '../../server/build/events'
 import type { MarinerProject } from '../../setup'
 import { formatDuration, joinParts, plural } from '../progress/format'
@@ -98,9 +99,9 @@ export const SKIPPING_INVALID_NAVIGATORS = (projects: MarinerProject[]) =>
   `Skipping ${projects.map((project) => project.mariner).join(', ')}: ${INVALID_NAVIGATOR_REASON} ` +
   `(add navigator.ts or navigator.js to ${projects.map(folderOf).join(', ')})`
 
-/** A fleet in fleet.config.json lists an app the workspace does not have */
-export const FLEET_UNKNOWN_APP = (fleet: string, app: string, didYouMean: string) =>
-  `fleet.config.json: "${fleet}.apps" lists "${app}", which is no app in this workspace${didYouMean}`
+/** A fleet of the fleet config (`file`: the one there is) lists an app the workspace does not have */
+export const FLEET_UNKNOWN_APP = (fleet: string, app: string, didYouMean: string, file: string = FILES.fleet) =>
+  `${file}: "${fleet}.apps" lists "${app}", which is no app in this workspace${didYouMean}`
 
 export const SELECT_MARINERS = 'Which apps?'
 
@@ -121,10 +122,11 @@ export const SELECTION_HINT = (command: string) =>
 
 export const USING_ALL_IGNORING_SELECTION = '--all selects every app: ignoring --navigator'
 
-export const IGNORING_FLEET_NO_CONFIG = 'Ignoring --fleet: there is no fleet.config.json in this directory'
+export const IGNORING_FLEET_NO_CONFIG =
+  'Ignoring --fleet: no fleet.config.ts, .js or .json in this directory names a fleet'
 
-export const UNKNOWN_FLEET = (fleet: string, fleets: string[], didYouMean = '') =>
-  `No fleet named "${fleet}" in fleet.config.json${didYouMean} (fleets: ${list(fleets)})`
+export const UNKNOWN_FLEET = (fleet: string, fleets: string[], didYouMean = '', file: string = FILES.fleet) =>
+  `No fleet named "${fleet}" in ${file}${didYouMean} (fleets: ${list(fleets)})`
 
 export const FLEET_HINT = (command: string, fleets: string[]) =>
   `Pick one with sail ${command} --fleet <name>: ${list(fleets)}`
@@ -373,8 +375,12 @@ export const SSR_NOTE = 'ssr'
 export const RESTART_APPS_GONE = (names: string[]) =>
   `${list(names)} ${names.length === 1 ? 'is' : 'are'} no longer in the workspace: not run`
 
-export const RESTART_NO_FLEET = (fleet: string, fleets: string[]) =>
-  `fleet.config.json has no fleet ${fleet} now (fleets: ${list(fleets)}): quit and start sail dev with another`
+export const RESTART_NO_FLEET = (fleet: string, fleets: string[], file: string = FILES.fleet) =>
+  `${file} has no fleet ${fleet} now (fleets: ${list(fleets)}): quit and start sail dev with another`
+
+/** `r` read the fleet config again: its settings for `sail dev` are read when it starts */
+export const RESTART_SETTINGS = (file: string, keys: string[]) =>
+  `${file} has other settings for sail dev now (${list(keys)}): quit and start it again for them`
 
 export const RESTART_NO_APPS =
   'none of the apps sail dev runs is left in the workspace: quit and start sail dev with others'

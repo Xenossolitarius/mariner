@@ -58,20 +58,23 @@ const cargo = useCargo<{ greeting: string }>()
 
 In dev the cargo runs on every page load. A build puts its result in the navigator (cargo mode `build`, the default), or has `sail serve` run it per request (`runtime`, `inline`: `cargo: { mode }` in `mariner.config`, or `sail build --cargo`). Other apps reach the data only if the navigator exports it. See [Cargo](../guide/cargo).
 
-### `fleet.config.json` (Optional)
+### `fleet.config.ts` (Optional)
 
-Groups apps into named fleets for coordinated development and builds. The file sits at the workspace root, where you run `sail`.
+Configures the whole workspace: which apps run together (**fleets**), what all apps have in common, and the options of the `sail` commands. The file sits at the workspace root, where you run `sail`.
 
-```json
-{
-  "storefront": {
-    "apps": ["app1", "app2", "shared"],
-    "mode": "isolated"
-  }
-}
+```ts
+import { defineFleetConfig } from 'mariner-fe'
+
+export default defineFleetConfig({
+  fleets: {
+    storefront: ['app1', 'app2', 'shared'],
+  },
+  defaults: { shared: ['vue'] },
+  dev: { fleet: 'storefront' },
+})
 ```
 
-Each key is a fleet name. `apps` lists app names (the `mariner` field of each config), and `mode` is `"isolated"` (one Vite dev server per app) or `"shared"` (one Vite server for the whole fleet). `sail dev --fleet storefront` or `sail build --fleet storefront` starts or builds those apps together. See [Fleets](../guide/fleets).
+`sail dev --fleet storefront` or `sail build --fleet storefront` starts or builds those apps together; with `dev: { fleet }`, plain `sail dev` does too. A `fleet.config.json` works as well. See [Fleets](../guide/fleets).
 
 ## Generated Directories
 
@@ -91,7 +94,7 @@ A typical monorepo layout looks like this:
 
 ```
 project-root/
-  fleet.config.json
+  fleet.config.ts       <-- optional
   pnpm-workspace.yaml
   .mariner/
     mariner.d.ts        <-- generated types for every app
@@ -115,7 +118,7 @@ The relationship between these files follows a clear pattern:
 1. **`mariner.config.ts`** declares the app and its build configuration (name, Vite plugins, options).
 2. **`navigator.ts`** provides the runtime entry point that other apps and host pages consume.
 3. **`cargo.ts`** optionally provides server-side data, read in the app with `useCargo()`.
-4. **`fleet.config.json`** ties multiple apps together so they can be developed and built as a group.
+4. **`fleet.config.ts`** optionally ties multiple apps together, so they can be developed and built as a group, and holds what the whole workspace has in common.
 5. **`.mariner/`** is generated from the TypeScript navigators, providing TypeScript definitions for all cross-app imports.
 
 When `sail dev` starts, it scans for config files, applies your selection (apps or a fleet), and starts one Vite dev server per isolated app and one per shared fleet. Types are not generated on start: run `sail generate`, or press <kbd>t</kbd> in the dev console.

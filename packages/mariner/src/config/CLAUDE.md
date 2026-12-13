@@ -37,4 +37,4 @@ Each microfrontend defines a `mariner.config.ts` (or `.js`) exporting its config
 
 ## Fleet Config
 
-`fleet.config.json` at root level groups apps into fleets for coordinated dev/build operations. Validated with AJV schema.
+`fleet.ts`: the types of the workspace's config (`FleetUserConfig`: `fleets`, `defaults`, `rootBase`, `dist`, `publicUrl`, `prerenderBase`, `threads`, `dev`, `build`, `serve`) and `defineFleetConfig()`, which returns its argument. `defaults.plugins` is a function: a plugin object belongs to one Vite. Read and checked in `setup/workspace.ts` against `setup/fleet.schema.json`.

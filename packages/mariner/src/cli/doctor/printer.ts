@@ -47,6 +47,10 @@ export const printedChecks = (checks: DoctorCheck[]): DoctorCheck[] => {
   })
 }
 
+/** A problem's details, and the settings in effect: what the list is for */
+const printedDetails = ({ id, status, details }: DoctorCheck) =>
+  status === 'warn' || status === 'fail' || id === 'settings' ? details : []
+
 /**
  * In a terminal: `◇  Environment` per group, then a line per check (✔ ▲ ✖ –), a problem's details and its
  * fix under it, the running group with a spinner, and `└  No problems · 1 warning`.
@@ -67,9 +71,7 @@ const liveDoctorPrinter = (options: DoctorPrinterOptions): DoctorPrinter => {
     const title = check.status === 'ok' ? check.title : s(TITLE_COLORS[check.status], check.title)
     return [
       `${bar}  ${symbol(check)} ${title}`,
-      ...(check.status === 'warn' || check.status === 'fail' ? check.details : []).map(
-        (detail) => `${bar}      ${detail}`,
-      ),
+      ...printedDetails(check).map((detail) => `${bar}      ${detail}`),
       ...(check.fix ? [`${bar}      ${s('dim', FIX(check.fix))}`] : []),
     ]
   }
@@ -101,9 +103,7 @@ const plainDoctorPrinter = (options: DoctorPrinterOptions): DoctorPrinter => {
       const lines = [GROUP_TITLES[group]]
       for (const check of printedChecks(checks)) {
         lines.push(`  ${STATUS_WORDS[check.status].padEnd(4)}  ${check.title}`)
-        if (check.status === 'warn' || check.status === 'fail') {
-          lines.push(...check.details.map((detail) => `        ${detail}`))
-        }
+        lines.push(...printedDetails(check).map((detail) => `        ${detail}`))
         if (check.fix) lines.push(`        ${FIX(check.fix)}`)
       }
       out.write(`${lines.join('\n')}\n`)

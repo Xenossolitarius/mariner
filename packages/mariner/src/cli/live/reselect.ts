@@ -2,9 +2,12 @@ import type { ConfigEnv } from 'vite'
 import type { DevApp } from '../../server/dev/index-page'
 import type { AppSelection } from '../../server/options'
 import { getMarinerSetup, type MarinerOptions, resolveFleetGroups } from '../../setup'
-import { RESTART_APPS_GONE, RESTART_NO_APPS, RESTART_NO_FLEET } from '../messages'
+import { FILES } from '../../constants'
+import { RESTART_APPS_GONE, RESTART_NO_APPS, RESTART_NO_FLEET, RESTART_SETTINGS } from '../messages'
 import type { SelectionOptions } from '../commands/options'
+import type { Values } from '../prompt/command-line'
 import type { SelectionFlags } from '../prompt/selection'
+import { settingsFor, workspaceConfig } from '../settings'
 import { unknownFleetApps } from '../steps/setup'
 
 const SELECTION_KEYS = ['fleet', 'all', 'navigator'] as const
@@ -37,9 +40,9 @@ export type Reselection = { selection: AppSelection; notes: string[] }
 
 /**
  * The started selection applied to a new discovery: `--all` runs every app there is now, `--fleet` the
- * fleet's apps as fleet.config.json lists them now, `--navigator` the named apps that are still there
+ * fleet's apps as the fleet config lists them now, `--navigator` the named apps that are still there
  * (one that is gone is a note). Throws, so the running servers stay, when the fleet is gone (or
- * fleet.config.json broken) or no app is left.
+ * the fleet config broken) or no app is left.
  */
 export const selectAgain = (setup: MarinerOptions, flags: SelectionFlags): Reselection => {
   const notes: string[] = []
@@ -49,7 +52,7 @@ export const selectAgain = (setup: MarinerOptions, flags: SelectionFlags): Resel
   const { fleet } = flags
   const fleets = setup.global.fleet ?? {}
   if (fleet !== undefined && !fleets[fleet]) {
-    throw new Error(setup.global.fleetProblem ?? RESTART_NO_FLEET(fleet, Object.keys(fleets)))
+    throw new Error(setup.global.fleetProblem ?? RESTART_NO_FLEET(fleet, Object.keys(fleets), setup.global.fleetFile))
   }
 
   const runnable = setup.projects.filter((project) => project.isValid && project.mariner)
@@ -68,8 +71,26 @@ export const selectAgain = (setup: MarinerOptions, flags: SelectionFlags): Resel
   return { selection: { setup, projects, fleetGroups }, notes }
 }
 
-/** Discovers the apps again (every `mariner.config` loaded anew, fleet.config.json read again) and selects */
-export const reselect = async (env: ConfigEnv, flags: SelectionFlags) => selectAgain(await getMarinerSetup(env), flags)
+/** The keys whose values differ, by name */
+const changedKeys = (before: Values, after: Values) =>
+  [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+    .sort()
+
+/**
+ * Discovers the apps again (every `mariner.config` loaded anew, the fleet config read again: its fleets and the apps'
+ * defaults) and selects. The options it has for `sail dev` (`settings`: those of the start) are the start's: a note
+ * says when they changed
+ */
+export const reselect = async (env: ConfigEnv, flags: SelectionFlags, settings: Values = {}): Promise<Reselection> => {
+  const { selection, notes } = selectAgain(await getMarinerSetup(env), flags)
+  const workspace = await workspaceConfig()
+  const changed = changedKeys(settings, workspace?.config ? settingsFor('dev', workspace.config) : {})
+  return {
+    selection,
+    notes: changed.length > 0 ? [...notes, RESTART_SETTINGS(workspace?.file ?? FILES.fleet, changed)] : notes,
+  }
+}
 
 /** What a restart changed in the apps the dev server runs */
 export type AppChanges = {

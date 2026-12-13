@@ -228,16 +228,22 @@ Vue (`mariner-fe/lighthouse/vue`), React (`mariner-fe/lighthouse/react`), Preact
 
 Because the microfrontend workflow can extend to 1k+ developers it can encompass an infinite number of microfrontends. Because this architecture is hard to scale, more dev than build mariner offers an extensive CLI journey for selecting which microfrontends to run.
 
-Also you can predefine a subset of microfrontends to run together via `fleet.config.json`
+You can also name the microfrontends that run together in `fleet.config.ts`, with what the whole workspace has in common:
 
-```json
-{
-  "team-A": ["app1", "app2"],
-  "team-B": ["auth", "app3"]
-}
+```ts
+import { defineFleetConfig } from 'mariner-fe'
+
+export default defineFleetConfig({
+  fleets: {
+    'team-A': ['app1', 'app2'],
+    'team-B': ['auth', 'app3'],
+  },
+  defaults: { shared: ['vue'] },
+  dev: { fleet: 'team-A', port: 3100 },
+})
 ```
 
-Mariner will try to read it in the root of where it was called and has it's own selection journey if the file is detected. See [Fleets](https://xenossolitarius.github.io/mariner/guide/fleets).
+Mariner reads it from the directory it runs in (a `fleet.config.json` too): plain `sail dev` then runs team A, and `sail dev --fleet team-B` the other. See [Fleets](https://xenossolitarius.github.io/mariner/guide/fleets).
 
 ## <a name="modes">🌓 Modes</a>
 

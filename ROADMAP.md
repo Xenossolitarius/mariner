@@ -29,18 +29,18 @@ Left, each when someone needs it:
 
 ### 2. A fleet config that configures everything
 
-`fleet.config.json` holds two things per fleet: its apps and its mode. Everything else about a workspace is a CLI flag or a `SAIL_*` variable, repeated in scripts and CI, and everything else about an app is in its own `mariner.config`, repeated in each app. The fleet config should be the one place for what a workspace or a fleet has in common.
+**Done** (2026-12-13): `fleet.config.ts` is the one place for what a workspace has in common. Guide: `docs/guide/fleets.md`; every key: `docs/api/fleet-config.md`.
 
-- **The workspace:** what the flags of `sail dev`, `sail build` and `sail serve` set today: the root base, ports and hostname, the public URL, the dist dir, the default cargo mode, the import map, overrides, the overlay, types, releases, and the render, proxy and cache settings.
-- **A fleet's defaults for its apps:** `shared`, `cargo`, `ssr`, and Vite options. In a shared fleet this closes a real gap: one Vite builds every app, so `define` or `css.preprocessorOptions` in an app's config has no effect there today, which only the docs say. The fleet is the place to set them.
-- **Who wins:** a flag, then a `SAIL_*` variable, then the fleet config, then Mariner's default. For an app, its own `mariner.config` over the fleet's defaults. Secrets stay in the environment only.
-- **Today's files keep working**, the short form (`"name": ["app1"]`) too.
-- **Also:** `sail doctor` shows where each value comes from and warns about an app option a shared fleet ignores, `sail create` still adds an app to the config, <kbd>r</kbd> in `sail dev` reads it again, and the docs get one page with every key.
+- **The file:** `fleet.config.ts` or `.js` with `defineFleetConfig()`, or `fleet.config.json` with a schema for editors. One of them; two are an error.
+- **The shape:** `{ fleets, defaults, dev, build, serve }`, with `rootBase`, `dist`, `publicUrl`, `prerenderBase` and `threads` at the top. A JSON file with only fleets is still read as before.
+- **Who wins:** a flag, then a `SAIL_*` variable, then the file, then Mariner's default. For an app: the workspace's `defaults`, then its fleet's, then its own config. Secrets stay in the environment.
+- **A shared fleet's Vite options** come from the `defaults`, so `define` and `css` work there. `sail doctor` names an app option such a fleet does not take.
+- **An app in several fleets** takes the defaults of the first one in the file that has any, whichever fleet runs: its build must not depend on the command.
 
-To decide:
+Left, each when someone needs it:
 
-- The file: a `fleet.config.ts` with `defineFleetConfig()` beside the JSON one (Vite plugins and functions cannot be JSON), or JSON only, with a schema for editors.
-- The shape: fleet names are the top-level keys today, so workspace settings need a place of their own, such as `{ "fleets": { … }, "dev": { … }, "build": { … }, "serve": { … } }`, with the old shape still read.
+- **A `fleet.config.ts` that is a function** of the command and mode, as Vite's config may be.
+- **The config in `mariner-fe/server`'s handler and the Nitro module**, which take their options in code.
 
 ### 3. The docs: simple first, with pictures, then advanced
 

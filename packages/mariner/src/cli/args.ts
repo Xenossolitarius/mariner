@@ -1,4 +1,4 @@
-import { suggest } from './prompt/suggest'
+import { suggest } from '../utils/suggest'
 import { isInteractive } from './ui'
 
 /**

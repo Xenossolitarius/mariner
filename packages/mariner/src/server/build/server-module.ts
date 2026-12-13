@@ -8,6 +8,7 @@ import { SERVER_MODULE, SERVER_MODULE_SOURCE, SERVER_NAVIGATOR_PREFIX } from '..
 import { HELM_SPECIFIER } from '../../helm/exports'
 import { LIGHTHOUSE_SPECIFIER } from '../../lighthouse/exports'
 import type { MarinerProject } from '../../setup'
+import type { ResolvedFleetGroup } from '../../setup/types'
 import { loadMarinerConfigFile } from '../../setup/utils'
 import { helmFacadeId, HELM_FACADE_PREFIX } from '../helm/facade'
 import { helmModules } from '../helm/plugin'
@@ -22,7 +23,7 @@ import { fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import { serverAssetUrl } from '../render/code'
 import { findCommonRoot } from '../utils/common-root'
-import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
+import { fleetVite, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, escapeRegExp, servedBase, urlBase } from '../utils/paths'
 import { prefixFilter } from '../utils/vite'
 
@@ -188,12 +189,12 @@ export type ServerModuleOptions = {
   /** The runs of the app's cargo, shared with its browser build (which then has the same `build` data) */
   runs: Map<string, CargoResult>
   /**
-   * The shared fleet's apps, when the app is in one. The server module is then built as the fleet's browser build is:
+   * The shared fleet, when the app is in one. The server module is then built as the fleet's browser build is:
    * from the fleet's common root (Vue's scoped style ids hash the path from it), with every app's plugins (each name
-   * once), the fleet's PostCSS config and public files, none of an app's other Vite options (the fleet build takes
-   * none), the dist dir's base (`import.meta.env.BASE_URL`), and the assets named in `chunks/`
+   * once), the fleet's PostCSS config, public files and Vite options (the fleet config's `defaults`; none of an app's
+   * own, as the fleet build), the dist dir's base (`import.meta.env.BASE_URL`), and the assets named in `chunks/`
    */
-  fleet?: MarinerProject[]
+  fleet?: Pick<ResolvedFleetGroup, 'name' | 'projects'>
   customLogger?: Logger
   /** Each run of the app's cargo (`build` mode: the run both builds use) */
   onRun?: (run: CargoRun) => void
@@ -387,25 +388,30 @@ const browserOptions = async (
   const { options, project } = module
   const app = project.mariner!
   if (module.fleet) {
-    const loaded = await loadFleetConfigs(options.env, module.fleet)
+    const loaded = await loadFleetConfigs(options.env, module.fleet.projects)
     const configs = loaded.map((one) => one.config)
     if (!configs.some((config) => config.mariner === app)) {
       throw new Error(`${app}: its mariner.config could not be loaded for the server build`)
     }
-    const postcss = findPostcssConfigDir(module.fleet)
     const fleet = fleetResolve(loaded.map(({ root, config }) => ({ root, resolve: config.resolve })))
+    const vite = await fleetVite(module.fleet, fleet.resolve)
     return {
-      vite: { resolve: fleet.resolve, ...(postcss && { css: { postcss } }) },
-      plugins: [...fleet.plugins, ...mergeFleetPlugins(configs), resolveFleetPublicAssets(module.fleet)],
-      root: findCommonRoot(module.fleet.map((one) => one.root)),
-      build: {},
+      vite,
+      plugins: [...fleet.plugins, ...mergeFleetPlugins(configs), resolveFleetPublicAssets(module.fleet.projects)],
+      root: findCommonRoot(module.fleet.projects.map((one) => one.root)),
+      build: serverBuildOptions(vite),
     }
   }
   const config = (await loadMarinerConfigFile(options.env, project.root))?.config
   if (!config) throw new Error(`${app}: its mariner.config could not be loaded for the server build`)
   const { mariner: _name, mountId: _mountId, shared: _shared, cargo: _cargo, ...vite } = withoutSsrFlag(config)
-  const { lib: _lib, rolldownOptions: _rolldown, manifest: _manifest, ...appBuild } = vite.build ?? {}
-  return { vite, plugins: vite.plugins ?? [], root: project.root, build: appBuild }
+  return { vite, plugins: vite.plugins ?? [], root: project.root, build: serverBuildOptions(vite) }
+}
+
+/** The `build` options a server build takes of the browser build's */
+const serverBuildOptions = ({ build }: UserConfig): UserConfig['build'] => {
+  const { lib: _lib, rolldownOptions: _rolldown, manifest: _manifest, ...options } = build ?? {}
+  return options
 }
 
 export const buildServerModule = async (module: ServerModuleOptions): Promise<BuiltServerModule> => {
@@ -414,8 +420,8 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
   const { vite, plugins, root, build: appBuild } = await browserOptions(module)
   // In a shared fleet, the fleet's apps it imports are bundled (as in the fleet's browser build), with their facades,
   // histories and cargo
-  const projects = module.fleet ?? [project]
-  const server = serverModulePlugin(project, { source: true, ...(module.fleet && { fleet: module.fleet }) })
+  const projects = module.fleet?.projects ?? [project]
+  const server = serverModulePlugin(project, { source: true, ...(module.fleet && { fleet: projects }) })
   const entry = path.join(project.root, project.navigator!)
   const publicUrl = normalizePublicUrl(options.publicUrl)
   const rootPath = `${urlBase(options.rootBase)}/`
@@ -459,7 +465,7 @@ export const buildServerModule = async (module: ServerModuleOptions): Promise<Bu
     build: {
       ...appBuild,
       ssr: entry,
-      outDir: buildDistRoot(options.rootBase),
+      outDir: buildDistRoot(options),
       emptyOutDir: false,
       manifest: false,
       ssrManifest: false,

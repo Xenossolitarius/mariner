@@ -23,7 +23,7 @@ import { fleetCss } from '../plugins/fleet-css'
 import { type FleetAppResolve, fleetResolve } from '../plugins/fleet-resolve'
 import { vueTypes } from '../plugins/vue-types'
 import { findCommonRoot } from '../utils/common-root'
-import { findPostcssConfigDir, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
+import { fleetVite, mergeFleetExternals, mergeFleetPlugins } from '../utils/fleet'
 import { buildDistRoot, servedBase } from '../utils/paths'
 import { navigatorOutput, type ServerModuleOutput } from './navigator-output'
 
@@ -70,8 +70,9 @@ export const buildFleet = async (
       if (policy) ssrCache[project.mariner!] = policy
     }
   }
-  const postcssDir = findPostcssConfigDir(group.projects)
   const fleet = fleetResolve(resolves)
+  // What the fleet config says for the fleet's one Vite
+  const vite = await fleetVite(group, fleet.resolve)
 
   // { 'app1/navigator': '/abs/path/to/app1/navigator.ts', ... }
   const input = Object.fromEntries(
@@ -103,7 +104,7 @@ export const buildFleet = async (
       cargo: cargo[project.mariner!],
       fleetCargo: cargo,
       runs,
-      fleet: group.projects,
+      fleet: group,
       customLogger: hooks.customLogger,
       onRun: hooks.onCargo,
       onWarning: hooks.onWarning,
@@ -117,6 +118,7 @@ export const buildFleet = async (
     : merged
 
   await build({
+    ...vite,
     appType: 'custom',
     // With a logger of its own, Rolldown's reporter must not print past it (see QUIET_REPORTER in build.ts)
     ...(hooks.customLogger && { customLogger: hooks.customLogger, logLevel: 'warn' as const }),
@@ -124,8 +126,6 @@ export const buildFleet = async (
     envPrefix: MARINER_ENV_PREFIX,
     configFile: false,
     root: findCommonRoot(group.projects.map((p) => p.root)),
-    css: postcssDir ? { postcss: postcssDir } : undefined,
-    resolve: fleet.resolve,
     plugins: [
       ...fleet.plugins,
       ...fleetPlugins,
@@ -160,13 +160,15 @@ export const buildFleet = async (
       }),
     ],
     build: {
+      ...vite.build,
       manifest: true,
       modulePreload: { polyfill: false },
       // Each chunk's CSS apart (Vite's default), for `fleetCss`
       cssCodeSplit: true,
-      outDir: buildDistRoot(options.rootBase),
+      outDir: buildDistRoot(options),
       emptyOutDir: false,
       rolldownOptions: {
+        ...vite.build?.rolldownOptions,
         input,
         external: mergeFleetExternals(configs),
         preserveEntrySignatures: 'exports-only',

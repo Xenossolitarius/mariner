@@ -27,6 +27,8 @@ import { readChoices, saveChoices } from '../prompt/choices'
 import { toArgv, type Values } from '../prompt/command-line'
 import { answerOf, askSelection, rememberedSelection, runnableNames, selectedApps } from '../prompt/selection'
 import { Session } from '../prompt/session'
+import { CliError } from '../errors'
+import { configured, readSettings, SETTINGS_HINT, workspaceConfig } from '../settings'
 import { findFreePort, isPortFree } from '../steps/port'
 import { setup } from '../steps/setup'
 import { start } from '../steps/start'
@@ -73,18 +75,23 @@ const selects = (name: FlowCommand): name is 'dev' | 'build' | 'generate' =>
 
 const optionOf = (command: Command, key: string) => command.options.find((option) => option.attributeName() === key)
 
-/** The option is set by its environment variable (`SAIL_PORT`): that answers its question */
-const fromEnv = (command: Command, key: string) => {
+/**
+ * The option is set by its environment variable (`SAIL_PORT`) or the workspace's config (`fleet.config.ts`): that
+ * answers its question
+ */
+const isSet = (command: Command, key: string) => {
   const envVar = optionOf(command, key)?.envVar
-  return envVar !== undefined && process.env[envVar] !== undefined
+  return (envVar !== undefined && process.env[envVar] !== undefined) || key in configured(command)
 }
 
-/** The option's value without a flag, as text: its environment variable, else its default */
+/** The option's value without a flag, as text: its environment variable, else the workspace's config, else its default */
 const valueOf = (command: Command, key: string): string | undefined => {
   const option = optionOf(command, key)
   if (!option) return undefined
   const value: unknown =
-    option.envVar && process.env[option.envVar] !== undefined ? process.env[option.envVar] : option.defaultValue
+    option.envVar && process.env[option.envVar] !== undefined
+      ? process.env[option.envVar]
+      : (configured(command)[key] ?? option.defaultValue)
   return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined
 }
 
@@ -252,7 +259,7 @@ const QUESTIONS: Record<FlowCommand, [key: string, ask: Ask][]> = {
 /**
  * Plain `sail` in an interactive terminal: asks what to do, which apps (for dev, build and generate)
  * and the command's main options, each preselected from the last run; skips what an environment
- * variable already sets. Remembers the answers and returns the arguments of the command to run, which
+ * variable or the workspace's config already sets. Remembers the answers and returns the arguments of the command to run, which
  * runs in this frame and prints the command line for next time, with its own answers too (`handOff`).
  */
 export const guidedFlow = async (program: Command): Promise<string[]> => {
@@ -272,7 +279,12 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
   const values: Values = {}
   let ssr: Context['ssr'] = []
 
-  if (selects(name) && !fromEnv(command, 'fleet')) {
+  // What the workspace's config says needs no question
+  const workspace = await workspaceConfig()
+  if (workspace?.stops) throw new CliError(workspace.problem!, SETTINGS_HINT)
+  if (workspace) readSettings(command, workspace)
+
+  if (selects(name) && !isSet(command, 'fleet') && !isSet(command, 'all')) {
     const apps = await setup(commandEnv(name, valueOf(command, 'mode')))
     // One app is selected without asking
     if (runnableNames(apps.projects).length > 1) {
@@ -283,7 +295,7 @@ export const guidedFlow = async (program: Command): Promise<string[]> => {
   }
 
   for (const [key, ask] of QUESTIONS[name]) {
-    if (!fromEnv(command, key)) values[key] = await ask({ session, command, remembered, values, ssr })
+    if (!isSet(command, key)) values[key] = await ask({ session, command, remembered, values, ssr })
   }
 
   const argv = [name, ...toArgv(command, values)]

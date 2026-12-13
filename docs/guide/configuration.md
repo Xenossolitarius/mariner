@@ -23,11 +23,24 @@ export default defineMarinerConfig({
 
 ### Optional Fields
 
-| Field     | Type                                          | Description                                                                                                        |
-| --------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `mountId` | `string`                                      | Reserved for the mount target's element ID. Mariner does not read it yet.                                          |
-| `shared`  | `string[] \| Record<string, string>`          | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies).   |
-| `cargo`   | `{ mode?: 'build' \| 'runtime' \| 'inline' }` | How `sail build` delivers the app's cargo; wins over `sail build --cargo`. See [Cargo Modes](./cargo#cargo-modes). |
+| Field     | Type                                            | Description                                                                                                        |
+| --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `mountId` | `string`                                        | Reserved for the mount target's element ID. Mariner does not read it yet.                                          |
+| `shared`  | `string[] \| Record<string, string \| boolean>` | Dependencies loaded from one URL by every app that lists them. See [Shared Dependencies](./shared-dependencies).   |
+| `cargo`   | `{ mode?: 'build' \| 'runtime' \| 'inline' }`   | How `sail build` delivers the app's cargo; wins over `sail build --cargo`. See [Cargo Modes](./cargo#cargo-modes). |
+
+### Options Every App Shares
+
+What you would repeat in every `mariner.config` can stand once, in the [fleet config](./fleets#configure-the-whole-workspace)'s `defaults`:
+
+```ts
+// fleet.config.ts
+export default defineFleetConfig({
+  defaults: { shared: ['vue'], plugins: () => [vue()] },
+})
+```
+
+An app's own config wins over them. See [defaults](../api/fleet-config#defaults).
 
 ## App Name Slugification
 

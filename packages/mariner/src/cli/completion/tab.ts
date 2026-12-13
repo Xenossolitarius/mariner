@@ -2,7 +2,15 @@ import { RootCommand, type Command as TabCommand, type Complete } from '@bomb.sh
 import type { Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
-import { type AppName, type FleetName, scanAppNames, scanFleetNames, scanModes } from '../../setup/names'
+import {
+  type AppName,
+  type FleetName,
+  scanAppNames,
+  type ScannedWorkspace,
+  scanModes,
+  scanWorkspace,
+} from '../../setup/names'
+import { normalizeRootBase } from '../commands/options'
 import type { Shell } from '../commands/completion'
 import { SHARED_OFFERS } from '../create/choices'
 
@@ -21,8 +29,11 @@ export type CompletionSources = {
   apps: () => AppName[]
   fleets: () => FleetName[]
   modes: () => string[]
-  /** Each app's release ids, newest first, from the build's index (`{dist}/{rootBase}/_releases/`) */
-  releases: (dist: string, rootBase: string) => Record<string, string[]>
+  /**
+   * Each app's release ids, newest first, from the build's index (`{dist}/{rootBase}/_releases/`); where neither the
+   * words nor a variable say, the fleet config's, else `dist` and no base
+   */
+  releases: (dist: string | undefined, rootBase: string | undefined) => Record<string, string[]>
 }
 
 /** The release ids of each app in a build's index (none: no build, or no releases) */
@@ -40,19 +51,23 @@ const readReleaseIds = (cwd: string, dist: string, rootBase: string): Record<str
   }
 }
 
-/** The workspace in the working directory, each part read once and only when an option needs it */
-export const workspaceSources = (cwd = process.cwd()): CompletionSources => {
+/**
+ * The workspace in the working directory: its fleet config (`scanned`), and the other parts, each read once and only
+ * when an option needs it
+ */
+export const workspaceSources = (scanned: ScannedWorkspace, cwd = process.cwd()): CompletionSources => {
   let apps: AppName[] | undefined
   const appNames = () => (apps ??= scanAppNames(cwd))
   return {
     apps: appNames,
-    fleets: () => scanFleetNames(cwd),
+    fleets: () => scanned.fleets,
     modes: () =>
       scanModes(
         appNames().map((app) => app.folder),
         cwd,
       ),
-    releases: (dist, rootBase) => readReleaseIds(cwd, dist, rootBase),
+    releases: (dist, rootBase) =>
+      readReleaseIds(cwd, dist ?? scanned.dist ?? 'dist', rootBase ?? normalizeRootBase(scanned.rootBase ?? '')),
   }
 }
 
@@ -60,7 +75,7 @@ export const workspaceSources = (cwd = process.cwd()): CompletionSources => {
 const VALUE_OPTIONS = new Set(['--dist', '--rootBase', '-b', '--canary', '--expires'])
 
 /** The value of an option among the words typed (`--dist build`, `--dist=build`), or its environment default */
-const typedOption = (words: string[], names: string[], fallback: string) => {
+const typedOption = (words: string[], names: string[], fallback: string | undefined) => {
   for (let i = words.length - 2; i >= 0; i--) {
     const word = words[i]
     if (names.includes(word)) return words[i + 1] ?? fallback
@@ -80,8 +95,8 @@ export const argumentValues = (
 ): Record<string, (complete: Complete) => void> => {
   const releases = () =>
     sources.releases(
-      typedOption(words, ['--dist'], process.env.SAIL_DIST ?? 'dist'),
-      typedOption(words, ['--rootBase', '-b'], process.env.SAIL_ROOT_BASE ?? ''),
+      typedOption(words, ['--dist'], process.env.SAIL_DIST),
+      typedOption(words, ['--rootBase', '-b'], process.env.SAIL_ROOT_BASE),
     )
   return {
     app: (complete) => {
@@ -223,8 +238,12 @@ export const completionTree = (
 }
 
 /** `sail complete -- <words>`: prints the completions of the last word (tab's protocol: `value\tdescription` lines, `:directive`) */
-export const complete = (program: Command, words: string[], sources: CompletionSources = workspaceSources()) =>
+export const complete = (program: Command, words: string[], sources: CompletionSources) =>
   completionTree(program, sources, words.at(-1) ?? '', words).parse([...words])
+
+/** {@link complete} for the workspace in the working directory */
+export const completeHere = async (program: Command, words: string[]) =>
+  complete(program, words, workspaceSources(await scanWorkspace()))
 
 /** `sail completion <shell>`: the script that makes the shell call `sail complete` on Tab */
 export const printScript = (shell: Shell) => new RootCommand().setup(PROGRAM, PROGRAM, shell)

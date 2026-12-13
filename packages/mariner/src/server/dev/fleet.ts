@@ -15,8 +15,9 @@ import { vueTypes } from '../plugins/vue-types'
 import type { SharedDev } from '../shared/dev-shared'
 import { mergeShared } from '../shared/packages'
 import { findCommonRoot } from '../utils/common-root'
-import { findPostcssConfigDir, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
+import { fleetVite, loadFleetConfigs, mergeFleetPlugins } from '../utils/fleet'
 import { urlBase } from '../utils/paths'
+import { appDefine } from './define'
 import { devCargoModes, getServerUrl, type AppRoute } from './dev'
 import { usesReactRefresh, usesVue } from './dev-client'
 import { createDevLogger, fleetSource } from './logger'
@@ -45,7 +46,8 @@ export const createFleetNavServers = async (
   const loaded = await loadFleetConfigs(options.env, group.projects)
   const configs = loaded.map((app) => app.config)
   const fleet = fleetResolve(loaded.map(({ root, config }) => ({ root, resolve: config.resolve })))
-  const postcssDir = findPostcssConfigDir(group.projects)
+  // What the fleet config says for the fleet's one Vite
+  const defaults = await fleetVite(group, fleet.resolve)
   const fleetBase = fleetDevBase(options.rootBase, group.name)
   const emit = options.onEvent
   // One Vite server for the apps: a line goes to the app whose files it names, else to the fleet
@@ -67,6 +69,7 @@ export const createFleetNavServers = async (
   const shared = sharedDev?.plugin(group.projects, mergeShared(configs.map((c) => c.shared)))
 
   const vite = await createViteServer({
+    ...defaults,
     appType: 'custom',
     base: fleetBase,
     mode: options.env.mode,
@@ -75,9 +78,7 @@ export const createFleetNavServers = async (
     root: commonRoot,
     publicDir: false,
     clearScreen: false,
-    customLogger: emit && createDevLogger(source, emit),
-    css: postcssDir ? { postcss: postcssDir } : undefined,
-    resolve: fleet.resolve,
+    customLogger: emit && createDevLogger(source, emit, defaults.logLevel),
     plugins: [
       ...fleet.plugins,
       ...mergeFleetPlugins(configs),
@@ -101,6 +102,8 @@ export const createFleetNavServers = async (
       scopedPrefresh(`_fleet/${group.name}`),
       // Lit's apps: an edit loads the page again (Lit has no hot update)
       litReloads(),
+      // The fleet's `define` in its code, as in a build: no globals of the page
+      appDefine(),
     ],
     optimizeDeps: { entries: group.projects.map((p) => path.join(p.root, p.navigator!)) },
     server: {

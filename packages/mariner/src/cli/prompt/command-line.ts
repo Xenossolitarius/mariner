@@ -1,11 +1,14 @@
 import type { Command } from 'commander'
+import { configured, turnedOff } from '../settings'
 
 /** Option values by attribute name (`rootBase`, `publicUrl`), as commander stores them */
 export type Values = Record<string, unknown>
 
-/** The options typed on the command line: not defaults, not environment variables */
-export const typedValues = (command: Command): Values =>
-  Object.fromEntries(Object.entries(command.opts()).filter(([key]) => command.getOptionValueSource(key) === 'cli'))
+/** The options typed on the command line: not defaults, not environment variables, nor what the config sets */
+export const typedValues = (command: Command): Values => ({
+  ...Object.fromEntries(Object.entries(command.opts()).filter(([key]) => command.getOptionValueSource(key) === 'cli')),
+  ...Object.fromEntries(turnedOff(command).map((key) => [key, false])),
+})
 
 /** An option value as an argument: `app1,app2` for a list */
 const argOf = (value: unknown): string => {
@@ -17,22 +20,31 @@ const argOf = (value: unknown): string => {
 
 /**
  * The arguments that set these option values on the command: in the command's option order, short
- * flags where there is one (`-n app1,app2`, `-p 3001`). Empty values, and values equal to a default
- * that no environment variable overrides, are left out; so is `--yes`.
+ * flags where there is one (`-n app1,app2`, `-p 3001`). Empty values, and values the command has anyway (the
+ * workspace's config's, else the default, with no environment variable over them) are left out; so is `--yes`. An
+ * on/off flag that is off is left out too, unless the config (or the command) turns it on: `--no-import-map`
  */
 export const toArgv = (command: Command, values: Values): string[] => {
   const argv: string[] = []
   for (const option of command.options) {
     const key = option.attributeName()
     const value = values[key]
-    if (key === 'yes' || value === undefined || value === null || value === false || value === '') continue
+    if (key === 'yes' || value === undefined || value === null || value === '') continue
     if (Array.isArray(value) && value.length === 0) continue
-    const envSet = option.envVar !== undefined && process.env[option.envVar] !== undefined
-    if (!envSet && option.defaultValue !== undefined && argOf(value) === argOf(option.defaultValue)) continue
+    const settings = configured(command)
+    // A `--no-…` in the help is for what is on without it; a hidden one (`addOpposites`) for what the config turns on
+    const base = key in settings ? settings[key] : option.negate ? !option.hidden : option.defaultValue
+    // `--import-map` is for true, `--no-import-map` for false
+    if (option.negate !== (value === false)) continue
+    const envSet = command.options.some(
+      (other) => other.attributeName() === key && other.envVar !== undefined && process.env[other.envVar] !== undefined,
+    )
+    if (value === false && !base && !envSet) continue
+    if (!envSet && base !== undefined && argOf(value) === argOf(base)) continue
 
     const flag = option.short ?? option.long ?? option.flags
-    // A boolean flag, or an optional value given without one (`--fleet`)
-    if (value === true) argv.push(flag)
+    // An on/off flag, or an optional value given without one (`--fleet`)
+    if (typeof value === 'boolean') argv.push(flag)
     else argv.push(flag, argOf(value))
   }
   return argv

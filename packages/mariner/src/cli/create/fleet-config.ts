@@ -1,82 +1,31 @@
 import { FILES } from '../../constants'
-import { parseFleetConfig } from '../../setup/fleet'
+import {
+  type ArrayNode,
+  appsNode,
+  memberOf,
+  namesIn,
+  type ObjectNode,
+  parseSpans,
+  scriptSpans,
+} from '../../setup/spans'
+import { holdsWorkspace, parseWorkspace } from '../../setup/workspace'
 import type { FleetChoice } from './answers'
 
 /*
- * Adds an app to fleet.config.json by editing its text, so the rest of the file stays as it was written
- * (`"apps": ["app1", "app2"]` on one line, its indentation, its key order). The JSON is located with a
- * small parser that records where each value starts and ends; the result is validated against the
- * fleet schema before anything is written.
+ * Adds an app to the fleet config by editing its text, so the rest of the file stays as it was written
+ * (`"apps": ["app1", "app2"]` on one line, its indentation, its key order, a script's code). A JSON file's result is
+ * validated before anything is written; a script's is read again.
  */
 
-type Span = { start: number; end: number }
-type JsonNode =
-  | (Span & { type: 'object'; members: { key: string; keyStart: number; value: JsonNode }[] })
-  | (Span & { type: 'array'; items: JsonNode[] })
-  | (Span & { type: 'value' })
+/** How the file writes names and keys: JSON's double quotes, or a script's own */
+type Style = { quote: (text: string) => string; key: (name: string) => string; trailing: string }
 
-/** The JSON text's values with their offsets (`end` is past the last character). Throws on invalid JSON */
-export const parseSpans = (text: string): JsonNode => {
-  let index = 0
-  const fail = (): never => {
-    throw new SyntaxError(`Unexpected ${index < text.length ? `"${text[index]}"` : 'end'} at ${index}`)
-  }
-  const skip = () => {
-    while (/\s/.test(text[index] ?? '')) index++
-  }
-  const string = () => {
-    const start = index
-    index++
-    while (index < text.length && text[index] !== '"') index += text[index] === '\\' ? 2 : 1
-    if (text[index] !== '"') fail()
-    index++
-    return { start, end: index, value: JSON.parse(text.slice(start, index)) as string }
-  }
-  const value = (): JsonNode => {
-    skip()
-    const start = index
-    const char = text[index]
-    if (char === '{') {
-      index++
-      const members: { key: string; keyStart: number; value: JsonNode }[] = []
-      skip()
-      if (text[index] === '}') return { type: 'object', start, end: ++index, members }
-      while (true) {
-        skip()
-        if (text[index] !== '"') fail()
-        const key = string()
-        skip()
-        if (text[index++] !== ':') fail()
-        members.push({ key: key.value, keyStart: key.start, value: value() })
-        skip()
-        if (text[index] === ',') index++
-        else if (text[index] === '}') return { type: 'object', start, end: ++index, members }
-        else fail()
-      }
-    }
-    if (char === '[') {
-      index++
-      const items: JsonNode[] = []
-      skip()
-      if (text[index] === ']') return { type: 'array', start, end: ++index, items }
-      while (true) {
-        items.push(value())
-        skip()
-        if (text[index] === ',') index++
-        else if (text[index] === ']') return { type: 'array', start, end: ++index, items }
-        else fail()
-      }
-    }
-    if (char === '"') return { type: 'value', ...string() }
-    const literal = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(index))
-    if (!literal) fail()
-    index += literal![0].length
-    return { type: 'value', start, end: index }
-  }
-  const root = value()
-  skip()
-  if (index < text.length) fail()
-  return root
+const JSON_STYLE: Style = { quote: (text) => JSON.stringify(text), key: (name) => JSON.stringify(name), trailing: '' }
+
+const scriptStyle = (text: string): Style => {
+  const mark = text.split('"').length > text.split("'").length ? '"' : "'"
+  const quote = (name: string) => `${mark}${name}${mark}`
+  return { quote, key: (name) => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : quote(name)), trailing: ',' }
 }
 
 /** The whitespace a line starts with, for the line holding `offset` */
@@ -88,8 +37,8 @@ const indentAt = (text: string, offset: number) => {
 const insert = (text: string, at: number, what: string) => text.slice(0, at) + what + text.slice(at)
 
 /** Adds `app` to an array of names, in the array's own style (on one line, or one name per line) */
-const addToArray = (text: string, array: Extract<JsonNode, { type: 'array' }>, app: string) => {
-  const name = JSON.stringify(app)
+const addToArray = (text: string, array: ArrayNode, app: string, { quote }: Style) => {
+  const name = quote(app)
   const last = array.items.at(-1)
   if (!last) return text.slice(0, array.start) + `[${name}]` + text.slice(array.end)
   if (text.slice(array.start, array.end).includes('\n'))
@@ -99,69 +48,139 @@ const addToArray = (text: string, array: Extract<JsonNode, { type: 'array' }>, a
   return insert(text, last.end, `${separator}${name}`)
 }
 
-/** A new fleet entry, at the root object's indentation (`unit`) */
-const fleetEntry = (fleet: string, mode: string, app: string, indent: string, unit: string) =>
+type NewFleet = Extract<FleetChoice, { kind: 'new' }>
+
+/** A fleet's entry, at an indentation (`unit`: one more) */
+const fleetEntry = (fleet: NewFleet, app: string, indent: string, unit: string, { quote, key, trailing }: Style) =>
   [
-    `${indent}${JSON.stringify(fleet)}: {`,
-    `${indent}${unit}"apps": [${JSON.stringify(app)}],`,
-    `${indent}${unit}"mode": ${JSON.stringify(mode)}`,
+    `${indent}${key(fleet.name)}: {`,
+    `${indent}${unit}${key('apps')}: [${quote(app)}],`,
+    `${indent}${unit}${key('mode')}: ${quote(fleet.mode)}${trailing}`,
     `${indent}}`,
   ].join('\n')
 
-/** A new fleet.config.json holding one fleet */
-const newConfig = (fleet: string, mode: string, app: string) => `{\n${fleetEntry(fleet, mode, app, '  ', '  ')}\n}\n`
+/**
+ * Adds a member to an object, last, at the indentation its members have; an empty object, or one on a line of its own,
+ * is written out over several lines, keeping the members it has
+ */
+const addMember = (text: string, node: ObjectNode, unit: string, member: (indent: string) => string) => {
+  const last = node.members.at(-1)
+  if (last && text.slice(node.start, node.members[0].keyStart).includes('\n')) {
+    return insert(text, last.value.end, `,\n${member(indentAt(text, node.members[0].keyStart))}`)
+  }
+  const outer = indentAt(text, node.start)
+  const indent = `${outer}${unit}`
+  const members = last ? text.slice(node.start + 1, last.value.end).trim() : ''
+  return `${text.slice(0, node.start)}{\n${members ? `${indent}${members},\n` : ''}${member(indent)}\n${outer}}${text.slice(node.end)}`
+}
+
+/** A new fleet.config.json holding one fleet, with the schema's path for the editor when there is one */
+const newConfig = (fleet: NewFleet, app: string, schema: string | undefined) =>
+  [
+    '{',
+    ...(schema === undefined ? [] : [`  "$schema": ${JSON.stringify(schema)},`]),
+    '  "fleets": {',
+    fleetEntry(fleet, app, '    ', '  ', JSON_STYLE),
+    '  }',
+    '}\n',
+  ].join('\n')
+
+/** The file cannot be edited where the fleet stands: the app is added by hand */
+export class UneditableFleetConfig extends Error {}
+
+/** The text with the app in its fleet; `fleets`: the object that holds them (none yet: added to `root`) */
+const edited = (
+  text: string,
+  root: ObjectNode,
+  fleets: ObjectNode | undefined,
+  app: string,
+  choice: Exclude<FleetChoice, { kind: 'none' }>,
+  style: Style,
+  file: string,
+) => {
+  const entry = memberOf(fleets, choice.name)
+  if (choice.kind === 'join') {
+    const apps = appsNode(entry)
+    if (!entry && !fleets?.open) throw new Error(`${file} has no fleet named "${choice.name}"`)
+    if (!apps || (apps.open && apps.items.length === 0)) {
+      throw new UneditableFleetConfig(`${file}: "${choice.name}" has no list of apps`)
+    }
+    return namesIn(apps).includes(app) ? text : addToArray(text, apps, app, style)
+  }
+  if (entry) throw new Error(`${file} already has a fleet named "${choice.name}"`)
+  if (fleets?.open && fleets.members.length === 0)
+    throw new UneditableFleetConfig(`${file}: its fleets are not written out`)
+
+  const multiline = root.members[0] && text.slice(root.start, root.members[0].keyStart).includes('\n')
+  const unit = (multiline && indentAt(text, root.members[0].keyStart)) || '  '
+  if (fleets) return addMember(text, fleets, unit, (indent) => fleetEntry(choice, app, indent, unit, style))
+  return addMember(
+    text,
+    root,
+    unit,
+    (indent) =>
+      `${indent}${style.key('fleets')}: {\n${fleetEntry(choice, app, `${indent}${unit}`, unit, style)}${style.trailing}\n${indent}}`,
+  )
+}
+
+/** Line endings as the file has them */
+const withLineEndings = (text: string, next: string) => (text.includes('\r\n') ? next.replace(/\r?\n/g, '\r\n') : next)
 
 /**
  * fleet.config.json's text with the app added: to an existing fleet's apps, or as a new fleet (at the
- * end). `text` is the current file (null when there is none). Throws when the file is not a valid fleet
- * config, or names no such fleet; returns the text unchanged when the fleet already lists the app.
+ * end). `text` is the current file (null when there is none: `schema` is then the JSON schema's path for the editor).
+ * Throws when the file is not a valid fleet config, or names no such fleet; returns the text unchanged when the fleet
+ * already lists the app.
  */
-export const addToFleetConfig = (text: string | null, app: string, choice: Exclude<FleetChoice, { kind: 'none' }>) => {
+export const addToFleetConfig = (
+  text: string | null,
+  app: string,
+  choice: Exclude<FleetChoice, { kind: 'none' }>,
+  schema?: string,
+) => {
   if (text === null) {
     if (choice.kind === 'join') throw new Error(`There is no ${FILES.fleet} with a fleet named "${choice.name}"`)
-    return newConfig(choice.name, choice.mode, app)
+    return newConfig(choice, app, schema)
   }
-  const { problem } = parseFleetConfig(text)
+  const { problem } = parseWorkspace(text)
   if (problem) throw new Error(problem)
   const root = parseSpans(text)
   if (root.type !== 'object') throw new Error(`${FILES.fleet} is not an object of fleets`)
-  const member = root.members.find(({ key }) => key === choice.name)
 
-  let next: string
-  if (choice.kind === 'join') {
-    if (!member) throw new Error(`${FILES.fleet} has no fleet named "${choice.name}"`)
-    const apps =
-      member.value.type === 'array'
-        ? member.value
-        : member.value.type === 'object'
-          ? member.value.members.find(({ key }) => key === 'apps')?.value
-          : undefined
-    if (apps?.type !== 'array') throw new Error(`${FILES.fleet}: "${choice.name}" has no list of apps`)
-    if (JSON.parse(text.slice(apps.start, apps.end)).includes(app)) return text
-    next = addToArray(text, apps, app)
-  } else {
-    if (member) throw new Error(`${FILES.fleet} already has a fleet named "${choice.name}"`)
-    const last = root.members.at(-1)
-    const multiline = text.slice(root.start, root.members[0]?.keyStart ?? root.end).includes('\n')
-    if (!last || !multiline) {
-      // `{}`, or a fleet config on one line: written out as a new file would be, keeping the fleets it has
-      const fleets = last ? text.slice(root.start + 1, last.value.end).trim() : ''
-      const indent = '  '
-      const entry = fleetEntry(choice.name, choice.mode, app, indent, indent)
-      next = `${text.slice(0, root.start)}{\n${fleets ? `${indent}${fleets},\n` : ''}${entry}\n}${text.slice(root.end)}`
-    } else {
-      const indent = indentAt(text, root.members[0].keyStart)
-      next = insert(text, last.value.end, `,\n${fleetEntry(choice.name, choice.mode, app, indent, indent || '  ')}`)
-    }
-  }
-
-  // Line endings as the file has them
-  if (text.includes('\r\n')) next = next.replace(/\r?\n/g, '\r\n')
+  // The fleets are the file's, or under `fleets` beside the commands' options
+  const fleets = holdsWorkspace(JSON.parse(text)) ? (memberOf(root, 'fleets') as ObjectNode | undefined) : root
+  const next = withLineEndings(text, edited(text, root, fleets, app, choice, JSON_STYLE, FILES.fleet))
 
   // A bug here must never write a broken config
-  const result = parseFleetConfig(next)
+  const result = parseWorkspace(next)
   if (result.problem || !result.fleet?.[choice.name]?.apps.includes(app)) {
     throw new Error(`Could not add ${app} to ${FILES.fleet}: ${result.problem ?? 'the edit did not take'}`)
+  }
+  return next
+}
+
+/**
+ * A `fleet.config.ts`'s or `.js`'s text with the app added, as {@link addToFleetConfig}. Throws
+ * {@link UneditableFleetConfig} when the code does not write the fleet out where it can be edited
+ */
+export const addToFleetScript = async (
+  text: string,
+  file: string,
+  app: string,
+  choice: Exclude<FleetChoice, { kind: 'none' }>,
+) => {
+  const root = await scriptSpans(text, file)
+  const fleets = memberOf(root, 'fleets')
+  if (!root || (fleets ? fleets.type !== 'object' : root.open)) {
+    throw new UneditableFleetConfig(`${file}: its fleets are not written out`)
+  }
+  const next = withLineEndings(
+    text,
+    edited(text, root, fleets as ObjectNode | undefined, app, choice, scriptStyle(text), file),
+  )
+  const result = memberOf(await scriptSpans(next, file), 'fleets')
+  if (!namesIn(appsNode(memberOf(result, choice.name))).includes(app)) {
+    throw new UneditableFleetConfig(`${file}: the edit did not take`)
   }
   return next
 }

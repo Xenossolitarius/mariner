@@ -5,9 +5,10 @@ import type { LinkMode } from '../link/types'
  * lists them, instead of being bundled into each app. Bundling stays the default.
  *
  * - `['vue', 'pinia']`: the range each app accepts comes from its package.json
- * - `{ vue: '^3.5.0' }`: the range is given here
+ * - `{ vue: '^3.5.0' }`: the range is given here; `{ vue: true }`: from its package.json, as in a list
+ * - `{ vue: false }`: not shared, though the fleet config's `defaults` share it
  */
-export type SharedConfig = string[] | Record<string, string>
+export type SharedConfig = string[] | Record<string, string | boolean>
 
 /** How one app uses one dependency it shares by URL (recorded in its mariner-manifest.json) */
 export type SharedUsage = {

@@ -222,6 +222,7 @@
       "types": "./dist/nitro/index.d.mts",
       "import": "./dist/nitro/index.mjs"
     },
+    "./fleet.schema.json": "./dist/fleet.schema.json",
     "./package.json": "./package.json"
   },
   "engines": {

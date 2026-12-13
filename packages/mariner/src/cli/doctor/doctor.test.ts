@@ -101,6 +101,18 @@ describe('createDoctorPrinter', () => {
     expect(err.text()).toBe('1 problem · 1 warning\n')
   })
 
+  it('plain: the settings in effect are listed, though nothing is wrong with them', () => {
+    const out = recorder()
+    const settings = { ...ok, id: 'settings', title: 'Settings: 1 from fleet.config.ts', details: ['dev.port: 3100'] }
+    createDoctorPrinter({ live: false, stdout: out.output, stderr: recorder().output }).end('workspace', [
+      settings,
+      { ...ok, details: ['more about Node'] },
+    ])
+    expect(out.text()).toBe(
+      'Workspace\n  ok    Settings: 1 from fleet.config.ts\n        dev.port: 3100\n  ok    Node 26.14.0\n',
+    )
+  })
+
   it('prints a skipped line once per group: two checks with nothing to check say it once, the report keeps both', () => {
     const none = (id: string): DoctorCheck => ({
       id,

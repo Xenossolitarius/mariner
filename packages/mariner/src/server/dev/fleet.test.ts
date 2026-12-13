@@ -25,12 +25,15 @@ vi.mock('../../setup/utils', () => ({
   }),
 }))
 
+vi.mock('../../setup/workspace', () => ({ readWorkspace: vi.fn(async () => ({ fleet: null })) }))
+
 vi.mock('node:fs', () => ({
   default: { existsSync: vi.fn().mockReturnValue(false) },
 }))
 
 import { createServer as createViteServer } from 'vite'
 import { loadMarinerConfigFile } from '../../setup/utils'
+import { readWorkspace } from '../../setup/workspace'
 
 beforeEach(() => vi.clearAllMocks())
 
@@ -251,6 +254,33 @@ describe('createFleetNavServers', () => {
     expect(config.resolve).toEqual({ alias: [{ find: '@ui', replacement: '/ui' }], tsconfigPaths: true })
     const names = (config.plugins as { name: string }[]).map((plugin) => plugin.name)
     expect(names.slice(0, 2)).toEqual(['mariner-fleet-aliases', 'user-plugin'])
+  })
+
+  it("takes its Vite options from the fleet config's defaults, not from an app's config", async () => {
+    vi.mocked(readWorkspace).mockResolvedValueOnce({
+      fleet: {},
+      config: {
+        defaults: { define: { A: '1' }, css: { devSourcemap: true } },
+        fleets: { 'shared-vue': { apps: ['app1'], defaults: { resolve: { dedupe: ['vue'] }, server: { port: 1 } } } },
+      },
+    })
+    vi.mocked(loadMarinerConfigFile).mockResolvedValueOnce({
+      path: '/p',
+      config: { mariner: 'app1', define: { B: '2' }, resolve: { alias: { '@': '/a' } } } as never,
+      dependencies: [],
+    })
+
+    await createFleetNavServers(makeOptions(), makeGroup([makeProject('app1')]), 10001)
+
+    const config = vi.mocked(createViteServer).mock.calls[0][0]!
+    expect(config).toMatchObject({
+      define: { A: '1' },
+      css: { devSourcemap: true },
+      resolve: { alias: [{ find: '@', replacement: '/a' }], dedupe: ['vue'] },
+      server: { middlewareMode: true },
+    })
+    expect(config.define).not.toHaveProperty('B')
+    expect(config.server).not.toHaveProperty('port')
   })
 
   it('handles configs with no plugins', async () => {

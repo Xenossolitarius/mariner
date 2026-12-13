@@ -91,19 +91,55 @@ export const RESERVED_NAME = (name: string, folder: string) => `${name}: ${folde
 export const NAMES_RESERVED_FIX = (names: string[]) =>
   `Rename them in their mariner.config: ${names.join(', ')} are the URLs of shared packages, shared fleets and preview pages`
 
-export const FLEET_NONE = 'No fleet.config.json: every app runs on its own'
+export const FLEET_NONE = 'No fleet.config.ts, .js or .json: every app runs on its own'
 
-export const FLEET_OK = (fleets: string[]) =>
-  `fleet.config.json: ${plural(fleets.length, 'fleet')} (${fleets.join(', ')})`
+export const FLEET_OK = (fleets: string[], file: string) =>
+  `${file}: ${plural(fleets.length, 'fleet')}${fleets.length > 0 ? ` (${fleets.join(', ')})` : ''}`
 
 export const FLEET_FIX =
   'Each fleet is { "apps": [...], "mode": "shared" | "isolated" }, or a list of app names; until then sail ignores the file'
+
+export const FLEET_STOPS_FIX = 'Correct the file: until then sail stops, since its settings say what a command does'
+
+/** An option the config sets; `variable`: the one that wins over it */
+export const SETTING_FROM_FILE = (name: string, value: string, variable?: { name: string; value: string }) =>
+  variable ? `${name}: ${variable.value} (${variable.name}; the file says ${value})` : `${name}: ${value}`
+
+/** A variable set for an option the config leaves out; a secret without its value */
+export const SETTING_FROM_ENV = (name: string, value?: string) =>
+  value === undefined ? `${name} is set` : `${name}: ${value}`
+
+export const DEFAULTS_OF_APPS = (options: string[]) => `defaults of every app: ${options.join(', ')}`
+
+export const DEFAULTS_OF_FLEET = (fleet: string, apps: string[], options: string[]) =>
+  `defaults of ${fleet} (${apps.join(', ')}): ${options.join(', ')}`
+
+export const SETTINGS_NONE = "No settings: each option's default"
+
+export const SETTINGS_OK = (fromFile: number, file: string | undefined, fromEnv: number) =>
+  `Settings: ${[
+    ...(file === undefined ? [] : [`${fromFile} from ${file}`]),
+    ...(fromEnv > 0 || file === undefined ? [`${fromEnv} from the environment`] : []),
+  ].join(', ')} (a flag wins over both)`
+
+export const FLEET_OPTIONS_OK = 'No app option or fleet default goes unused'
+
+export const FLEET_OPTIONS_WARN = 'Options that have no effect'
+
+export const FLEET_IGNORES = (app: string, fleet: string, options: string[]) =>
+  `${app}: ${options.join(', ')} in its mariner.config, while the shared fleet ${fleet} runs it`
+
+export const FLEET_SECOND_DEFAULTS = (app: string, first: string, others: string[]) =>
+  `${app}: the defaults of ${others.join(', ')} (it takes those of ${first}, the first fleet that lists it)`
+
+export const FLEET_OPTIONS_FIX =
+  "A shared fleet's one Vite takes such options from the fleet's defaults in the fleet config; an app takes one fleet's defaults"
 
 export const FLEET_APPS_OK = 'Every fleet names apps of the workspace'
 
 export const FLEET_APPS_WARN = 'Fleets that name apps the workspace does not have'
 
-export const FLEET_APPS_FIX = 'Correct the names in fleet.config.json, or remove the apps that are gone'
+export const FLEET_APPS_FIX = 'Correct the names in the fleet config, or remove the apps that are gone'
 
 export const VITE_OK = (versions: string[], range: string) => `Vite ${versions.join(', ')} (mariner-fe needs ${range})`
 
@@ -388,10 +424,10 @@ export const SSR_CACHE_STALE = (dir: string, apps: string[]) =>
 
 export const CACHE_STORE_NONE = (keeping: string[]) =>
   keeping.length > 0
-    ? `No cache store (SAIL_CACHE_STORE): each sail serve process keeps ${keeping.join(', ')}'s renders apart`
-    : 'No cache store (SAIL_CACHE_STORE)'
+    ? `No cache store (serve.cacheStore, SAIL_CACHE_STORE): each sail serve process keeps ${keeping.join(', ')}'s renders apart`
+    : 'No cache store (serve.cacheStore, SAIL_CACHE_STORE)'
 
-export const CACHE_STORE_BAD = 'SAIL_CACHE_STORE cannot be used'
+export const CACHE_STORE_BAD = 'The cache store (serve.cacheStore, SAIL_CACHE_STORE) cannot be used'
 
 export const CACHE_STORE_BAD_FIX =
   'set SAIL_CACHE_STORE to redis://host:port (Redis), or fs:<dir> or a path (a directory)'

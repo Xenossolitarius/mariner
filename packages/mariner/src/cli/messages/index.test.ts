@@ -55,7 +55,7 @@ describe('CLI messages', () => {
       expect(EXITING).toContain('exiting')
       expect(STARTING_DEV_SERVER).toContain('dev server')
       expect(USING_ALL_IGNORING_SELECTION).toContain('all')
-      expect(IGNORING_FLEET_NO_CONFIG).toContain('fleet.config.json')
+      expect(IGNORING_FLEET_NO_CONFIG).toContain('fleet.config.ts, .js or .json')
       expect(RUN_SINGLE_NAVIGATOR).toContain('navigator')
       expect(NO_SELECTED_NAVIGATORS).toContain('No selected')
     })

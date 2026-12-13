@@ -91,6 +91,18 @@ const serverPatterns = {
   },
 }
 
+/** `fleet.schema.json` in the bundles without its descriptions, most of its text: they are for editors */
+const bundledSchema = {
+  name: 'mariner:bundled-schema',
+  load(id: string) {
+    if (!id.endsWith('fleet.schema.json')) return null
+    const schema: unknown = JSON.parse(fs.readFileSync(id, 'utf8'), (key, value: unknown) =>
+      key === 'description' && typeof value === 'string' ? undefined : value,
+    )
+    return { code: JSON.stringify(schema), moduleType: 'json' as const }
+  },
+}
+
 /** The externals the library imports for their side effects alone: kept */
 const SIDE_EFFECT_EXTERNALS = new Set(['@lit-labs/ssr-client/lit-element-hydrate-support.js'])
 
@@ -291,6 +303,11 @@ export default defineBuildConfig({
     end(ctx) {
       minifyIsland(ctx.pkgDir)
       copySvelteComponents(ctx.pkgDir)
+      // `fleet.config.json`'s schema, for editors (`"$schema": "./node_modules/mariner-fe/dist/fleet.schema.json"`)
+      fs.copyFileSync(
+        path.join(ctx.pkgDir, 'src/setup/fleet.schema.json'),
+        path.join(ctx.pkgDir, 'dist/fleet.schema.json'),
+      )
     },
     // obuild keeps every `#…` import external, meant for a package's own "imports" map. mariner-fe has
     // none, so a bundled dependency's internal `#…` import left external breaks the published CLI
@@ -305,12 +322,12 @@ export default defineBuildConfig({
       // one is dropped: Lit's hydration support (`mariner-fe/navigator/lit`'s first import, which patches LitElement
       // as it evaluates) is an import for its side effect alone
       if (bundle === 'library') {
-        config.plugins = [serverPatterns, config.plugins]
+        config.plugins = [serverPatterns, bundledSchema, config.plugins]
         config.treeshake = {
           ...(typeof config.treeshake === 'object' ? config.treeshake : {}),
           moduleSideEffects: (id, external) => !external || SIDE_EFFECT_EXTERNALS.has(id),
         }
-      }
+      } else if (bundle === 'workers' || bundle === 'cli') config.plugins = [bundledSchema, config.plugins]
     },
     rolldownOutput(config) {
       if (bundle !== 'cli') config.chunkFileNames = `_chunks/${bundle}/[name].mjs`

@@ -58,6 +58,9 @@ export const FILES = {
 /** A content-hashed copy of the island runtime at the root of a build (`mariner-island-[hash].js`), or its map */
 export const HASHED_ISLAND = /^mariner-island-[\w-]{8}\.js(\.map)?$/
 
+/** The workspace's config, beside which `sail` runs: one of these files */
+export const FLEET_FILES = ['fleet.config.ts', 'fleet.config.js', FILES.fleet]
+
 /** The files that mark an app's root (`mariner.config.{js,ts}`), and what discovery skips */
 export const DISCOVERY = {
   pattern: `**/${FILES.config}.{js,ts}`,

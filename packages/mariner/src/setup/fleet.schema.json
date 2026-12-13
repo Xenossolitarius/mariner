@@ -1,0 +1,435 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Mariner's workspace config: fleet.config.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This schema, for the editor"
+    },
+    "fleets": {
+      "type": "object",
+      "description": "The fleets by name",
+      "additionalProperties": {
+        "$ref": "#/definitions/fleet"
+      }
+    },
+    "defaults": {
+      "$ref": "#/definitions/defaults"
+    },
+    "rootBase": {
+      "type": "string",
+      "description": "The path the apps are served under (mfe: /mfe/app1/navigator.js), for every command"
+    },
+    "dist": {
+      "type": "string",
+      "description": "The directory sail build writes and the other commands read (default dist)"
+    },
+    "publicUrl": {
+      "type": "string",
+      "description": "The origin the built files are served from (https://cdn.example.com)"
+    },
+    "prerenderBase": {
+      "type": "string",
+      "description": "The path of the pages that include the prerendered files (/shop)"
+    },
+    "threads": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Parallel threads (sail build, sail generate)"
+    },
+    "dev": {
+      "type": "object",
+      "description": "sail dev's options",
+      "properties": {
+        "rootBase": {
+          "type": "string",
+          "description": "The dev server's own base path, when it is not the workspace's rootBase"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port (default 3000)"
+        },
+        "hostname": {
+          "type": "string",
+          "description": "The hostname (default localhost)"
+        },
+        "origin": {
+          "type": "string",
+          "description": "Where browsers reach the dev server, for its URLs"
+        },
+        "https": {
+          "type": "boolean",
+          "description": "Serve over HTTPS with a self-signed certificate"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Open this page when ready (a URL, or a path on the dev server); true: the dev index"
+        },
+        "fleet": {
+          "type": "string",
+          "description": "The fleet the command runs when the command line names no app"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Every app of the workspace (with fleet: grouped by that fleet)"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Vite's mode (loads .env.<mode>)"
+        },
+        "types": {
+          "type": "boolean",
+          "description": "false leaves .mariner/mariner.d.ts alone when an app's files change"
+        },
+        "ssr": {
+          "type": "boolean",
+          "description": "false renders the preview pages' islands in the browser only"
+        },
+        "debug": {
+          "type": "boolean",
+          "description": "Log every request"
+        },
+        "proxy": {
+          "type": "string",
+          "description": "Stand in front of the site at this origin (http://localhost:8000, or unix:<path>); needs rootBase. Experimental"
+        },
+        "proxyMode": {
+          "enum": ["buffered", "in-order", "any-order"],
+          "description": "How a page goes out when its Mariner-Stream header says nothing (default buffered)"
+        },
+        "proxyBase": {
+          "type": "string",
+          "description": "The pages' Helm base when their Mariner-Base header says nothing"
+        },
+        "islandRedirects": {
+          "type": "boolean",
+          "description": "A buffered page whose island redirects while it renders is a 302 to its target"
+        },
+        "islandActions": {
+          "type": "boolean",
+          "description": "A form of an app's sent before the app runs runs its route's action on the server"
+        },
+        "socket": {
+          "type": "string",
+          "description": "A Unix domain socket to listen on, for callers on this host"
+        },
+        "socketMode": {
+          "type": "string",
+          "description": "The socket file's mode, octal, as text (default 660)"
+        },
+        "socketBuffer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer",
+              "minimum": 1024
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "The size the socket's buffers are raised to (default 128k); false: the system's"
+        }
+      },
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "description": "sail build's options",
+      "properties": {
+        "fleet": {
+          "type": "string",
+          "description": "The fleet the command runs when the command line names no app"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Every app of the workspace (with fleet: grouped by that fleet)"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Vite's mode (loads .env.<mode>)"
+        },
+        "cargo": {
+          "enum": ["build", "runtime", "inline", "page"],
+          "description": "The cargo mode of the apps whose config sets none (default build)"
+        },
+        "importMap": {
+          "type": "boolean",
+          "description": "Stable pointers and an import map, instead of linked code"
+        },
+        "overrides": {
+          "type": "boolean",
+          "description": "The built import map takes ?mariner=app1@<release> (a staging dir)"
+        },
+        "overlay": {
+          "type": "boolean",
+          "description": "Write mariner-overlay.js, opened with Alt+Shift+M (a staging dir)"
+        },
+        "types": {
+          "type": "boolean",
+          "description": "Write each TypeScript app's declarations next to its code, for sail check --types"
+        },
+        "prerender": {
+          "type": "boolean",
+          "description": "Write the ssr apps' HTML next to their code. Experimental"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "The release's id (default: the time and a hash of the code); false: record none"
+        },
+        "promote": {
+          "type": "boolean",
+          "description": "false records the releases without making them live"
+        }
+      },
+      "additionalProperties": false
+    },
+    "serve": {
+      "type": "object",
+      "description": "sail serve's options",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port (default 3000)"
+        },
+        "hostname": {
+          "type": "string",
+          "description": "The hostname (default localhost)"
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Serve the preview pages too"
+        },
+        "overrides": {
+          "type": "boolean",
+          "description": "Testers pick releases"
+        },
+        "releaseIndex": {
+          "type": "boolean",
+          "description": "Answer /_mariner/releases, for sail check --against <url>"
+        },
+        "render": {
+          "type": "boolean",
+          "description": "Answer the render endpoint. Experimental"
+        },
+        "renderOrigin": {
+          "type": "string",
+          "description": "The origin the browser loads the rendered islands' apps from"
+        },
+        "renderTimeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long a render may take, in milliseconds (default 3000)"
+        },
+        "renderCache": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer",
+              "minimum": 1024
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "The size of the cache of islands' renders in each process (default 64m); false: none"
+        },
+        "renderThreads": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Render in this many worker threads in each process"
+        },
+        "cacheStore": {
+          "type": "string",
+          "description": "A cache store the processes share: redis://host:port or fs:<dir>"
+        },
+        "proxy": {
+          "type": "string",
+          "description": "Stand in front of the site at this origin (http://localhost:8000, or unix:<path>); needs rootBase. Experimental"
+        },
+        "proxyMode": {
+          "enum": ["buffered", "in-order", "any-order"],
+          "description": "How a page goes out when its Mariner-Stream header says nothing (default buffered)"
+        },
+        "proxyBase": {
+          "type": "string",
+          "description": "The pages' Helm base when their Mariner-Base header says nothing"
+        },
+        "islandRedirects": {
+          "type": "boolean",
+          "description": "A buffered page whose island redirects while it renders is a 302 to its target"
+        },
+        "islandActions": {
+          "type": "boolean",
+          "description": "A form of an app's sent before the app runs runs its route's action on the server"
+        },
+        "proxyCache": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer",
+              "minimum": 1024
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "The size of the proxy's cache of whole pages in each process (default 64m); false: none"
+        },
+        "workers": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "const": "auto"
+            }
+          ],
+          "description": "Processes serving the port; auto: one per core (default 1)"
+        },
+        "warm": {
+          "enum": ["none", "modules", "render"],
+          "description": "What each process loads before it says it is ready (default modules)"
+        },
+        "socket": {
+          "type": "string",
+          "description": "A Unix domain socket to listen on, for callers on this host"
+        },
+        "socketMode": {
+          "type": "string",
+          "description": "The socket file's mode, octal, as text (default 660)"
+        },
+        "socketBuffer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer",
+              "minimum": 1024
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "The size the socket's buffers are raised to (default 128k); false: the system's"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "fleet": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The fleet's apps, each with its own Vite"
+        },
+        {
+          "type": "object",
+          "description": "The fleet's apps, how they run and what they have in common",
+          "properties": {
+            "apps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The apps' names"
+            },
+            "mode": {
+              "enum": ["isolated", "shared"],
+              "description": "isolated (default): each app has its own Vite; shared: one Vite for the fleet"
+            },
+            "defaults": {
+              "$ref": "#/definitions/defaults"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["apps"]
+        }
+      ]
+    },
+    "defaults": {
+      "type": "object",
+      "description": "What the apps get unless their own mariner.config says otherwise: Mariner's options and Vite's",
+      "properties": {
+        "shared": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            }
+          ],
+          "description": "Dependencies every app loads from one URL: names, or names with the range the apps accept"
+        },
+        "cargo": {
+          "type": "object",
+          "description": "The apps' cargo",
+          "properties": {
+            "mode": {
+              "enum": ["build", "runtime", "inline", "page"],
+              "description": "How sail build delivers the apps' cargo"
+            }
+          },
+          "additionalProperties": false
+        },
+        "ssr": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "Server rendering. Experimental"
+        }
+      }
+    }
+  }
+}

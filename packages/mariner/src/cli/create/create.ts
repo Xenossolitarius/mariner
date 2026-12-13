@@ -2,10 +2,10 @@ import * as prompts from '@clack/prompts'
 import type { Command } from 'commander'
 import fs from 'node:fs'
 import path from 'node:path'
-import { FILES } from '../../constants'
+import { FILES, FLEET_FILES } from '../../constants'
 import { findInstalledPackage } from '../../server/shared/packages'
 import type { FleetMode } from '../../setup/fleet'
-import { parseFleetConfig } from '../../setup/fleet'
+import { parseFleetConfig, readWorkspace } from '../../setup/workspace'
 import { scanApps } from '../../setup/names'
 import { CliError } from '../errors'
 import { UNKNOWN_FLEET } from '../messages'
@@ -19,6 +19,7 @@ import {
   KIND,
   DIR_HINT,
   DIR_QUESTION,
+  FLEET_BY_HAND,
   FLEET_CONFIG_HINT,
   FLEET_CREATED,
   FLEET_JOIN_HINT,
@@ -50,7 +51,7 @@ import { saveChoices, readChoices } from '../prompt/choices'
 import { formatCommandLine } from '../prompt/command-line'
 import { fromGuidedFlow } from '../flow/handoff'
 import { Session } from '../prompt/session'
-import { didYouMean } from '../prompt/suggest'
+import { didYouMean } from '../../utils/suggest'
 import { isInteractive, ui } from '../ui'
 import { packageManager } from '../utils/package-manager'
 import {
@@ -68,7 +69,7 @@ import {
   SHARED_OFFERS,
   sharedProblem,
 } from './answers'
-import { addToFleetConfig } from './fleet-config'
+import { addToFleetConfig, addToFleetScript, UneditableFleetConfig } from './fleet-config'
 import { type AppPlan, appFiles, appPackages } from './templates'
 import {
   effectiveRange,
@@ -99,8 +100,10 @@ export type CreateOptions = {
 
 /** The workspace as create sees it: the apps by their config files (read as text, nothing loaded), the fleets */
 export type CreateContext = CreateWorkspace & {
-  /** fleet.config.json as written (null without one) */
+  /** The fleet config as written (null without one) */
   fleetText: string | null
+  /** The fleet config there is, when it is not `fleet.config.json` */
+  fleetFile?: string
 }
 
 const readText = (file: string) => {
@@ -116,6 +119,19 @@ export const readCreateContext = (cwd = process.cwd()): CreateContext => {
   const fleetText = readText(path.join(cwd, FILES.fleet))
   const { fleet, problem } = fleetText === null ? { fleet: null, problem: undefined } : parseFleetConfig(fleetText)
   return { cwd, apps, fleets: fleet, fleetProblem: problem, fleetText, parent: defaultParent(cwd, apps) }
+}
+
+/** The context with the fleets of a `fleet.config.ts` or `.js`, which is run for them (JSON is read as text) */
+export const withFleetScript = async (context: CreateContext): Promise<CreateContext> => {
+  if (!FLEET_FILES.some((file) => file !== FILES.fleet && fs.existsSync(path.join(context.cwd, file)))) return context
+  const { file = FILES.fleet, fleet, problem } = await readWorkspace(context.cwd)
+  return {
+    ...context,
+    fleets: fleet,
+    fleetProblem: problem,
+    fleetFile: file,
+    fleetText: readText(path.join(context.cwd, file)),
+  }
 }
 
 /** The answers the arguments give, each checked: a wrong one fails before anything is asked or written */
@@ -148,7 +164,7 @@ export const answersFromFlags = (
   if (options.fleet !== undefined) {
     if (!context.fleets?.[options.fleet]) {
       throw new CliError(
-        UNKNOWN_FLEET(options.fleet, fleets, didYouMean(options.fleet, fleets)),
+        UNKNOWN_FLEET(options.fleet, fleets, didYouMean(options.fleet, fleets), context.fleetFile),
         FLEET_JOIN_HINT(fleets),
       )
     }
@@ -196,7 +212,7 @@ export const defaultAnswers = (given: Partial<CreateAnswers>, context: CreateCon
 const NONE = ''
 const NEW = '\0new'
 
-/** The fleet to join: none (the default), one of fleet.config.json's, or a new one with its mode */
+/** The fleet to join: none (the default), one of the fleet config's, or a new one with its mode */
 const askFleet = async (session: Session, context: CreateContext): Promise<FleetChoice> => {
   if (context.fleetProblem) {
     ui.warn(context.fleetProblem)
@@ -356,29 +372,63 @@ export const createArgs = (answers: CreateAnswers, context: CreateContext) => {
 export type Created = {
   /** The app's files, relative to its folder */
   files: string[]
-  /** What happened to fleet.config.json, if anything */
+  /** What happened to the fleet config, if anything */
   fleet?: string
 }
 
-/**
- * Writes the app's files, then fleet.config.json. The new fleet config is made (and checked) before
- * anything is written; on any error everything written is removed again, and fleet.config.json restored.
- */
-export const writeApp = (answers: CreateAnswers, context: CreateContext, writer: Writer = createWriter()): Created => {
-  const { plan, extra } = planApp(answers, context)
-  let fleetText: string | undefined
-  if (answers.fleet.kind !== 'none') {
-    try {
-      fleetText = addToFleetConfig(context.fleetText, answers.name, answers.fleet)
-    } catch (error) {
-      throw new CliError((error as Error).message, FLEET_CONFIG_HINT, { cause: error })
-    }
+type JoinedFleet = Exclude<CreateAnswers['fleet'], { kind: 'none' }>
+
+/** JSON's schema where the working directory has mariner-fe installed, as an editor finds it from the file */
+const schemaPath = (cwd: string) => {
+  const file = './node_modules/mariner-fe/dist/fleet.schema.json'
+  return fs.existsSync(path.join(cwd, file)) ? file : undefined
+}
+
+/** `fleet.config.json`'s new text; a file that cannot take the app stops the command */
+const fleetJson = (answers: CreateAnswers, context: CreateContext, fleet: JoinedFleet) => {
+  try {
+    return addToFleetConfig(context.fleetText, answers.name, fleet, schemaPath(context.cwd))
+  } catch (error) {
+    throw new CliError((error as Error).message, FLEET_CONFIG_HINT, { cause: error })
   }
+}
+
+/** A `fleet.config.ts`'s or `.js`'s new text; null when its code has no list of apps to edit: the user adds the app */
+export const fleetScript = async (
+  answers: CreateAnswers,
+  context: CreateContext,
+): Promise<string | null | undefined> => {
+  const { fleetFile, fleetText } = context
+  if (answers.fleet.kind === 'none' || !fleetFile || fleetFile === FILES.fleet || fleetText === null) return undefined
+  try {
+    return await addToFleetScript(fleetText, fleetFile, answers.name, answers.fleet)
+  } catch (error) {
+    if (error instanceof UneditableFleetConfig) return null
+    throw new CliError((error as Error).message, FLEET_CONFIG_HINT, { cause: error })
+  }
+}
+
+/**
+ * Writes the app's files, then the fleet config (`script`: a script's new text, `fleetScript`; else fleet.config.json,
+ * edited here). The new fleet config is made (and checked) before anything is written; on any error everything written
+ * is removed again, and the fleet config restored.
+ */
+export const writeApp = (
+  answers: CreateAnswers,
+  context: CreateContext,
+  writer: Writer = createWriter(),
+  script?: string | null,
+): Created => {
+  const { plan, extra } = planApp(answers, context)
+  const { fleet } = answers
+  const fleetFile = context.fleetFile ?? FILES.fleet
+  const fleetText =
+    fleet.kind === 'none' ? undefined : script === undefined ? fleetJson(answers, context, fleet) : script
   const files = appFiles(plan, extra)
   try {
     for (const file of files) writer.create(path.join(answers.dir, file.path), file.content)
-    if (fleetText !== undefined && fleetText !== context.fleetText) {
-      writer.replace(path.join(context.cwd, FILES.fleet), fleetText)
+    if (typeof fleetText === 'string' && fleetText !== context.fleetText) {
+      writer.replace(path.join(context.cwd, fleetFile), fleetText)
     }
   } catch (error) {
     writer.rollback()
@@ -387,11 +437,13 @@ export const writeApp = (answers: CreateAnswers, context: CreateContext, writer:
   return {
     files: files.map((file) => file.path),
     fleet:
-      answers.fleet.kind === 'join'
-        ? FLEET_JOINED(answers.name, answers.fleet.name)
-        : answers.fleet.kind === 'new'
-          ? FLEET_CREATED(answers.name, answers.fleet.name, answers.fleet.mode)
-          : undefined,
+      fleet.kind === 'none'
+        ? undefined
+        : fleetText === null
+          ? FLEET_BY_HAND(answers.name, fleet.name, fleetFile)
+          : fleet.kind === 'join'
+            ? FLEET_JOINED(answers.name, fleet.name, fleetFile)
+            : FLEET_CREATED(answers.name, fleet.name, fleet.mode, fleetFile),
   }
 }
 
@@ -421,14 +473,14 @@ export const nextSteps = (answers: CreateAnswers, context: CreateContext) => {
 
 /** `sail create [name]` */
 export const create = async (name: string | undefined, options: CreateOptions, command: Command) => {
-  const context = readCreateContext()
+  const context = await withFleetScript(readCreateContext())
   const given = answersFromFlags(name, options, context)
   const session = new Session(command.name(), {
     yes: options.yes,
     remembered: readChoices().commands[command.name()],
   })
   const answers = await askAnswers(session, given, context)
-  const created = writeApp(answers, context)
+  const created = writeApp(answers, context, createWriter(), await fleetScript(answers, context))
 
   const folder = relativeDir(context.cwd, answers.dir)
   if (!scanApps(context.cwd).some((app) => app.root === answers.dir)) ui.warn(NOT_DISCOVERED(folder))

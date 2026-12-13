@@ -358,7 +358,9 @@ describe('buildServerModule', () => {
       } as never,
       dependencies: [],
     }))
-    await buildServerModule(module({ fleet: [project, cart], options: { ...options, publicUrl: undefined } }))
+    await buildServerModule(
+      module({ fleet: { name: 'web', projects: [project, cart] }, options: { ...options, publicUrl: undefined } }),
+    )
     const config = vi.mocked(build).mock.calls[0][0]!
 
     // Vue's scoped style ids hash the path from the root: the fleet's, as its browser build has

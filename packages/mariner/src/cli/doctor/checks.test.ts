@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { MarinerUserConfig } from '../../config'
+import { defineMarinerConfig, type MarinerUserConfig } from '../../config'
 import {
   appsCheck,
   certificateCheck,
@@ -12,6 +12,7 @@ import {
   type DoctorContext,
   fleetAppsCheck,
   fleetConfigCheck,
+  fleetOptionsCheck,
   hmrCheck,
   hostTemplateCheck,
   importMapCheck,
@@ -26,6 +27,7 @@ import {
   cargoCheck,
   exportsCheck,
   ssrCheck,
+  settingsCheck,
   sharedInstalledCheck,
   sharedRangesCheck,
   typescriptCheck,
@@ -51,6 +53,10 @@ const touch = (file: string, seconds: number) => {
   fs.utimesSync(at(file), time, time)
 }
 
+/** A config as its file exports it: Vite calls what `defineMarinerConfig` returns */
+const defined = (options: MarinerUserConfig) =>
+  defineMarinerConfig(options)({ command: 'serve', mode: 'development' }) as MarinerUserConfig
+
 const app = (name: string, options: Partial<DoctorApp> = {}): DoctorApp => ({
   name,
   folder: `apps/${name}`,
@@ -64,7 +70,6 @@ const app = (name: string, options: Partial<DoctorApp> = {}): DoctorApp => ({
 const context = (overrides: Partial<DoctorContext> = {}): DoctorContext => ({
   cwd,
   apps: [],
-  fleetText: null,
   fleets: null,
   node: '26.14.0',
   cli: {
@@ -166,21 +171,89 @@ describe('workspace', () => {
     ])
   })
 
-  it('checks fleet.config.json and the apps its fleets name', () => {
+  it('checks the fleet config and the apps its fleets name', () => {
     expect(fleetConfigCheck(context()).status).toBe('skip')
     const fleets = { web: { apps: ['a', 'appp'], mode: 'shared' as const } }
-    expect(fleetConfigCheck(context({ fleetText: '{}', fleets }))).toMatchObject({
+    expect(fleetConfigCheck(context({ fleetFile: 'fleet.config.ts', fleets }))).toMatchObject({
       status: 'ok',
-      title: 'fleet.config.json: 1 fleet (web)',
+      title: 'fleet.config.ts: 1 fleet (web)',
     })
     expect(
-      fleetConfigCheck(context({ fleetText: '{', fleetProblem: 'Ignoring fleet.config.json: it is not valid JSON' })),
+      fleetConfigCheck(
+        context({ fleetFile: 'fleet.config.json', fleetProblem: 'Ignoring fleet.config.json: it is not valid JSON' }),
+      ),
     ).toMatchObject({ status: 'fail', title: 'fleet.config.json: it is not valid JSON' })
     const check = fleetAppsCheck(context({ apps: [app('a'), app('app')], fleets }))
     expect(check.status).toBe('warn')
     expect(check.details).toHaveLength(1)
     expect(check.details[0]).toContain('appp')
     expect(fleetAppsCheck(context({ apps: [app('a'), app('appp')], fleets })).status).toBe('ok')
+  })
+
+  it('says a fleet config no command runs with stops them', () => {
+    const problem = 'fleet.config.ts: "dev.prot" is no setting (Did you mean port?)'
+    expect(fleetConfigCheck(context({ fleetFile: 'fleet.config.ts', fleetProblem: problem }))).toMatchObject({
+      status: 'fail',
+      title: problem,
+      fix: expect.stringContaining('until then sail stops'),
+    })
+  })
+
+  it('lists the settings in effect', () => {
+    expect(settingsCheck(context())).toMatchObject({ status: 'skip', title: "No settings: each option's default" })
+    const settings = { lines: ['dev.port: 3100', 'SAIL_MODE: staging'], fromFile: 1, fromEnv: 1 }
+    expect(settingsCheck(context({ settings, fleetFile: 'fleet.config.ts' }))).toMatchObject({
+      status: 'ok',
+      title: 'Settings: 1 from fleet.config.ts, 1 from the environment (a flag wins over both)',
+      details: settings.lines,
+    })
+    expect(settingsCheck(context({ settings: { lines: ['SAIL_MODE: staging'], fromFile: 0, fromEnv: 1 } })).title).toBe(
+      'Settings: 1 from the environment (a flag wins over both)',
+    )
+  })
+
+  it('warns about options a shared fleet does not take, and the defaults of a second fleet', async () => {
+    expect((await fleetOptionsCheck(context())).status).toBe('skip')
+    const own = defined({
+      mariner: 'a',
+      shared: ['vue'],
+      plugins: [],
+      resolve: { alias: { '@': '/a' } },
+      build: { rolldownOptions: { external: ['x'] } },
+    })
+    const fleets = {
+      web: { apps: ['a', 'b'], mode: 'shared' as const },
+      solo: { apps: ['c'], mode: 'isolated' as const },
+    }
+    const styled = defined({
+      mariner: 'b',
+      define: { X: '1' },
+      css: {},
+      resolve: { dedupe: ['vue'] },
+      build: { sourcemap: true, rolldownOptions: { treeshake: false } },
+    })
+    const alone = app('c', { config: { mariner: 'c', define: { X: '1' } } })
+    expect(await fleetOptionsCheck(context({ apps: [app('a', { config: own }), alone], fleets }))).toMatchObject({
+      status: 'ok',
+    })
+    expect(
+      await fleetOptionsCheck(
+        context({
+          // The defaults in `config` are the fleet's to give: only the app's own count
+          apps: [app('a', { config: { ...own, define: {} }, own }), app('b', { config: styled }), alone],
+          fleets,
+          fleetConfig: {
+            fleets: { web: { apps: ['a', 'b'], defaults: {} }, again: { apps: ['b'], defaults: {} }, solo: ['c'] },
+          },
+        }),
+      ),
+    ).toMatchObject({
+      status: 'warn',
+      details: [
+        'b: define, css, resolve.dedupe, build.sourcemap, build.rolldownOptions.treeshake in its mariner.config, while the shared fleet web runs it',
+        'b: the defaults of again (it takes those of web, the first fleet that lists it)',
+      ],
+    })
   })
 
   it("checks each app's Vite against mariner-fe's peer range", () => {
@@ -1170,18 +1243,18 @@ describe('the cache store (SAIL_CACHE_STORE)', () => {
   it('is skipped without one, naming the apps each process keeps apart', async () => {
     expect(await store()).toMatchObject({
       status: 'skip',
-      title: "No cache store (SAIL_CACHE_STORE): each sail serve process keeps shop's renders apart",
+      title: "No cache store (serve.cacheStore, SAIL_CACHE_STORE): each sail serve process keeps shop's renders apart",
     })
     expect(await store({ apps: [app('plain')], cacheStore: ' ' })).toMatchObject({
       status: 'skip',
-      title: 'No cache store (SAIL_CACHE_STORE)',
+      title: 'No cache store (serve.cacheStore, SAIL_CACHE_STORE)',
     })
   })
 
   it('fails a spec it cannot read', async () => {
     expect(await store({ cacheStore: 'memcached://localhost' })).toMatchObject({
       status: 'fail',
-      title: 'SAIL_CACHE_STORE cannot be used',
+      title: 'The cache store (serve.cacheStore, SAIL_CACHE_STORE) cannot be used',
       details: [expect.stringContaining('redis://host:port')],
       fix: expect.stringContaining('fs:<dir>'),
     })
@@ -1253,6 +1326,8 @@ describe('DOCTOR_GROUPS', () => {
       'names',
       'fleet-config',
       'fleet-apps',
+      'fleet-options',
+      'settings',
       'vite',
       'shared-installed',
       'shared-ranges',

@@ -47,7 +47,7 @@ Each Vite server:
 
 ## Shared Mode Architecture
 
-In shared mode (configured via `fleet.config.json`), all apps in a fleet share a single Vite dev server.
+In shared mode (a [fleet](./fleets) with `mode: 'shared'`), all apps in a fleet share a single Vite dev server.
 
 ```
 Browser
@@ -391,13 +391,13 @@ In an interactive terminal the console reads single keys:
 | `h` | List the shortcuts                                                                            |
 | `o` | Open the page from [`--open`](#opening-the-browser), or the [dev index page](#dev-index-page) |
 | `u` | Print the apps and URLs again (with the shared packages built since)                          |
-| `r` | Restart: find the apps again (added, removed, `fleet.config.json`) and reload their configs   |
+| `r` | Restart: find the apps again (added, removed, the fleet config) and reload their configs      |
 | `t` | Generate types for every TypeScript app running, into `.mariner/mariner.d.ts`                 |
 | `l` | Turn the request log on or off                                                                |
 | `c` | Clear the screen                                                                              |
 | `q` | Quit (<kbd>Ctrl</kbd>+<kbd>C</kbd> too)                                                       |
 
-`r` finds the apps again and creates the Vite servers again: every `mariner.config` is loaded anew (new plugins, a changed `define`, `.env` files or newly installed packages are picked up), `fleet.config.json` is read again, and the selection `sail dev` started with is applied once more. `--all` runs the apps there are now, a new one included; `--fleet shared-vue` the apps `fleet.config.json` lists for it now, on its Vite server; `-n app1,app2` the named apps that are still there. The console says what changed:
+`r` finds the apps again and creates the Vite servers again: every `mariner.config` is loaded anew (new plugins, a changed `define`, `.env` files or newly installed packages are picked up), the [fleet config](./fleets) is read again (its fleets and the apps' `defaults`; for a new port or another option of `sail dev` itself, a line asks you to start it again), and the selection `sail dev` started with is applied once more. `--all` runs the apps there are now, a new one included; `--fleet shared-vue` the apps `fleet.config.json` lists for it now, on its Vite server; `-n app1,app2` the named apps that are still there. The console says what changed:
 
 ```
 14:02:15 [mariner]  restarted in 612 ms
@@ -406,7 +406,7 @@ In an interactive terminal the console reads single keys:
 14:02:15 [mariner]  app2: isolated → fleet shared-vue
 ```
 
-The HTTP server keeps its port, and requests that arrive meanwhile wait. A config that no longer loads, a fleet that is gone from `fleet.config.json`, or a selection with no app left is reported (`restart failed: …`) and the running servers stay. To run another selection, quit and start `sail dev` with it.
+The HTTP server keeps its port, and requests that arrive meanwhile wait. A config that no longer loads, a fleet that is gone from the fleet config, or a selection with no app left is reported (`restart failed: …`) and the running servers stay. To run another selection, quit and start `sail dev` with it.
 
 `t` generates the types of every TypeScript app running, after any generation already running (it never says busy), on a worker from the package's build; the dev server keeps serving meanwhile. Its outcome is one line, as for [types that follow the navigators](#types-follow-the-navigators).
 

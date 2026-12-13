@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addToFleetConfig, parseSpans } from './fleet-config'
+import { addToFleetConfig, addToFleetScript, UneditableFleetConfig } from './fleet-config'
 
 /** fleet.config.json as the repository has it */
 const PLAYGROUND = `{
@@ -13,27 +13,6 @@ const PLAYGROUND = `{
   }
 }
 `
-
-describe('parseSpans', () => {
-  it("records where each value starts and ends, and each key's offset", () => {
-    const text = '{ "a": [1, "x"], "b": { "c": true } }'
-    const root = parseSpans(text)
-    expect(root.type).toBe('object')
-    if (root.type !== 'object') return
-    expect(root.members.map(({ key }) => key)).toEqual(['a', 'b'])
-    const [a, b] = root.members
-    expect(text.slice(a.value.start, a.value.end)).toBe('[1, "x"]')
-    expect(text.slice(b.value.start, b.value.end)).toBe('{ "c": true }')
-    expect(text.slice(a.keyStart, a.keyStart + 3)).toBe('"a"')
-  })
-
-  it('reads escapes, numbers and literals, and throws on invalid JSON', () => {
-    expect(parseSpans('["a\\"b", -1.5e3, null, false]').type).toBe('array')
-    expect(() => parseSpans('{ "a": }')).toThrow(SyntaxError)
-    expect(() => parseSpans('{ "a": 1 } x')).toThrow(SyntaxError)
-    expect(() => parseSpans('["a"')).toThrow(SyntaxError)
-  })
-})
 
 describe('addToFleetConfig: join', () => {
   it('adds the app to a fleet, keeping the list on its line and everything else as written', () => {
@@ -86,9 +65,8 @@ describe('addToFleetConfig: a new fleet', () => {
     )
   })
 
-  it('writes a new file, and fills an empty or one-line config', () => {
+  it('fills an empty or one-line config', () => {
     const fresh = '{\n  "web": {\n    "apps": ["app"],\n    "mode": "isolated"\n  }\n}\n'
-    expect(addToFleetConfig(null, 'app', { kind: 'new', name: 'web', mode: 'isolated' })).toBe(fresh)
     expect(addToFleetConfig('{}\n', 'app', { kind: 'new', name: 'web', mode: 'isolated' })).toBe(fresh)
     expect(addToFleetConfig('{ "a": ["x"] }\n', 'app', { kind: 'new', name: 'web', mode: 'isolated' })).toBe(
       '{\n  "a": ["x"],\n  "web": {\n    "apps": ["app"],\n    "mode": "isolated"\n  }\n}\n',
@@ -110,6 +88,93 @@ describe('addToFleetConfig: a new fleet', () => {
     )
     expect(() => addToFleetConfig(PLAYGROUND, 'x', { kind: 'new', name: 'test', mode: 'shared' })).toThrow(
       'fleet.config.json already has a fleet named "test"',
+    )
+  })
+})
+
+describe("addToFleetConfig: the workspace's config", () => {
+  const FILE = `{
+  "rootBase": "mfe",
+  "fleets": {
+    "web": { "apps": ["a"], "mode": "shared", "defaults": { "shared": ["vue"] } }
+  },
+  "dev": { "port": 3100 }
+}
+`
+
+  it('is what a new file holds, with the schema for the editor when there is one', () => {
+    const fleet = { kind: 'new', name: 'web', mode: 'isolated' } as const
+    expect(addToFleetConfig(null, 'app', fleet)).toBe(
+      '{\n  "fleets": {\n    "web": {\n      "apps": ["app"],\n      "mode": "isolated"\n    }\n  }\n}\n',
+    )
+    const schema = './node_modules/mariner-fe/dist/fleet.schema.json'
+    expect(JSON.parse(addToFleetConfig(null, 'app', fleet, schema))).toEqual({
+      $schema: schema,
+      fleets: { web: { apps: ['app'], mode: 'isolated' } },
+    })
+  })
+
+  it('takes the app in its fleets, the rest as written', () => {
+    expect(addToFleetConfig(FILE, 'b', { kind: 'join', name: 'web' })).toBe(FILE.replace('["a"]', '["a", "b"]'))
+    expect(addToFleetConfig(FILE, 'b', { kind: 'new', name: 'docs', mode: 'isolated' })).toBe(
+      FILE.replace(
+        '["vue"] } }\n',
+        '["vue"] } },\n    "docs": {\n      "apps": ["b"],\n      "mode": "isolated"\n    }\n',
+      ),
+    )
+  })
+
+  it('gets its fleets when it has none yet', () => {
+    expect(
+      addToFleetConfig('{\n  "dev": { "port": 3100 }\n}\n', 'a', { kind: 'new', name: 'web', mode: 'shared' }),
+    ).toBe(
+      '{\n  "dev": { "port": 3100 },\n  "fleets": {\n    "web": {\n      "apps": ["a"],\n      "mode": "shared"\n    }\n  }\n}\n',
+    )
+  })
+})
+
+describe('addToFleetScript', () => {
+  const FILE = `import { defineFleetConfig } from 'mariner-fe'
+
+// The shop's apps
+export default defineFleetConfig({
+  rootBase: 'mfe',
+  fleets: {
+    web: {
+      apps: ['a', 'b'],
+      mode: 'shared',
+    },
+    docs: ['help'],
+  },
+})
+`
+  const add = (text: string, app: string, choice: Parameters<typeof addToFleetScript>[3]) =>
+    addToFleetScript(text, 'fleet.config.ts', app, choice)
+
+  it("adds the app to a fleet, in the code's own quotes", async () => {
+    expect(await add(FILE, 'c', { kind: 'join', name: 'web' })).toBe(FILE.replace("'b']", "'b', 'c']"))
+    expect(await add(FILE, 'c', { kind: 'join', name: 'docs' })).toBe(FILE.replace("['help']", "['help', 'c']"))
+    const double = FILE.replaceAll("'", '"')
+    expect(await add(double, 'c', { kind: 'join', name: 'web' })).toBe(double.replace('"b"]', '"b", "c"]'))
+  })
+
+  it('adds a new fleet last, at its indentation', async () => {
+    expect(await add(FILE, 'x', { kind: 'new', name: 'my-fleet', mode: 'isolated' })).toBe(
+      FILE.replace(
+        "docs: ['help'],\n",
+        "docs: ['help'],\n    'my-fleet': {\n      apps: ['x'],\n      mode: 'isolated',\n    },\n",
+      ),
+    )
+  })
+
+  it('finds a config behind a constant, and leaves one it cannot read to the person', async () => {
+    const constant = "const config = { fleets: { web: ['a'] } } satisfies object\nexport default config\n"
+    expect(await add(constant, 'b', { kind: 'join', name: 'web' })).toBe(constant.replace("['a']", "['a', 'b']"))
+
+    const computed = 'export default { fleets: { web: readdirSync("apps") } }\n'
+    await expect(add(computed, 'b', { kind: 'join', name: 'web' })).rejects.toThrow(UneditableFleetConfig)
+    await expect(add('export default make()\n', 'b', { kind: 'join', name: 'web' })).rejects.toThrow(
+      UneditableFleetConfig,
     )
   })
 })

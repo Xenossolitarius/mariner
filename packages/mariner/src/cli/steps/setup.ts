@@ -7,23 +7,24 @@ import {
   NO_NAVIGATORS_FOUND,
   NO_NAVIGATORS_HINT,
 } from '../messages'
-import { didYouMean } from '../prompt/suggest'
+import { didYouMean } from '../../utils/suggest'
 import { createSpinner, ui } from '../ui'
 import type { FleetConfig, MarinerOptions } from '../../setup'
 
-/** Fleets naming apps that are not among `names`: a typo in fleet.config.json, or a removed app */
-export const fleetAppProblems = (fleets: FleetConfig | null, names: string[]) =>
+/** Fleets naming apps that are not among `names`: a typo in the fleet config, or a removed app */
+export const fleetAppProblems = (fleets: FleetConfig | null, names: string[], file?: string) =>
   Object.entries(fleets ?? {}).flatMap(([fleet, entry]) =>
     entry.apps
       .filter((app) => !names.includes(app))
-      .map((app) => FLEET_UNKNOWN_APP(fleet, app, didYouMean(app, names))),
+      .map((app) => FLEET_UNKNOWN_APP(fleet, app, didYouMean(app, names), file)),
   )
 
-/** Fleets naming apps the workspace does not have: a typo in fleet.config.json, or a removed app */
+/** Fleets naming apps the workspace does not have: a typo in the fleet config, or a removed app */
 export const unknownFleetApps = ({ projects, global }: MarinerOptions) =>
   fleetAppProblems(
     global.fleet,
     projects.map((project) => project.mariner).filter((name): name is string => !!name),
+    global.fleetFile,
   )
 
 // One discovery per command and mode in a run: the guided flow lists the apps, then the command it runs reuses them

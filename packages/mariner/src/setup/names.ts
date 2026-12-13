@@ -1,11 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { globSync } from 'glob'
-import { DISCOVERY, FILES, MARINER_PROJ_DEFAULT_NAME } from '../constants'
+import { DISCOVERY, FILES, FLEET_FILES } from '../constants'
 import { readJsonSync } from '../utils/json'
-import { slugify } from '../utils/slugify'
-import { normalizeFleetConfig, validateFleetSchema } from './fleet'
+import { appName } from '../utils/app-name'
 import type { PackageJson } from './setup'
+import { appsNode, memberOf, namesIn, scriptSpans, type SourceNode } from './spans'
+import { parseWorkspace } from './workspace'
 
 /*
  * What the workspace names, read without loading any config or starting Vite: for shell completion,
@@ -39,10 +40,10 @@ export const scanApps = (cwd = process.cwd()): ScannedApp[] =>
   globSync(DISCOVERY.pattern, { cwd, ignore: DISCOVERY.ignore, absolute: true })
     .map((configPath) => {
       const root = path.dirname(configPath)
-      const name =
-        slugify(
-          configuredName(readText(configPath)) || readJsonSync<PackageJson>(path.join(root, 'package.json'))?.name,
-        ) || MARINER_PROJ_DEFAULT_NAME
+      const name = appName(
+        configuredName(readText(configPath)),
+        readJsonSync<PackageJson>(path.join(root, 'package.json'))?.name,
+      )
       return {
         name,
         folder: path.relative(cwd, root).split(path.sep).join('/') || '.',
@@ -65,11 +66,41 @@ export const scanAppNames = (cwd = process.cwd()): AppName[] => {
 /** A fleet as completion offers it: its name, mode and apps */
 export type FleetName = { name: string; mode: string; apps: string[] }
 
-/** The fleets of `fleet.config.json` in `cwd`; none when it is missing or invalid */
-export const scanFleetNames = (cwd = process.cwd()): FleetName[] => {
-  const raw = readJsonSync<Parameters<typeof validateFleetSchema>[0]>(path.join(cwd, FILES.fleet))
-  if (!raw || !validateFleetSchema(raw)) return []
-  return Object.entries(normalizeFleetConfig(raw)).map(([name, entry]) => ({ name, ...entry }))
+/** What the fleet config in `cwd` names: its fleets, and where the builds are */
+export type ScannedWorkspace = { fleets: FleetName[]; rootBase?: string; dist?: string }
+
+const textOf = (node: SourceNode | undefined) => (node?.type === 'value' ? node.value : undefined)
+
+/**
+ * The fleet config in `cwd` as text: JSON read and checked, a script's object as its code writes it out (a fleet whose
+ * apps it computes has none here). No fleets when it is missing or invalid
+ */
+export const scanWorkspace = async (cwd = process.cwd()): Promise<ScannedWorkspace> => {
+  const file = FLEET_FILES.find((name) => fs.existsSync(path.join(cwd, name)))
+  if (file === undefined) return { fleets: [] }
+  const text = readText(path.join(cwd, file))
+  if (file === FILES.fleet) {
+    const { fleet, config } = parseWorkspace(text)
+    return {
+      fleets: Object.entries(fleet ?? {}).map(([name, entry]) => ({ name, ...entry })),
+      rootBase: config?.rootBase,
+      dist: config?.dist,
+    }
+  }
+  const root = await scriptSpans(text, file)
+  const fleets = memberOf(root, 'fleets')
+  return {
+    fleets:
+      fleets?.type === 'object'
+        ? fleets.members.map(({ key, value }) => ({
+            name: key,
+            mode: textOf(memberOf(value, 'mode')) ?? 'isolated',
+            apps: namesIn(appsNode(value)),
+          }))
+        : [],
+    rootBase: textOf(memberOf(root, 'rootBase')),
+    dist: textOf(memberOf(root, 'dist')),
+  }
 }
 
 /** Vite's own modes: what `--mode` means without any `.env.<mode>` file */

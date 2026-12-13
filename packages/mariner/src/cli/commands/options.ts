@@ -202,7 +202,7 @@ const rootBaseOption = (description: string) =>
 export const selectionOptions = (command: Command) =>
   command
     .addOption(
-      new Option('-f, --fleet [fleet]', 'Run the apps of a fleet from fleet.config.json (pick one without a name)').env(
+      new Option('-f, --fleet [fleet]', 'Run the apps of a fleet from the fleet config (pick one without a name)').env(
         ENV.fleet,
       ),
     )
@@ -250,8 +250,8 @@ export const openOption = (command: Command) =>
       .argParser(parseOpen),
   )
 
-export const distOption = (command: Command) =>
-  command.addOption(new Option('--dist <dir>', 'Dist directory').env(ENV.dist).default('dist'))
+export const distOption = (command: Command, description = 'Dist directory') =>
+  command.addOption(new Option('--dist <dir>', description).env(ENV.dist).default('dist'))
 
 /**
  * `sail serve --render` (server rendering, experimental; no env var for the flag, as the other on/off flags) with

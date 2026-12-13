@@ -91,7 +91,7 @@ export const buildNavigator = async (
     chunkFileNames: `[name]-[hash].js`,
     assetFileNames: `[name]-[hash].[ext]`,
   }
-  config.build.outDir = path.join(buildDistRoot(options.rootBase), project.mariner!)
+  config.build.outDir = path.join(buildDistRoot(options), project.mariner!)
   // The files of earlier builds stay: a page loaded before, or a release of the app, may load them
   // (`navigator.js` and the manifest are written again; `sail link --prune` deletes what nothing needs)
   config.build.emptyOutDir = false
@@ -719,7 +719,7 @@ const prerenderStep = async (
       const { prerenderApps } = await import('../prerender/prerender')
       const apps = await prerenderApps({
         distRoot,
-        dist: path.join(process.cwd(), 'dist'),
+        dist: buildDistRoot({ dist: options.dist }),
         rootBase: options.rootBase,
         origin: normalizePublicUrl(options.publicUrl),
         base: typeof on === 'object' ? on.base : undefined,
@@ -802,7 +802,7 @@ export const createBuildServer = async (options: BuildServerOptions): Promise<Bu
   const context: BuildContext = {
     options,
     emit: options.onEvent ?? printLines,
-    distRoot: buildDistRoot(options.rootBase),
+    distRoot: buildDistRoot(options),
     mainTask: '',
   }
   const restoreConsole = options.onEvent ? captureConsole(context) : () => {}

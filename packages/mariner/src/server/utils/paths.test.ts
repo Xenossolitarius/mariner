@@ -27,8 +27,15 @@ describe('servedBase', () => {
 
 describe('buildDistRoot', () => {
   it('is dist/{rootBase} in the working directory', () => {
-    expect(buildDistRoot('cdn')).toBe(path.join(process.cwd(), 'dist', 'cdn'))
-    expect(buildDistRoot()).toBe(path.join(process.cwd(), 'dist'))
+    expect(buildDistRoot({ rootBase: 'cdn' })).toBe(path.join(process.cwd(), 'dist', 'cdn'))
+    expect(buildDistRoot({})).toBe(path.join(process.cwd(), 'dist'))
+  })
+
+  it('is --dist instead of dist, from the working directory or anywhere', () => {
+    expect(buildDistRoot({ dist: 'build/site', rootBase: 'cdn' })).toBe(
+      path.join(process.cwd(), 'build', 'site', 'cdn'),
+    )
+    expect(buildDistRoot({ dist: '/srv/site' })).toBe(path.resolve('/srv/site'))
   })
 })
 

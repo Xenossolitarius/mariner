@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ConfigEnv, Plugin, PluginOption } from 'vite'
+import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite'
 import type { MarinerUserConfig } from '../../config/mariner'
 import type { MarinerProject } from '../../setup/setup'
+import type { ResolvedFleetGroup } from '../../setup/types'
 import { loadMarinerConfigFile } from '../../setup/utils'
+import { readWorkspace } from '../../setup/workspace'
 
 /** Every app in a shared fleet with its config, in order (apps without one are skipped) */
 export const loadFleetConfigs = async (configEnv: ConfigEnv, projects: MarinerProject[]) => {
@@ -58,3 +60,25 @@ const POSTCSS_CONFIG_FILES = ['postcss.config.js', 'postcss.config.cjs', 'postcs
  */
 export const findPostcssConfigDir = (projects: MarinerProject[]): string | undefined =>
   projects.find((project) => POSTCSS_CONFIG_FILES.some((file) => fs.existsSync(path.join(project.root, file))))?.root
+
+/**
+ * The options of a shared fleet's one Vite, under what Mariner sets: the fleet config's `defaults` and the fleet's own
+ * (`define`, `css`, `build.sourcemap`, …), and `resolve`, the apps' aliases each for its own files (`fleetResolve`).
+ * The apps' PostCSS config is used unless the defaults have one
+ */
+export const fleetVite = async (
+  { name, projects }: Pick<ResolvedFleetGroup, 'name' | 'projects'>,
+  resolve: UserConfig['resolve'],
+): Promise<UserConfig> => {
+  const { config } = await readWorkspace()
+  // Loaded only for a workspace with defaults
+  const hasDefaults =
+    config && (config.defaults || Object.values(config.fleets ?? {}).some((fleet) => 'defaults' in fleet))
+  const defaults = hasDefaults ? (await import('../../setup/defaults')).fleetViteOptions(config, name) : {}
+  const postcss = findPostcssConfigDir(projects)
+  return {
+    ...defaults,
+    ...(postcss && { css: { postcss, ...defaults.css } }),
+    resolve: { ...defaults.resolve, ...resolve },
+  }
+}

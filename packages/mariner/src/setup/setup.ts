@@ -1,12 +1,13 @@
 import path from 'node:path'
 import { type Path, glob } from 'glob'
 import type { ConfigEnv } from 'vite'
-import { DISCOVERY, FILES, MARINER_PROJ_DEFAULT_NAME } from '../constants'
+import { DISCOVERY, FILES } from '../constants'
 import { getJSON } from '../utils/json'
-import { slugify } from '../utils/slugify'
+import { appName } from '../utils/app-name'
 import { type MarinerConfigFile, loadMarinerConfigFile, normalizeMode } from './utils'
 import type { MarinerOptions } from './types'
-import { type FleetConfig, readFleetConfig } from './fleet'
+import type { FleetConfig } from './fleet'
+import { readFleetConfig } from './workspace'
 
 /** Every `mariner.config.{js,ts}` in the workspace: each one marks an app's root */
 export const getMarinerConfigPaths = () => glob(DISCOVERY.pattern, { ignore: DISCOVERY.ignore, withFileTypes: true })
@@ -49,7 +50,7 @@ const getMarinerProject = async (configPath: Path, configEnv: ConfigEnv): Promis
   return {
     root,
     configFile,
-    mariner: slugify(configFile?.config.mariner || packageJson?.name) || MARINER_PROJ_DEFAULT_NAME,
+    mariner: appName(configFile?.config.mariner, packageJson?.name),
     packageJson,
     navigator,
     isJs,
@@ -66,12 +67,17 @@ export type MarinerGlobal = {
   fleet: FleetConfig | null
   /** Why `fleet.config.json` is ignored (not valid JSON, or not a valid fleet config), naming the failing keys */
   fleetProblem?: string
+  /** The fleet config there is: `fleet.config.ts`, `.js` or `.json` */
+  fleetFile?: string
 }
 
-/** The workspace-wide config; a fleet config problem is returned for the caller to report, not printed */
+/**
+ * The workspace-wide config; a problem of a `fleet.config.json` that holds the fleets alone is returned for the caller
+ * to report, not printed. One that holds the commands' options throws when it is invalid
+ */
 export const getMarinerGlobals = async (): Promise<MarinerGlobal> => {
-  const { fleet, problem } = await readFleetConfig()
-  return problem ? { fleet, fleetProblem: problem } : { fleet }
+  const { fleet, problem, file } = await readFleetConfig()
+  return { fleet, ...(problem && { fleetProblem: problem }), ...(file !== undefined && { fleetFile: file }) }
 }
 
 export const getMarinerSetup = async (config: ConfigEnv): Promise<MarinerOptions> => {

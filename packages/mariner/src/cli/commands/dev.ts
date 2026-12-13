@@ -7,6 +7,7 @@ import { CliError } from '../errors'
 import { createLivePrinter } from '../live/log'
 import { STARTING_DEV_SERVER } from '../messages'
 import { createSession, handOver } from '../prompt/session'
+import { addOpposites, fromConfig, settingsFor, workspaceConfig } from '../settings'
 import { configure } from '../steps/configure'
 import { exit } from '../steps/exit'
 import { resolvePort } from '../steps/port'
@@ -72,18 +73,16 @@ const typeScriptApps = (apps: AppSelection) =>
 
 export const dev = async (options: DevCommandOptions, command: Command) => {
   // The proxy hands the site every path outside the root: the root cannot be the whole site
-  const proxyOnly =
-    options.proxyMode || options.proxyBase !== undefined || options.islandRedirects || options.islandActions
-  if (options.proxy ? !options.rootBase : proxyOnly) {
+  const proxyOnly = [
+    ...(options.proxyMode && !fromConfig(command, 'proxyMode') ? ['--proxy-mode'] : []),
+    ...(options.proxyBase !== undefined && !fromConfig(command, 'proxyBase') ? ['--proxy-base'] : []),
+    ...(options.islandRedirects && !fromConfig(command, 'islandRedirects') ? ['--island-redirects'] : []),
+    ...(options.islandActions && !fromConfig(command, 'islandActions') ? ['--island-actions'] : []),
+  ]
+  if (options.proxy ? !options.rootBase : proxyOnly.length > 0) {
     const { OPTIONS_UNUSED, PROXY_NEEDS_ROOT_BASE } = await import('../messages/serve')
     if (options.proxy) throw new CliError(PROXY_NEEDS_ROOT_BASE)
-    const unused = [
-      ...(options.proxyMode ? ['--proxy-mode'] : []),
-      ...(options.proxyBase !== undefined ? ['--proxy-base'] : []),
-      ...(options.islandRedirects ? ['--island-redirects'] : []),
-      ...(options.islandActions ? ['--island-actions'] : []),
-    ]
-    ui.warn(OPTIONS_UNUSED(unused, 'the proxy', '--proxy <origin>'))
+    ui.warn(OPTIONS_UNUSED(proxyOnly, 'the proxy', '--proxy <origin>'))
   }
   // A site on a Unix socket (`--proxy unix:<path>`) and a Unix socket for the render and page endpoints (`--socket`):
   // checked, the socket claimed, before anything starts
@@ -115,8 +114,8 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     https: options.https,
     requestLog: options.debug,
     types: options.types !== false,
-    // The flag, else SAIL_SSR (a negated flag takes no value from the environment)
-    ssr: options.ssr !== false && !envTurnsOff(process.env[ENV.ssr]),
+    // The flag, else SAIL_SSR (a flag without a value takes none from the environment), else the workspace's config
+    ssr: options.ssr !== false && (command.getOptionValueSource('ssr') === 'cli' || !envTurnsOff(process.env[ENV.ssr])),
     ...(proxyOrigin && {
       proxy: {
         origin: proxyOrigin,
@@ -136,6 +135,8 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
   if (socket) process.once('SIGTERM', exit)
 
   // `r` selects again as the run started: the flags, or what the prompts chose
+  const workspace = await workspaceConfig()
+  const settings = workspace?.config ? settingsFor('dev', workspace.config) : {}
   const selection = startedSelection(
     options,
     session.answers,
@@ -148,7 +149,7 @@ export const dev = async (options: DevCommandOptions, command: Command) => {
     typeApps: () => typeScriptApps(apps),
     generateTypes: () => server.generateTypes(),
     reselect: async () => {
-      const next = await reselect(env, selection)
+      const next = await reselect(env, selection, settings)
       // The new Vite servers log as they start: pad to the labels of both selections meanwhile
       printer.setLabels([...consoleLabels(apps), ...consoleLabels(next.selection)])
       return next
@@ -185,6 +186,7 @@ prerenderBaseOption(
 )
 openOption(command)
 yesOption(command)
+addOpposites(command)
 addExamples(command, [
   ['sail dev', 'pick the fleet and apps (in a terminal)'],
   ['sail dev --all', 'every app, each on its own Vite server'],
